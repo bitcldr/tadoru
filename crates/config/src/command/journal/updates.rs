@@ -27,6 +27,7 @@ use replay::Step;
 use settings::live::Snapshot;
 mod aside;
 pub(in crate::command) use aside::move_aside;
+pub(in crate::command) use generation_replay::{GenerationReplay, Records, Unreplayed};
 pub(in crate::command) use scan::journaled_commands;
 pub(in crate::command) use zone_store::journal::AppendStage;
 use zone_store::journal::chain::{Chain, Standing, chain, named_by, recorded};
@@ -1716,7 +1717,7 @@ impl ConfigManager {
                         "the journal of zone {id} cannot be read: {reason}. {again}"
                     )));
                 }
-                Err(Stop::Journal(reason) | Stop::Differs(reason)) => {
+                Err(Stop::Journal(reason) | Stop::Unread(reason) | Stop::Differs(reason)) => {
                     out.stops.push((id, Arc::from(reason.as_str())));
                 }
             }
@@ -1754,9 +1755,12 @@ impl ConfigManager {
             ReadFor::Generation,
         ) {
             Ok(one) => Ok(one.replayed_zone().unwrap_or(at_files)),
-            Err(Stop::Failed(reason) | Stop::Journal(reason) | Stop::Differs(reason)) => {
-                Err(reason)
-            }
+            Err(
+                Stop::Failed(reason)
+                | Stop::Journal(reason)
+                | Stop::Unread(reason)
+                | Stop::Differs(reason),
+            ) => Err(reason),
         }
     }
 
@@ -2078,19 +2082,22 @@ impl crate::command::Locked<'_> {
         marks: &crate::generation::Marks,
         changed: &dyn Fn(&ZoneId) -> bool,
         run: Run,
-    ) -> Result<(Snapshot, GenerationReplay), CommandError> {
+    ) -> Result<(Snapshot, GenerationReplay), Unreplayed> {
         let unserved = settings::live::reserved(self.live.as_deref(), unserved);
         let mut out = GenerationReplay::default();
         if let Some(alone) = hooks::updates::files_alone(&self.roots.config.path, &unserved) {
-            return alone.map(|snapshot| (snapshot, out));
+            return alone
+                .map(|snapshot| (snapshot, out))
+                .map_err(Unreplayed::Refused);
         }
-        let refused = |problem: String| {
+        let invalid = |problem: String| {
             CommandError::Invalid(settings::ConfigError::invalid(
                 &self.roots.config.path.join(crate::ZONES_DIR),
                 "zones",
                 problem,
             ))
         };
+        let refused = |problem: String| Unreplayed::Refused(invalid(problem));
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let held_stopped: Vec<ZoneId> = self.zone_book().stopped_ids();
         let mut zones = Vec::new();
@@ -2158,12 +2165,12 @@ impl crate::command::Locked<'_> {
                 // A read that says nothing of the journal refuses the generation, whatever it
                 // changes, and the zone served stays as it was.
                 Err(Stop::Failed(reason)) => {
-                    return Err(refused(format!(
+                    return Err(Unreplayed::Unread(invalid(format!(
                         "the journal of zone {id} cannot be read: {reason}. The change can be \
                          submitted again"
-                    )));
+                    ))));
                 }
-                Err(Stop::Journal(reason)) if refuses => {
+                Err(Stop::Journal(reason) | Stop::Unread(reason)) if refuses => {
                     return Err(refused(format!(
                         "zone {id} changes, and the next start would stop it for its journal: \
                          {reason}"
@@ -2181,8 +2188,11 @@ impl crate::command::Locked<'_> {
                         stop.refusal()
                     )));
                 }
-                Err(stop @ (Stop::Journal(_) | Stop::Differs(_))) => {
+                Err(stop @ (Stop::Journal(_) | Stop::Unread(_) | Stop::Differs(_))) => {
                     let reason: Arc<str> = Arc::from(stop.to_string().as_str());
+                    if matches!(stop, Stop::Journal(_)) {
+                        out.damaged.push(id.clone());
+                    }
                     if matches!(stop, Stop::Differs(_)) {
                         out.differing.push((id.clone(), Arc::clone(&reason)));
                     }
@@ -2211,6 +2221,12 @@ impl crate::command::Locked<'_> {
         // they put back, so each of those is checked at its files.
         // And each copy of a secondary that the revision keeps (`command/copies/kept.rs`).
         out.copies = self.kept_copies(&unserved);
+        // A zone whose journal this reading does not know can break a rule by its stop alone.
+        let known = journal_stops.len() == out.damaged.len();
+        let broken = |error: CommandError| match known {
+            true => Unreplayed::Refused(error),
+            false => Unreplayed::Unread(error),
+        };
         let set = unserved
             .zones
             .with_stopped(&journal_stops)
@@ -2218,10 +2234,10 @@ impl crate::command::Locked<'_> {
             .and_then(|set| set.with_zones(zones))
             .and_then(zone::UncheckedZones::check)
             .map_err(|error| {
-                refused(format!(
+                broken(invalid(format!(
                     "the zones as this generation serves them break a rule of a set of zones: \
                      {error}"
-                ))
+                )))
             })?;
         // The set holds each zone stopped for its journal already, those of `out.stopped`
         // included, so the snapshot publishes those stops.
@@ -2237,7 +2253,8 @@ impl crate::command::Locked<'_> {
             &snapshot.server,
             &snapshot.zones,
             &snapshot.stubs,
-        )?;
+        )
+        .map_err(|error| broken(error.into()))?;
         Ok((snapshot, out))
     }
 
@@ -4156,54 +4173,6 @@ impl Replayed {
     }
 }
 
-/// What the check of a generation replayed ([`ConfigManager::replay_for_generation`]).
-#[derive(Debug, Default)]
-pub(in crate::command) struct GenerationReplay {
-    /// The head of each replayed zone, set once the generation is published.
-    heads: Vec<(ZoneId, Head)>,
-    /// The zones that the start would stop for their journal, published stopped with the reason.
-    stopped: Vec<(ZoneId, Arc<str>)>,
-    /// The zones of `stopped` whose journal differs from what this process wrote, with the reason,
-    /// which stay held for that cause once the generation is published.
-    differing: Vec<(ZoneId, Arc<str>)>,
-    /// The zones whose journal ends in a freeze that stands, with the freeze, published frozen.
-    frozen: Vec<(ZoneId, zone::journal::Frozen)>,
-    /// The zones that the generation serves at their files: the reading replayed no journal of
-    /// them, and this process holds none of them stopped. A zone whose journal holds no frame past
-    /// the base that the generation marks is one of them, because its files hold every transaction
-    /// of it: the serve gate moves its serial in its text.
-    at_files: Vec<ZoneId>,
-    /// Each zone that the reading read under an id that this process had not read, with the
-    /// doubt of its freeze state where it found one.
-    pub(in crate::command) fresh: Vec<(ZoneId, Option<witness::FreezeDoubt>)>,
-    /// The copies of the secondaries that the generation keeps.
-    copies: crate::command::copies::kept::KeptCopies,
-}
-
-impl GenerationReplay {
-    /// The head that the replay of the generation gives zone `id`, where it replayed the zone.
-    pub(in crate::command) fn head_of(&self, id: &ZoneId) -> Option<Head> {
-        self.heads
-            .iter()
-            .find(|(zone, _)| zone == id)
-            .map(|(_, head)| *head)
-    }
-
-    /// Whether the generation serves zone `id` at its files: the reading replayed no journal of
-    /// it, and this process holds it not stopped.
-    pub(in crate::command) fn serves_files_of(&self, id: &ZoneId) -> bool {
-        self.at_files.contains(id)
-    }
-
-    /// The freeze that the journal of zone `id` ends in, where one stands.
-    pub(in crate::command) fn frozen_of(&self, id: &ZoneId) -> Option<zone::journal::Frozen> {
-        self.frozen
-            .iter()
-            .find(|(zone, _)| zone == id)
-            .map(|(_, frozen)| *frozen)
-    }
-}
-
 /// A journal as `replay_one` reads it: the last sequence and what follows it, and the decoded
 /// reading, every record with the outline. The journal opened for its appends comes with them
 /// where the reader opened one.
@@ -4280,6 +4249,10 @@ pub(in crate::command) struct Held {
 pub(in crate::command) enum Stop {
     /// The journal is lost, does not read, does not hold its marks, or does not replay.
     Journal(String),
+    /// A read of the journal did not work: for a fault of the disk, for the memory of the process,
+    /// or because the file changed. It stops the zone as [`Stop::Journal`] does, but it proves
+    /// nothing of the journal.
+    Unread(String),
     /// A read of the ledger, or a write that the reading makes, failed, so nothing says whether
     /// the journal is whole. The start stops the zone, which is the safe side, and a remake must
     /// not read it as a journal to replace.
@@ -4313,7 +4286,7 @@ impl Stop {
     /// journal that differs from what this process wrote, a start reads it again.
     pub(in crate::command) fn refusal(&self) -> String {
         match self {
-            Self::Journal(reason) | Self::Failed(reason) => {
+            Self::Journal(reason) | Self::Unread(reason) | Self::Failed(reason) => {
                 format!("the next start stops it for its journal: {reason}")
             }
             Self::Differs(reason) => format!(
@@ -4364,9 +4337,10 @@ impl Stop {
 impl std::fmt::Display for Stop {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Journal(reason) | Self::Failed(reason) | Self::Differs(reason) => {
-                f.write_str(reason)
-            }
+            Self::Journal(reason)
+            | Self::Unread(reason)
+            | Self::Failed(reason)
+            | Self::Differs(reason) => f.write_str(reason),
         }
     }
 }
@@ -4911,6 +4885,7 @@ mod testing {
 }
 
 mod barrier;
+mod generation_replay;
 pub(in crate::command) mod held_set;
 mod replay;
 mod scan;

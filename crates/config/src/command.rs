@@ -1696,9 +1696,9 @@ impl ConfigManager {
     /// pointer, and the recovery finishes a staged one or writes the rest off.
     ///
     /// A row at `failed` counts as an attempt as well as one at `received` or `staged`. It is what
-    /// the recovery leaves of a row at `received`, and what a refused attempt leaves, so a start
-    /// that refused it again would stop for ever, the fault that naming an adoption by its revision
-    /// removes. No revision ever ran, so no history is lost by adopting over it.
+    /// a refused attempt leaves, and what the recovery of an earlier version leaves of a row at
+    /// `received`, so a start that refused it again would stop for ever, the fault that naming an
+    /// adoption by its revision removes. No revision ever ran, so no history is lost by adopting over it.
     ///
     /// `false` where a pointer names a revision, where the store holds no directory of a revision,
     /// where one cannot be listed, where an entry named like a revision is no directory that the
@@ -2428,7 +2428,7 @@ impl ConfigManager {
                     ),
                 }
 
-                self.prune(generation.revision);
+                tried.locked().prune(generation.revision);
                 Ok(Applied {
                     id: command.id.clone(),
                     revision,
@@ -5270,6 +5270,10 @@ impl ConfigManager {
     pub fn recover(&self, now: UnixSeconds) -> Result<Recovered, CommandError> {
         let applying = self.hold_for(Purpose::Recovery)?;
 
+        // Before anything else, because a step below can move the pointer or append to a journal
+        // that a change of signed zones still needs as it is.
+        applying.locked().signing_at_start(now)?;
+
         let mut recovered = Recovered::default();
         let unfinished = self.control.unfinished()?;
         // The commands that a row of a record change names, by the rows themselves, so a row that
@@ -5333,6 +5337,16 @@ impl ConfigManager {
                 );
             }
             match command.state {
+                // Only its owner ends the change of signed zones, and no other generation moves the
+                // pointer while it has a step left. A start with no such change judges it.
+                CommandState::Staged if applying.locked().owner().open().is_some() => {
+                    tracing::warn!(
+                        command = %command.id,
+                        revision = command.revision.map(Revision::value),
+                        "a staged command waits for the end of a change of signed zones"
+                    );
+                    recovered.waiting.push(command.id);
+                }
                 CommandState::Staged => match applying.locked().finish(&command) {
                     Ok(Finished::Activated) => {
                         self.control.set_state(
@@ -5367,6 +5381,21 @@ impl ConfigManager {
                              written off rather than activated. The ledger keeps the reason"
                         );
                         recovered.unfinishable.push((command.id, problem));
+                    }
+                    // Only its own decision could move it on, and a power cut can have come
+                    // before that. An edit by hand that is still in the config root comes again.
+                    Ok(Finished::Undecided) => {
+                        if applying.locked().write_off(&command.id, now) {
+                            tracing::warn!(
+                                command = %command.id,
+                                revision = command.revision.map(Revision::value),
+                                "discarding a command that changes a signed zone: the server \
+                                 stopped before this was decided"
+                            );
+                            recovered.discarded.push(command.id);
+                        } else {
+                            recovered.waiting.push(command.id);
+                        }
                     }
                     // It reached the pointer and something newer replaced it
                     // since. Activating it now would put the older
@@ -5582,16 +5611,17 @@ impl ConfigManager {
                     }
                 }
                 CommandState::Received => {
-                    let reason = "the server stopped before this was staged";
-                    self.control
-                        .set_state(&command.id, CommandState::Failed, Some(reason), now)?;
-                    tracing::warn!(
-                        command = %command.id,
-                        revision = command.revision.map(Revision::value),
-                        reason,
-                        "discarding a command the last run did not finish"
-                    );
-                    recovered.discarded.push(command.id);
+                    if applying.locked().write_off(&command.id, now) {
+                        tracing::warn!(
+                            command = %command.id,
+                            revision = command.revision.map(Revision::value),
+                            "discarding a command the last run did not finish: the server stopped \
+                             before this was staged"
+                        );
+                        recovered.discarded.push(command.id);
+                    } else {
+                        recovered.waiting.push(command.id);
+                    }
                 }
                 // `unfinished` returns only these two. A state that is neither
                 // was refused when the row was read.
@@ -5630,7 +5660,7 @@ impl ConfigManager {
             // Recovery activates, so recovery prunes. Only the ordinary path pruned
             // before this, so a run of crashes past the pointer flip left every
             // generation each of them wrote. Found by review.
-            self.prune(revision);
+            applying.locked().prune(revision);
 
             // Before the projection and the first pass, because neither sees a hidden name.
             self.settle_taken(&generation);
@@ -5886,7 +5916,7 @@ impl ConfigManager {
 
     /// The record that `row` holds, where it reads and names `revision`, with its bytes
     /// ([`ConfigManager::recorded_generation`]).
-    fn record_in(
+    pub(in crate::command) fn record_in(
         revision: Revision,
         row: Recorded,
     ) -> Result<Option<(ConfigGeneration, Vec<u8>)>, CommandError> {
@@ -5905,7 +5935,9 @@ impl ConfigManager {
         }
         Ok(Some((generation, bytes)))
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Delete the old generations, keeping the count and the parent chain of the
     /// revision that is running.
     ///
@@ -5938,12 +5970,25 @@ impl ConfigManager {
         self.prune_chain(active);
     }
 
-    /// The delete of [`ConfigManager::prune`], for a caller that holds `prune.lock` exclusive
-    /// already, or that found it missing: each generation but `active` and its chain of [`KEEP`].
+    /// The delete of [`Locked::prune`], for a caller that holds `prune.lock` exclusive
+    /// already, or that found it missing: each generation but `active`, its chain of [`KEEP`] and
+    /// those that a change of signed zones needs ([`Locked::decided_revisions`]).
     /// It only warns, as the prune does.
     fn prune_chain(&self, active: Revision) {
+        let decided = match self.decided_revisions() {
+            Ok(decided) => decided,
+            Err(problem) => {
+                tracing::warn!(
+                    problem,
+                    "nothing says which generations a change of signed zones needs, so no old \
+                     generation was deleted"
+                );
+                return;
+            }
+        };
         match self.ancestors(active) {
-            Ok(Chain::Whole(ancestors)) => {
+            Ok(Chain::Whole(mut ancestors)) => {
+                ancestors.extend(decided);
                 if let Err(error) = self.generations.prune(&ancestors) {
                     tracing::warn!(%error, "could not delete the old generations");
                 }
@@ -5961,7 +6006,9 @@ impl ConfigManager {
             ),
         }
     }
+}
 
+impl ConfigManager {
     /// The revisions the running generation was built from, at most [`KEEP`] of them.
     ///
     /// The walk is here and the count is in `Generations`, because a parent is in the
@@ -6100,7 +6147,19 @@ impl crate::command::Locked<'_> {
         // Before the flip, because a pointer that moved cannot be refused any more.
         let named = generation.parent_revision.is_some();
         let before = signing::guard::Parent::of(named, parent.as_ref());
-        self.guard_signing(before, &checked.zones, &files)?;
+        match self.guard_signing(before, &checked.zones, &files) {
+            Ok(_) => {}
+            Err(signing::guard::GuardRefused::ServedSigned(error)) => {
+                tracing::warn!(
+                    command = %command.id,
+                    reason = %error.logged(),
+                    "a staged revision changes a signed zone, and no decision followed it"
+                );
+                return Ok(Finished::Undecided);
+            }
+            // It did not say that the revision needed a decision, so its files stay.
+            Err(signing::guard::GuardRefused::Other(error)) => return Err(error),
+        }
         let changed_zones: std::collections::BTreeSet<zone::ZoneId> = checked
             .zones
             .iter()
@@ -6183,6 +6242,8 @@ enum Finished {
     Activated,
     /// Something newer is running, so this one is history rather than work.
     Superseded,
+    /// It changes a signed zone, and the store holds no decision of it.
+    Undecided,
     /// This machine cannot serve it now, and it carries the reason.
     Unservable(String),
 }

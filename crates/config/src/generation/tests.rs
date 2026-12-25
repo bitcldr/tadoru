@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use super::judge::Judged;
 use super::*;
 
 /// Only a store listed whole is empty. An entry named like a revision, of any kind, counts.
@@ -2191,4 +2192,129 @@ fn a_report_reads_the_pointer_with_a_bound_and_the_start_as_it_is() {
     assert_eq!(started().unwrap(), Some(Revision::new(3)));
     let error = reported().expect_err("too large").to_string();
     assert!(error.contains("more than 1024 bytes"), "{error}");
+}
+
+/// A discard whose rename worked and whose flush failed is an error, and the same call again is one
+/// too while the flush fails: a power cut at that point brings the name back. The call that says
+/// `Ok` flushed the store after the rename, and it deletes what the first one moved aside. A name
+/// that was never there is flushed too. Breaks: `Ok` for a name that is not there with no flush; the
+/// moved directory deleted before the flush.
+#[test]
+fn a_discard_says_ok_only_once_the_name_is_gone_for_good() {
+    let (_dir, store) = store();
+    make(&store, 1);
+    store
+        .stage(
+            Revision::new(2),
+            Some(Revision::new(1)),
+            &files("2"),
+            Vec::new(),
+        )
+        .unwrap();
+    let name = |revision: u64| std::ffi::OsString::from(revision.to_string());
+    assert_eq!(
+        store.directory(Revision::new(2)).file_name(),
+        Some(name(2).as_os_str())
+    );
+    let durable = || DISCARD_SYNCS.with_borrow(|syncs| syncs.as_ref().unwrap().durable.clone());
+    let before = vec![name(1), name(2)];
+    DISCARD_SYNCS.set(Some(hooks::Syncs {
+        fails: 2,
+        durable: before.clone(),
+    }));
+    let aside = store.root.join(format!("{STAGING_PREFIX}discard.2"));
+    for call in 1..=2 {
+        store.discard(Revision::new(2)).unwrap_err();
+        assert_eq!(durable(), before, "call {call}: a power cut brings it back");
+        assert!(aside.join("node.toml").exists(), "call {call}");
+    }
+    store.discard(Revision::new(2)).unwrap();
+    assert!(durable().contains(&name(1)) && !durable().contains(&name(2)));
+    assert!(!aside.exists());
+    DISCARD_SYNCS.set(Some(hooks::Syncs {
+        fails: 1,
+        durable: Vec::new(),
+    }));
+    store.discard(Revision::new(9)).unwrap_err();
+    store.discard(Revision::new(9)).unwrap();
+    assert!(durable().contains(&name(1)));
+    DISCARD_SYNCS.set(None);
+}
+
+/// A generation that the disk holds whole is whole. A fault that a read proves is a conflict: a
+/// directory or a file that is not there, another content of the same length, another length, a
+/// link, a directory in the place of a file, and a file that nothing recorded. Break: a file
+/// that nothing recorded proves nothing.
+#[test]
+fn a_fault_that_a_read_proves_is_a_conflict() {
+    type Fault = (&'static str, fn(&Path));
+    let faults: [Fault; 8] = [
+        ("no directory", |at| std::fs::remove_dir_all(at).unwrap()),
+        ("a file for the directory", |at| {
+            std::fs::remove_dir_all(at).unwrap();
+            std::fs::write(at, b"").unwrap();
+        }),
+        ("no file", |at| {
+            std::fs::remove_file(at.join("node.toml")).unwrap();
+        }),
+        ("another content", |at| {
+            let mut text = std::fs::read(at.join("node.toml")).unwrap();
+            text[0] ^= 1;
+            std::fs::write(at.join("node.toml"), text).unwrap();
+        }),
+        ("a longer file", |at| {
+            std::fs::write(at.join("node.toml"), [b'#'; 100]).unwrap();
+        }),
+        ("a shorter file", |at| {
+            std::fs::write(at.join("node.toml"), b"#").unwrap();
+        }),
+        ("a directory for a file", |at| {
+            std::fs::remove_file(at.join("node.toml")).unwrap();
+            std::fs::create_dir(at.join("node.toml")).unwrap();
+        }),
+        ("a file that nothing recorded", |at| {
+            std::fs::write(at.join("extra.toml"), b"").unwrap();
+        }),
+    ];
+    for (fault, damage) in faults {
+        let (_dir, store) = store();
+        let made = make(&store, 2);
+        assert!(matches!(store.judge(&made[1]), Judged::Whole), "{fault}");
+        damage(&store.directory(Revision::new(2)));
+        let Judged::Conflict(error) = store.judge(&made[1]) else {
+            panic!("no conflict: {fault}");
+        };
+        let directory = store.directory(Revision::new(2));
+        assert!(error.file.starts_with(&directory), "{fault}: {error:?}");
+    }
+}
+
+/// A read that fails proves nothing, and neither does a store that is not there. A second file with
+/// a proven fault decides, whatever the first one does. Breaks: an error of a read counts
+/// as a conflict; the first error of the check decides; no look at the store.
+#[cfg(unix)]
+#[test]
+fn a_fault_that_no_read_proves_is_no_conflict() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let (dir, store) = store();
+    let made = make(&store, 1);
+    let at = store.directory(Revision::new(1));
+    let mode = |path: &Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(&at.join("node.toml"), 0o000);
+    // Running as root reads it anyway, and then this case proves nothing.
+    if std::fs::read(at.join("node.toml")).is_err() {
+        let Judged::Unread(error) = store.judge(&made[0]) else {
+            panic!("a read that fails proved something");
+        };
+        assert_eq!(error.file, at.join("node.toml"), "{error:?}");
+        std::fs::remove_file(at.join("server.toml")).unwrap();
+        let judged = store.judge(&made[0]);
+        assert!(matches!(judged, Judged::Conflict(_)), "{judged:?}");
+    }
+    mode(&at.join("node.toml"), 0o600);
+    std::fs::rename(dir.path().join(DIRECTORY), dir.path().join("elsewhere")).unwrap();
+    let judged = store.judge(&made[0]);
+    assert!(matches!(judged, Judged::Unread(_)), "{judged:?}");
 }

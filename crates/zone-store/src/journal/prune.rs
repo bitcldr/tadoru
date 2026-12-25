@@ -44,7 +44,7 @@ pub enum Kept {
 }
 
 /// The record of a kept revision did not read, so the tick prunes nothing: every way of not
-/// knowing what to keep deletes nothing, as in `ConfigManager::prune`.
+/// knowing what to keep deletes nothing, as in `Locked::prune`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error(
     "the record of kept revision {revision} does not read, so no journal is pruned at this tick"

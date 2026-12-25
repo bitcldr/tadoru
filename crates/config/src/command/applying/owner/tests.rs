@@ -13,9 +13,10 @@ use crate::command::tests::{command, id, manager, replace};
 use crate::command::{CommandError, ConfigManager};
 
 /// Each state, and whether it bars every other writer.
-pub(in crate::command) const STATES: [(State, bool); 5] = [
+pub(in crate::command) const STATES: [(State, bool); 6] = [
     (State::Deciding, true),
     (State::Walking, true),
+    (State::OtherKind, true),
     (State::Publishing, true),
     (State::Result, false),
     (State::Dropping, false),
@@ -82,14 +83,15 @@ fn the_owner_names_the_change_that_bars_first() {
     });
 }
 
-/// Two changes that bar every other writer cannot be: each would write under the other.
+/// Two changes that write cannot be: each would write under the other.
+#[cfg(debug_assertions)]
 #[test]
 #[should_panic(expected = "at most one")]
-fn a_second_change_that_bars_is_a_fault() {
+fn a_second_change_that_writes_is_a_fault() {
     let (_dir, manager) = manager();
     manager.locked_for_tests(|locked| {
         locked.owner().put(&id("a"), Some(State::Deciding));
-        locked.owner().put(&id("b"), Some(State::Publishing));
+        locked.owner().put(&id("b"), Some(State::Walking));
     });
 }
 

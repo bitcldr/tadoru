@@ -308,7 +308,8 @@ fn a_header_cut_short_that_nothing_names_and_cannot_be_moved_aside_fails() {
     assert_eq!(std::fs::read(&path).unwrap(), b"TADORUJ1");
 }
 
-/// A listed journal that cannot be read stops the zone for its journal.
+/// A listed journal that cannot be read stops the zone, and the stop says that nothing is proven of
+/// the journal. Break: it is a stop for a journal that is wrong.
 #[cfg(unix)]
 #[test]
 fn a_listed_journal_that_cannot_be_read_stops_the_zone() {
@@ -331,7 +332,7 @@ fn a_listed_journal_that_cannot_be_read_stops_the_zone() {
     let reading = reading_of(&stopped(&dir));
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     match reading {
-        Err(Stop::Journal(reason)) => assert!(
+        Err(Stop::Unread(reason)) => assert!(
             reason.starts_with("the journal cannot be read: "),
             "{reason}"
         ),
@@ -404,4 +405,38 @@ fn an_unplaced_journal_whose_row_is_unread_fails() {
         "the ledger cannot give the chain of the zone",
         &["zone", "error"],
     );
+}
+
+/// Each way that a journal at its place did not read, with the stop that it gives: only what stands
+/// there in its stead is proven. Break: a read with no memory for the file is damage.
+#[test]
+fn only_what_stands_in_place_of_a_journal_is_proven() {
+    use zone_store::journal::held::Unread;
+    let at = || std::path::PathBuf::from("updates.jnl");
+    let source = std::io::Error::other("a fault");
+    let cases = [
+        (Unread::Link(at()), true),
+        (Unread::NotRegular(at()), true),
+        (Unread::DirectoryLink(at()), true),
+        (Unread::NotDirectory(at()), true),
+        (Unread::Changed(at()), false),
+        (
+            Unread::NoRoom {
+                path: at(),
+                length: 9,
+            },
+            false,
+        ),
+        (Unread::Io { path: at(), source }, false),
+    ];
+    for (unread, proven) in cases {
+        let stop = super::super::replay::place_stop(&unread, false);
+        let fits = match proven {
+            true => matches!(stop, Stop::Journal(_)),
+            false => matches!(stop, Stop::Unread(_)),
+        };
+        assert!(fits, "{unread}: {stop:?}");
+        let stop = super::super::replay::place_stop(&unread, true);
+        assert!(matches!(stop, Stop::Failed(_)), "{unread}: {stop:?}");
+    }
 }

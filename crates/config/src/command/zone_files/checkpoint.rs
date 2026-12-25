@@ -319,6 +319,27 @@ impl StoppedHandle<'_> {
         // change of records, and then the try of every other result.
         let mut tried = self.manager.hold_applying_tried_for(zone, live)?;
         self.manager.signing_refusal(zone)?;
+        // The checkpoint makes a generation, and the pointer of the open change moves first.
+        let open = self.manager.open_decision().map_err(|problem| {
+            refused(
+                self.manager,
+                zone,
+                &format!(
+                    "the serial witness does not say whether a change of signed zones is open: \
+                     {problem}. Fix the cause, start the server once, stop it, and run this again"
+                ),
+            )
+        })?;
+        if let Some(command) = open {
+            return Err(refused(
+                self.manager,
+                zone,
+                &format!(
+                    "the change {command} of signed zones has not settled. Start the server once, \
+                     stop it, and run this again"
+                ),
+            ));
+        }
         self.manager
             .nothing_unfinished(zone, ". Start the server once, stop it, and run this again")?;
         let current = self.manager.verified_current()?;

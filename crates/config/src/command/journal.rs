@@ -231,5 +231,12 @@ mod hooks {
         pub(in crate::command::journal) fn start_cut_fails() -> Result<(), Stop> {
             Ok(())
         }
+
+        #[inline(always)]
+        pub(in crate::command::journal) fn journal_read_fails(
+            _: &Path,
+        ) -> Result<(), zone_store::journal::held::Unread> {
+            Ok(())
+        }
     }
 }

@@ -14,7 +14,10 @@ pub mod catalogs;
 // the rename of the pointer.
 #[cfg(test)]
 mod hooks;
+pub(crate) mod judge;
 pub mod marks;
+#[cfg(test)]
+use hooks::DISCARD_SYNCS;
 #[cfg(test)]
 pub(crate) use hooks::{BEFORE_POINTER, FAIL_LISTING, ListingHook, VANISH_LISTING, VANISH_STORE};
 #[cfg(all(test, debug_assertions))]
@@ -755,7 +758,9 @@ impl Generations {
     /// nothing can finish or restore it. The caller knows that its pointer never moved: an
     /// [`Generations::activate`] that fails, fails before the rename of the pointer. A pointer that
     /// names `revision` is refused all the same, and the directory stays. A directory that is not
-    /// there is not an error.
+    /// there is not an error, once the store is flushed: an earlier call can have moved it aside
+    /// and failed at its flush, and then a power failure brings it back. So `Ok` always says that
+    /// the name is gone for good, and a caller can call this again until it gets it.
     ///
     /// The directory is first renamed to a name under [`STAGING_PREFIX`], which no reader takes as
     /// a revision, and the store is flushed, so the rename survives a power failure. Only then is
@@ -776,17 +781,23 @@ impl Generations {
         let aside = self
             .root
             .join(format!("{STAGING_PREFIX}discard.{revision}"));
-        // One that an earlier run left, so the rename finds the name free.
-        let _ = std::fs::remove_dir_all(&aside);
         if let Some(error) = hooks::discard_fails(&path) {
             return Err(error);
         }
-        match std::fs::rename(&path, &aside) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(ConfigError::unwritable(&path, &error)),
+        let gone = matches!(
+            std::fs::symlink_metadata(&path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+        );
+        if !gone {
+            // One that an earlier run left, so the rename finds the name free. Not before this: the
+            // one of a call whose flush failed is deleted only after the flush below.
+            let _ = std::fs::remove_dir_all(&aside);
+            std::fs::rename(&path, &aside)
+                .map_err(|error| ConfigError::unwritable(&path, &error))?;
         }
-        flush_directory(&self.root).map_err(|_| {
+        let flushed =
+            hooks::discard_sync_fails(&self.root).map_or_else(|| flush_directory(&self.root), Err);
+        flushed.map_err(|_| {
             ConfigError::unwritable(
                 &path,
                 &std::io::Error::other(
@@ -795,6 +806,9 @@ impl Generations {
                 ),
             )
         })?;
+        if gone && !aside.exists() {
+            return Ok(());
+        }
         let removed = hooks::removal_fails().map_or_else(|| std::fs::remove_dir_all(&aside), Err);
         if let Err(error) = removed {
             tracing::warn!(
@@ -1614,6 +1628,11 @@ mod hooks {
 
     #[inline(always)]
     pub(super) fn discard_fails(_: &Path) -> Option<ConfigError> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn discard_sync_fails(_: &Path) -> Option<ConfigError> {
         None
     }
 

@@ -2,11 +2,12 @@
 //! which a build before the replay of the check made, and the fault of the cut of a torn append by
 //! the start.
 
-use std::cell::Cell;
-use std::path::Path;
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use settings::live::Snapshot;
+use zone_store::journal::held::Unread;
 
 use crate::command::CommandError;
 use crate::command::journal::updates::Stop;
@@ -18,6 +19,22 @@ thread_local! {
     pub(in crate::command) static FILES_ALONE: Cell<bool> = const { Cell::new(false) };
     /// Set by a test to make the next cut of a torn append by the start fail.
     pub(in crate::command) static FAIL_START_CUT: Cell<bool> = const { Cell::new(false) };
+    /// Set by a test to make each read of a journal at a path that ends with this one fail for the
+    /// memory of the process.
+    pub(in crate::command) static NO_ROOM_FOR: RefCell<Option<PathBuf>> =
+        const { RefCell::new(None) };
+}
+
+/// The failure of the read of the journal at `path`, where a test asked for it ([`NO_ROOM_FOR`]).
+pub(in crate::command) fn journal_read_fails(path: &Path) -> Result<(), Unread> {
+    let fails = NO_ROOM_FOR.with_borrow(|end| end.as_ref().is_some_and(|end| path.ends_with(end)));
+    match fails {
+        true => Err(Unread::NoRoom {
+            path: path.to_path_buf(),
+            length: u64::MAX,
+        }),
+        false => Ok(()),
+    }
 }
 
 /// The generation `unserved` checked against its files under the config root `config` alone,

@@ -273,6 +273,8 @@ impl Reconciler {
         let (outcomes, pass) = match judged {
             // The applier said it in the log, once for each such change.
             Err(CommandError::NotSettled { command }) => {
+                // The next pass goes on where its last write works now.
+                self.manager.settle_signing(UnixSeconds::new(now));
                 return Ok(Reconciled {
                     unjudged: Some(Unjudged::NotSettled(command)),
                     ..Reconciled::default()

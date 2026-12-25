@@ -116,14 +116,14 @@ impl<'a> Transactions<'a> {
         held: Option<&state::prune_lock::PruneLock>,
         act: impl FnOnce(&mut Facts) -> T,
     ) -> Result<T, CommandError> {
-        let _applying = self.manager.hold_for(Purpose::Write)?;
+        let applying = self.manager.hold_for(Purpose::Write)?;
         let mut facts = facts_of(self.manager, command, against);
         let pointer = facts.pointer.clone();
         let done = act(&mut facts);
         if held.is_some()
             && let Pointer::Synced(revision) = pointer
         {
-            self.manager.prune_chain(revision);
+            applying.locked().prune_chain(revision);
         }
         Ok(done)
     }

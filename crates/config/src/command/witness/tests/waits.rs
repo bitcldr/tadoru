@@ -69,7 +69,7 @@ pub(super) fn lab_transactions(dir: &tempfile::TempDir) -> Vec<(u32, u32)> {
 
 /// A start of `lab.test` that serves serial 1 and seeded its row, then a hand edit that keeps
 /// serial 1 with other records, so the next start judges the zone `MovePast`.
-pub(super) fn waiting() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+pub(in crate::command) fn waiting() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, _live) = serving();
     add_lab(&manager, 1, "increment", 110);
     drop(manager);

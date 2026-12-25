@@ -96,9 +96,9 @@ pub use witness::{
     settle_witness_commands, settle_witness_commands_into,
 };
 pub use witness::{
-    BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, DecisionSide,
-    EndedDecision, Frames, FramesOf, HoldCause, HoldWord, NewDecision, NewHold, NewRow, Permission,
-    RestoreId, RestoreSigning, RestoredSigning, ServedSigned, Settled, SignedFact, SignedServe,
-    SigningBasis, SigningDecision, SigningHold, SigningRows, SigningTarget, SigningWait,
-    StoredTarget, TargetRow, TargetState, WaitKind,
+    BaseRow, Cleanup, DECISIONS_SINCE, DecisionEnd, DecisionHead, DecisionKind, DecisionResult,
+    DecisionSide, EndedDecision, Frames, FramesOf, HoldCause, HoldWord, NewDecision, NewHold,
+    NewRow, Permission, RestoreId, RestoreSigning, RestoredSigning, ServedSigned, Settled,
+    SignedFact, SignedServe, SigningBasis, SigningDecision, SigningHold, SigningRows,
+    SigningTarget, SigningWait, StoredTarget, TargetRow, TargetState, WaitKind,
 };

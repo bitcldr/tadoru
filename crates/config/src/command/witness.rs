@@ -116,6 +116,9 @@ pub(super) struct Held {
     spent: BTreeMap<Vec<u8>, String>,
     /// The names that this server signed, as the store says after each read of it.
     signing: Arc<Protected>,
+    /// Whether a write of a change of signed zones can be on the disk and not in what is held here,
+    /// because no read worked after it.
+    behind: bool,
     /// The copy of the first and the last serial of every row, past the bound included, with the
     /// row as the judgment reads it, that a reader takes with no lock of the witness
     /// ([`WitnessHandle::witness_serials`], and the build of a catalog zone). Each change of the
@@ -490,7 +493,41 @@ impl Held {
         let open = self.signing.open();
         self.signing = Arc::new(Protected::of(&rows.signing).with_open(open));
         self.publish_serials();
+        self.behind = false;
         Ok(())
+    }
+
+    /// Run `call` on the store, with the restore and the loss that the last read of it gave and the
+    /// revision `active` that the pointer names. The rows held stay as they were, so the caller
+    /// reads them again ([`Held::reload`]).
+    pub(super) fn on_signing<T>(
+        &self,
+        active: Option<u64>,
+        call: impl FnOnce(&SerialWitness, &state::SigningBasis) -> Result<T, state::StoreError>,
+    ) -> Result<T, state::StoreError> {
+        let (restore, lost) = self.signing.stands();
+        let basis = state::SigningBasis {
+            restore,
+            lost,
+            active,
+        };
+        call(&self.store, &basis)
+    }
+
+    /// Say that a write of a change of signed zones comes, so what is held can be behind the disk
+    /// until the next [`Held::reload`] works.
+    pub(super) fn fall_behind(&mut self) {
+        self.behind = true;
+    }
+
+    /// Whether a write of a change of signed zones can be on the disk and not in what is held.
+    pub(super) fn is_behind(&self) -> bool {
+        self.behind
+    }
+
+    /// The good row at `apex`, in lowercased wire form.
+    pub(super) fn row_at(&self, apex: &[u8]) -> Option<&WitnessRow> {
+        self.rows.get(apex)
     }
 
     /// Store the copy of the serials of every row held, past the bound included.
@@ -813,6 +850,7 @@ impl WitnessHandle<'_> {
             waits: BTreeMap::new(),
             spent: BTreeMap::new(),
             signing: Arc::new(Protected::of(&signing).with_open(open)),
+            behind: false,
             serials: Arc::clone(&self.manager.witness_serials),
             hooks: hooks::seed(),
         };

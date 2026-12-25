@@ -588,6 +588,7 @@ impl ConfigManager {
                 Ok(one) => replays.extend(one.replayed_zone()),
                 Err(
                     crate::command::journal::updates::Stop::Journal(reason)
+                    | crate::command::journal::updates::Stop::Unread(reason)
                     | crate::command::journal::updates::Stop::Differs(reason),
                 ) => {
                     stops.push((other.id().clone(), std::sync::Arc::from(reason.as_str())));

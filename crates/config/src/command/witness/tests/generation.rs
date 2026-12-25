@@ -22,7 +22,7 @@ pub(super) fn zone_files(id: &str, apex: &str, serial: u32, host: u8) -> Payload
 }
 
 /// The records of `apex` at `serial`, with the host `ns` at `192.0.2.<host>`.
-pub(super) fn records_at(apex: &str, serial: u32, host: u8) -> String {
+pub(in crate::command) fn records_at(apex: &str, serial: u32, host: u8) -> String {
     format!(
         "$TTL 300\n@ IN SOA ns.{apex}. admin.{apex}. ({serial} 3600 600 604800 300)\n\
          @ IN NS ns.{apex}.\nns IN A 192.0.2.{host}\n"
@@ -30,7 +30,7 @@ pub(super) fn records_at(apex: &str, serial: u32, host: u8) -> String {
 }
 
 /// A change of the records of `lab-test` to `text`, as a hand edit makes it.
-pub(super) fn replaced(text: String) -> Payload {
+pub(in crate::command) fn replaced(text: String) -> Payload {
     Payload::ReplaceFile {
         path: std::path::PathBuf::from("zones/lab-test/records.zone"),
         content: text,
@@ -39,7 +39,7 @@ pub(super) fn replaced(text: String) -> Payload {
 
 /// A started server whose witness holds `lab.test` at its first and last serial `serial`, with
 /// the manager that holds the witness.
-pub(super) fn running(serial: u32) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
+pub(in crate::command) fn running(serial: u32) -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
     let (dir, manager, _live) = serving();
     add_zone(&manager, "lab", serial, 110);
     drop(manager);
@@ -210,7 +210,7 @@ fn pointer_of(dir: &tempfile::TempDir) -> String {
 
 /// Submit `payload` as command `name` at `now`, with the process crashing at `at`, and drop the
 /// manager as a crash leaves it.
-pub(super) fn crashed_at(
+pub(in crate::command) fn crashed_at(
     manager: ConfigManager,
     at: crate::command::CrashBefore,
     name: &str,

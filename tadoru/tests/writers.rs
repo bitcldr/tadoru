@@ -363,7 +363,10 @@ const WRITES: &[Write] = &[
     (
         "signed_zones",
         "prepare",
-        &[], // no crate outside the owners until the signing engine calls it
+        &[(
+            "crates/config/src/command/signing/end/tests.rs",
+            "a fixture: the prepared version of a change that a start ends",
+        )],
     ),
     (
         "signed_zones",
@@ -373,7 +376,10 @@ const WRITES: &[Write] = &[
     (
         "signed_zones",
         "discard_next",
-        &[], // no crate outside the owners until the signing engine calls it
+        &[(
+            "crates/config/src/command/signing/end.rs",
+            "the end of a change of signed zones deletes the version that it prepared",
+        )],
     ),
     (
         "signed_zones",

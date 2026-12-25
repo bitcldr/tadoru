@@ -22,7 +22,8 @@ use std::sync::Arc;
 use dns_proto::Name;
 use settings::Snapshot;
 use settings::error::ConfigError;
-use tadoru_core::Revision;
+use state::DecisionHead;
+use tadoru_core::{Revision, UnixSeconds};
 use zone::{Origin, Zone, ZoneId, Zones};
 
 use crate::command::witness::{Held, apex_key};
@@ -133,6 +134,10 @@ pub(in crate::command) struct Protected {
     /// Why this process cannot know each name, after the store lost them: then each primary can be
     /// the zone of one. It is in no store, so each start works it out again.
     open: Option<Arc<str>>,
+    /// Each decision, open or ended.
+    decisions: Vec<DecisionHead>,
+    /// The last restore, and when the facts of the signing were lost, for the next write.
+    stands: (Option<state::RestoreId>, Option<UnixSeconds>),
 }
 
 /// What stands at a name that the guard judges.
@@ -181,6 +186,8 @@ impl Protected {
         Self {
             names: names.map(|(apex, cause)| (apex.clone(), cause)).collect(),
             open: None,
+            decisions: rows.decisions.clone(),
+            stands: (rows.last_restore, rows.lost),
         }
     }
 
@@ -192,6 +199,16 @@ impl Protected {
     /// Why names can be missing here, or `None`.
     pub(in crate::command) fn open(&self) -> Option<Arc<str>> {
         self.open.clone()
+    }
+
+    /// Each decision that the store holds, open or ended, in the order of its command.
+    pub(super) fn decisions(&self) -> &[DecisionHead] {
+        &self.decisions
+    }
+
+    /// The last restore and the loss of the facts, as the store gave them.
+    pub(in crate::command) fn stands(&self) -> (Option<state::RestoreId>, Option<UnixSeconds>) {
+        self.stands
     }
 
     pub(in crate::command) fn is_empty(&self) -> bool {
@@ -295,6 +312,51 @@ impl<'g> Parent<'g> {
     }
 }
 
+/// Why the guard refuses a generation.
+#[derive(Debug)]
+pub(in crate::command) enum GuardRefused {
+    /// It changes a zone that has a policy, or whose name was served signed. Only a decision takes
+    /// such a change.
+    ServedSigned(CommandError),
+    /// Any other reason: a generation before that did not read, or a held name. It does not say
+    /// that the generation needed a decision.
+    Other(CommandError),
+}
+
+impl From<GuardRefused> for CommandError {
+    fn from(refused: GuardRefused) -> Self {
+        match refused {
+            GuardRefused::ServedSigned(error) | GuardRefused::Other(error) => error,
+        }
+    }
+}
+
+/// What the guard says of a zone after "which", and whether it is known to be one that is served
+/// signed.
+#[derive(Debug, Clone, Copy)]
+struct Says {
+    words: &'static str,
+    served_signed: bool,
+}
+
+impl Says {
+    /// Of a zone that has a policy where `signed` says so, at a name that the store protects for
+    /// `cause` ([`says_of`]).
+    fn of(signed: bool, cause: Option<Cause>) -> Option<Self> {
+        Some(Self {
+            words: says_of(signed, cause)?,
+            served_signed: signed || cause == Some(Cause::Served),
+        })
+    }
+
+    fn refuses(self, error: CommandError) -> GuardRefused {
+        match self.served_signed {
+            true => GuardRefused::ServedSigned(error),
+            false => GuardRefused::Other(error),
+        }
+    }
+}
+
 /// The path of the `zone.toml` of the zone `id` in a set of files.
 fn meta_of(id: &ZoneId) -> PathBuf {
     Path::new(crate::ZONES_DIR)
@@ -336,7 +398,7 @@ impl ConfigManager {
     /// The names that the store protects now: those that the open witness holds, and else those of
     /// its file, for a command that runs with the server stopped. A file that does not read
     /// protects none here, because the stop at the next start is the one that holds.
-    fn protected(&self) -> Arc<Protected> {
+    pub(super) fn protected(&self) -> Arc<Protected> {
         if let Some(held) = self.witness_lock().as_ref() {
             return held.protected();
         }
@@ -669,13 +731,14 @@ impl Locked<'_> {
     ///
     /// # Errors
     ///
-    /// [`CommandError::Invalid`], which names the `zone.toml` of the first such zone.
+    /// [`GuardRefused`] with a [`CommandError::Invalid`], which names the `zone.toml` of the first
+    /// such zone.
     pub(in crate::command) fn guard_signing(
         &self,
         parent: Parent<'_>,
         zones: &zone::UncheckedZones,
         files: &FileSet,
-    ) -> Result<Vec<ZoneId>, CommandError> {
+    ) -> Result<Vec<ZoneId>, GuardRefused> {
         let parent = match parent {
             Parent::First => return Ok(Vec::new()),
             Parent::Unread => None,
@@ -685,12 +748,14 @@ impl Locked<'_> {
         let protected = self.protected();
         // Nothing says which zones the parent held, so nothing says which of them are gone.
         if parent.is_none() && protected.can_bar() {
-            return Err(CommandError::Invalid(ConfigError::invalid(
-                &root.join(crate::ZONES_DIR),
-                "signing",
-                "belongs to a zone that this server can have served signed, and the record of the \
+            return Err(GuardRefused::Other(CommandError::Invalid(
+                ConfigError::invalid(
+                    &root.join(crate::ZONES_DIR),
+                    "signing",
+                    "belongs to a zone that this server can have served signed, and the record of the \
                  generation before does not read, so nothing says whether this change removes it. \
                  This build cannot change a signed zone yet",
+                ),
             )));
         }
         let mut carried = Vec::new();
@@ -707,12 +772,13 @@ impl Locked<'_> {
                 None => self.name_in(files, meta),
             };
             let cause = name.as_ref().and_then(|name| protected.cause(name));
-            let refused = |says: &str| {
+            let refused = |says: Says| {
                 let is_new = parent
                     .is_some_and(|parent| parent.manifest.iter().all(|entry| entry.path != *meta));
-                Err(refused(root, &id, name.as_ref(), says, is_new))
+                let error = refused(root, &id, name.as_ref(), says.words, is_new);
+                Err(says.refuses(error))
             };
-            let Some(says) = says_of(policy.is_some(), cause) else {
+            let Some(says) = Says::of(policy.is_some(), cause) else {
                 // A file that did not change says no policy, and the same name, for the zone before.
                 let before = parent.filter(|_| !same_file);
                 if let Some(says) =
@@ -740,7 +806,7 @@ impl Locked<'_> {
             let held = parent.manifest.iter().map(|entry| &entry.path);
             for (_, id) in metas(held).filter(|(meta, _)| !files.contains_key(*meta)) {
                 if let Some(says) = self.said_before(&id, parent, &protected) {
-                    return Err(refused(root, &id, None, says, false));
+                    return Err(says.refuses(refused(root, &id, None, says.words, false)));
                 }
             }
         }
@@ -765,10 +831,12 @@ impl Locked<'_> {
         id: &ZoneId,
         parent: &ConfigGeneration,
         protected: &Protected,
-    ) -> Option<&'static str> {
+    ) -> Option<Says> {
+        let mut read = true;
         let (name, policy) = match self.signing_before(parent, id)? {
             Ok(before) => before,
             Err(unread) => {
+                read = false;
                 tracing::warn!(
                     zone = id.as_str(),
                     problem = unread.problem,
@@ -779,12 +847,22 @@ impl Locked<'_> {
                     None if !protected.can_bar() => return None,
                     None => match self.said_by_copy(parent, id, unread).named {
                         Ok(named) => named,
-                        Err(_) => return Some(UNKNOWN),
+                        Err(_) => {
+                            return Some(Says {
+                                words: UNKNOWN,
+                                served_signed: false,
+                            });
+                        }
                     },
                 }
             }
         };
-        says_of(policy.is_some(), protected.cause(&name))
+        let says = Says::of(policy.is_some(), protected.cause(&name))?;
+        // Another set or generation gave the name, so this one proves nothing.
+        Some(Says {
+            served_signed: says.served_signed && read,
+            ..says
+        })
     }
 
     /// `zones` with each zone of `carried` as the set served now holds it, the very `Arc`, so a

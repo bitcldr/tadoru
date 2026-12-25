@@ -5277,7 +5277,8 @@ fn a_first_start_that_stopped_before_its_flip_is_finished() {
 }
 
 /// One that stopped between the stage and its mark leaves a directory and a row at `received`.
-/// The recovery writes the row off, and the next adopt takes revision 2.
+/// The recovery deletes the directory and writes the row off, so the store is empty as before a
+/// first boot, and the next adopt takes revision 2: a number is never given twice.
 #[test]
 fn a_first_start_that_stopped_before_its_mark_is_tried_again() {
     let (_dir, manager) = after_a_first_crash(CrashBefore::Mark);
@@ -5286,8 +5287,8 @@ fn a_first_start_that_stopped_before_its_mark_is_tried_again() {
     let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert_eq!(recovered.discarded.len(), 1, "{recovered:?}");
     assert!(
-        manager.first_start_unfinished().unwrap(),
-        "a failed row is still an attempt"
+        !manager.generations.holds_revision().unwrap(),
+        "the start takes an empty store as a first boot, and one with a revision as damage"
     );
     assert_eq!(
         manager.adopt(UnixSeconds::new(300)).unwrap(),
@@ -5308,12 +5309,24 @@ fn a_first_start_that_stopped_before_its_mark_is_tried_again() {
 }
 
 /// A directory of a revision with a row at `failed`, no pointer, and no revision that ever ran,
-/// as a start after a write-off finds it, is a first start: the next adopt takes the files as
-/// the next revision. Refusing it would bring the stuck start back.
+/// as a refused attempt or an earlier version of the server leaves it, is a first start: the next
+/// adopt takes the files as the next revision. Refusing it would bring the stuck start back.
 #[test]
 fn a_revision_with_a_failed_row_and_no_pointer_is_a_first_start() {
     let (dir, manager) = after_a_first_crash(CrashBefore::Mark);
-    manager.recover(UnixSeconds::new(200)).unwrap();
+    // The row alone, with no recovery: that one deletes the directory first.
+    let [command] = &manager.control.unfinished().unwrap()[..] else {
+        panic!("one command is unfinished");
+    };
+    manager
+        .control
+        .set_state(
+            &command.id,
+            CommandState::Failed,
+            Some("the server stopped before this was staged"),
+            UnixSeconds::new(200),
+        )
+        .unwrap();
     drop(manager);
 
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();

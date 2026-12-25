@@ -138,7 +138,7 @@ impl StoppedHandle<'_> {
         let one = match self.manager.read_of_start(&read) {
             Ok(one) => one,
             Err(Stop::Failed(reason)) => return Err(JournalCommandError::Unreadable(reason)),
-            Err(Stop::Journal(_) | Stop::Differs(_)) => {
+            Err(Stop::Journal(_) | Stop::Unread(_) | Stop::Differs(_)) => {
                 return refused(format!(
                     "cut or remake the journal of zone {id} first, then state its freeze"
                 ));

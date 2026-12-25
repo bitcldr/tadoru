@@ -1,0 +1,289 @@
+//! The owner of a change of signed zones at a start, and the end of such a change: its result in
+//! the ledger, then what it leaves, then its record in the store.
+//!
+//! The order is the order of what a cut can leave. The result is proven before the ledger names it,
+//! the files go before the record that says whose they are, and each step can run twice.
+
+use state::{DecisionHead, DecisionKind, DecisionResult, SigningDecision, StoreError, TargetState};
+use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
+use zone::ZoneId;
+
+use super::end::{self, Prepared};
+use super::walk::Waits;
+use crate::command::applying::Purpose;
+use crate::command::applying::owner::State;
+use crate::command::{CommandError, ConfigManager, Locked};
+
+/// Why a row of a command that no decision and no generation followed is `failed`.
+const NOT_STAGED: &str = "the server stopped before this was staged";
+
+/// Why a staged row that changes a signed zone, and that no decision followed, is `failed`.
+const NOT_DECIDED: &str = "the server stopped before this was decided";
+
+impl ConfigManager {
+    /// Try each last write that a change of signed zones left, for a pass of the watcher that waits
+    /// for it. An applier that closes tries nothing: the next start does.
+    pub(crate) fn settle_signing(&self, now: UnixSeconds) {
+        if let Ok(applying) = self.hold_for(Purpose::Ledger) {
+            applying.locked().retry_signing(now);
+        }
+    }
+}
+
+impl Locked<'_> {
+    /// Go on with each change of signed zones that the store still holds, before a start finishes
+    /// anything else: the open one, then each one whose end has a step left. What does not end stays
+    /// with the owner, and the rest of the start leaves every staged generation as it is.
+    ///
+    /// A store with no decision is one look at a list in memory.
+    ///
+    /// # Errors
+    ///
+    /// The read of the store that failed after a write that can be on the disk. What this process
+    /// holds can then lack a hold or a row, so the start must publish nothing from it.
+    pub(in crate::command) fn signing_at_start(
+        &self,
+        now: UnixSeconds,
+    ) -> Result<(), CommandError> {
+        let Some(protected) = self.witness_lock().as_ref().map(|held| held.protected()) else {
+            return Ok(());
+        };
+        let mut decisions: Vec<&DecisionHead> = protected.decisions().iter().collect();
+        decisions.sort_by_key(|head| head.end.is_some());
+        for head in decisions {
+            if !matches!(head.kind, DecisionKind::Generation { .. }) && head.end.is_some() {
+                // The result of a change with no generation is in no row that this build writes.
+                continue;
+            }
+            let command = &head.command;
+            if !matches!(head.kind, DecisionKind::Generation { .. }) {
+                self.owner().put(command, Some(State::OtherKind));
+                tracing::error!(
+                    %command,
+                    "this build does not carry out an open change of signed zones of this kind, so \
+                     no other change is taken. A build that knows the kind ends it at its start"
+                );
+                continue;
+            }
+            let ended = match head.end {
+                Some(_) => Ok(()),
+                None => {
+                    self.owner().put(command, Some(State::Walking));
+                    self.walk(command, now)
+                }
+            };
+            if let Err(Waits(problem)) = ended {
+                tracing::error!(
+                    %command,
+                    problem,
+                    "a change of signed zones did not end, so no other change is taken. The next \
+                     start tries it again"
+                );
+                continue;
+            }
+            // Nothing is published yet, so nothing that a client sees is behind the rows.
+            self.owner().put(command, Some(State::Publishing));
+            self.signing_ended(command, now);
+        }
+        self.reads_what_it_wrote()
+    }
+
+    /// Read the store once more where no read worked after the last write of a change.
+    fn reads_what_it_wrote(&self) -> Result<(), CommandError> {
+        let mut held = self.witness_lock();
+        match held.as_mut().filter(|held| held.is_behind()) {
+            Some(held) => held.reload().map_err(|error| {
+                CommandError::Storage(StoreError::Failed {
+                    operation: "reading the serial witness again after a write of a change of \
+                                signed zones",
+                    problem: format!("{error}. Nothing is served. Fix the cause and start again"),
+                })
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// Try again each last write that a change of signed zones left. It moves no zone and no
+    /// pointer, so it runs beside every other writer. The set that a start published came from the
+    /// rows of the change, so an end that was not proven then needs its proof alone. An open change
+    /// is not tried here: the start does that, before anything is published.
+    pub(super) fn retry_signing(&self, now: UnixSeconds) {
+        for (command, state) in self.owner().held() {
+            match state {
+                State::Publishing | State::Result => self.signing_ended(&command, now),
+                State::Dropping => {
+                    self.write_off(&command, now);
+                }
+                State::Deciding | State::Walking | State::OtherKind => {}
+            }
+        }
+    }
+
+    /// Finish the ended change `command`, and let the owner go once the last step is durable.
+    fn signing_ended(&self, command: &CommandId, now: UnixSeconds) {
+        match self.finish_ended(command, now) {
+            Ok(()) => self.owner().put(command, None),
+            Err(Waits(problem)) => tracing::warn!(
+                %command,
+                problem,
+                "the end of a change of signed zones has a step left, and no other generation is \
+                 taken until it worked"
+            ),
+        }
+    }
+
+    fn finish_ended(&self, command: &CommandId, now: UnixSeconds) -> Result<(), Waits> {
+        let current = self.generations.current()?;
+        let Some(decision) = self.decision_of(command)? else {
+            // An earlier try forgot it, as its last step.
+            return Ok(());
+        };
+        // So the ledger never says more than the store.
+        let decision = match self.proven(&decision, current, now)? {
+            Some(decision) if decision.head.end.is_some() => decision,
+            _ => return Err(Waits(String::from("its end is not proven"))),
+        };
+        self.owner().put(command, Some(State::Result));
+
+        let failed = self.say_result(&decision, current, now)?;
+        if let Some(revision) = failed {
+            self.generations.discard(revision)?;
+        }
+        for stored in &decision.targets {
+            if stored.state == TargetState::Done {
+                continue;
+            }
+            let Ok(id) = ZoneId::new(&stored.target.zone_id) else {
+                continue;
+            };
+            if let Prepared::Stays(why) = end::discard_own(&self.roots.state.path, &id, command)? {
+                tracing::warn!(zone = %id, why, "a prepared signed version stays");
+            }
+        }
+        self.on_store(current, |store, basis| {
+            store.forget_decision(command, basis)
+        })?;
+        Ok(())
+    }
+
+    /// Write how `decision` ended into the row of its command, where that row is the one of its
+    /// generation and has no final state. It gives the revision that never ran, which then goes. A
+    /// restore can bring a ledger in which the number belongs to another command, or in which it
+    /// ran, and then no revision goes.
+    fn say_result(
+        &self,
+        decision: &SigningDecision,
+        current: Option<Revision>,
+        now: UnixSeconds,
+    ) -> Result<Option<Revision>, Waits> {
+        let head = &decision.head;
+        let (Some(end), DecisionKind::Generation { revision, .. }) = (&head.end, head.kind) else {
+            return Ok(None);
+        };
+        let revision = Revision::new(revision);
+        let runs = match end.result {
+            DecisionResult::Applied => true,
+            DecisionResult::Failed => false,
+            // A restore ended it, and the pointer says on which side.
+            DecisionResult::Void => current == Some(revision),
+        };
+        let row = self.control.get(&head.command)?;
+        let row = row.filter(|row| row.revision == Some(revision));
+        let is_own = match &row {
+            Some(row) => row.state != CommandState::Activated,
+            None => self.control.by_revision(revision)?.is_none(),
+        };
+        match row {
+            Some(row) if !matches!(row.state, CommandState::Received | CommandState::Staged) => {}
+            Some(_) => {
+                let (state, problem) = match runs {
+                    true => (CommandState::Activated, left_out(decision)),
+                    false => (
+                        CommandState::Failed,
+                        Some(end.problem.clone().unwrap_or_else(|| {
+                            String::from("a restore ended the change before it ran")
+                        })),
+                    ),
+                };
+                self.control
+                    .set_state(&head.command, state, problem.as_deref(), now)?;
+                tracing::warn!(
+                    command = %head.command,
+                    revision = revision.value(),
+                    state = state.label(),
+                    "finished a change of signed zones that the last run left"
+                );
+            }
+            None => tracing::warn!(
+                command = %head.command,
+                revision = revision.value(),
+                "the ledger has no row for a change of signed zones that ended"
+            ),
+        }
+        Ok((!runs && is_own && current != Some(revision)).then_some(revision))
+    }
+
+    /// Write off `command`, which has a revision and did not get as far as the pointer: it was not
+    /// staged, or it changes a signed zone and no decision followed. The directory goes first: a row
+    /// that says `failed` is never finished, so nothing would look for it again. Where a step fails
+    /// the owner keeps the command, and its row stays as it is. Whether it went.
+    pub(in crate::command) fn write_off(&self, command: &CommandId, now: UnixSeconds) -> bool {
+        match self.try_write_off(command, now) {
+            Ok(()) => {
+                self.owner().put(command, None);
+                true
+            }
+            Err(error) => {
+                tracing::error!(
+                    %command,
+                    error = %error.logged(),
+                    "a command that the last run did not finish could not be written off, and no other \
+                     generation is taken until it is"
+                );
+                self.owner().put(command, Some(State::Dropping));
+                false
+            }
+        }
+    }
+
+    fn try_write_off(&self, command: &CommandId, now: UnixSeconds) -> Result<(), CommandError> {
+        let row = self.control.get(command)?;
+        let Some(row) = row else {
+            return Ok(());
+        };
+        let why = match row.state {
+            CommandState::Received => NOT_STAGED,
+            CommandState::Staged => NOT_DECIDED,
+            _ => return Ok(()),
+        };
+        if let Some(revision) = row.revision {
+            self.generations.discard(revision)?;
+        }
+        self.control
+            .set_state(command, CommandState::Failed, Some(why), now)?;
+        Ok(())
+    }
+}
+
+/// The zones of `decision` whose signed version failed, for the row of a change that runs.
+fn left_out(decision: &SigningDecision) -> Option<String> {
+    let failed: Vec<String> = decision
+        .targets
+        .iter()
+        .filter(|stored| stored.state == TargetState::Failed)
+        .map(|stored| {
+            let problem = stored.problem.as_deref().unwrap_or("no reason is recorded");
+            format!("zone {}: {problem}", stored.target.zone_id)
+        })
+        .collect();
+    let void = decision
+        .head
+        .end
+        .as_ref()
+        .is_some_and(|end| end.result == DecisionResult::Void);
+    match (void, failed.is_empty()) {
+        (true, _) => Some(String::from("a restore ended the rest of the change")),
+        (false, true) => None,
+        (false, false) => Some(failed.join("; ")),
+    }
+}

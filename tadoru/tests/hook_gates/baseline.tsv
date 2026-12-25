@@ -1,4 +1,4 @@
-finding	a	crates/config/src/command/applying/owner.rs	-	#[cfg_attr( not(test), allow( dead_code, reason = "no path of this build opens a decision, so only a test makes one" ) )]
+finding	a	crates/config/src/command/applying/owner.rs	-	#[cfg_attr( not(test), expect( dead_code, reason = "no path of this build writes a decision, so only a test makes one" ) )]
 finding	b	crates/acme/src/client.rs	-	a field under cfg(test): Fixture
 finding	b	crates/acme/src/client.rs	lookup	a statement under cfg(test): Self::Fixture
 finding	b	crates/acme/src/client.rs	open	a statement under cfg(test): Self::Fixture
@@ -1181,7 +1181,6 @@ finding	g	crates/config/src/command/applying.rs	-	fn hold_applying under test ou
 finding	g	crates/config/src/command/applying.rs	-	fn hold_applying_tried under test outside a module hooks
 finding	g	crates/config/src/command/applying.rs	-	fn locked_for_tests under test outside a module hooks
 finding	g	crates/config/src/command/applying.rs	-	type TurnHook under test outside a module hooks
-finding	g	crates/config/src/command/applying/owner.rs	-	fn put under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/command/escapes.rs	-	fn check_escapes_again under test outside a module hooks
 finding	g	crates/config/src/command/escapes.rs	-	fn uncheck_escapes under test outside a module hooks
 finding	g	crates/config/src/command/hand_edit.rs	-	fn uncheck_hand_edits under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
@@ -1311,6 +1310,7 @@ call	crates/config/src/command/journal/record_submit/settle/owed.rs	warn_owed	co
 call	crates/config/src/command/journal/updates.rs	apply_update	command::witness::hooks::writer_crashes_after	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/journal/updates.rs	apply_update	command::witness::hooks::writer_crashes_after	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/journal/updates.rs	replay_for_generation	command::journal::hooks::updates::files_alone	not(test)
+call	crates/config/src/command/journal/updates/replay.rs	held_read	command::journal::hooks::updates::journal_read_fails	not(test)
 call	crates/config/src/command/journal/updates/replay.rs	torn_cut	command::journal::hooks::updates::start_cut_fails	not(test)
 call	crates/config/src/command/judge.rs	judge	command::hooks::place_of_node	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/prune/audit_prune.rs	audit_batch	command::prune::hooks::around_delete	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
@@ -1388,6 +1388,7 @@ call	crates/config/src/command/zone_files/thaw.rs	append_waiting_thaw	command::z
 call	crates/config/src/command/zone_files/thaw.rs	finish_running_thaws	command::zone_files::hooks::running_thaws_fail	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/generation.rs	activate	generation::hooks::before_pointer	not(test)
 call	crates/config/src/generation.rs	discard	generation::hooks::discard_fails	not(test)
+call	crates/config/src/generation.rs	discard	generation::hooks::discard_sync_fails	not(test)
 call	crates/config/src/generation.rs	discard	generation::hooks::removal_fails	not(test)
 call	crates/config/src/generation.rs	revisions_in	generation::hooks::listing_fails	not(test)
 call	crates/config/src/generation.rs	revisions_in	generation::hooks::vanish	not(test)
@@ -1651,7 +1652,6 @@ gated	crates/config/src/command/applying.rs	command::applying::TurnHook	type	tes
 gated	crates/config/src/command/applying.rs	command::applying::hold_applying	fn	test
 gated	crates/config/src/command/applying.rs	command::applying::hold_applying_tried	fn	test
 gated	crates/config/src/command/applying.rs	command::applying::locked_for_tests	fn	test
-gated	crates/config/src/command/applying/owner.rs	command::applying::owner::put	fn	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::SyncStep	type	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::after_removal	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/catalog_sync/hooks.rs	command::catalog_sync::hooks::before_sync_lock	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
@@ -1998,6 +1998,7 @@ item	crates/config/src/command/journal.rs	command::journal::hooks::updates	mod	n
 item	crates/config/src/command/journal.rs	command::journal::hooks::updates::crate	use	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::updates::crate	use	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::updates::files_alone	fn	not(test)
+item	crates/config/src/command/journal.rs	command::journal::hooks::updates::journal_read_fails	fn	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::updates::settings	use	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::updates::start_cut_fails	fn	not(test)
 item	crates/config/src/command/journal.rs	command::journal::hooks::updates::std	use	not(test)
@@ -2143,6 +2144,7 @@ item	crates/config/src/command/zone_files/hooks.rs	command::zone_files::hooks::t
 item	crates/config/src/command/zone_files/hooks.rs	command::zone_files::hooks::trigger_read	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
 item	crates/config/src/generation.rs	generation::hooks::before_pointer	fn	not(test)
 item	crates/config/src/generation.rs	generation::hooks::discard_fails	fn	not(test)
+item	crates/config/src/generation.rs	generation::hooks::discard_sync_fails	fn	not(test)
 item	crates/config/src/generation.rs	generation::hooks::listing_fails	fn	not(test)
 item	crates/config/src/generation.rs	generation::hooks::removal_fails	fn	not(test)
 item	crates/config/src/generation.rs	generation::hooks::settings	use	not(test)

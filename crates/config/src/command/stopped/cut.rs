@@ -230,7 +230,10 @@ impl ConfigManager {
                      journal{reason}"
                 )));
             }
-            Err(crate::command::journal::updates::Stop::Journal(_)) => {}
+            Err(
+                crate::command::journal::updates::Stop::Journal(_)
+                | crate::command::journal::updates::Stop::Unread(_),
+            ) => {}
             // Only a reading of a running server, which holds heads, gives it. The start has no
             // head, and reads such a journal by its own rules, so the cut does not take it.
             Err(crate::command::journal::updates::Stop::Differs(reason)) => {

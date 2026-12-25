@@ -274,10 +274,12 @@ fn no_edit_by_hand_changes_a_signed_zone() {
 }
 
 /// A revision that was staged before the crash of a server is judged again before its flip, so it
-/// takes away no zone that was served signed.
+/// takes away no zone that was served signed. No decision followed it, so its directory goes before
+/// its row says so. Break: the row says that it failed, and the directory stays.
 #[cfg(debug_assertions)]
 #[test]
 fn a_staged_revision_changes_no_signed_zone() {
+    use tadoru_core::CommandState;
     for (crash, stands, word_of) in [
         // The pointer did not move: the revision is refused, and the zone before stands stopped.
         (CrashBefore::Flip, true, STOP_UNSIGNED),
@@ -297,12 +299,94 @@ fn a_staged_revision_changes_no_signed_zone() {
         assert!(crashed.is_err(), "the crash came");
         drop(manager);
         serve_signed(&dir, "example.test");
-        let (_manager, live) = start(&dir);
+        if stands {
+            crate::generation::FAIL_DISCARD.with(|fail| fail.set(true));
+        }
+        let (manager, live) = start(&dir);
         assert_eq!(stop_in(&live, ID).is_some(), stands, "{crash:?}");
+        let gone = tadoru_core::CommandId::new("gone").unwrap();
+        let recorded = || manager.control.get(&gone).unwrap().unwrap();
+        let directory = manager.generations.directory(recorded().revision.unwrap());
+        if stands {
+            // Nothing decided it, so its directory goes first. It did not go here, so the row is as
+            // it was until a later try.
+            assert_eq!(recorded().state, CommandState::Staged);
+            assert!(directory.is_dir());
+            manager.settle_signing(UnixSeconds::new(NOW + 12));
+            let row = recorded();
+            assert_eq!(row.state, CommandState::Failed);
+            let problem = row.problem.unwrap();
+            assert!(problem.contains("before this was decided"), "{problem}");
+            assert!(!directory.exists());
+            let edit = replace("server.toml", "# a change of no zone\n");
+            let edit = crate::command::tests::command("later", edit);
+            manager.submit(edit, UnixSeconds::new(NOW + 13)).unwrap();
+        } else {
+            assert_eq!(recorded().state, CommandState::Activated);
+            assert!(directory.is_dir());
+        }
         for asked in ["example.test", "ns.example.test", "a.b.example.test"] {
             assert_eq!(word(&at(&live, asked)), word_of, "{crash:?}, {asked}");
         }
     }
+}
+
+/// A staged change of a zone that is not signed, beside a name that was served signed, keeps its
+/// files where the generation before did not read: nothing says that it needed a decision. Break:
+/// each refusal of the guard deletes the directory.
+#[cfg(debug_assertions)]
+#[test]
+fn a_parent_that_does_not_read_deletes_no_staged_revision() {
+    use std::os::unix::fs::PermissionsExt;
+    use tadoru_core::CommandState;
+    let dir = adopted(ZONE_META, &wide());
+    let (manager, _live) = start(&dir);
+    let before = manager.generations.current().unwrap().unwrap();
+    let meta = format!("{}# a change\n", wide()[0].1);
+    CRASH_BEFORE.with(|crash| crash.set(Some(CrashBefore::Flip)));
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let edit = replace("zones/wide-test/zone.toml", &meta);
+        manager.submit(
+            crate::command::tests::command("wide", edit),
+            UnixSeconds::new(NOW + 11),
+        )
+    }));
+    CRASH_BEFORE.with(|crash| crash.set(None));
+    assert!(crashed.is_err(), "the crash came");
+    drop(manager);
+    serve_signed(&dir, "example.test");
+    let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir))
+        .unwrap()
+        .with_live(Arc::new(Live::starting()));
+    manager
+        .witness()
+        .open_witness(UnixSeconds::new(NOW + 20))
+        .unwrap();
+    let file = manager
+        .generations
+        .directory(before)
+        .join("zones/wide-test/zone.toml");
+    let mode = |mode| {
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o000);
+    if std::fs::read(&file).is_ok() {
+        // A user that no mode stops can not make the fault.
+        return;
+    }
+    let recovered = manager.recover(UnixSeconds::new(NOW + 20));
+    mode(0o600);
+    let id = tadoru_core::CommandId::new("wide").unwrap();
+    let row = manager.control.get(&id).unwrap().unwrap();
+    assert_eq!(row.state, CommandState::Failed, "{recovered:?}");
+    let problem = row.problem.unwrap();
+    assert!(problem.contains("which name it has"), "{problem}");
+    assert!(
+        manager
+            .generations
+            .directory(row.revision.unwrap())
+            .is_dir()
+    );
 }
 
 /// A start writes no row of the serial witness for an unsigned zone at a name that was served
@@ -754,7 +838,7 @@ fn a_protected_name_takes_only_a_signed_primary() {
         .with_overrides(zone.overrides().clone().with_signing(Some(policy(14))));
     let names = |cause: Cause| Protected {
         names: BTreeMap::from([(wire("example.test"), cause)]),
-        open: None,
+        ..Protected::default()
     };
     let apex = name("EXAMPLE.test");
     let cases = [

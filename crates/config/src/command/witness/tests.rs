@@ -181,6 +181,84 @@ fn row<'a>(rows: &'a state::WitnessRows, apex: &str) -> Option<&'a WitnessRow> {
     rows.rows.iter().find(|row| row.apex == wire(apex))
 }
 
+/// Serve `apex` signed in the witness of the node `dir`, by a decision that is settled, and leave
+/// the decision `open` of its signing owed.
+pub(in crate::command) fn signed_with_an_open_decision(
+    dir: &tempfile::TempDir,
+    apex: &str,
+    open: &str,
+) {
+    let store = state::testing::witness(&state_root(dir)).unwrap();
+    let stands = row(&store.read_all().unwrap(), apex).unwrap().clone();
+    let base = |serial, digest| {
+        Some(state::BaseRow {
+            serial,
+            digest,
+            digest_version: stands.digest_version,
+        })
+    };
+    let next = Serial::new(stands.serial.value() + 1);
+    let signed = state::SigningTarget {
+        apex: stands.apex.clone(),
+        zone_id: String::from("example-test"),
+        base: base(stands.serial, stands.digest),
+        row: state::TargetRow::Signed(state::NewRow {
+            serial: next,
+            digest: [9; 32],
+            digest_version: stands.digest_version,
+            expire: 3_600,
+        }),
+        fact: state::SignedFact::Set,
+        ends_hold: None,
+        source: Some([1; 32]),
+        key_before: None,
+        key_after: Some([2; 32]),
+        frames: None,
+        permission: None,
+        retired_name: None,
+    };
+    let goes = state::SigningTarget {
+        base: base(next, Some([9; 32])),
+        row: state::TargetRow::Stays,
+        fact: state::SignedFact::End,
+        source: None,
+        key_before: Some([2; 32]),
+        key_after: None,
+        permission: Some(state::Permission::Override([3; 16])),
+        ..signed.clone()
+    };
+    // The revision that the generation replaces.
+    let before = state::SigningBasis {
+        active: Some(1),
+        ..state::SigningBasis::default()
+    };
+    let decide = |command: &str, kind, target| {
+        let command = tadoru_core::CommandId::new(command).unwrap();
+        let new = state::NewDecision {
+            command: command.clone(),
+            kind,
+            targets: vec![target],
+        };
+        store.decide(&new, &before, UnixSeconds::new(NOW)).unwrap();
+        command
+    };
+    let done = decide("signs", state::DecisionKind::Keys, signed);
+    let settled = store
+        .settle(
+            &done,
+            std::slice::from_ref(&stands.apex),
+            &before,
+            UnixSeconds::new(NOW),
+        )
+        .unwrap();
+    assert!(settled.is_ended());
+    let kind = state::DecisionKind::Generation {
+        revision: 2,
+        before: Some(1),
+    };
+    decide(open, kind, goes);
+}
+
 /// The stop of the zone `id` as `live` serves it: `None` where it is not in the set, and
 /// `Some(None)` where it serves.
 pub(in crate::command) fn stop_in(live: &Live, id: &str) -> Option<Option<String>> {
@@ -1119,7 +1197,7 @@ mod crashes;
 mod dry_runs;
 mod freeze;
 mod gate;
-mod generation;
+pub(in crate::command) mod generation;
 mod held_edits;
 #[cfg(debug_assertions)]
 mod lines;
@@ -1163,7 +1241,7 @@ mod sweeps;
 #[cfg(debug_assertions)]
 mod thaw_way_out;
 mod thaws;
-mod waits;
+pub(in crate::command) mod waits;
 mod writers;
 
 /// The rows that the manager holds keep the mark of a spent history where W stays, as the store

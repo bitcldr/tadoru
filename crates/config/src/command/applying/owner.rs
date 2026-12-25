@@ -8,8 +8,8 @@
 //!
 //! Every writer meets it where it takes the lock ([`Purpose`](super::Purpose)), and every
 //! generation meets it again right before it starts ([`AfterTry::generation`]
-//! (super::AfterTry::generation)). Nothing fills it in this build but a test: the recovery of a
-//! start and the generation itself come with the change of signed zones.
+//! (super::AfterTry::generation)). The recovery of a start fills it (`command/signing/owed.rs`). No
+//! generation of this build does.
 
 use std::sync::{Mutex, PoisonError};
 
@@ -17,18 +17,21 @@ use tadoru_core::CommandId;
 
 /// How far a generation that the owner holds came.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(
-    not(test),
-    allow(
-        dead_code,
-        reason = "no path of this build opens a decision, so only a test makes one"
-    )
-)]
 pub(in crate::command) enum State {
     /// The decision is written, or its write has no known end.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no path of this build writes a decision, so only a test makes one"
+        )
+    )]
     Deciding,
     /// The decision is there, and its steps go on.
     Walking,
+    /// The decision is there, and this build does not carry out a change of its kind. A later build
+    /// ends it. It writes nothing, so it can stand beside the one that does.
+    OtherKind,
     /// The steps ended, and what the clients see is behind the rows until the next publish.
     Publishing,
     /// The end is proven and published. The row of the ledger or a cleanup is still owed.
@@ -41,7 +44,7 @@ impl State {
     /// Whether nobody else writes while a generation is here.
     fn bars(self) -> bool {
         match self {
-            Self::Deciding | Self::Walking | Self::Publishing => true,
+            Self::Deciding | Self::Walking | Self::OtherKind | Self::Publishing => true,
             Self::Result | Self::Dropping => false,
         }
     }
@@ -54,8 +57,8 @@ struct Owned {
     state: State,
 }
 
-/// The generations that change signed zones and did not end durably: at most one that bars every
-/// other writer, and any number that wait for a last write. Only a turn of the held gate reaches
+/// The changes of signed zones that did not end durably: at most one that writes, and any number
+/// that wait for a later build or for their last steps. Only a turn of the held gate reaches
 /// it, so no writer sees it change under its own hold.
 #[derive(Debug, Default)]
 pub(in crate::command) struct Owner {
@@ -94,21 +97,30 @@ impl Owner {
     }
 
     /// Hold the generation of `command` in `state`, in place of what is held for it, or let it go
-    /// where `state` is `None`. A second one that bars writers is a fault of the caller.
-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    /// where `state` is `None`. Of two that write, each would write under the other, so a second
+    /// one is a fault of the caller. A start can hold the ends of more than one.
     pub(in crate::command) fn put(&self, command: &CommandId, state: Option<State>) {
         let mut owned = self.owned.lock().unwrap_or_else(PoisonError::into_inner);
         owned.retain(|owned| owned.command != *command);
         if let Some(state) = state {
-            assert!(
-                !state.bars() || !owned.iter().any(|owned| owned.state.bars()),
-                "at most one generation bars every other writer"
+            let writes = |state| matches!(state, State::Deciding | State::Walking);
+            debug_assert!(
+                !writes(state) || !owned.iter().any(|owned| writes(owned.state)),
+                "at most one generation writes"
             );
             owned.push(Owned {
                 command: command.clone(),
                 state,
             });
         }
+    }
+
+    /// Each generation that is held, with its state.
+    pub(in crate::command) fn held(&self) -> Vec<(CommandId, State)> {
+        let owned = self.owned.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = owned.iter();
+        held.map(|owned| (owned.command.clone(), owned.state))
+            .collect()
     }
 }
 

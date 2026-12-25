@@ -190,6 +190,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     },
 ];
 
+/// The first version of the part `serials` that can hold a decision of the signing. A part below it
+/// holds none.
+pub const DECISIONS_SINCE: u32 = 8;
+
 /// Whether a row says what this node served.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WitnessState {

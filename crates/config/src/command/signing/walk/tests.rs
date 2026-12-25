@@ -1,0 +1,511 @@
+//! A start over a change of signed zones that a crash left at each of its steps. The decision, the
+//! version and the key files are seeded, because no path of this build makes them.
+//!
+//! The change moves `lab.test`, which is not signed, from serial 1 to 5, and signs `example.test`,
+//! whose files stay.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use dns_proto::Serial;
+use settings::live::Live;
+use state::{DecisionResult, NewDecision, NewRow, SignedFact};
+
+use tadoru_core::CommandState;
+
+use super::*;
+use crate::command::applying::owner::State;
+use crate::command::signing::end::tests::prepare_version;
+use crate::command::signing::key_look::tests::{Answers, another, answers, disk_fault};
+use crate::command::tests::roots_of;
+use crate::command::witness::tests::generation::{crashed_at, records_at, replaced, running};
+use crate::command::witness::tests::{NOW, state_root, wire};
+use crate::command::{ConfigManager, CrashBefore};
+
+mod faults;
+
+const FROM: [u8; 32] = [6; 32];
+const TO: [u8; 32] = [7; 32];
+const COMMAND: &str = "signs";
+
+fn command() -> CommandId {
+    CommandId::new(COMMAND).unwrap()
+}
+
+fn at(offset: i64) -> UnixSeconds {
+    UnixSeconds::new(NOW + offset)
+}
+
+/// How the key files of a start answer.
+type Keys = fn() -> Answers;
+
+/// The key file of after is in place.
+fn there() -> Answers {
+    answers(Ok(Some(KeyFileId::from_octets(TO))), Ok(None))
+}
+
+/// What a crash left.
+struct Left {
+    dir: tempfile::TempDir,
+    before: Revision,
+    revision: Revision,
+}
+
+impl Left {
+    /// A crash right after the decision: the generation is staged, and no row and no pointer moved.
+    fn decided() -> Self {
+        let left = Self::staged(|_| {});
+        left.decide();
+        left
+    }
+
+    /// A crash right before the decision, where `first` ran before the change.
+    fn staged(first: impl FnOnce(&ConfigManager)) -> Self {
+        let (dir, manager, _live) = running(1);
+        first(&manager);
+        let before = manager.generations.current().unwrap().unwrap();
+        let edit = replaced(records_at("lab.test", 5, 9));
+        crashed_at(manager, CrashBefore::Rows, COMMAND, edit);
+        let revision = state::ControlStore::open(&state_root(&dir))
+            .unwrap()
+            .get(&command())
+            .unwrap()
+            .unwrap()
+            .revision
+            .unwrap();
+        Self {
+            dir,
+            before,
+            revision,
+        }
+    }
+
+    fn zone(&self, revision: Revision, id: &str, apex: &str) -> zone::Zone {
+        let file = self
+            .generation(revision)
+            .join(format!("zones/{id}/records.zone"));
+        zone::Zone::read(
+            ZoneId::new(id).unwrap(),
+            Name::from_text(apex).unwrap(),
+            &std::fs::read_to_string(file).unwrap(),
+        )
+        .unwrap()
+    }
+
+    fn generation(&self, revision: Revision) -> PathBuf {
+        state_root(&self.dir)
+            .join(crate::generation::DIRECTORY)
+            .join(revision.to_string())
+    }
+
+    fn store(&self) -> SerialWitness {
+        state::testing::witness(&state_root(&self.dir)).unwrap()
+    }
+
+    fn row(&self, apex: &str) -> state::WitnessRow {
+        let rows = self.store().read_all().unwrap().rows;
+        rows.into_iter().find(|row| row.apex == wire(apex)).unwrap()
+    }
+
+    fn serial(&self, apex: &str) -> u32 {
+        self.row(apex).serial.value()
+    }
+
+    /// The basis of a write of the seed, with the pointer at `active`.
+    fn basis(active: Revision) -> SigningBasis {
+        SigningBasis {
+            active: Some(active.value()),
+            ..SigningBasis::default()
+        }
+    }
+
+    /// Prepare the signed version of `example.test` and write the decision with both zones.
+    fn decide(&self) {
+        let base = |apex: &str| {
+            let row = self.row(apex);
+            Some(BaseRow {
+                serial: row.serial,
+                digest: row.digest,
+                digest_version: row.digest_version,
+            })
+        };
+        let lab = self.zone(self.revision, "lab-test", "lab.test");
+        let example = self.zone(self.revision, "example-test", "example.test");
+        let served = self.serial("example.test") + 1;
+        let change = Change::Decision {
+            command: String::from(COMMAND),
+        };
+        let root = state_root(&self.dir);
+        let version = prepare_version(&root, &example, served, TO, change);
+        let stays = |apex: &str, id: &str| SigningTarget {
+            apex: wire(apex),
+            zone_id: String::from(id),
+            base: base(apex),
+            row: TargetRow::Stays,
+            fact: SignedFact::Keep,
+            ends_hold: None,
+            source: None,
+            key_before: None,
+            key_after: None,
+            frames: None,
+            permission: None,
+            retired_name: None,
+        };
+        let row = |serial, digest, zone: &zone::Zone| NewRow {
+            serial,
+            digest,
+            digest_version: self.row("lab.test").digest_version,
+            expire: zone.soa().expire,
+        };
+        let unsigned = SigningTarget {
+            row: TargetRow::Unsigned(row(lab.soa().serial, lab.digest().octets(), &lab)),
+            source: Some(lab.digest().octets()),
+            ..stays("lab.test", "lab-test")
+        };
+        let digest = version.version().digest.octets();
+        let signed = SigningTarget {
+            row: TargetRow::Signed(row(Serial::new(served), digest, &example)),
+            fact: SignedFact::Set,
+            source: Some(example.digest().octets()),
+            key_before: Some(FROM),
+            key_after: Some(TO),
+            ..stays("example.test", "example-test")
+        };
+        let new = NewDecision {
+            command: command(),
+            kind: DecisionKind::Generation {
+                revision: self.revision.value(),
+                before: Some(self.before.value()),
+            },
+            targets: vec![unsigned, signed],
+        };
+        let basis = Self::basis(self.before);
+        self.store().decide(&new, &basis, at(11)).unwrap();
+    }
+
+    /// Settle `apex` as a run before the crash did, with the pointer at `active`.
+    fn settle(&self, active: Revision, apex: &str) {
+        self.store()
+            .settle(&command(), &[wire(apex)], &Self::basis(active), at(12))
+            .unwrap();
+    }
+
+    fn point(&self) {
+        let current = state_root(&self.dir)
+            .join(crate::generation::DIRECTORY)
+            .join("current");
+        std::fs::write(current, format!("{}\n", self.revision)).unwrap();
+    }
+
+    /// A start with the key files of `keys`, up to the end of its recovery. `opened` runs once the
+    /// store is open, before the recovery.
+    fn start_with(&self, keys: Keys, opened: impl FnOnce()) -> ConfigManager {
+        self.try_start(keys, opened).unwrap()
+    }
+
+    fn try_start(&self, keys: Keys, opened: impl FnOnce()) -> Result<ConfigManager, CommandError> {
+        let manager = ConfigManager::open(&roots_of(&self.dir))
+            .unwrap()
+            .with_live(Arc::new(Live::starting()));
+        let manager = crate::command::with_key_files(manager, move || Ok(Box::new(keys())));
+        manager.witness().open_witness(at(20)).unwrap();
+        opened();
+        manager.recover(at(20))?;
+        Ok(manager)
+    }
+
+    fn start(&self, keys: Keys) -> ConfigManager {
+        self.start_with(keys, || {})
+    }
+
+    /// Run `sql` on the state file.
+    fn sql(&self, sql: &str) {
+        rusqlite::Connection::open(state_root(&self.dir).join(state::STATE_FILE))
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+    }
+
+    /// The change is made: the pointer, both rows, the ledger, and no decision.
+    fn is_made(&self, manager: &ConfigManager, case: &str) {
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(self.revision),
+            "{case}"
+        );
+        assert_eq!(self.serial("lab.test"), 5, "{case}");
+        let row = ledger(manager);
+        assert_eq!(row, (CommandState::Activated, None), "{case}");
+        self.is_over(manager, case);
+        let signed = self.store().read_all().unwrap().signing.served_signed;
+        assert_eq!(signed.len(), 1, "{case}");
+        assert_eq!(signed[0].key, Some(TO), "{case}");
+    }
+
+    /// The change never ran: the pointer of before, no revision, no prepared version, no decision.
+    fn is_failed(&self, manager: &ConfigManager, case: &str) {
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(self.before),
+            "{case}"
+        );
+        assert_eq!(ledger(manager).0, CommandState::Failed, "{case}");
+        assert!(!self.generation(self.revision).exists(), "{case}");
+        assert!(!self.next().exists(), "{case}");
+        self.is_over(manager, case);
+    }
+
+    fn is_over(&self, manager: &ConfigManager, case: &str) {
+        assert_eq!(self.store().decision(&command()).unwrap(), None, "{case}");
+        assert_eq!(held(manager), [], "{case}");
+    }
+
+    fn next(&self) -> PathBuf {
+        state_root(&self.dir).join("zones/example-test/signed.next")
+    }
+}
+
+fn ledger(manager: &ConfigManager) -> (CommandState, Option<String>) {
+    let row = manager.control.get(&command()).unwrap().unwrap();
+    (row.state, row.problem)
+}
+
+/// What the owner of `manager` holds.
+fn held(manager: &ConfigManager) -> Vec<(CommandId, State)> {
+    manager.hold_applying().unwrap().locked().owner().held()
+}
+
+/// A cut after each step gives the whole change at the next start, and the start after it changes
+/// nothing. Breaks: leave out any one step of the walk or of the end.
+#[test]
+fn a_start_ends_the_change_from_each_step() {
+    type Seed = fn(&Left);
+    let seeds: [(&str, Seed); 5] = [
+        ("decided", |_| {}),
+        ("the row before the pointer", |left| {
+            left.settle(left.before, "lab.test");
+        }),
+        ("the pointer", |left| {
+            left.settle(left.before, "lab.test");
+            left.point();
+        }),
+        ("one row after the pointer", |left| {
+            left.point();
+            left.settle(left.revision, "example.test");
+        }),
+        ("each row", |left| {
+            left.point();
+            left.settle(left.revision, "lab.test");
+            left.settle(left.revision, "example.test");
+        }),
+    ];
+    for (case, seed) in seeds {
+        let left = Left::decided();
+        seed(&left);
+        let first = left.start(there);
+        left.is_made(&first, case);
+        drop(first);
+        let second = left.start(there);
+        left.is_made(&second, &format!("{case}, again"));
+    }
+}
+
+/// An input that did not read moves nothing: the decision, the staged row and the pointer stay, and
+/// no other change is taken. The next start that reads it ends the change. Breaks: a failed look
+/// counts as a conflict; the old recovery writes the staged row off or finishes it.
+#[test]
+fn an_input_that_does_not_read_moves_nothing() {
+    let left = Left::decided();
+    let manager = left.start(|| answers(Err(disk_fault()), Ok(None)));
+    assert_eq!(manager.generations.current().unwrap(), Some(left.before));
+    assert_eq!(ledger(&manager), (CommandState::Staged, None));
+    assert_eq!(left.serial("lab.test"), 1);
+    assert_eq!(held(&manager), [(command(), State::Walking)]);
+    let other = crate::command::tests::command("other", replaced(records_at("lab.test", 7, 9)));
+    let refused = manager.submit(other, at(30)).unwrap_err();
+    assert!(
+        matches!(refused, CommandError::NotSettled { .. }),
+        "{refused:?}"
+    );
+    drop(manager);
+    let manager = left.start(there);
+    left.is_made(&manager, "a key file that reads");
+}
+
+/// Before the pointer, one input that is proven wrong ends the whole change, and nothing of it is
+/// left. Another key file that can be the one of the zone holds it. Breaks: the change goes on with
+/// the other zone; the key file is not looked at; a damaged file holds the zone.
+#[test]
+fn a_wrong_input_before_the_pointer_ends_the_change() {
+    type Break = fn(&Left);
+    let cases: [(&str, Break, Keys, bool); 5] = [
+        (
+            "no version",
+            |left| std::fs::remove_file(left.next()).unwrap(),
+            there,
+            false,
+        ),
+        (
+            "a file of the revision",
+            |left| {
+                let file = left
+                    .generation(left.revision)
+                    .join("zones/lab-test/records.zone");
+                std::fs::write(file, "").unwrap();
+            },
+            there,
+            false,
+        ),
+        ("another key file", |_| {}, another, true),
+        ("no key file", |_| {}, || answers(Ok(None), Ok(None)), false),
+        (
+            "another source",
+            |left| {
+                left.sql("UPDATE signing_targets SET source = zeroblob(32) WHERE row = 'unsigned'");
+            },
+            there,
+            false,
+        ),
+    ];
+    for (case, wrong, keys, holds) in cases {
+        let left = Left::decided();
+        wrong(&left);
+        let manager = left.start(keys);
+        left.is_failed(&manager, case);
+        assert_eq!(left.serial("lab.test"), 1, "{case}");
+        let rows = left.store().read_all().unwrap().signing;
+        assert_eq!(!rows.holds.is_empty(), holds, "{case}");
+        assert_eq!(rows.served_signed.len(), 0, "{case}");
+    }
+}
+
+/// After the pointer a signed zone that is proven wrong fails alone: the other one is done, and the
+/// row of the change says which zone failed. Break: the whole change fails, or waits for ever.
+#[test]
+fn a_wrong_version_after_the_pointer_fails_alone() {
+    let left = Left::decided();
+    left.point();
+    std::fs::remove_file(left.next()).unwrap();
+    let manager = left.start(there);
+    assert_eq!(manager.generations.current().unwrap(), Some(left.revision));
+    assert_eq!(left.serial("lab.test"), 5);
+    let (state, problem) = ledger(&manager);
+    assert_eq!(state, CommandState::Activated);
+    assert!(problem.unwrap().contains("example-test"));
+    left.is_over(&manager, "after the pointer");
+}
+
+/// A prepared key file with no known end of its rename moves no row, and the change waits. Once the
+/// rename is known, the change goes on. Break: the row moves with the old key in place.
+#[test]
+fn the_prepared_key_file_goes_in_first() {
+    fn waits() -> Answers {
+        answers(
+            Ok(Some(KeyFileId::from_octets(FROM))),
+            Ok(Some(KeyFileId::from_octets(TO))),
+        )
+    }
+    let left = Left::decided();
+    let manager = left.start(waits);
+    assert_eq!(ledger(&manager), (CommandState::Staged, None));
+    assert_eq!(left.serial("lab.test"), 1);
+    assert_eq!(held(&manager), [(command(), State::Walking)]);
+    drop(manager);
+    let manager = left.start(|| {
+        let mut files = waits();
+        files.commit = KeyCommit::Written;
+        files
+    });
+    left.is_made(&manager, "a rename that is known");
+}
+
+/// The row of the zone that is not signed moves before the pointer, and the one of the signed zone
+/// after it. Break: every row after the pointer.
+#[test]
+fn the_pointer_moves_between_the_rows() {
+    let left = Left::decided();
+    let served = left.serial("example.test");
+    let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+    let (at_flip, root) = (std::rc::Rc::clone(&seen), state_root(&left.dir));
+    crate::generation::BEFORE_POINTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| {
+            let rows = state::testing::witness(&root)
+                .unwrap()
+                .read_all()
+                .unwrap()
+                .rows;
+            let serial = |apex| {
+                let row = rows.iter().find(|row| row.apex == wire(apex)).unwrap();
+                row.serial.value()
+            };
+            at_flip.set(Some((serial("lab.test"), serial("example.test"))));
+        }));
+    });
+    let manager = left.start(there);
+    assert_eq!(seen.get(), Some((5, served)));
+    assert_eq!(left.serial("example.test"), served + 1);
+    left.is_made(&manager, "from the decision");
+}
+
+/// The ledger never says more than the store: where the end is not proven, the row stays staged
+/// and the record stays, until a later try proves it. Breaks: the ledger before the proof; no try
+/// again while the server runs.
+#[test]
+fn an_end_that_is_not_proven_is_not_told() {
+    let left = Left::decided();
+    left.point();
+    left.settle(left.revision, "lab.test");
+    left.settle(left.revision, "example.test");
+    let manager = left.start_with(there, || {
+        left.sql(
+            "CREATE TRIGGER no_proof BEFORE UPDATE ON witness
+             BEGIN SELECT RAISE(ABORT, 'no write, for a test'); END",
+        );
+    });
+    assert_eq!(ledger(&manager), (CommandState::Staged, None));
+    assert_eq!(held(&manager), [(command(), State::Publishing)]);
+    left.sql("DROP TRIGGER no_proof");
+    let end = left.store().decision(&command()).unwrap().unwrap().head.end;
+    assert_eq!(end.unwrap().result, DecisionResult::Applied);
+    manager.settle_signing(at(30));
+    left.is_made(&manager, "a store that takes the proof");
+}
+
+/// A command that was not staged goes with its directory first. Where the directory stays, the row
+/// stays too, and no other generation is taken until a later try worked. Break: the row first.
+#[cfg(debug_assertions)]
+#[test]
+fn a_command_that_was_not_staged_leaves_no_directory() {
+    let (dir, manager, _live) = running(1);
+    let edit = replaced(records_at("lab.test", 5, 9));
+    crashed_at(manager, CrashBefore::Mark, COMMAND, edit);
+    let open = || {
+        let manager = ConfigManager::open(&roots_of(&dir))
+            .unwrap()
+            .with_live(Arc::new(Live::starting()));
+        manager.witness().open_witness(at(20)).unwrap();
+        manager
+    };
+    let manager = open();
+    let revision = manager
+        .control
+        .get(&command())
+        .unwrap()
+        .unwrap()
+        .revision
+        .unwrap();
+    let directory = manager.generations.directory(revision);
+    assert!(directory.is_dir());
+    crate::generation::FAIL_DISCARD.with(|fail| fail.set(true));
+    manager.recover(at(20)).unwrap();
+    assert_eq!(ledger(&manager).0, CommandState::Received);
+    assert_eq!(held(&manager), [(command(), State::Dropping)]);
+    manager
+        .hold_applying()
+        .unwrap()
+        .locked()
+        .retry_signing(at(30));
+    assert_eq!(ledger(&manager).0, CommandState::Failed);
+    assert!(!directory.exists());
+    assert_eq!(held(&manager), []);
+}

@@ -1,0 +1,677 @@
+//! The walk of a decided change of signed zones: from its decision to its end.
+//!
+//! The decision says which generation runs after the change, and for each zone which row, files and
+//! keys. So a start that finds one proves these inputs first and then moves on: the key files, the
+//! rows that go before the pointer, the pointer, and the other rows. Each step can run twice. An
+//! input that is proven wrong ends the change, or one zone of it once the pointer moved. An input
+//! that did not read, or a step whose end is not known, moves nothing, and the change waits for the
+//! next start.
+//!
+//! The frame of a thaw is not proven here yet, so a target with one waits, and so is the room of the
+//! new versions. No path of this build decides such a change.
+
+use dns_proto::Name;
+use settings::error::ConfigError;
+use settings::live::Snapshot;
+use signer::KeyFileId;
+use state::{
+    BaseRow, DecisionKind, HoldCause, HoldWord, NewHold, SerialWitness, SigningBasis,
+    SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState,
+};
+use tadoru_core::{CommandId, Revision, UnixSeconds};
+use zone::ZoneId;
+use zone::signed_file::{Change, FailureClass, SignedFile};
+use zone_store::signed_zones::{SignedUnread, Which, read as read_version};
+
+use super::end;
+use super::key_look::{self, KeyConflict, KeyLook};
+use crate::command::journal::updates::{GenerationReplay, Records, Unreplayed};
+use crate::command::{
+    CommandError, ConfigManager, KeyCommit, KeyFileFault, KeyFiles, Locked, Run, catalog_sync,
+    validate,
+};
+use crate::generation::judge::Judged;
+use crate::generation::{ConfigGeneration, Marks};
+
+/// Why a walk stopped before the end of its decision. The decision stays open.
+pub(super) struct Waits(pub(super) String);
+
+/// The words of an error for the log, so no value of a file is in them.
+macro_rules! waits_for {
+    ($($error:ty => |$name:ident| $words:expr;)+) => {
+        $(impl From<$error> for Waits {
+            fn from($name: $error) -> Self {
+                Self($words)
+            }
+        })+
+    };
+}
+
+waits_for! {
+    StoreError => |error| error.to_string();
+    KeyFileFault => |error| error.to_string();
+    SignedUnread => |error| error.to_string();
+    CommandError => |error| error.logged().to_string();
+    ConfigError => |error| CommandError::Invalid(error).logged().to_string();
+}
+
+fn waits<T>(why: impl Into<String>) -> Result<T, Waits> {
+    Err(Waits(why.into()))
+}
+
+/// What the inputs of a target say.
+enum Proof {
+    /// Each one is there. The key file can still wait for its rename.
+    Fits { key_waits: bool },
+    /// One is proven wrong. `holds`: other keys can be the ones of the zone now.
+    Conflict { problem: String, holds: bool },
+    /// One did not read, so nothing is known.
+    Unknown(String),
+}
+
+impl Proof {
+    fn wrong(problem: impl Into<String>) -> Self {
+        Self::Conflict {
+            problem: problem.into(),
+            holds: false,
+        }
+    }
+}
+
+/// The generation of a decision, read again.
+struct Side {
+    generation: ConfigGeneration,
+    /// The set that it serves, and what the journals gave for it.
+    served: Snapshot,
+    replay: GenerationReplay,
+}
+
+/// Why the generation of a decision does not give its set.
+enum Unserved {
+    /// It never will, on this machine and in this build.
+    Wrong(String),
+    Unknown(String),
+}
+
+/// How a call of the store that ends on one zone went.
+enum Moved {
+    Done,
+    /// The store found that the row, the hold or the fact of a zone does not allow it.
+    Conflict(String),
+}
+
+impl Locked<'_> {
+    /// Run `call` on the store with what stands there and `active`, the revision that the pointer
+    /// names, and then read the rows again, so each later step sees what the disk can hold. For a
+    /// write: where the read fails, what is held stays marked as behind the disk.
+    pub(super) fn on_store<T>(
+        &self,
+        active: Option<Revision>,
+        call: impl FnOnce(&SerialWitness, &SigningBasis) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut held = self.witness_lock();
+        let Some(held) = held.as_mut() else {
+            return Err(StoreError::Failed {
+                operation: "writing the end of a change of signed zones",
+                problem: String::from("the serial witness is not open"),
+            });
+        };
+        held.fall_behind();
+        let done = held.on_signing(active.map(Revision::value), call);
+        held.reload()?;
+        done
+    }
+
+    /// Go on with the open decision `command`, once. `Ok` says that the store has its end.
+    pub(super) fn walk(&self, command: &CommandId, now: UnixSeconds) -> Result<(), Waits> {
+        let decision = self.decision(command)?;
+        if decision.head.end.is_some() {
+            return Ok(());
+        }
+        let DecisionKind::Generation { revision, before } = decision.head.kind else {
+            return waits("this build does not carry out a change of its kind");
+        };
+        let (revision, before) = (Revision::new(revision), before.map(Revision::new));
+        let current = self.generations.current()?;
+        // A pointer that a power cut can move back is none to move a row on, and a decision that
+        // it can take back is none to move a key file on.
+        self.generations.sync_pointer()?;
+        let decision = match self.proven(&decision, current, now)? {
+            Some(decision) if decision.head.end.is_none() => decision,
+            Some(_) => return Ok(()),
+            None => return waits("the store holds no such decision after its proof"),
+        };
+        if current == before {
+            self.before_pointer(&decision, revision, before, now)?;
+        } else if current != Some(revision) {
+            return waits(format!(
+                "the pointer names revision {}, and the change goes from revision {} to {revision}",
+                shown(current),
+                shown(before),
+            ));
+        }
+        self.after_pointer(command, revision, now)
+    }
+
+    fn decision(&self, command: &CommandId) -> Result<SigningDecision, Waits> {
+        match self.decision_of(command)? {
+            Some(decision) => Ok(decision),
+            None => waits("the store holds no such decision"),
+        }
+    }
+
+    /// The decision of `command` as the store holds it now.
+    pub(super) fn decision_of(
+        &self,
+        command: &CommandId,
+    ) -> Result<Option<SigningDecision>, StoreError> {
+        let held = self.witness_lock();
+        let read = held
+            .as_ref()
+            .map(|held| held.on_signing(None, |store, _| store.decision(command)));
+        read.unwrap_or(Ok(None))
+    }
+
+    /// `decision` read again after a write that makes each earlier one durable. A read alone can
+    /// give a decision, or its end, that a power cut takes back.
+    pub(super) fn proven(
+        &self,
+        decision: &SigningDecision,
+        active: Option<Revision>,
+        now: UnixSeconds,
+    ) -> Result<Option<SigningDecision>, StoreError> {
+        let first = decision.targets.first();
+        let apexes: Vec<Vec<u8>> = first
+            .map(|stored| stored.target.apex.clone())
+            .into_iter()
+            .collect();
+        self.on_store(active, |store, basis| store.prove_rows(&apexes, basis, now))?;
+        self.decision_of(&decision.head.command)
+    }
+
+    /// The steps up to the move of the pointer. One input that is proven wrong ends the whole
+    /// change, and one that did not read moves nothing. Where the change failed here, its end is in
+    /// the store.
+    fn before_pointer(
+        &self,
+        decision: &SigningDecision,
+        revision: Revision,
+        before: Option<Revision>,
+        now: UnixSeconds,
+    ) -> Result<(), Waits> {
+        let command = &decision.head.command;
+        let fail = |problem: &str| -> Result<(), Waits> {
+            self.twice(before, now, &decision.targets, |store, basis| {
+                store.fail_decision(command, problem, basis, now)
+            })?;
+            Ok(())
+        };
+        let (side, mut wrong) = match self.side(command, revision) {
+            Ok(side) => (Some(side), None),
+            Err(Unserved::Wrong(problem)) => (None, Some(problem)),
+            Err(Unserved::Unknown(problem)) => return waits(problem),
+        };
+        let keys = self.open_keys(&decision.targets)?;
+        let keys = keys.as_deref();
+        let mut renames = Vec::new();
+        let mut holds = Vec::new();
+        for target in owed(decision) {
+            let proof = match &side {
+                Some(side) => self.proof(command, target, side, keys),
+                None => keys_alone(target, keys),
+            };
+            match proof {
+                Proof::Unknown(problem) => return waits(problem),
+                Proof::Conflict {
+                    problem,
+                    holds: hold,
+                } => {
+                    if hold {
+                        holds.push(target);
+                    }
+                    wrong.get_or_insert(problem);
+                }
+                Proof::Fits { key_waits: true } => renames.push(target),
+                Proof::Fits { key_waits: false } => {}
+            }
+        }
+        let side = match (side, wrong) {
+            (Some(side), None) => side,
+            (_, wrong) => {
+                // The hold first: after a cut between the two, the zone does not serve on.
+                self.hold(before, &holds, &decision.targets, now)?;
+                return fail(&wrong.unwrap_or_default());
+            }
+        };
+        // A failure here ends the change also where a new key file is in place already: that file
+        // stays, the zone serves its old version on, and a change that waited for a port would hold
+        // every other writer.
+        if let Some(preflight) = &self.preflight
+            && let Err(problem) = preflight.preflight_for(&side.served, command)
+        {
+            return fail(&problem.to_string());
+        }
+
+        for target in renames {
+            rename_key(keys, target)?;
+        }
+        // A target with a frame waits for the frame, which comes after the pointer.
+        for target in owed(decision) {
+            if matches!(target.row, TargetRow::Unsigned(_))
+                && target.frames.is_none()
+                && let Moved::Conflict(problem) =
+                    self.settle_target(before, command, target, now)?
+            {
+                return fail(&problem);
+            }
+        }
+        if let Some(row) = self.control.get(command)?
+            && catalog_sync::is_sync_summary(&row.summary)
+        {
+            let files = self.generations.files(revision)?;
+            self.staged_fresh_removed(before.map(Revision::value), &files, &side.served)?;
+        }
+        self.generations
+            .activate(self.generations.reopen(&side.generation)?)?;
+        self.generations.sync_pointer()?;
+        Ok(())
+    }
+
+    /// The steps after the move of the pointer. Each zone goes its own way: a signed one that is
+    /// proven wrong fails alone, and any other one stays owed.
+    fn after_pointer(
+        &self,
+        command: &CommandId,
+        revision: Revision,
+        now: UnixSeconds,
+    ) -> Result<(), Waits> {
+        let decision = self.decision(command)?;
+        if decision.head.end.is_some() {
+            return Ok(());
+        }
+        let side = match self.side(command, revision) {
+            Ok(side) => side,
+            Err(Unserved::Unknown(problem)) => return waits(problem),
+            // Its words can hold a value of a file, and this one goes to the log. The start itself
+            // says what is wrong with the generation that runs.
+            Err(Unserved::Wrong(_)) => {
+                return waits(format!(
+                    "revision {revision} runs and does not give its zones"
+                ));
+            }
+        };
+        let keys = self.open_keys(&decision.targets)?;
+        let keys = keys.as_deref();
+        let at = Some(revision);
+        let mut left = None;
+        for target in owed(&decision) {
+            let (problem, holds) = match self.proof(command, target, &side, keys) {
+                Proof::Unknown(problem) => {
+                    left.get_or_insert(problem);
+                    continue;
+                }
+                Proof::Conflict { problem, holds } => (problem, holds),
+                Proof::Fits { key_waits } => {
+                    if key_waits && let Err(Waits(problem)) = rename_key(keys, target) {
+                        left.get_or_insert(problem);
+                        continue;
+                    }
+                    match self.settle_target(at, command, target, now)? {
+                        Moved::Done => continue,
+                        Moved::Conflict(problem) => (problem, false),
+                    }
+                }
+            };
+            if holds {
+                self.hold(at, &[target], &decision.targets, now)?;
+            }
+            if !matches!(target.row, TargetRow::Signed(_)) {
+                // Only a change of a file by hand gives this, and only a person ends it.
+                left.get_or_insert(format!("zone {}: {problem}", target.zone_id));
+                continue;
+            }
+            self.twice(at, now, &decision.targets, |store, basis| {
+                store
+                    .fail_target(command, &target.apex, &problem, basis, now)
+                    .map(drop)
+            })?;
+        }
+        match (self.decision(command)?.head.end, left) {
+            (Some(_), _) => Ok(()),
+            (None, left) => waits(left.unwrap_or_else(|| String::from("a cleanup is left"))),
+        }
+    }
+
+    /// Run `call` on the store, and once more after a failure whose end is not known. Before the
+    /// second time the rows of `targets` are proven, which makes each earlier write durable or
+    /// fails.
+    fn twice<T>(
+        &self,
+        active: Option<Revision>,
+        now: UnixSeconds,
+        targets: &[StoredTarget],
+        call: impl Fn(&SerialWitness, &SigningBasis) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        match self.on_store(active, &call) {
+            Err(error) if !matches!(error, StoreError::SigningConflict { .. }) => {
+                tracing::warn!(%error, "a write of a change of signed zones is tried once more");
+                let apexes: Vec<Vec<u8>> = targets.iter().map(|t| t.target.apex.clone()).collect();
+                self.on_store(active, |store, basis| store.prove_rows(&apexes, basis, now))?;
+                self.on_store(active, &call)
+            }
+            done => done,
+        }
+    }
+
+    fn settle_target(
+        &self,
+        active: Option<Revision>,
+        command: &CommandId,
+        target: &SigningTarget,
+        now: UnixSeconds,
+    ) -> Result<Moved, StoreError> {
+        let apexes = std::slice::from_ref(&target.apex);
+        let call =
+            |store: &SerialWitness, basis: &SigningBasis| store.settle(command, apexes, basis, now);
+        let done = match self.on_store(active, call) {
+            Err(error) if !matches!(error, StoreError::SigningConflict { .. }) => {
+                self.on_store(active, |store, basis| store.prove_rows(apexes, basis, now))?;
+                self.on_store(active, call)
+            }
+            done => done,
+        };
+        match done {
+            Ok(_) => Ok(Moved::Done),
+            Err(StoreError::SigningConflict { problem, .. }) => Ok(Moved::Conflict(problem)),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn hold(
+        &self,
+        active: Option<Revision>,
+        held: &[&SigningTarget],
+        targets: &[StoredTarget],
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
+        if held.is_empty() {
+            return Ok(());
+        }
+        let holds: Vec<NewHold> = held
+            .iter()
+            .map(|target| NewHold {
+                apex: target.apex.clone(),
+                word: HoldWord::Node,
+            })
+            .collect();
+        self.twice(active, now, targets, |store, basis| {
+            store.hold(&holds, HoldCause::KeyFile, basis, now)
+        })
+    }
+
+    /// The key files, where a target of `targets` that is owed needs them.
+    fn open_keys(&self, targets: &[StoredTarget]) -> Result<Option<Box<dyn KeyFiles>>, Waits> {
+        let needs = |stored: &StoredTarget| {
+            stored.state == TargetState::Owed && matches!(stored.target.row, TargetRow::Signed(_))
+        };
+        if !targets.iter().any(needs) {
+            return Ok(None);
+        }
+        match &self.key_files {
+            Some(open) => Ok(Some(open()?)),
+            None => waits("nothing opens the key files in this process"),
+        }
+    }
+
+    /// The generation `revision` of `command`, as the ledger recorded it and as the disk holds it,
+    /// with the set that it serves.
+    fn side(&self, command: &CommandId, revision: Revision) -> Result<Side, Unserved> {
+        let unknown = |Waits(problem)| Unserved::Unknown(problem);
+        let row = self.control.get(command);
+        let row = row.map_err(|error| unknown(error.into()))?;
+        let recorded = row
+            .filter(|row| row.revision == Some(revision))
+            .map(|row| ConfigManager::record_in(revision, row))
+            .transpose()
+            .map_err(|error| Unserved::Wrong(error.to_string()))?;
+        let Some((generation, _)) = recorded.flatten() else {
+            return Err(Unserved::Wrong(format!(
+                "the ledger has no record of revision {revision}"
+            )));
+        };
+        match self.generations.judge(&generation) {
+            Judged::Whole => {}
+            Judged::Conflict(error) => return Err(Unserved::Wrong(error.to_string())),
+            Judged::Unread(error) => return Err(unknown(error.into())),
+        }
+        let files = self
+            .generations
+            .files(revision)
+            .map_err(|error| unknown(error.into()))?;
+        let new = settings::cross_file::Judged::New;
+        let checked = validate(&files, &self.roots, revision, new, &self.rows())
+            .map_err(|error| Unserved::Wrong(error.to_string()))?;
+        let marks = Marks {
+            zones: generation.journals.clone(),
+            unmarked: generation.unmarked.clone(),
+            thaws: generation.thaws.clone(),
+            moves: generation.moves.clone(),
+            catalogs: generation.catalogs.clone(),
+        };
+        // No zone counts as changed, so a journal that the reading stops shows at its target.
+        let (served, replay) = self
+            .replay_for_generation(checked, &marks, &|_| false, Run::Dry)
+            .map_err(|error| match error {
+                Unreplayed::Unread(error) => unknown(error.into()),
+                Unreplayed::Refused(error) => Unserved::Wrong(error.to_string()),
+            })?;
+        Ok(Side {
+            generation,
+            served,
+            replay,
+        })
+    }
+
+    /// What the inputs of `target` say. Where the target is signed, its key file is looked at also
+    /// beside another input that is wrong, because the change then ends, and other keys in place
+    /// must hold the zone first. A held zone and one that goes need no signed file and no key.
+    fn proof(
+        &self,
+        command: &CommandId,
+        target: &SigningTarget,
+        side: &Side,
+        keys: Option<&dyn KeyFiles>,
+    ) -> Proof {
+        let (id, apex) = match zone_of(target) {
+            Ok(zone) => zone,
+            Err(problem) => return Proof::wrong(problem),
+        };
+        match self.inputs(command, target, side, (&id, &apex)) {
+            Proof::Unknown(problem) => Proof::Unknown(problem),
+            Proof::Fits { .. } => keys_alone(target, keys),
+            Proof::Conflict { problem, .. } => match keys_alone(target, keys) {
+                Proof::Unknown(problem) => Proof::Unknown(problem),
+                Proof::Fits { .. } => Proof::wrong(problem),
+                Proof::Conflict { holds, .. } => Proof::Conflict { problem, holds },
+            },
+        }
+    }
+
+    /// What the inputs of `target` say, all but its key file.
+    fn inputs(
+        &self,
+        command: &CommandId,
+        target: &SigningTarget,
+        side: &Side,
+        (id, apex): (&ZoneId, &Name<'_>),
+    ) -> Proof {
+        if target.frames.is_some() {
+            return Proof::Unknown(format!(
+                "zone {id}: this build does not prove the frame of a thaw"
+            ));
+        }
+        if !self.row_fits(target) {
+            return Proof::wrong(format!(
+                "zone {id}: the row of its serial is not the one that the change starts from"
+            ));
+        }
+        if let Some(source) = target.source {
+            let zone = side.served.zones.iter().find(|zone| zone.id() == id);
+            // A set with no such zone does not wait for a journal of it.
+            let records = zone.map_or(Records::Read, |_| side.replay.records_of(id));
+            match records {
+                Records::Read if zone.is_some_and(|zone| zone.digest().octets() == source) => {}
+                Records::Read => {
+                    return Proof::wrong(format!(
+                        "zone {id}: its records are not the ones of the change"
+                    ));
+                }
+                Records::Damaged => {
+                    return Proof::wrong(format!("zone {id}: its journal is damaged or lost"));
+                }
+                Records::Unknown => {
+                    return Proof::Unknown(format!("zone {id}: its journal does not read"));
+                }
+            }
+        }
+        if !matches!(target.row, TargetRow::Signed(_)) {
+            return Proof::Fits { key_waits: false };
+        }
+        match self.version_there(command, target, (id, apex)) {
+            Ok(true) => Proof::Fits { key_waits: false },
+            Ok(false) => Proof::wrong(format!("zone {id}: its signed version is not there")),
+            Err(problem) => Proof::Unknown(problem),
+        }
+    }
+
+    /// Whether the row at the apex of `target` is the one that it replaces, or has its value.
+    fn row_fits(&self, target: &SigningTarget) -> bool {
+        let held = self.witness_lock();
+        let stands = held.as_ref().and_then(|held| held.row_at(&target.apex));
+        let stands = stands.map(|row| BaseRow {
+            serial: row.serial,
+            digest: row.digest,
+            digest_version: row.digest_version,
+        });
+        let new = match target.row {
+            TargetRow::Signed(new) | TargetRow::Unsigned(new) => Some(BaseRow {
+                serial: new.serial,
+                digest: Some(new.digest),
+                digest_version: new.digest_version,
+            }),
+            TargetRow::Stays => None,
+        };
+        stands == target.base || (new.is_some() && stands == new)
+    }
+
+    /// Whether the signed version of `target` stands whole, prepared or committed. A file that is
+    /// damaged or of another change is not it, and neither is a link, a directory or a pipe there.
+    ///
+    /// # Errors
+    ///
+    /// The words of a read that failed, where the other name does not hold the version.
+    fn version_there(
+        &self,
+        command: &CommandId,
+        target: &SigningTarget,
+        (id, apex): (&ZoneId, &Name<'_>),
+    ) -> Result<bool, String> {
+        let mut unread = None;
+        for which in [Which::Next, Which::Committed] {
+            match read_version(&self.roots.state.path, id, apex, which) {
+                Ok(Some(file)) if is_version(&file, command, target) => return Ok(true),
+                Ok(_) => {}
+                Err(error) if end::is_no_version(&error) => {}
+                Err(error) if error.class() == FailureClass::Temporary => {
+                    unread = Some(format!("zone {id}: {error}"));
+                }
+                Err(_) => {}
+            }
+        }
+        unread.map_or(Ok(false), Err)
+    }
+}
+
+/// The zone and the apex that `target` names, or why its record names none.
+fn zone_of(target: &SigningTarget) -> Result<(ZoneId, Name<'_>), &'static str> {
+    let Ok(id) = ZoneId::new(&target.zone_id) else {
+        return Err("the record of the change names no zone");
+    };
+    match Name::parse(&target.apex, 0) {
+        Ok((apex, end)) if end == target.apex.len() => Ok((id, apex)),
+        _ => Err("the record of the change names no apex"),
+    }
+}
+
+/// What the key file of `target` says, where the target is signed. Any other one needs none.
+fn keys_alone(target: &SigningTarget, keys: Option<&dyn KeyFiles>) -> Proof {
+    let (TargetRow::Signed(_), Some(to)) = (target.row, target.key_after) else {
+        return Proof::Fits { key_waits: false };
+    };
+    let (id, apex) = match zone_of(target) {
+        Ok(zone) => zone,
+        Err(problem) => return Proof::wrong(problem),
+    };
+    let Some(keys) = keys else {
+        return Proof::Unknown(String::from("the key files are not open"));
+    };
+    let from = target.key_before.map(KeyFileId::from_octets);
+    match key_look::look(keys, &id, &apex, from, KeyFileId::from_octets(to)) {
+        KeyLook::There => Proof::Fits { key_waits: false },
+        KeyLook::Fits => Proof::Fits { key_waits: true },
+        KeyLook::Conflict(why) => Proof::Conflict {
+            problem: format!("zone {id}: {why}"),
+            holds: KeyConflict::holds(why),
+        },
+        KeyLook::Failed(fault) => Proof::Unknown(format!("zone {id}: {fault}")),
+    }
+}
+
+/// Whether `file` is the version that `command` made for `target`.
+fn is_version(file: &SignedFile, command: &CommandId, target: &SigningTarget) -> bool {
+    let TargetRow::Signed(new) = target.row else {
+        return false;
+    };
+    let (header, version) = (file.header(), file.header().version());
+    let made = header.made();
+    version.serial == new.serial
+        && version.digest.octets() == new.digest
+        && target.source == Some(header.source().octets())
+        && target.key_after == Some(made.key)
+        && matches!(&made.change, Change::Decision { command: by } if by == command.as_str())
+}
+
+/// Put the prepared key file of `target` in its place.
+fn rename_key(keys: Option<&dyn KeyFiles>, target: &SigningTarget) -> Result<(), Waits> {
+    let (Some(keys), Some(to)) = (keys, target.key_after) else {
+        return waits("the key files are not open");
+    };
+    let Ok(id) = ZoneId::new(&target.zone_id) else {
+        return waits("the record of the change names no zone");
+    };
+    let from = target.key_before.map(KeyFileId::from_octets);
+    match keys.commit(&id, from, KeyFileId::from_octets(to)) {
+        KeyCommit::Written => Ok(()),
+        // The next walk looks again and takes what it finds.
+        KeyCommit::NotWritten(fault) | KeyCommit::Unknown(fault) => {
+            waits(format!("zone {id}: {fault}"))
+        }
+    }
+}
+
+fn owed(decision: &SigningDecision) -> impl Iterator<Item = &SigningTarget> {
+    let owed = |stored: &&StoredTarget| stored.state == TargetState::Owed;
+    decision
+        .targets
+        .iter()
+        .filter(owed)
+        .map(|stored| &stored.target)
+}
+
+fn shown(revision: Option<Revision>) -> String {
+    revision.map_or_else(|| String::from("none"), |revision| revision.to_string())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests;

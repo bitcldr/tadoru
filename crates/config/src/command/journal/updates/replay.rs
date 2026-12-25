@@ -4,6 +4,7 @@
 
 use std::path::Path;
 use tadoru_core::Revision;
+use zone_store::journal::held::Unread;
 
 use zone::ZoneId;
 use zone::journal::{Header, Outline, Transaction};
@@ -120,15 +121,36 @@ pub(super) fn torn_cut(
 /// The stop of a zone whose journal stands at a place that is not read, such as a named pipe or a
 /// link, in the words of the place and its way out, as [`journal_stop`] gives it where
 /// `chain_unread` says whether the chain could not be read.
-fn place_stop(unread: &zone_store::journal::held::Unread, chain_unread: bool) -> Stop {
-    journal_stop(chain_unread, format!("{unread}. {}", unread.way_out()))
+///
+/// A read that did not work proves nothing of the journal, and a later one can work. What stands at
+/// the place in its stead is proven. Each kind is named here, so a new one gets its side.
+pub(super) fn place_stop(unread: &Unread, chain_unread: bool) -> Stop {
+    let reason = format!("{unread}. {}", unread.way_out());
+    match unread {
+        Unread::Changed(_) | Unread::NoRoom { .. } | Unread::Io { .. } => {
+            unread_stop(chain_unread, reason)
+        }
+        Unread::Link(_)
+        | Unread::NotRegular(_)
+        | Unread::DirectoryLink(_)
+        | Unread::NotDirectory(_) => journal_stop(chain_unread, reason),
+    }
+}
+
+/// The stop for a read of the journal that did not work. It proves nothing of the journal.
+fn unread_stop(chain_unread: bool, reason: String) -> Stop {
+    match chain_unread {
+        true => Stop::Failed(reason),
+        false => Stop::Unread(reason),
+    }
 }
 
 impl<'a> OneZone<'a> {
     /// The octets of the journal, read through held directories with no link followed and only
     /// where it is a regular file, so nothing at its place makes the reading wait. `None` where
     /// nothing stands there.
-    fn held_read(&self) -> Result<Option<Vec<u8>>, zone_store::journal::held::Unread> {
+    fn held_read(&self) -> Result<Option<Vec<u8>>, Unread> {
+        super::super::hooks::updates::journal_read_fails(self.path)?;
         zone_store::journal::held::read_in(self.zones_dir, self.id)
     }
 
@@ -179,7 +201,7 @@ impl<'a> OneZone<'a> {
         // which the look by the path reads as a missing journal: the writer follows no such link.
         let bytes = match (missing, self.held_read()) {
             // A read that fails is no reading either, and the rules below give its reason.
-            (_, Err(zone_store::journal::held::Unread::Io { .. })) => None,
+            (_, Err(Unread::Io { .. })) => None,
             // The chain is not read yet, and the place stops the zone whatever it says.
             (_, Err(unread)) => return Err(place_stop(&unread, false)),
             (true, Ok(_)) => None,
@@ -408,11 +430,9 @@ impl<'a> OneZone<'a> {
                     "the journal cannot be read: it is not there".to_string(),
                 ));
             }
-            Err(zone_store::journal::held::Unread::Io { source, .. }) => {
-                return Err(journal_stop(
-                    chain_unread,
-                    format!("the journal cannot be read: {source}"),
-                ));
+            Err(Unread::Io { source, .. }) => {
+                let reason = format!("the journal cannot be read: {source}");
+                return Err(unread_stop(chain_unread, reason));
             }
             Err(unread) => return Err(place_stop(&unread, chain_unread)),
         };
@@ -508,6 +528,9 @@ impl<'a> OneZone<'a> {
             Err(error @ zone_store::journal::JournalFileError::Io { .. }) => {
                 return Err(Stop::Failed(error.to_string()));
             }
+            Err(zone_store::journal::JournalFileError::Place { unread }) => {
+                return Err(place_stop(&unread, chain_unread));
+            }
             Err(error) => return Err(journal_stop(chain_unread, error.to_string())),
         };
         // Damage first, before the marks, the ledger and the end, so the reason names it: a damaged
@@ -542,7 +565,7 @@ impl<'a> OneZone<'a> {
         if let Some(chain) = chain {
             // The file is the current journal that the chain names, read again here.
             if journal_id != chain.current() {
-                return Err(journal_stop(
+                return Err(unread_stop(
                     chain_unread,
                     "the file changed while the start read it, and holds another journal"
                         .to_string(),

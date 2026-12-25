@@ -33,6 +33,8 @@ thread_local! {
     /// Set, the next [`super::Generations::discard`] of this thread fails at the deletion, after
     /// the rename and the flush.
     pub(crate) static FAIL_DISCARD_REMOVAL: Cell<bool> = const { Cell::new(false) };
+    /// The flushes of the store by the discards of this thread, where a test follows them.
+    pub(super) static DISCARD_SYNCS: RefCell<Option<Syncs>> = const { RefCell::new(None) };
 }
 
 /// A listing hook of this thread, set while this lives and cleared when it drops, a panic included,
@@ -69,6 +71,37 @@ pub(super) fn before_pointer(revision: tadoru_core::Revision) {
 pub(super) fn discard_fails(path: &Path) -> Option<ConfigError> {
     FAIL_DISCARD.with(|fail| fail.replace(false)).then(|| {
         ConfigError::unwritable(path, &std::io::Error::other("the rename fails, for a test"))
+    })
+}
+
+/// What a test follows of the flushes of a discard ([`DISCARD_SYNCS`]).
+#[derive(Default)]
+pub(super) struct Syncs {
+    /// How many of the next flushes fail.
+    pub(super) fails: usize,
+    /// The names in the store at the last flush that worked, which are the ones that a power cut
+    /// leaves.
+    pub(super) durable: Vec<std::ffi::OsString>,
+}
+
+/// The error of the flush of the store at `root` in a discard, where a test asked for one to fail.
+pub(super) fn discard_sync_fails(root: &Path) -> Option<ConfigError> {
+    DISCARD_SYNCS.with_borrow_mut(|syncs| {
+        let syncs = syncs.as_mut()?;
+        if syncs.fails > 0 {
+            syncs.fails -= 1;
+            return Some(ConfigError::unwritable(
+                root,
+                &std::io::Error::other("the flush fails, for a test"),
+            ));
+        }
+        syncs.durable = std::fs::read_dir(root)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|entry| entry.file_name())
+            .collect();
+        None
     })
 }
 
