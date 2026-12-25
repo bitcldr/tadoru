@@ -3340,12 +3340,17 @@ impl Zone {
             WildcardSource::None => return Found::Missing,
         };
 
-        // The record of the chain is in the overlay, and it is there beside a CNAME too.
-        if rtype == RecordType::NSEC
-            && self.signed.is_some()
-            && let Some(found) = self.made_nsec(&held.name, name)
-        {
-            return found;
+        // The record of the chain and the signatures are in the overlay, and they are there beside
+        // a CNAME too.
+        if self.signed.is_some() {
+            let made = match rtype {
+                RecordType::NSEC => self.made_nsec(&held.name, name),
+                RecordType::RRSIG => self.made_rrsig(&held.name, name),
+                _ => None,
+            };
+            if let Some(found) = made {
+                return found;
+            }
         }
 
         let owner = name.clone().into_owned();

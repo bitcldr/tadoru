@@ -740,6 +740,8 @@ impl Forwarder {
             timed_out: false,
             touched: false,
             unproven: false,
+            hops: None,
+            note: None,
             costly: None,
             scope: 0,
             verdict,

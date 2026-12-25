@@ -52,7 +52,7 @@ pub(super) const WORDS: &[&str] = &[
     "suppressed", "synchronized", "tailored", "tcp", "thread", "time-limit", "timeout", "tls",
     "tls-alpn", "tls-certificate", "tls-client-certificate", "tls-connect", "tls-handshake",
     "tls-no-identity", "tls-pin", "too_large", "too_long", "trailing", "transfer", "true",
-    "truncated_over_stream", "twice", "udp", "unanswered", "unchanged", "unchecked",
+    "truncated_over_stream", "twice", "two-versions", "udp", "unanswered", "unchanged", "unchecked",
     "unconfirmed", "undefined", "unholdable", "unknown", "unknown_hash", "unloaded", "unparsable",
     "unproved", "unreachable", "unreadable-nat64-prefix", "unresolvable", "unrouted", "unsent",
     "unsigned", "unsupported", "untracked", "untrusted", "unvalidated", "unverified",

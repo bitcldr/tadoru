@@ -9,6 +9,7 @@ use dns_proto::{
 use metrics::counter;
 use query_log::Source;
 use tadoru_core::Transport;
+use tadoru_core::hops::HopProofs;
 use tadoru_core::{NegativeAnswer, RecordSet};
 
 use crate::policy::{Blocked, Hit, Report, blocked_record, report_of, report_record};
@@ -27,6 +28,67 @@ pub(crate) enum Cost {
     /// This server's own: no socket left, a forward whose deadline passed before any attempt, the
     /// cap on resolutions, or the table of questions in flight full.
     Machine,
+}
+
+/// The one box for what few answers carry, so the future of a query stays small. A reply holds at
+/// most one of the two: the chain is read where the code is NOERROR, and two versions of one set
+/// make it SERVFAIL.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Note {
+    /// The chain that led to the records, for a question to ANY or to the type RRSIG that the zones
+    /// here answered behind an alias.
+    Chain(WalkedChain),
+    /// The zone of the proofs that hold two versions of one set. The caller counts the failure.
+    TwoVersions(Name<'static>),
+}
+
+/// The chain of aliases that a walk of the zones here followed to the records of an answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WalkedChain {
+    /// The sets of the chain, each by its owner and type. A signature belongs to the set that it
+    /// covers.
+    sets: Vec<(Name<'static>, RecordType)>,
+    /// The name that the chain ends at.
+    pub(crate) end: Name<'static>,
+}
+
+impl Note {
+    pub(crate) fn chain(self) -> Option<WalkedChain> {
+        match self {
+            Self::Chain(chain) => Some(chain),
+            Self::TwoVersions(_) => None,
+        }
+    }
+}
+
+impl WalkedChain {
+    /// The chain whose records are `records`, which ends at `end`.
+    pub(crate) fn of(records: &[Record<'_>], end: Name<'static>) -> Self {
+        let mut sets: Vec<(Name<'static>, RecordType)> = Vec::new();
+        for record in records {
+            let set = (record.name.clone().into_owned(), set_type(record));
+            if !sets.contains(&set) {
+                sets.push(set);
+            }
+        }
+        Self { sets, end }
+    }
+
+    /// Whether `record` is a record of the chain.
+    pub(crate) fn holds(&self, record: &Record<'_>) -> bool {
+        let rtype = set_type(record);
+        self.sets
+            .iter()
+            .any(|(owner, held)| *held == rtype && *owner == record.name)
+    }
+}
+
+/// The type of the set of `record`: for a signature, the type that it covers.
+fn set_type(record: &Record<'_>) -> RecordType {
+    match &record.rdata {
+        RData::Rrsig(signature) => signature.type_covered(),
+        _ => record.record_type(),
+    }
 }
 
 /// What the routing stage decided, before it becomes a message.
@@ -155,6 +217,11 @@ pub(crate) struct Answer<'a> {
     /// answer stays bare behind the aliases of a chase too: no alias goes in front of it and AA stays
     /// clear. Not a failure of the question, so nothing holds it, and the next query tries again.
     pub(crate) unproven: bool,
+    /// What the steps after the walk still need of it, where they need something.
+    pub(crate) note: Option<Box<Note>>,
+    /// The proofs of the aliases that a wildcard made, which the reply gets beside them. `None` for
+    /// each answer with no such alias, which is nearly each one.
+    pub(crate) hops: Option<Box<HopProofs>>,
 }
 
 /// The text of code 0 on a SERVFAIL where every server's answer had an alias chain that cannot be
@@ -171,6 +238,16 @@ impl<'a> Answer<'a> {
             path: sent.then(|| Arc::new(path)),
             ..self
         }
+    }
+
+    /// The same answer, with the proofs of `hops` beside its own.
+    pub(crate) fn with_hops(mut self, hops: Option<Box<HopProofs>>) -> Self {
+        match (&mut self.hops, hops) {
+            (_, None) => {}
+            (Some(held), Some(more)) => held.merge(*more),
+            (none, more) => *none = more,
+        }
+        self
     }
 
     /// The weakest state of the answer, or `Unchecked` where no route validated it.
@@ -272,6 +349,8 @@ impl<'a> Answer<'a> {
             timed_out: false,
             touched: false,
             unproven: false,
+            hops: None,
+            note: None,
             expire: None,
         }
     }
@@ -481,6 +560,8 @@ impl<'a> Answer<'a> {
             timed_out: false,
             touched: false,
             unproven: false,
+            hops: None,
+            note: None,
             expire: None,
             costly: None,
             scope: 0,
@@ -682,6 +763,8 @@ impl<'a> Answer<'a> {
             timed_out: false,
             touched: false,
             unproven: false,
+            hops: None,
+            note: None,
             expire: None,
             costly: None,
             scope: 0,

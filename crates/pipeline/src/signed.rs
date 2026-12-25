@@ -8,8 +8,10 @@
 use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
-use dns_proto::{Message, Name, Rcode, Record, RecordType, Ttl};
+use dns_proto::{Message, Name, Question, RData, Rcode, Record, RecordType, Ttl};
 use metrics::counter;
+use tadoru_core::hops::{HopProof, HopProofs};
+use tadoru_core::{Evidence, RecordSet};
 use zone::{DenialProof, Found, ProofError, Zone};
 
 use crate::answer::Answer;
@@ -65,13 +67,26 @@ impl ProofWarnings {
     }
 }
 
+/// What one step of a walk in a signed zone gives.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a box would allocate for each signed answer, and the value moves one time"
+)]
+pub(crate) enum Turn<'a> {
+    Answer(Answer<'a>),
+    /// An alias to follow, which is in the answer already with its signatures.
+    Alias(Name<'static>),
+}
+
 impl DnsService {
-    /// The signed answer of `zone`, a signed zone, for `name`, or the SERVFAIL of a proof that it
-    /// cannot give. `None` where the caller makes the answer as for an unsigned zone.
+    /// The signed step of `zone`, a signed zone, for `name`: the answer with its signatures and its
+    /// proof, the next name of an alias, or the SERVFAIL of a proof that it cannot give. `None`
+    /// where the caller makes the answer as for an unsigned zone.
     ///
-    /// `aliases` led to `name`, and an answer takes them. `refers` says whether a delegation gets a
-    /// referral rather than recursion. `expire` is the EDNS EXPIRE of the answer. `policy` is the one
-    /// that the resolution started under.
+    /// `aliases` led to `name`, and an answer takes them. `hops` gets the proof of an alias that a
+    /// wildcard made. `refers` says whether a delegation gets a referral rather than recursion.
+    /// `expire` is the EDNS EXPIRE of the answer. `policy` is the one that the resolution started
+    /// under.
     #[cold]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn signed_answer<'a>(
@@ -80,63 +95,135 @@ impl DnsService {
         zone: &Zone,
         name: &Name<'a>,
         aliases: &mut Vec<Record<'a>>,
+        hops: &mut Option<Box<HopProofs>>,
         refers: bool,
         expire: Option<u32>,
         policy: &Policy,
-    ) -> Option<Answer<'a>> {
+    ) -> Option<Turn<'a>> {
         let question = &request.questions[0];
         let found = zone.look_up(name, question.qtype);
-        match answer(zone, name, question.qtype, &found, aliases, refers) {
+        match turn(zone, name, question.qtype, &found, aliases, hops, refers) {
             // A referral speaks for no name of the zone, so it carries no EXPIRE.
-            Ok(Some(answer)) if matches!(found, Found::Referral(_)) => Some(answer),
-            Ok(answer) => answer.map(|answer| answer.with_expire(expire)),
+            Ok(Some(Turn::Answer(answer))) if !matches!(found, Found::Referral(_)) => {
+                Some(Turn::Answer(answer.with_expire(expire)))
+            }
+            Ok(turn) => turn,
             Err(why) => {
-                counter!(telemetry::ZONE_PROOF_FAILED, "reason" => why.label()).increment(1);
-                if self.inner.proof_warnings.due(Instant::now()) {
-                    let zone = zone.id();
-                    let reason = "a signed zone cannot prove an answer, so the query gets SERVFAIL";
-                    match self.names_at(policy) {
-                        true => {
-                            tracing::warn!(%zone, name = %question.name, qtype = %question.qtype, error = %why, "{reason}")
-                        }
-                        false => tracing::warn!(%zone, error = %why, "{reason}"),
-                    }
-                }
-                Some(Answer {
+                self.proof_failed(zone.id(), why.label(), &why, question, policy);
+                Some(Turn::Answer(Answer {
                     unproven: true,
                     ..Answer::code(Rcode::SERVFAIL)
-                })
+                }))
             }
         }
     }
+
+    /// Count a reply of a signed zone that is SERVFAIL for want of a proof, and write the warning
+    /// of it, one a minute at most.
+    #[cold]
+    pub(crate) fn proof_failed(
+        &self,
+        zone: impl std::fmt::Display,
+        why: &'static str,
+        error: &dyn std::fmt::Display,
+        question: &Question<'_>,
+        policy: &Policy,
+    ) {
+        counter!(telemetry::ZONE_PROOF_FAILED, "reason" => why).increment(1);
+        if self.inner.proof_warnings.due(Instant::now()) {
+            let reason = "a signed zone cannot prove an answer, so the query gets SERVFAIL";
+            match self.names_at(policy) {
+                true => {
+                    tracing::warn!(%zone, name = %question.name, qtype = %question.qtype, %error, "{reason}")
+                }
+                false => tracing::warn!(%zone, %error, "{reason}"),
+            }
+        }
+    }
+
+    /// [`Self::proof_failed`] for a reply whose parts hold two versions of one set of the zone at
+    /// `apex`.
+    #[cold]
+    pub(crate) fn two_versions(&self, apex: &Name<'_>, question: &Question<'_>, policy: &Policy) {
+        let zone = policy
+            .settings
+            .zones
+            .covering(apex)
+            .map(|zone| zone.id().to_string())
+            .unwrap_or_default();
+        let error = "two parts of the answer hold two versions of one set";
+        self.proof_failed(zone, "two-versions", &error, question, policy);
+    }
 }
 
-/// The answer for `found` with its signatures and its proof, or `None` for an answer that does not
-/// get them here: an alias, a delegation of a client that gets recursion, a positive answer to ANY
-/// or any answer to it behind an alias, and a question for the type RRSIG.
-fn answer<'a>(
+/// The step for `found` with its signatures and its proof, or `None` for a step that does not get
+/// them here: an ANAME owner, and a delegation of a client that gets recursion.
+fn turn<'a>(
     zone: &Zone,
     name: &Name<'_>,
     qtype: RecordType,
     found: &Found<'_>,
     aliases: &mut Vec<Record<'a>>,
+    hops: &mut Option<Box<HopProofs>>,
     refers: bool,
-) -> Result<Option<Answer<'a>>, NoProof> {
-    if qtype == RecordType::ANY && !aliases.is_empty() {
-        return Ok(None);
-    }
-    let answer = match found {
-        Found::Data(_) | Found::Made(_) if qtype == RecordType::ANY => return Ok(None),
+) -> Result<Option<Turn<'a>>, NoProof> {
+    let mut answer = match found {
+        // No signature goes over an RRSIG set.
+        Found::Data(set) if qtype == RecordType::RRSIG => {
+            let mut records = std::mem::take(aliases);
+            if let Some(first) = set.first() {
+                all_signatures(zone, &first.name, set, &first.name, &mut records);
+            }
+            Answer::authoritative(records)
+        }
+        Found::Made(set) if qtype == RecordType::RRSIG => {
+            let proof = zone.proof(name, found)?;
+            let wildcard = proof.wildcard().ok_or(ProofError::Gap)?;
+            let mut records = std::mem::take(aliases);
+            // The order of the signatures is read at the wildcard, whose labels they count.
+            if let (Some(first), Found::Data(held)) =
+                (set.first(), zone.look_up(wildcard, RecordType::RRSIG))
+            {
+                all_signatures(zone, wildcard, held, &first.name, &mut records);
+            }
+            let mut answer = Answer::authoritative(records);
+            append(zone, &mut answer.authorities, &proof)?;
+            answer
+        }
         Found::Data(set) => {
             let Some(first) = set.first() else {
                 return Ok(None);
             };
-            let signatures = signatures(zone, &first.name, qtype)?;
             let mut records = std::mem::take(aliases);
-            let first = records.len();
-            records.extend(set.iter().chain(usable_first(zone, signatures)).cloned());
-            if qtype == RecordType::NSEC {
-                live_for(&mut records[first..], zone.denial_set_ttl(set, signatures));
+            match qtype {
+                // Each set of the name, and the NSEC record of this owner, which a zone with NSEC3
+                // does not have.
+                RecordType::ANY => {
+                    for of_type in runs(set, Record::record_type) {
+                        let rtype = of_type[0].record_type();
+                        let signatures = signatures(zone, &first.name, rtype)?;
+                        records.extend(
+                            of_type
+                                .iter()
+                                .chain(usable_first(zone, signatures))
+                                .cloned(),
+                        );
+                    }
+                    if let Found::Data(nsec) = zone.look_up(&first.name, RecordType::NSEC) {
+                        let signatures = signatures(zone, &first.name, RecordType::NSEC)?;
+                        let from = records.len();
+                        records.extend(nsec.iter().chain(usable_first(zone, signatures)).cloned());
+                        live_for(&mut records[from..], zone.denial_set_ttl(nsec, signatures));
+                    }
+                }
+                _ => {
+                    let signatures = signatures(zone, &first.name, qtype)?;
+                    let from = records.len();
+                    records.extend(set.iter().chain(usable_first(zone, signatures)).cloned());
+                    if qtype == RecordType::NSEC {
+                        live_for(&mut records[from..], zone.denial_set_ttl(set, signatures));
+                    }
+                }
             }
             Answer::authoritative(records).with_addresses_in(zone)
         }
@@ -149,24 +236,24 @@ fn answer<'a>(
             };
             let proof = zone.proof(name, found)?;
             let wildcard = proof.wildcard().ok_or(ProofError::Gap)?;
-            let signatures = signatures(zone, wildcard, qtype)?;
             let mut records = std::mem::take(aliases);
-            records.extend(set.iter().cloned());
-            records.extend(usable_first(zone, signatures).map(|signature| {
-                let mut signature = signature.clone();
-                signature.name = first.name.clone();
-                // The zone made the NSEC set with the lifetime of a denial.
-                if qtype == RecordType::NSEC {
-                    signature.ttl = first.ttl;
-                }
-                signature
-            }));
+            for of_type in runs(set, Record::record_type) {
+                let rtype = of_type[0].record_type();
+                let signatures = signatures(zone, wildcard, rtype)?;
+                records.extend(of_type.iter().cloned());
+                let made = renamed(usable_first(zone, signatures), &first.name);
+                records.extend(made.map(|mut signature| {
+                    // The zone made the NSEC set with the lifetime of a denial.
+                    if rtype == RecordType::NSEC {
+                        signature.ttl = first.ttl;
+                    }
+                    signature
+                }));
+            }
             let mut answer = Answer::authoritative(records).with_addresses_in(zone);
             append(zone, &mut answer.authorities, &proof)?;
             answer
         }
-        // The bitmap of the denial says that the name has signatures.
-        Found::NoData if qtype == RecordType::RRSIG => return Ok(None),
         Found::NoData => denied(zone, name, found, Rcode::NOERROR, aliases)?,
         Found::Missing => denied(zone, name, found, Rcode::NXDOMAIN, aliases)?,
         Found::Referral(_) if !refers => return Ok(None),
@@ -189,13 +276,178 @@ fn answer<'a>(
             answer.authorities.extend(added);
             answer
         }
-        Found::Alias(_)
-        | Found::MadeAlias(_)
-        | Found::Rewritten { .. }
-        | Found::TooLong(_)
-        | Found::Flattened { .. } => return Ok(None),
+        Found::Alias(alias) => {
+            let RData::Cname(target) = &alias.rdata else {
+                return Ok(None);
+            };
+            let signatures = signatures(zone, &alias.name, RecordType::CNAME)?;
+            aliases.push((*alias).clone());
+            aliases.extend(usable_first(zone, signatures).cloned());
+            return Ok(Some(Turn::Alias(target.clone())));
+        }
+        Found::MadeAlias(alias) => {
+            let RData::Cname(target) = &alias.rdata else {
+                return Ok(None);
+            };
+            let proof = zone.proof(name, found)?;
+            let wildcard = proof.wildcard().ok_or(ProofError::Gap)?;
+            let signatures = signatures(zone, wildcard, RecordType::CNAME)?;
+            hops.get_or_insert_default().push(HopProof {
+                owner: alias.name.clone(),
+                class: alias.class,
+                covered: RecordType::CNAME,
+                judged: false,
+                sets: evidence(zone, &proof)?,
+            });
+            aliases.push(alias.clone());
+            aliases.extend(renamed(usable_first(zone, signatures), &alias.name));
+            return Ok(Some(Turn::Alias(target.clone())));
+        }
+        // The alias that a DNAME makes takes no signature: that of the DNAME stands for it (RFC
+        // 6672 section 5.3.1). A chain can use one DNAME two times, and its set goes in one time.
+        Found::Rewritten { dname, alias } => {
+            let RData::Cname(target) = &alias.rdata else {
+                return Ok(None);
+            };
+            push_dname(zone, dname, aliases)?;
+            aliases.push(alias.clone());
+            if qtype != RecordType::CNAME {
+                return Ok(Some(Turn::Alias(target.clone())));
+            }
+            Answer::authoritative(std::mem::take(aliases))
+        }
+        Found::TooLong(dname) => {
+            push_dname(zone, dname, aliases)?;
+            Answer {
+                rcode: Rcode::YXDOMAIN,
+                ..Answer::authoritative(std::mem::take(aliases))
+            }
+        }
+        Found::Flattened { .. } => return Ok(None),
     };
-    Ok(Some(answer))
+    sign_additionals(&mut answer, zone);
+    Ok(Some(Turn::Answer(answer)))
+}
+
+/// The runs of `set` whose records have one `key`, which reads each record two times at most. A
+/// zone holds each set of a name in one run.
+fn runs<T, K: PartialEq>(set: &[T], key: impl Fn(&T) -> K) -> impl Iterator<Item = &[T]> {
+    set.chunk_by(move |one, next| key(one) == key(next))
+}
+
+/// Each record of `signatures` with `owner` as its owner.
+fn renamed<'s, 'a: 's>(
+    signatures: impl Iterator<Item = &'s Record<'static>> + 's,
+    owner: &'s Name<'static>,
+) -> impl Iterator<Item = Record<'a>> + 's {
+    signatures.map(|signature| {
+        let mut signature: Record<'a> = signature.clone();
+        signature.name = owner.clone();
+        signature
+    })
+}
+
+/// Put `dname` with its signatures behind `aliases`, where they do not hold it.
+fn push_dname<'a>(
+    zone: &Zone,
+    dname: &Record<'static>,
+    aliases: &mut Vec<Record<'a>>,
+) -> Result<(), NoProof> {
+    if aliases.contains(dname) {
+        return Ok(());
+    }
+    let signatures = signatures(zone, &dname.name, RecordType::DNAME)?;
+    aliases.push(dname.clone());
+    aliases.extend(usable_first(zone, signatures).cloned());
+    Ok(())
+}
+
+/// Put behind `records` the signatures of `set`, the RRSIG records of `zone` at `owner`, at the
+/// name `at`: those over each type as `usable_first` orders them, and those over the NSEC set for
+/// the lifetime that a denial has.
+fn all_signatures<'a>(
+    zone: &Zone,
+    owner: &Name<'_>,
+    set: &[Record<'static>],
+    at: &Name<'static>,
+    records: &mut Vec<Record<'a>>,
+) {
+    let covered = |record: &Record<'static>| match &record.rdata {
+        RData::Rrsig(rrsig) => Some(rrsig.type_covered()),
+        _ => None,
+    };
+    for of_type in runs(set, covered) {
+        let from = records.len();
+        records.extend(renamed(usable_first(zone, of_type), at));
+        if covered(&of_type[0]) == Some(RecordType::NSEC)
+            && let Found::Data(nsec) = zone.look_up(owner, RecordType::NSEC)
+        {
+            live_for(&mut records[from..], zone.denial_set_ttl(nsec, of_type));
+        }
+    }
+}
+
+/// The sets of `proof` as evidence, with the lifetime that a denial of `zone` has.
+fn evidence(zone: &Zone, proof: &DenialProof<'_>) -> Result<Evidence, NoProof> {
+    let sets = proof
+        .records()
+        .map(|proven| {
+            let mut record = proven.record.clone();
+            record.ttl =
+                zone.denial_set_ttl(std::slice::from_ref(proven.record), proven.signatures);
+            let signatures = usable_first(zone, proven.signatures).cloned().collect();
+            RecordSet::new(vec![record])
+                .filter(|_| !proven.signatures.is_empty())
+                .and_then(|set| set.with_signatures(signatures))
+        })
+        .collect::<Option<Vec<_>>>();
+    sets.and_then(|sets| Evidence::new(sets, Vec::new()))
+        .ok_or(NoProof::NoSignature)
+}
+
+/// Put behind each set of the additional section that `zone` holds with authority its signatures. A
+/// set that has none goes out alone: glue below a cut, and a set that nobody signed.
+fn sign_additionals(answer: &mut Answer<'_>, zone: &Zone) {
+    let section = &mut answer.additionals;
+    let mut at = 0;
+    while let Some(first) = section.get(at) {
+        let (owner, rtype) = (&first.name, first.record_type());
+        let end = at
+            + section[at..]
+                .iter()
+                .take_while(|next| next.name == *owner && next.record_type() == rtype)
+                .count();
+        // The signatures, and for a set that a wildcard made the owner that they take.
+        let (signatures, owner) = match zone.look_up(owner, rtype) {
+            Found::Data(_) => (zone.signatures(owner, rtype), None),
+            Found::Made(_) => match zone.synthesis_source(owner) {
+                Some(source) => (
+                    zone.signatures(&source, rtype),
+                    Some(owner.clone().into_owned()),
+                ),
+                None => (Default::default(), None),
+            },
+            _ => (Default::default(), None),
+        };
+        at = end + signatures.len();
+        let placed = |signature: &Record<'static>| {
+            let mut signature = signature.clone();
+            if let Some(owner) = &owner {
+                signature.name = owner.clone();
+            }
+            signature
+        };
+        // The order matters for a copy alone. A splice of a known length takes no buffer beside
+        // the section.
+        match zone.is_copy() {
+            true => {
+                section.splice(end..end, usable_first(zone, signatures).map(placed));
+            }
+            false => {
+                section.splice(end..end, signatures.iter().map(placed));
+            }
+        }
+    }
 }
 
 /// The denial `rcode` of `name`: the SOA with its signatures, and then the proof.

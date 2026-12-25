@@ -62,6 +62,14 @@ it keeps them all. With DO set, the answer holds the signatures
 of its records. A record that a wildcard made also comes with the NSEC or NSEC3 record that proves
 that no closer name exists. A client that checks signatures itself needs that record.
 
+A signed zone of this server signs each alias of a chain, and each record set that it adds to the
+additional section. A record set with no signature there goes out alone, and a client that checks
+signatures does not trust it.
+
+A zone and a signed zone below it each hold an NSEC record at the name of the cut. Where one answer
+needs both, it ends at the alias that leads into the lower zone. A resolver then asks that zone for
+the target.
+
 ## A SERVFAIL from a signature that failed
 
 A `bogus` answer is SERVFAIL with an Extended DNS Error code, which `dig` shows on an `EDE:` line.

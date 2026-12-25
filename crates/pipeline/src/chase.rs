@@ -446,6 +446,9 @@ pub(crate) fn joined_chain<'a>(mut prefix: Answer<'a>, chased: Answer<'a>) -> An
     Answer {
         arrived: None,
         rcode: chased.rcode,
+        // An alias answers ANY and the type RRSIG, so no join puts an alias in front of a walked
+        // chain.
+        note: chased.note,
         records: prefix.records.into_iter().chain(chased.records).collect(),
         // The authority section of the chased answer, so a negative one stays worth remembering
         // downstream. It is the external zone's SOA and not this server's, which is what the name
@@ -453,6 +456,13 @@ pub(crate) fn joined_chain<'a>(mut prefix: Answer<'a>, chased: Answer<'a>) -> An
         authorities: chased.authorities,
         // Still true about the question's name, whoever answered for the target.
         authoritative: prefix.authoritative,
+        hops: match (prefix.hops, chased.hops) {
+            (Some(mut held), Some(more)) => {
+                held.merge(*more);
+                Some(held)
+            }
+            (held, more) => held.or(more),
+        },
         verdict,
         held,
         // The upstream that each half named itself, and not one read again from the joined path,
@@ -2301,6 +2311,7 @@ impl DnsService {
                 Route::Zone(zone) => {
                     let authoritative = aliased.authoritative;
                     let source = aliased.source;
+                    let hops = aliased.hops;
                     // The exchanges that brought the chain here, which the zone's answer does not
                     // hold.
                     let before = aliased.path.clone();
@@ -2338,6 +2349,7 @@ impl DnsService {
                         touched: ended.touched || touched,
                         ..ended
                     }
+                    .with_hops(hops)
                 }
                 _ => {
                     self.chase_outside(request, aliased, target, state, policy, deciding, true)

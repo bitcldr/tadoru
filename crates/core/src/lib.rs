@@ -28,6 +28,7 @@ pub mod expiry;
 pub mod exposure;
 pub mod forward;
 pub mod forwarder;
+pub mod hops;
 pub mod identity;
 pub mod key;
 pub mod listen_entry;

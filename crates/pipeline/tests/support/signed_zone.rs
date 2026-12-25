@@ -202,7 +202,18 @@ pub fn signed_at<K: ZoneKey>(
     now: u64,
 ) -> Option<Zone> {
     let source = plain(apex, text)?;
-    let soa = source.served_soa().serial;
+    let serial = source.served_soa().serial.value();
+    made(source, serial, denial, keys, now)
+}
+
+/// The signed form of `source`, which serves the serial `serial`.
+fn made<K: ZoneKey>(
+    source: Zone,
+    serial: u32,
+    denial: Denial,
+    keys: &[K],
+    now: u64,
+) -> Option<Zone> {
     let rules = SigningRules {
         days: SignatureDays::new(30).unwrap(),
         denial,
@@ -220,12 +231,23 @@ pub fn signed_at<K: ZoneKey>(
     {
         Judged::Changed(changed) => Some(
             changed
-                .finish(Serial::new(soa.value()), keys, &limit)
+                .finish(Serial::new(serial), keys, &limit)
                 .expect("a version")
                 .into_zone(),
         ),
         Judged::Same(_) => panic!("there is no version before"),
     }
+}
+
+/// [`signed`], with `serial` as the served serial.
+pub fn signed_serving<K: ZoneKey>(
+    apex: &str,
+    text: &str,
+    serial: u32,
+    denial: Denial,
+    keys: &[K],
+) -> Option<Zone> {
+    made(plain(apex, text)?, serial, denial, keys, NOW)
 }
 
 /// [`signed_at`] at [`NOW`].
@@ -417,6 +439,19 @@ pub enum Took {
 }
 
 /// The set of `rtype` at `owner` in `section`, with its signatures.
+/// The records of `reply` that belong to the zone `apex`.
+fn part(reply: &Message<'static>, apex: &Name<'_>) -> Message<'static> {
+    let mut part = reply.clone();
+    for section in [
+        &mut part.answers,
+        &mut part.authorities,
+        &mut part.additionals,
+    ] {
+        section.retain(|record| record.name.is_subdomain_of(apex));
+    }
+    part
+}
+
 fn set_in(section: &[Record<'static>], owner: &Name<'_>, rtype: RecordType) -> Option<RecordSet> {
     let (mut set, mut signatures) = (Vec::new(), Vec::new());
     for record in section.iter().filter(|record| record.name == *owner) {
@@ -498,8 +533,8 @@ pub fn damage(record: &mut Record<'static>) -> bool {
 }
 
 /// Judge `reply`, whole, to the question for `qtype` at `asked` as a validator with `keys` does, or
-/// say what is wrong with it. An alias in front of the end of a chain has no signature yet, so the
-/// judge follows it and takes it as it is.
+/// say what is wrong with it. Each alias of the zone of `keys` is judged hop by hop. An alias of
+/// another zone is followed and taken as it is.
 pub fn judge(
     reply: &Message<'static>,
     asked: &Name<'static>,
@@ -523,62 +558,125 @@ pub fn judge(
         }
     }
     let end = end_of(reply, asked, qtype);
+    // The records of denial that a claim read, so that none is one too many.
+    let mut used = std::collections::BTreeSet::new();
     let mut proves = |claim: Claim<'_>| -> Result<(), String> {
         let evidence = evidence(reply);
         let planned = plan(claim, &evidence, &mut budget).map_err(|why| format!("{why:?}"))?;
-        if planned.uses().len() != evidence.sets().len() {
-            return Err(String::from("a record of the proof is one too many"));
-        }
+        used.extend(
+            planned
+                .uses()
+                .iter()
+                .map(|set| (set.name().to_string(), set.rtype())),
+        );
         planned
             .verify(keys, now, &mut budget)
             .map(drop)
             .map_err(|why| format!("{why:?}"))
     };
+    // Each signature of the zone is judged alone: one that verifies says nothing about the next.
+    // A validator leaves out the signature of another signer.
     let verified = |section: &[Record<'static>], owner: &Name<'_>, rtype: RecordType| {
         let set = set_in(section, owner, rtype).ok_or(format!("no {rtype} at {owner}"))?;
-        keys.verify(&set, now, &mut CryptoBudget::default())
-            .map_err(|why| format!("{rtype} at {owner}: {why:?}"))
+        let mut taken = None;
+        for alone in section.iter().filter(|record| {
+            record.name == *owner
+                && kind(record) == (RecordType::RRSIG, Some(rtype))
+                && matches!(&record.rdata, RData::Rrsig(rrsig) if rrsig.signer_name() == keys.zone())
+        }) {
+            let set = RecordSet::new(set.to_records(set.ttl()))
+                .and_then(|set| set.with_signatures(vec![alone.clone()]))
+                .ok_or(format!("no {rtype} at {owner}"))?;
+            let one = keys
+                .verify(&set, now, &mut CryptoBudget::default())
+                .map_err(|why| format!("{rtype} at {owner}: {why:?}"))?;
+            taken = Some(one);
+        }
+        taken.ok_or(format!("no signature over {rtype} at {owner}"))
     };
-    if set_in(&reply.answers, &end, qtype).is_some() {
-        return match verified(&reply.answers, &end, qtype)?.expansion {
-            Expansion::None => {
-                let bare = reply.authorities.is_empty();
-                bare.then_some(Took::Data)
-                    .ok_or(String::from("an authority section"))
+    for alias in &reply.answers {
+        let rtype = alias.record_type();
+        if !matches!(rtype, RecordType::CNAME | RecordType::DNAME)
+            || rtype == qtype
+            || !alias.name.is_subdomain_of(keys.zone())
+        {
+            continue;
+        }
+        let signer = reply.answers.iter().find_map(|record| match &record.rdata {
+            RData::Rrsig(rrsig) if record.name == alias.name && rrsig.type_covered() == rtype => {
+                Some(rrsig.signer_name().clone())
             }
+            _ => None,
+        });
+        match signer {
+            Some(signer) if signer != *keys.zone() => continue,
+            Some(_) => {}
+            // The alias that a DNAME made takes no signature of its own.
+            None if reply.answers.iter().any(|dname| {
+                dname.record_type() == RecordType::DNAME
+                    && dname.name != alias.name
+                    && alias.name.is_subdomain_of(&dname.name)
+            }) =>
+            {
+                continue;
+            }
+            None => return Err(format!("{} stands alone", line(alias))),
+        }
+        if let Expansion::Wildcard { closest_encloser } =
+            verified(&reply.answers, &alias.name, rtype)?.expansion
+        {
+            proves(Claim::Wildcard {
+                name: &alias.name,
+                closest_encloser: &closest_encloser,
+            })?;
+        }
+    }
+    let denies =
+        |record: &&Record<'_>| matches!(record.record_type(), RecordType::SOA | RecordType::NS);
+    let soa = reply
+        .authorities
+        .iter()
+        .find(|record| record.record_type() == RecordType::SOA);
+    let took = if set_in(&reply.answers, &end, qtype).is_some() {
+        match verified(&reply.answers, &end, qtype)?.expansion {
+            Expansion::None => Took::Data,
             Expansion::Wildcard { closest_encloser } => {
                 proves(Claim::Wildcard {
                     name: &end,
                     closest_encloser: &closest_encloser,
                 })?;
-                Ok(Took::Wildcard)
+                Took::Wildcard
             }
-        };
-    }
-    let soa = reply
-        .authorities
-        .iter()
-        .find(|record| record.record_type() == RecordType::SOA);
-    if let Some(soa) = soa {
+        }
+    } else if let Some(soa) = soa {
         verified(&reply.authorities, &soa.name, RecordType::SOA)?;
         if reply.rcode() == Rcode::NXDOMAIN {
-            return proves(Claim::NoName { name: &end }).map(|()| Took::NoName);
+            proves(Claim::NoName { name: &end })?;
+            Took::NoName
+        } else {
+            proves(Claim::NoData { name: &end, qtype })?;
+            Took::NoData
         }
-        return proves(Claim::NoData { name: &end, qtype }).map(|()| Took::NoData);
+    } else if reply.authorities.iter().find(denies).is_none() && end != *asked {
+        Took::Aliases
+    } else {
+        let cut = reply
+            .authorities
+            .iter()
+            .find(|record| record.record_type() == RecordType::NS)
+            .ok_or(String::from("no SOA and no NS"))?;
+        if set_in(&reply.authorities, &cut.name, RecordType::DS).is_some() {
+            verified(&reply.authorities, &cut.name, RecordType::DS)?;
+            Took::SignedReferral
+        } else {
+            proves(Claim::Unsigned { cut: &cut.name })?;
+            Took::UnsignedReferral
+        }
+    };
+    if used.len() != evidence(reply).sets().len() {
+        return Err(String::from("a record of the proof is one too many"));
     }
-    if reply.authorities.is_empty() && end != *asked {
-        return Ok(Took::Aliases);
-    }
-    let cut = reply
-        .authorities
-        .iter()
-        .find(|record| record.record_type() == RecordType::NS)
-        .ok_or(String::from("no SOA and no NS"))?;
-    if set_in(&reply.authorities, &cut.name, RecordType::DS).is_some() {
-        verified(&reply.authorities, &cut.name, RecordType::DS)?;
-        return Ok(Took::SignedReferral);
-    }
-    proves(Claim::Unsigned { cut: &cut.name }).map(|()| Took::UnsignedReferral)
+    Ok(took)
 }
 
 /// Hold `cut`, a reply that can be truncated, to `whole`: each section is a part of that of `whole`
@@ -653,7 +751,8 @@ fn drawn_name(draw: &mut dyn FnMut(u64) -> u64) -> String {
 
 /// Draw a small zone, sign it, ask it some questions, and hold each reply to the rules: a whole
 /// answer validates, a truncated one holds whole sets, and one to a query with DO clear has the
-/// octets of the zone that is not signed. It gives the kind of the chain and what the validator took,
+/// octets of the zone that is not signed. An alias can lead into a second signed zone, `other.test`,
+/// whose part of the reply its own keys judge. It gives the kind of the chain and what the validator took,
 /// or `None` where the zone takes no signature. `draw` gives a number below its bound.
 ///
 /// Left out of the validation until the signing of an answer is complete: a positive answer to ANY,
@@ -664,6 +763,9 @@ pub fn hold_a_drawn_zone(
 ) -> Option<(Denial, Vec<Took>)> {
     use RecordType as T;
     const APEX: &str = "example.test";
+    const OTHER: &str = "other.test";
+    const AWAY: &str = "$TTL 300\n@ IN SOA ns admin 5 3600 600 604800 300\n@ IN NS ns\n\
+                        ns IN A 192.0.2.1\naway IN A 192.0.2.4\n";
     let form = usize::try_from(draw(6)).unwrap();
     let minimum = [60, 300, 900][form % 3];
     let denial = [Denial::Nsec, Denial::Nsec3][form / 3];
@@ -676,7 +778,7 @@ pub fn hold_a_drawn_zone(
             0 => format!("{owner} IN A 192.0.2.2\n"),
             1 | 2 => format!("{owner} IN TXT \"t\"\n"),
             3 => match draw(4) {
-                0 => format!("{owner} IN CNAME away.example.com.\n"),
+                0 => format!("{owner} IN CNAME away.other.test.\n"),
                 _ => format!("{owner} IN CNAME {}\n", drawn_name(draw)),
             },
             4 => format!("{owner} IN NS ns\n"),
@@ -693,8 +795,13 @@ pub fn hold_a_drawn_zone(
         .collect();
     let zone = signed(APEX, &text, denial, &keys)?;
     let validator = keys_of(&zone, keys[0].dnskey());
-    let bare = Server::serving(vec![plain(APEX, &text).expect("a zone")]);
-    let server = Server::serving(vec![zone]);
+    let other = signed(OTHER, AWAY, denial, &keys)?;
+    let others = keys_of(&other, keys[0].dnskey());
+    let bare = Server::serving(vec![
+        plain(APEX, &text).expect("a zone"),
+        plain(OTHER, AWAY).expect("a zone"),
+    ]);
+    let server = Server::serving(vec![zone, other]);
     let mut took = Vec::new();
     for _ in 0..questions {
         let asked = match draw(12) {
@@ -721,7 +828,11 @@ pub fn hold_a_drawn_zone(
             checking_disabled: draw(2) == 1,
             ..CLEAR
         };
-        if (qtype != T::NSEC || denial == Denial::Nsec3) && !(at_apex && qtype == T::ANY) {
+        // The type RRSIG gives the signatures of a signed zone, whatever DO says.
+        if qtype != T::RRSIG
+            && (qtype != T::NSEC || denial == Denial::Nsec3)
+            && !(at_apex && qtype == T::ANY)
+        {
             for transport in [Transport::Udp, Transport::Tcp] {
                 let query = query(&asked, qtype, bits);
                 let (signed, bare) = (server.ask(&query, transport), bare.ask(&query, transport));
@@ -736,7 +847,8 @@ pub fn hold_a_drawn_zone(
         let whole = server.whole(&asked, qtype, bits);
         assert!(!whole.flags.authentic_data(), "{what}");
         assert_ne!(whole.rcode(), Rcode::SERVFAIL, "{what}");
-        if qtype != T::ANY {
+        // Over plain UDP ANY and the type RRSIG keep a part of the answer, with TC clear.
+        if !matches!(qtype, T::ANY | T::RRSIG) {
             let size = 512 + u16::try_from(draw(1_000)).unwrap();
             let bits = Bits {
                 size: Some(size),
@@ -748,9 +860,18 @@ pub fn hold_a_drawn_zone(
             holds_whole_sets(&whole, &cut, required_glue(&whole));
         }
 
+        // The judge reads the set of one type, so an answer with records to ANY or to the type
+        // RRSIG is not its question.
         let later = match qtype {
-            T::RRSIG => true,
-            T::ANY => !whole.answers.is_empty(),
+            T::RRSIG | T::ANY => whole.answers.iter().any(|record| {
+                let rtype = match &record.rdata {
+                    RData::Rrsig(rrsig) => rrsig.type_covered(),
+                    _ => record.record_type(),
+                };
+                // A record of the chain that leads away is not the answer at the end of it.
+                !matches!(rtype, T::DNAME | T::CNAME)
+                    || (record.name == name(&asked) && record.record_type() != T::CNAME)
+            }),
             // The CNAME of a DNAME takes no signature. That of the DNAME stands for it.
             T::CNAME => whole
                 .answers
@@ -761,9 +882,31 @@ pub fn hold_a_drawn_zone(
         if later {
             continue;
         }
-        match judge_drawn(&whole, &name(&asked), qtype, &name(APEX), &validator) {
-            Ok(one) => took.extend(one),
-            Err(why) => panic!("{why}: {what}"),
+        // A question for CNAME does not follow the alias.
+        let crossed = whole.answers.iter().find_map(|record| match &record.rdata {
+            RData::Cname(target) if qtype != T::CNAME && target.is_subdomain_of(others.zone()) => {
+                Some(target.clone())
+            }
+            _ => None,
+        });
+        let mut parts = Vec::new();
+        match crossed {
+            Some(target) => {
+                parts.push((
+                    part(&whole, validator.zone()),
+                    name(&asked),
+                    &validator,
+                    APEX,
+                ));
+                parts.push((part(&whole, others.zone()), target, &others, OTHER));
+            }
+            None => parts.push((whole, name(&asked), &validator, APEX)),
+        }
+        for (reply, asked, keys, apex) in parts {
+            match judge_drawn(&reply, &asked, qtype, &name(apex), keys) {
+                Ok(one) => took.extend(one),
+                Err(why) => panic!("{why}: {what}"),
+            }
         }
     }
     Some((denial, took))

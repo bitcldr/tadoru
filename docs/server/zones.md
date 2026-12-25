@@ -372,6 +372,10 @@ gets every set. A large answer to a small query over UDP lets a forged query flo
 the server keeps that answer small (RFC 8482). The same holds for an answer from the cache or an
 upstream.
 
+Where a DNAME of your zone maps the name, this one set is at the end of the chain, and the DNAME and
+the alias stay in front of it. For a signed zone, a question of type RRSIG over plain UDP gets the
+signatures of one record type only. The other transports get all of them.
+
 ```bash
 dig @127.0.0.1 -p 5300 nas.home.arpa ANY        # one set
 dig @127.0.0.1 -p 5300 nas.home.arpa ANY +tcp   # every set
@@ -484,7 +488,11 @@ A query for `nas.old.home.arpa` answers the DNAME, an alias from `nas.old.home.a
 `nas.home.arpa`, and the address of `nas.home.arpa`. The alias carries the lifetime of the DNAME. A
 name below the owner can hold no record of its own, because the mapping answers for all of them.
 A mapping that makes a name longer than 255 bytes answers YXDOMAIN, which says that the name
-cannot exist. Each DNAME counts as one link of the chain of 8 aliases.
+cannot exist. Each DNAME counts as one link of the chain of 8 aliases. An answer holds each DNAME one
+time, although a chain can use it more than one time.
+
+A query of type CNAME for a name below the owner answers the DNAME and the alias, and stops there.
+The answer is NOERROR, whether the target exists or not.
 
 ## A name with the addresses of another name
 

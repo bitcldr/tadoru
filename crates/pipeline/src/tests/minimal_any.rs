@@ -339,6 +339,43 @@ fn the_proof_of_a_wildcard_stays_with_do_set() {
     }
 }
 
+/// An answer that holds a CNAME alone at the name is trimmed as each other one: the CNAME stays,
+/// the authority section keeps the proof with DO set, and the additional section goes.
+#[test]
+fn a_cname_alone_is_trimmed_as_each_other_answer() {
+    for dnssec_ok in [true, false] {
+        let alias = cname_at("www.example.com", "www.example.net");
+        let mut answer = Answer::authoritative(vec![alias.clone()]);
+        answer.authorities = vec![
+            nsec_at("v.example.com"),
+            signature_over("v.example.com", RecordType::NSEC),
+        ];
+        answer.additionals = vec![a_record("ns.example.com")];
+        answer.required = 1;
+        one_set_of_any(&mut answer, &question_of("www.example.com"), dnssec_ok);
+        assert_eq!(answer.records, [alias]);
+        assert_eq!(answer.authorities.len(), if dnssec_ok { 2 } else { 0 });
+        assert!(answer.additionals.is_empty());
+        assert_eq!(answer.required, 0);
+    }
+}
+
+/// A DNAME that rewrites no name of the chain leaves the trim of the other sections as it is.
+#[test]
+fn a_dname_that_rewrites_nothing_does_not_keep_the_other_sections() {
+    for dnssec_ok in [true, false] {
+        let mut answer =
+            Answer::authoritative(vec![dname_record("other.example.org", "example.net")]);
+        answer.authorities = vec![a_record("ns.example.com")];
+        answer.additionals = vec![a_record("ns.example.com")];
+        answer.required = 1;
+        one_set_of_any(&mut answer, &question_of("www.example.com"), dnssec_ok);
+        assert!(answer.records.is_empty(), "{:?}", answer.records);
+        assert!(answer.authorities.is_empty() && answer.additionals.is_empty());
+        assert_eq!(answer.required, 0);
+    }
+}
+
 /// The invariants over many answers of random owners and types, from a fixed seed: the result is
 /// a subset of the answer in its order, holds the records of one key at the name (one type, or the
 /// signatures of one type), keeps of another name only a DNAME above the name and, with DO set,

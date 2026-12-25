@@ -1,7 +1,7 @@
 //! Where a name goes: the routes of a policy, their build, and the answer of a zone, a stub or a
 //! route that reads the answer of another.
 
-use crate::answer::Answer;
+use crate::answer::{Answer, Note, WalkedChain};
 use crate::chase::{
     AliasExit, ChaseState, LeadsTo, Rewrites, alias_step, alias_target, chain_failure,
     dname_rewrites, held_within, joined_chain, joined_path, joined_upstream, kept_before,
@@ -2307,6 +2307,9 @@ impl DnsService {
         deciding: Deciding<'_>,
         recursion: bool,
     ) -> Answer<'a> {
+        // The proof of each alias that a wildcard of a signed zone made, which every exit of the
+        // walk below takes.
+        let mut hops = None;
         let question = &request.questions[0];
         // The answer being built: each alias of the chain, and then the records the last name
         // holds. Empty for the answers with no alias in them, which are most of them.
@@ -2327,341 +2330,369 @@ impl DnsService {
         // the revision, so the loop below cannot run out inside a published snapshot. It is
         // bounded anyway, because a query path with an unbounded walk in it is one bad
         // validation away from a hang.
-        for _ in 0..=zone::MAX_CHAIN {
-            // `query_from`: a zone an operator wrote
-            // answers only the clients of its networks. The zones this build serves itself answer
-            // everybody, and the lookups of the server itself have no client. Each zone of a chase
-            // is checked. Ahead of the stopped zone below, so a refusal says nothing about the state
-            // of the zone.
-            // The list of the zone's own `zone.toml`, and else the one of `[zones]`, and for a DS
-            // question at the apex of a zone below, that zone's list too.
-            if let Origin::Client { address, transport } = deciding.origin
-                && holder.origin() == zone::Origin::Operator
-                && !policy.may_ask(holder, &name, question.qtype, address)
-            {
-                // Two routes past the zones of the operator are taken, in the order of
-                // `Policy::route`: a `[[forward]]` that covers the name, then a built-in zone that
-                // covers it. Every other name of the zone is refused, and is never asked about
-                // anywhere: the names of a narrowed zone stay inside the network (the choice of the
-                // maintainer). Review found a REFUSED under `home.arpa` that told which names held
-                // a zone, and then a built-in zone ahead of a forward.
-                //
-                // A forward is work done for the client, so a client that this server does not
-                // resolve for gets the refusal of `decide` there, as on a server without the zone.
-                // A client that it resolves for is asked about at the forward, with RD as it set
-                // it. A built-in zone answers anybody: `home.arpa` above a zone of the operator, or
-                // a private reverse range that the operator's zone of the same apex shadows.
-                //
-                // A zone of the operator above this one does not answer for it, even where the
-                // client may ask that zone: the names of the narrowed zone stay its own.
-                if let Some((_, forwarder)) = policy.forward_for(&name) {
-                    if !recursion {
-                        return Answer::refused_in_zone(answer, transport);
-                    }
-                    let forwarder = Arc::clone(forwarder);
-                    if answer.is_empty() {
-                        return self
-                            .ask_elsewhere(request, policy, Some(forwarder), &deciding)
-                            .await;
-                    }
-                    // The chase takes the forward too: it reads the forward of its target first.
-                    let target = name.clone().into_owned();
-                    // Boxed: a chase across routes is a cold arm, so its state stays out of the future of a plain
-                    // query.
-                    return Box::pin(self.chase_outside(
-                        request,
-                        Answer {
-                            authoritative,
-                            ..Answer::authoritative(answer)
-                        },
-                        target,
-                        state,
-                        policy,
-                        deciding,
-                        recursion,
-                    ))
-                    .await;
-                }
-                match policy
-                    .settings
-                    .built_in_zones
-                    .covering_in(&name, zone::Origin::BuiltIn)
+        // How many records of the answer are aliases, at the last name that the walk looked up.
+        let mut links = 0;
+        let ended = 'walk: {
+            for _ in 0..=zone::MAX_CHAIN {
+                links = answer.len();
+                // `query_from`: a zone an operator wrote
+                // answers only the clients of its networks. The zones this build serves itself answer
+                // everybody, and the lookups of the server itself have no client. Each zone of a chase
+                // is checked. Ahead of the stopped zone below, so a refusal says nothing about the state
+                // of the zone.
+                // The list of the zone's own `zone.toml`, and else the one of `[zones]`, and for a DS
+                // question at the apex of a zone below, that zone's list too.
+                if let Origin::Client { address, transport } = deciding.origin
+                    && holder.origin() == zone::Origin::Operator
+                    && !policy.may_ask(holder, &name, question.qtype, address)
                 {
-                    Some(built_in) => holder = built_in,
-                    None => return Answer::refused_in_zone(answer, transport),
-                }
-            }
-            // One load of the cell of a copy decides both the stop and EXPIRE, for each hop in it.
-            let served = match last {
-                Some((zone, served)) if std::ptr::eq(zone, holder) => served,
-                _ => crate::stop::served(holder, deciding.clock),
-            };
-            last = Some((holder, served));
-            let expire = *expire.get_or_insert_with(|| match asks_expire {
-                true => crate::expire::seconds_of(holder, served),
-                false => None,
-            });
-            // A zone that the start stopped answers nothing: its files can lack an update that was
-            // answered, or hold a record that an update took away. A copy past its deadline answers
-            // the same, before the refresh task publishes its stop.
-            // An alias into it ends the same way.
-            // The aliases that led here are true, as the arm of an ANAME owner keeps them.
-            if let crate::stop::Served::Stopped(_) = served {
-                return match answer.is_empty() {
-                    true => Answer::code(Rcode::SERVFAIL),
-                    false => Answer {
-                        rcode: Rcode::SERVFAIL,
-                        ..Answer::authoritative(answer)
-                    },
-                };
-            }
-            // A signed zone looks the name up on its own, so an unsigned one pays for no more than the
-            // test, and no value of it lives across a wait below.
-            if holder.signed().is_some()
-                && dnssec_ok(request)
-                && let Some(signed) = self.signed_answer(
-                    request,
-                    holder,
-                    &name,
-                    &mut answer,
-                    refers(request, policy, recursion),
-                    expire,
-                    policy,
-                )
-            {
-                return signed;
-            }
-            // The arms that answer return. The arms of an alias give the name to look up next.
-            let target = match holder.look_up(&name, question.qtype) {
-                zone::Found::Data(records) => {
-                    let first = answer.len();
-                    answer.extend(records.iter().cloned());
-                    if question.qtype == RecordType::NSEC {
-                        crate::signed::lower_nsec(holder, &mut answer[first..]);
-                    }
-                    return Answer::authoritative(answer)
-                        .with_addresses_in(holder)
-                        .with_expire(expire);
-                }
-                // Records the zone made for the name that was asked for rather than records a
-                // file holds, which is how `db.localhost` answers loopback.
-                // The same answer either way: the zone owns the
-                // name and this server holds it.
-                zone::Found::Made(records) => {
-                    answer.extend(records);
-                    return Answer::authoritative(answer)
-                        .with_addresses_in(holder)
-                        .with_expire(expire);
-                }
-                // The name is here and holds nothing of this type, which is NOERROR with no
-                // records rather than NXDOMAIN. An empty non-terminal comes back this way too:
-                // `b.home.arpa` exists because `a.b.home.arpa` does, so saying the name does
-                // not exist would deny the name under it as well (RFC 8020).
-                zone::Found::NoData => {
-                    return Answer::denied_locally(Rcode::NOERROR, holder, answer)
-                        .with_expire(expire);
-                }
-                zone::Found::Missing => {
-                    return Answer::denied_locally(Rcode::NXDOMAIN, holder, answer)
-                        .with_expire(expire);
-                }
-                // An A, AAAA or ANY question at an ANAME owner, answered from the set of the
-                // owner: its addresses, owned by the name that was looked up, with the other
-                // records of the name for ANY, and the lifetime that the set gives at this moment.
-                // A family with no address is NODATA with
-                // the SOA. An owner with no set within its stale limit answers SERVFAIL with
-                // Extended DNS Error 14, Not Ready. NODATA there would stay in the cache of a
-                // resolver after the set arrives.
-                zone::Found::Flattened { owner, data } => {
-                    // A lookup of the flattening task never reads a set. Two owners that lead to
-                    // each other would feed each other their last good set forever.
-                    if deciding.origin == Origin::Server {
-                        return Answer::code(Rcode::SERVFAIL);
-                    }
-                    let key = flattened::OwnerKey::new(holder.id().clone(), owner.clone());
-                    let Some((set, ttl)) = self
-                        .inner
-                        .flattened
-                        .get(&key)
-                        .and_then(|set| set.ttl_at(Instant::now()).map(|ttl| (set, ttl)))
-                    else {
-                        // The aliases that led here are true, as a chase outside that fails keeps
-                        // its aliases too.
-                        let failed = match answer.is_empty() {
-                            true => Answer::code(Rcode::SERVFAIL),
-                            false => Answer {
-                                rcode: Rcode::SERVFAIL,
+                    // Two routes past the zones of the operator are taken, in the order of
+                    // `Policy::route`: a `[[forward]]` that covers the name, then a built-in zone that
+                    // covers it. Every other name of the zone is refused, and is never asked about
+                    // anywhere: the names of a narrowed zone stay inside the network (the choice of the
+                    // maintainer). Review found a REFUSED under `home.arpa` that told which names held
+                    // a zone, and then a built-in zone ahead of a forward.
+                    //
+                    // A forward is work done for the client, so a client that this server does not
+                    // resolve for gets the refusal of `decide` there, as on a server without the zone.
+                    // A client that it resolves for is asked about at the forward, with RD as it set
+                    // it. A built-in zone answers anybody: `home.arpa` above a zone of the operator, or
+                    // a private reverse range that the operator's zone of the same apex shadows.
+                    //
+                    // A zone of the operator above this one does not answer for it, even where the
+                    // client may ask that zone: the names of the narrowed zone stay its own.
+                    if let Some((_, forwarder)) = policy.forward_for(&name) {
+                        if !recursion {
+                            break 'walk Answer::refused_in_zone(answer, transport);
+                        }
+                        let forwarder = Arc::clone(forwarder);
+                        if answer.is_empty() {
+                            break 'walk self
+                                .ask_elsewhere(request, policy, Some(forwarder), &deciding)
+                                .await;
+                        }
+                        // The chase takes the forward too: it reads the forward of its target first.
+                        let target = name.clone().into_owned();
+                        // Boxed: a chase across routes is a cold arm, so its state stays out of the future of a plain
+                        // query.
+                        break 'walk Box::pin(self.chase_outside(
+                            request,
+                            Answer {
+                                authoritative,
                                 ..Answer::authoritative(answer)
                             },
-                        };
-                        return failed.with_extended(InfoCode::NOT_READY);
+                            target,
+                            state,
+                            policy,
+                            deciding,
+                            recursion,
+                        ))
+                        .await;
+                    }
+                    match policy
+                        .settings
+                        .built_in_zones
+                        .covering_in(&name, zone::Origin::BuiltIn)
+                    {
+                        Some(built_in) => holder = built_in,
+                        None => break 'walk Answer::refused_in_zone(answer, transport),
+                    }
+                }
+                // One load of the cell of a copy decides both the stop and EXPIRE, for each hop in it.
+                let served = match last {
+                    Some((zone, served)) if std::ptr::eq(zone, holder) => served,
+                    _ => crate::stop::served(holder, deciding.clock),
+                };
+                last = Some((holder, served));
+                let expire = *expire.get_or_insert_with(|| match asks_expire {
+                    true => crate::expire::seconds_of(holder, served),
+                    false => None,
+                });
+                // A zone that the start stopped answers nothing: its files can lack an update that was
+                // answered, or hold a record that an update took away. A copy past its deadline answers
+                // the same, before the refresh task publishes its stop.
+                // An alias into it ends the same way.
+                // The aliases that led here are true, as the arm of an ANAME owner keeps them.
+                if let crate::stop::Served::Stopped(_) = served {
+                    break 'walk match answer.is_empty() {
+                        true => Answer::code(Rcode::SERVFAIL),
+                        false => Answer {
+                            rcode: Rcode::SERVFAIL,
+                            ..Answer::authoritative(answer)
+                        },
                     };
-                    let qtype = question.qtype;
-                    let four = matches!(qtype, RecordType::A | RecordType::ANY);
-                    let six = matches!(qtype, RecordType::AAAA | RecordType::ANY);
-                    let addresses = set
-                        .a()
-                        .iter()
-                        .filter(|_| four)
-                        .map(|four| RData::A(*four))
-                        .chain(
-                            set.aaaa()
-                                .iter()
-                                .filter(|_| six)
-                                .map(|six| RData::Aaaa(*six)),
-                        )
-                        .map(|rdata| Record::new(name.clone(), Class::IN, ttl, rdata));
-                    // The aliases of a chain that led here are in the answer already, so the count
-                    // before says whether this name added anything.
-                    let before = answer.len();
-                    answer.extend(data.into_owned());
-                    answer.extend(addresses);
-                    if answer.len() == before {
-                        // A resolver keeps NODATA for the lifetime of the SOA (RFC 2308 section 5),
-                        // and the set can end sooner. A family that appears at the next lookup then
-                        // reaches the client when the set does.
-                        let mut denied = Answer::denied_locally(Rcode::NOERROR, holder, answer);
-                        for soa in &mut denied.authorities {
-                            soa.ttl = soa.ttl.min(ttl);
+                }
+                // A signed zone looks the name up on its own, so an unsigned one pays for no more than the
+                // test, and no value of it lives across a wait below.
+                let signed = match holder.signed().is_some() && dnssec_ok(request) {
+                    true => match self.signed_answer(
+                        request,
+                        holder,
+                        &name,
+                        &mut answer,
+                        &mut hops,
+                        refers(request, policy, recursion),
+                        expire,
+                        policy,
+                    ) {
+                        Some(crate::signed::Turn::Answer(signed)) => break 'walk signed,
+                        // The alias and its signatures are in `answer` already.
+                        Some(crate::signed::Turn::Alias(target)) => Some(target),
+                        None => None,
+                    },
+                    false => None,
+                };
+                let target = match signed {
+                    Some(target) => target,
+                    // The arms that answer return. The arms of an alias give the name to look up next.
+                    None => match holder.look_up(&name, question.qtype) {
+                        zone::Found::Data(records) => {
+                            let first = answer.len();
+                            answer.extend(records.iter().cloned());
+                            if question.qtype == RecordType::NSEC {
+                                crate::signed::lower_nsec(holder, &mut answer[first..]);
+                            }
+                            break 'walk Answer::authoritative(answer)
+                                .with_addresses_in(holder)
+                                .with_expire(expire);
                         }
-                        return denied.with_expire(expire);
-                    }
-                    return Answer::authoritative(answer)
-                        .with_addresses_in(holder)
-                        .with_expire(expire);
-                }
-                zone::Found::Alias(alias) => {
-                    let RData::Cname(target) = &alias.rdata else {
-                        // `Found::Alias` is a CNAME record by construction, so this arm is
-                        // unreachable. SERVFAIL rather than a panic, because a query path that
-                        // can panic is a query path a bug can stop.
-                        return Answer::code(Rcode::SERVFAIL);
-                    };
-                    let target = target.clone();
-                    answer.push(alias.clone());
-                    target
-                }
-                // A wildcard's CNAME, its owner already the name that was asked for. The chase
-                // from here is the same as an ordinary alias, on an owned record instead of a
-                // borrowed one.
-                zone::Found::MadeAlias(alias) => {
-                    let RData::Cname(target) = &alias.rdata else {
-                        return Answer::code(Rcode::SERVFAIL);
-                    };
-                    let target = target.clone();
-                    answer.push(alias);
-                    target
-                }
-                // A DNAME above the name, and the CNAME it makes (RFC 6672 section 3.1). Both go
-                // in the answer, and the mapped name is routed like the target of a CNAME. So a
-                // mapped name in another local zone continues there, and one outside every zone
-                // goes out with the rights of the client.
-                zone::Found::Rewritten { dname, alias } => {
-                    let RData::Cname(target) = &alias.rdata else {
-                        return Answer::code(Rcode::SERVFAIL);
-                    };
-                    let target = target.clone();
-                    answer.push(dname.clone());
-                    answer.push(alias);
-                    target
-                }
-                // The mapped name is longer than a name can be, which is YXDOMAIN with the DNAME
-                // in the answer (RFC 6672 section 2.2).
-                zone::Found::TooLong(dname) => {
-                    answer.push(dname.clone());
-                    return Answer {
-                        rcode: Rcode::YXDOMAIN,
-                        ..Answer::authoritative(answer)
-                    }
-                    .with_expire(expire);
-                }
-                // A cut. A client that asks for recursion and gets it is given an answer,
-                // a name error or a temporary error, never a referral (RFC 1034 section 4.3.1). It
-                // gets recursion where it is on the list and this server resolves anything, which
-                // is what the RA bit says. Its query takes the route of a name no zone holds: a
-                // `[[forward]]` that covers the name, at or below the cut or above it, and the
-                // ordinary route otherwise. The aliases before the cut stay in front of that answer.
-                // Every other client gets the referral, with the aliases in front of it too.
-                zone::Found::Referral(cut) => {
-                    if refers(request, policy, recursion) {
-                        return Answer::referral(holder, cut, answer);
-                    }
-                    if answer.is_empty() {
-                        return match policy.elsewhere(&name) {
-                            Route::Stub(stub) => {
-                                let stub = stub.clone();
-                                self.ask_stub(request, policy, &stub, &deciding).await
+                        // Records the zone made for the name that was asked for rather than records a
+                        // file holds, which is how `db.localhost` answers loopback.
+                        // The same answer either way: the zone owns the
+                        // name and this server holds it.
+                        zone::Found::Made(records) => {
+                            answer.extend(records);
+                            break 'walk Answer::authoritative(answer)
+                                .with_addresses_in(holder)
+                                .with_expire(expire);
+                        }
+                        // The name is here and holds nothing of this type, which is NOERROR with no
+                        // records rather than NXDOMAIN. An empty non-terminal comes back this way too:
+                        // `b.home.arpa` exists because `a.b.home.arpa` does, so saying the name does
+                        // not exist would deny the name under it as well (RFC 8020).
+                        zone::Found::NoData => {
+                            break 'walk Answer::denied_locally(Rcode::NOERROR, holder, answer)
+                                .with_expire(expire);
+                        }
+                        zone::Found::Missing => {
+                            break 'walk Answer::denied_locally(Rcode::NXDOMAIN, holder, answer)
+                                .with_expire(expire);
+                        }
+                        // An A, AAAA or ANY question at an ANAME owner, answered from the set of the
+                        // owner: its addresses, owned by the name that was looked up, with the other
+                        // records of the name for ANY, and the lifetime that the set gives at this moment.
+                        // A family with no address is NODATA with
+                        // the SOA. An owner with no set within its stale limit answers SERVFAIL with
+                        // Extended DNS Error 14, Not Ready. NODATA there would stay in the cache of a
+                        // resolver after the set arrives.
+                        zone::Found::Flattened { owner, data } => {
+                            // A lookup of the flattening task never reads a set. Two owners that lead to
+                            // each other would feed each other their last good set forever.
+                            if deciding.origin == Origin::Server {
+                                break 'walk Answer::code(Rcode::SERVFAIL);
                             }
-                            Route::Forwarded(forwarder) => {
-                                let forwarder = Arc::clone(forwarder);
-                                self.ask_elsewhere(request, policy, Some(forwarder), &deciding)
-                                    .await
+                            let key = flattened::OwnerKey::new(holder.id().clone(), owner.clone());
+                            let Some((set, ttl)) =
+                                self.inner.flattened.get(&key).and_then(|set| {
+                                    set.ttl_at(Instant::now()).map(|ttl| (set, ttl))
+                                })
+                            else {
+                                // The aliases that led here are true, as a chase outside that fails keeps
+                                // its aliases too.
+                                let failed = match answer.is_empty() {
+                                    true => Answer::code(Rcode::SERVFAIL),
+                                    false => Answer {
+                                        rcode: Rcode::SERVFAIL,
+                                        ..Answer::authoritative(answer)
+                                    },
+                                };
+                                break 'walk failed.with_extended(InfoCode::NOT_READY);
+                            };
+                            let qtype = question.qtype;
+                            let four = matches!(qtype, RecordType::A | RecordType::ANY);
+                            let six = matches!(qtype, RecordType::AAAA | RecordType::ANY);
+                            let addresses = set
+                                .a()
+                                .iter()
+                                .filter(|_| four)
+                                .map(|four| RData::A(*four))
+                                .chain(
+                                    set.aaaa()
+                                        .iter()
+                                        .filter(|_| six)
+                                        .map(|six| RData::Aaaa(*six)),
+                                )
+                                .map(|rdata| Record::new(name.clone(), Class::IN, ttl, rdata));
+                            // The aliases of a chain that led here are in the answer already, so the count
+                            // before says whether this name added anything.
+                            let before = answer.len();
+                            answer.extend(data.into_owned());
+                            answer.extend(addresses);
+                            if answer.len() == before {
+                                // A resolver keeps NODATA for the lifetime of the SOA (RFC 2308 section 5),
+                                // and the set can end sooner. A family that appears at the next lookup then
+                                // reaches the client when the set does.
+                                let mut denied =
+                                    Answer::denied_locally(Rcode::NOERROR, holder, answer);
+                                for soa in &mut denied.authorities {
+                                    soa.ttl = soa.ttl.min(ttl);
+                                }
+                                break 'walk denied.with_expire(expire);
                             }
-                            Route::Zone(_) | Route::Upstream => {
-                                self.ask_elsewhere(request, policy, None, &deciding).await
+                            break 'walk Answer::authoritative(answer)
+                                .with_addresses_in(holder)
+                                .with_expire(expire);
+                        }
+                        zone::Found::Alias(alias) => {
+                            let RData::Cname(target) = &alias.rdata else {
+                                // `Found::Alias` is a CNAME record by construction, so this arm is
+                                // unreachable. SERVFAIL rather than a panic, because a query path that
+                                // can panic is a query path a bug can stop.
+                                break 'walk Answer::code(Rcode::SERVFAIL);
+                            };
+                            let target = target.clone();
+                            answer.push(alias.clone());
+                            target
+                        }
+                        // A wildcard's CNAME, its owner already the name that was asked for. The chase
+                        // from here is the same as an ordinary alias, on an owned record instead of a
+                        // borrowed one.
+                        zone::Found::MadeAlias(alias) => {
+                            let RData::Cname(target) = &alias.rdata else {
+                                break 'walk Answer::code(Rcode::SERVFAIL);
+                            };
+                            let target = target.clone();
+                            answer.push(alias);
+                            target
+                        }
+                        // A DNAME above the name, and the CNAME it makes (RFC 6672 section 3.1). Both go
+                        // in the answer, and the mapped name is routed like the target of a CNAME. So a
+                        // mapped name in another local zone continues there, and one outside every zone
+                        // goes out with the rights of the client.
+                        zone::Found::Rewritten { dname, alias } => {
+                            let RData::Cname(target) = &alias.rdata else {
+                                break 'walk Answer::code(Rcode::SERVFAIL);
+                            };
+                            let target = target.clone();
+                            // A chain can use one DNAME two times, and its set goes in one time.
+                            if !answer.contains(dname) {
+                                answer.push(dname.clone());
                             }
-                        };
-                    }
-                    let target = name.clone().into_owned();
-                    // Boxed: a chase across routes is a cold arm, so its state stays out of the future of a plain
-                    // query.
-                    return Box::pin(self.chase_outside(
-                        request,
-                        Answer {
-                            authoritative,
-                            ..Answer::authoritative(answer)
-                        },
-                        target,
-                        state,
-                        policy,
-                        deciding,
-                        recursion,
-                    ))
-                    .await;
+                            answer.push(alias);
+                            // The alias that was made is the answer to a question for it (RFC 6672 section
+                            // 3.1).
+                            if question.qtype == RecordType::CNAME {
+                                break 'walk Answer::authoritative(answer).with_expire(expire);
+                            }
+                            target
+                        }
+                        // The mapped name is longer than a name can be, which is YXDOMAIN with the DNAME
+                        // in the answer (RFC 6672 section 2.2).
+                        zone::Found::TooLong(dname) => {
+                            if !answer.contains(dname) {
+                                answer.push(dname.clone());
+                            }
+                            break 'walk Answer {
+                                rcode: Rcode::YXDOMAIN,
+                                ..Answer::authoritative(answer)
+                            }
+                            .with_expire(expire);
+                        }
+                        // A cut. A client that asks for recursion and gets it is given an answer,
+                        // a name error or a temporary error, never a referral (RFC 1034 section 4.3.1). It
+                        // gets recursion where it is on the list and this server resolves anything, which
+                        // is what the RA bit says. Its query takes the route of a name no zone holds: a
+                        // `[[forward]]` that covers the name, at or below the cut or above it, and the
+                        // ordinary route otherwise. The aliases before the cut stay in front of that answer.
+                        // Every other client gets the referral, with the aliases in front of it too.
+                        zone::Found::Referral(cut) => {
+                            if refers(request, policy, recursion) {
+                                break 'walk Answer::referral(holder, cut, answer);
+                            }
+                            if answer.is_empty() {
+                                break 'walk match policy.elsewhere(&name) {
+                                    Route::Stub(stub) => {
+                                        let stub = stub.clone();
+                                        self.ask_stub(request, policy, &stub, &deciding).await
+                                    }
+                                    Route::Forwarded(forwarder) => {
+                                        let forwarder = Arc::clone(forwarder);
+                                        self.ask_elsewhere(
+                                            request,
+                                            policy,
+                                            Some(forwarder),
+                                            &deciding,
+                                        )
+                                        .await
+                                    }
+                                    Route::Zone(_) | Route::Upstream => {
+                                        self.ask_elsewhere(request, policy, None, &deciding).await
+                                    }
+                                };
+                            }
+                            let target = name.clone().into_owned();
+                            // Boxed: a chase across routes is a cold arm, so its state stays out of the future of a plain
+                            // query.
+                            break 'walk Box::pin(self.chase_outside(
+                                request,
+                                Answer {
+                                    authoritative,
+                                    ..Answer::authoritative(answer)
+                                },
+                                target,
+                                state,
+                                policy,
+                                deciding,
+                                recursion,
+                            ))
+                            .await;
+                        }
+                    },
+                };
+                // The same four classes the question's own name went through. A target a forward
+                // covers leaves this walk even where a zone this build serves holds it, because a
+                // forward beats that zone. Review of the first draft
+                // found `Zones::covering` here, which sent such a target into the empty served zone
+                // instead of to the destination the operator named. The chase asks about the target
+                // with the question's own type and bits.
+                // Each step of the chain counts in the chase, which can run across routes and back.
+                if !state.step(&target) {
+                    break 'walk chain_failure();
                 }
-            };
-            // The same four classes the question's own name went through. A target a forward
-            // covers leaves this walk even where a zone this build serves holds it, because a
-            // forward beats that zone. Review of the first draft
-            // found `Zones::covering` here, which sent such a target into the empty served zone
-            // instead of to the destination the operator named. The chase asks about the target
-            // with the question's own type and bits.
-            // Each step of the chain counts in the chase, which can run across routes and back.
-            if !state.step(&target) {
-                return chain_failure();
+                let chased = Question {
+                    name: target.clone(),
+                    qtype: question.qtype,
+                    qclass: question.qclass,
+                };
+                match policy.route(&chased, dnssec_ok(request), deciding.clock) {
+                    Route::Zone(next) => {
+                        holder = next;
+                        name = target;
+                    }
+                    Route::Forwarded(_) | Route::Stub(_) | Route::Upstream => {
+                        // Boxed: a chase across routes is a cold arm, so its state stays out of the future of a plain
+                        // query.
+                        break 'walk Box::pin(self.chase_outside(
+                            request,
+                            Answer {
+                                authoritative,
+                                ..Answer::authoritative(answer)
+                            },
+                            target,
+                            state,
+                            policy,
+                            deciding,
+                            recursion,
+                        ))
+                        .await;
+                    }
+                }
             }
-            let chased = Question {
-                name: target.clone(),
-                qtype: question.qtype,
-                qclass: question.qclass,
-            };
-            match policy.route(&chased, dnssec_ok(request), deciding.clock) {
-                Route::Zone(next) => {
-                    holder = next;
-                    name = target;
-                }
-                Route::Forwarded(_) | Route::Stub(_) | Route::Upstream => {
-                    // Boxed: a chase across routes is a cold arm, so its state stays out of the future of a plain
-                    // query.
-                    return Box::pin(self.chase_outside(
-                        request,
-                        Answer {
-                            authoritative,
-                            ..Answer::authoritative(answer)
-                        },
-                        target,
-                        state,
-                        policy,
-                        deciding,
-                        recursion,
-                    ))
-                    .await;
-                }
-            }
-        }
-        // A chain longer than the budget, which a checked revision does not hold. SERVFAIL says
-        // this server could not answer, which is true and is what an operator can act on.
-        Answer::code(Rcode::SERVFAIL)
+            // A chain longer than the budget, which a checked revision does not hold. SERVFAIL says
+            // this server could not answer, which is true and is what an operator can act on.
+            Answer::code(Rcode::SERVFAIL)
+        };
+        with_chain(ended, links, &name, question).with_hops(hops)
     }
 }
 
@@ -2778,6 +2809,37 @@ impl<'p> Found<'p> {
 /// gets it is given an answer instead.
 fn refers(request: &Message<'_>, policy: &Policy, recursion: bool) -> bool {
     !(request.flags.recursion_desired() && recursion && policy.offers_recursion())
+}
+
+/// `answer` with the chain that the walk followed to `end`, for a question whose answer at the end
+/// can hold a set of the chain again. Each record goes in one time. The first `links` records of
+/// `answer` are the aliases.
+fn with_chain<'a>(
+    mut answer: Answer<'a>,
+    links: usize,
+    end: &Name<'_>,
+    question: &Question<'_>,
+) -> Answer<'a> {
+    let qtype = question.qtype;
+    let local = answer.source == query_log::Source::Local;
+    let wanted = matches!(
+        qtype,
+        RecordType::ANY | RecordType::RRSIG | RecordType::DNAME
+    );
+    if !local || !wanted || *end == question.name || links > answer.records.len() {
+        return answer;
+    }
+    let after = answer.records.split_off(links);
+    for record in after {
+        if !answer.records[..links].contains(&record) {
+            answer.records.push(record);
+        }
+    }
+    if qtype != RecordType::DNAME {
+        let chain = WalkedChain::of(&answer.records[..links], end.clone().into_owned());
+        answer.note = Some(Box::new(Note::Chain(chain)));
+    }
+    answer
 }
 
 /// The count of the routes that this thread read, which a test reads to hold a query to one route.

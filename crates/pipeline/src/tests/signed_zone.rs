@@ -38,9 +38,14 @@ impl ZoneKey for Key {
 
 /// The zone `home.test`, signed.
 pub(super) fn home() -> zone::Zone {
+    home_of(HOME)
+}
+
+/// The zone `home.test` of `text`, signed.
+fn home_of(text: &str) -> zone::Zone {
     let id = zone::ZoneId::new("home-test").expect("an id");
     let apex = Name::from_text("home.test").expect("a name");
-    let source = Arc::new(zone::Zone::read(id, apex, HOME).expect("a zone"));
+    let source = Arc::new(zone::Zone::read(id, apex, text).expect("a zone"));
     let keys = [Key(Dnskey::new(
         DnskeyFlags::new(257),
         Dnskey::PROTOCOL,
@@ -109,7 +114,7 @@ async fn a_chain_from_a_stub_ends_in_the_signed_answer_of_the_zone() {
         (
             "to-nas.home.test",
             Rcode::NOERROR,
-            vec![T::CNAME, T::CNAME, T::A, T::RRSIG],
+            vec![T::CNAME, T::CNAME, T::RRSIG, T::A, T::RRSIG],
             vec![],
         ),
         (
@@ -207,17 +212,20 @@ async fn a_proof_that_fails_at_the_end_of_a_chase_is_not_held() {
     let request = Message::parse(&query).expect("a query");
     let target = Name::from_text("none.home.test").expect("a name");
     let zone = zones.covering(&target).expect("the zone");
-    let answer = service
-        .signed_answer(
-            &request,
-            zone,
-            &target,
-            &mut Vec::new(),
-            true,
-            None,
-            &policy,
-        )
-        .expect("a signed zone answers");
+    let mut hops = None;
+    let turn = service.signed_answer(
+        &request,
+        zone,
+        &target,
+        &mut Vec::new(),
+        &mut hops,
+        true,
+        None,
+        &policy,
+    );
+    let Some(crate::signed::Turn::Answer(answer)) = turn else {
+        panic!("a signed zone answers");
+    };
     assert!(answer.unproven);
     let network = Answer {
         failed: true,
@@ -288,8 +296,21 @@ fn a_proof_that_fails_counts_and_warns_once() {
     let zone = started.settings.zones.covering(&target).expect("the zone");
     let (kept, _guard) = crate::capture::logging(tracing::Level::WARN);
     let mut aliases = Vec::new();
-    let answer = service.signed_answer(&request, zone, &target, &mut aliases, true, None, &started);
-    assert!(answer.expect("a failure").unproven);
+    let mut hops = None;
+    let turn = service.signed_answer(
+        &request,
+        zone,
+        &target,
+        &mut aliases,
+        &mut hops,
+        true,
+        None,
+        &started,
+    );
+    let Some(crate::signed::Turn::Answer(answer)) = turn else {
+        panic!("a failure");
+    };
+    assert!(answer.unproven);
     let text = kept.text();
     assert_eq!(text.lines().count(), 1, "{text}");
     assert!(text.contains("zone=home-test"), "{text}");
@@ -412,4 +433,210 @@ async fn a_signed_answer_carries_expire_where_the_query_asked() {
         assert_eq!(carried, wanted, "{qname:?}");
         assert!(!reply.answers.is_empty() || !reply.authorities.is_empty());
     }
+}
+
+/// A record of `owner` with the lifetime of a minute.
+/// A wildcard alias of a signed zone that leaves to an upstream takes its proof with it: the
+/// authority section holds it beside the data of the upstream, and AD stays clear.
+#[tokio::test]
+async fn a_wildcard_alias_that_leaves_keeps_its_proof() {
+    use RecordType as T;
+    let zone = home_of(&format!("{HOME}*.away IN CNAME host.away.example.\n"));
+    let address = RData::A(std::net::Ipv4Addr::new(203, 0, 113, 80));
+    let upstream = crate::tests::answering_once(vec![lasting("host.away.example", address)]).await;
+    let service = serving(only(zone), vec![upstream]);
+    let asked = b"\x01x\x04away\x04home\x04test\x00";
+    let reply = answer_from(&service, &query_with_dnssec(asked, T::A)).await;
+    assert_eq!(types(&reply.answers), [T::CNAME, T::RRSIG, T::A]);
+    assert_eq!(types(&reply.authorities), [T::NSEC, T::RRSIG]);
+    assert!(!reply.flags.authentic_data());
+}
+
+fn lasting(owner: &str, rdata: RData<'static>) -> Record<'static> {
+    let ttl = Ttl::new(60).expect("a TTL");
+    Record::new(
+        Name::from_text(owner).expect("a name"),
+        Class::IN,
+        ttl,
+        rdata,
+    )
+}
+
+fn denial(owner: &str, next: &str) -> Record<'static> {
+    let next_domain_name = Name::from_text(next).expect("a name");
+    let type_bit_maps = dns_proto::TypeBitmap::from_types(&[RecordType::A]);
+    lasting(
+        owner,
+        RData::Nsec(dns_proto::Nsec {
+            next_domain_name,
+            type_bit_maps,
+        }),
+    )
+}
+
+/// An answer with a Secure verdict, an alias of `x.home.test` and the proof of that alias.
+fn with_hop(judged: bool, authorities: Vec<Record<'static>>) -> Answer<'static> {
+    let target = Name::from_text("nas.home.test").expect("a name");
+    let mut hops = tadoru_core::hops::HopProofs::default();
+    let set = tadoru_core::RecordSet::new(vec![denial("a.home.test", "z.home.test")]);
+    hops.push(tadoru_core::hops::HopProof {
+        owner: Name::from_text("x.home.test").expect("a name"),
+        class: Class::IN,
+        covered: RecordType::CNAME,
+        judged,
+        sets: tadoru_core::Evidence::new(vec![set.expect("a set")], Vec::new()).expect("evidence"),
+    });
+    let mut answer = Answer::authoritative(vec![
+        lasting("x.home.test", RData::Cname(target)),
+        lasting("nas.home.test", RData::A(std::net::Ipv4Addr::LOCALHOST)),
+    ]);
+    answer.authorities = authorities;
+    answer.verdict = Some(resolver::Verdict {
+        validation: tadoru_core::Validation::Secure,
+        sets: Vec::new(),
+    });
+    answer.hops = Some(Box::new(hops));
+    answer
+}
+
+/// The reply gets the proof of an alias that it holds, only for a client with DO. AD says each record
+/// is authentic, so a proof that nobody judged clears it. Where the answer holds another version of
+/// the set, the reply is SERVFAIL. A SERVFAIL gets no proof.
+#[test]
+fn the_reply_takes_the_proof_of_an_alias() {
+    let service = DnsService::new();
+    let policy = service.inner.policy.load_full();
+    let question = Question {
+        name: Name::from_text("x.home.test").expect("a name"),
+        qtype: RecordType::A,
+        qclass: Class::IN,
+    };
+    let reply = |answer, dnssec_ok| {
+        let asked = crate::reply::Asked {
+            dnssec_ok,
+            checking_disabled: false,
+            authentic_data: true,
+        };
+        let clock = crate::stop::Clock::new();
+        crate::reply::written(answer, Some(&question), asked, &policy, &clock)
+    };
+    for (judged, authentic) in [(true, true), (false, false)] {
+        let (answer, ad) = reply(with_hop(judged, Vec::new()), true);
+        assert_eq!(types(&answer.authorities), [RecordType::NSEC], "{judged}");
+        assert_eq!(ad, authentic, "{judged}");
+    }
+    let (answer, _) = reply(with_hop(true, Vec::new()), false);
+    assert!(answer.authorities.is_empty());
+
+    let mut gone = with_hop(false, Vec::new());
+    gone.records.clear();
+    let (answer, _) = reply(gone, true);
+    assert!(answer.authorities.is_empty());
+
+    let mut failed = with_hop(true, Vec::new());
+    failed.rcode = Rcode::SERVFAIL;
+    let (answer, ad) = reply(failed, true);
+    assert_eq!((answer.authorities.len(), ad), (0, false));
+
+    let other = denial("a.home.test", "b.home.test");
+    let soa = with_hop(true, vec![other]);
+    let mut negative = soa;
+    negative.records.truncate(1);
+    negative.rcode = Rcode::NXDOMAIN;
+    let (answer, ad) = reply(negative, true);
+    assert_eq!(answer.rcode, Rcode::SERVFAIL);
+    assert!(!answer.authoritative && !ad);
+    assert!(answer.records.is_empty() && answer.authorities.is_empty());
+    assert!(matches!(
+        answer.note.as_deref(),
+        Some(crate::answer::Note::TwoVersions(_))
+    ));
+}
+
+/// The signature of a set in the additional section goes where its set goes: a rule that blocks the
+/// address of a name takes its signature too.
+#[test]
+fn a_blocked_address_takes_its_signature_with_it() {
+    let service = crate::tests::blocking(&["ai.home.test"], &[], &[], &[]);
+    let policy = service.inner.policy.load_full();
+    let address = |name: &'static str| lasting(name, RData::A(std::net::Ipv4Addr::LOCALHOST));
+    let signature = |name: &'static str| {
+        lasting(
+            name,
+            RData::Rrsig(dns_proto::Rrsig::new(
+                RecordType::A,
+                Algorithm::ED25519,
+                3,
+                60,
+                2,
+                1,
+                7,
+                Name::from_text("home.test").expect("a name"),
+                vec![1; 64],
+            )),
+        )
+    };
+    let kept = vec![address("nas.home.test"), signature("nas.home.test")];
+    let mut answer = Answer::authoritative(Vec::new());
+    answer.additionals = vec![address("ai.home.test"), signature("ai.home.test")];
+    answer.additionals.extend(kept.clone());
+    let group = policy.settings.group_of(tadoru_core::ClientId::FALLBACK);
+    let held = service.inner.sources.load_full();
+    let answer = crate::policy::without_blocked_additionals(answer, group, &policy, &held);
+    assert_eq!(answer.additionals, kept);
+}
+
+/// A pattern that names a type blocks the address of a name, and its signature goes with it.
+#[test]
+fn a_blocked_type_takes_its_signature_with_it() {
+    let service = DnsService::new();
+    let policy = service.inner.policy.load_full();
+    let kids = tadoru_core::GroupName::new("kids").expect("a name");
+    let mut only = crate::tests::rule(r"^ai\.home\.test$", blocklist::Action::Block);
+    only.qtype = Some(vec![RecordType::A]);
+    let group = Group {
+        patterns: crate::tests::patterns_of(&[only], &kids),
+        name: kids,
+        ..Group::default()
+    };
+    let address = lasting("ai.home.test", RData::A(std::net::Ipv4Addr::LOCALHOST));
+    let signature = lasting(
+        "ai.home.test",
+        RData::Rrsig(dns_proto::Rrsig::new(
+            RecordType::A,
+            Algorithm::ED25519,
+            3,
+            60,
+            2,
+            1,
+            7,
+            Name::from_text("home.test").expect("a name"),
+            vec![1; 64],
+        )),
+    );
+    let mut answer = Answer::authoritative(Vec::new());
+    answer.additionals = vec![address, signature];
+    let held = service.inner.sources.load_full();
+    let answer = crate::policy::without_blocked_additionals(answer, &group, &policy, &held);
+    assert!(answer.additionals.is_empty(), "{:?}", answer.additionals);
+}
+
+/// Two versions of one set count as each other proof that fails.
+#[test]
+fn two_versions_of_one_set_count_as_a_proof_that_fails() {
+    let service = serving(only(home()), Vec::new());
+    let policy = service.inner.policy.load_full();
+    let question = Question {
+        name: Name::from_text("x.home.test").expect("a name"),
+        qtype: RecordType::A,
+        qclass: Class::IN,
+    };
+    let recorder = PrometheusBuilder::new().build_recorder();
+    metrics::with_local_recorder(&recorder, || {
+        let apex = Name::from_text("home.test").expect("a name");
+        service.two_versions(&apex, &question, &policy);
+    });
+    let page = recorder.handle().render();
+    let line = "dns_zone_proof_failed_total{reason=\"two-versions\"} 1";
+    assert!(page.lines().any(|held| held == line), "{page}");
 }

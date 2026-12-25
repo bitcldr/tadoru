@@ -38,13 +38,14 @@ type Case = (
 );
 
 #[rustfmt::skip]
-const BUDGETS: [Case; 6] = [
+const BUDGETS: [Case; 7] = [
     ("host.example.test", RecordType::A, Rcode::NOERROR, true, 1, 0, [11, 11]),
     ("host.example.test", RecordType::AAAA, Rcode::NOERROR, true, 0, 1, [13, 13]),
     ("none.example.test", RecordType::A, Rcode::NXDOMAIN, true, 0, 1, [14, 14]),
     ("www.sub.example.test", RecordType::A, Rcode::NOERROR, false, 0, 1, [14, 14]),
     ("alias.example.test", RecordType::A, Rcode::NOERROR, true, 2, 0, [17, 17]),
     ("far.example.test", RecordType::A, Rcode::NOERROR, true, 2, 0, [18, 18]),
+    ("host.example.test", RecordType::ANY, Rcode::NOERROR, true, 1, 0, [13, 13]),
 ];
 
 fn zone(id: &str, apex: &str, records: &str) -> zone::Zone {

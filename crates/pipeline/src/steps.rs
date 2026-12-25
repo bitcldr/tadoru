@@ -8,12 +8,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use dns_proto::{
-    Class, Edns, ExtendedError, InfoCode, Message, MessageKind, Opcode, Question, Rcode, RecordType,
+    Class, Edns, ExtendedError, InfoCode, Message, MessageKind, Name, Opcode, Question, Rcode,
+    RecordType,
 };
 use metrics::counter;
 use query_log::Source;
 
-use crate::answer::Answer;
+use crate::answer::{Answer, Note};
 use crate::context::QueryContext;
 use crate::policy::{Blocked, Policy, without_blocked_additionals};
 use crate::reply::{Asked, codes_received, one_set_of_any, truncated_reply, write_answer, written};
@@ -716,6 +717,8 @@ pub(crate) struct Composed<'a> {
     pub(crate) response: Message<'a>,
     pub(crate) extended: Vec<ExtendedError<'static>>,
     pub(crate) soa_line: Option<Box<transfer::SoaLine>>,
+    /// The zone of the answer whose parts held two versions of one set.
+    pub(crate) two_versions: Option<Box<Name<'static>>>,
 }
 
 /// What the write of a response made: what the transport does with the buffer, whether a failure
@@ -814,5 +817,9 @@ pub(crate) fn response_of<'a>(
         response,
         extended: answer.extended,
         soa_line,
+        two_versions: answer.note.and_then(|note| match *note {
+            Note::TwoVersions(zone) => Some(Box::new(zone)),
+            Note::Chain(_) => None,
+        }),
     }
 }

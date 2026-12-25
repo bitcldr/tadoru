@@ -9,6 +9,7 @@
 //! - An answer that does not fit holds whole sets in their order, and TC says whether a needed record
 //!   is missing.
 //! - With DO clear the answer has the octets of the same zone with no signature.
+//! - An alias that leads into the second signed zone is judged part by part, each by its keys.
 //!
 //! A positive answer to ANY, an answer to ANY behind an alias, the type RRSIG, and DS at the apex are
 //! not judged by the validator.

@@ -700,7 +700,7 @@ fn rules_of(block: &[&str], allow: &[&str]) -> (blocklist::Rules, blocklist::Cou
 
 /// A service whose blocklists hold these names, as one source and the operator's own
 /// entries, with these addresses and subnets bypassing every rule.
-fn blocking(
+pub(super) fn blocking(
     source: &[&str],
     own_block: &[&str],
     own_allow: &[&str],
@@ -855,7 +855,7 @@ fn grouped_over(
 ///
 /// Both halves from one list, the way `settings::patterns` builds them: one program out of every
 /// rule, and each half then takes the rules that carry the action it is for.
-fn patterns_of(
+pub(super) fn patterns_of(
     rules: &[blocklist::RegexRule],
     name: &tadoru_core::GroupName,
 ) -> blocklist::GroupPatterns {
@@ -879,7 +879,7 @@ fn patterns_of(
 }
 
 /// One rule of this action, for every type and every group.
-fn rule(pattern: &str, action: blocklist::Action) -> blocklist::RegexRule {
+pub(super) fn rule(pattern: &str, action: blocklist::Action) -> blocklist::RegexRule {
     blocklist::RegexRule::new(0, pattern.to_owned(), action)
 }
 

@@ -32,7 +32,7 @@ const BUDGETS: [Case; 8] = [
     ("ns1.example", RecordType::MX, [0, 4], 30),
     ("a.z.w.example", RecordType::AAAA, [0, 6], 44),
     ("ml.example", RecordType::A, [0, 6], 43),
-    ("q.w.example", RecordType::MX, [2, 2], 48),
+    ("q.w.example", RecordType::MX, [2, 2], 55),
     ("mc.a.example", RecordType::MX, [0, 4], 31),
     ("mc.b.example", RecordType::MX, [0, 4], 32),
 ];
@@ -43,7 +43,7 @@ const HASHED_BUDGETS: [Case; 5] = [
     ("ns1.example", RecordType::MX, [0, 4], 35),
     ("a.z.w.example", RecordType::AAAA, [0, 6], 63),
     ("ml.example", RecordType::A, [0, 8], 68),
-    ("q.w.example", RecordType::MX, [2, 2], 57),
+    ("q.w.example", RecordType::MX, [2, 2], 64),
     ("mc.b.example", RecordType::MX, [0, 4], 37),
 ];
 

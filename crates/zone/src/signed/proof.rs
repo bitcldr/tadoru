@@ -13,7 +13,7 @@ use dns_proto::{HashedName, Name, RData, Record, RecordType, heap_block};
 pub(super) use nsec3::Hashes;
 
 use super::Signed;
-use crate::{Found, KEY, Zone, key_in};
+use crate::{Found, KEY, WildcardSource, Zone, key_in};
 
 /// The index of the chain that a proof searches. Each form is in the order of its chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,7 +301,8 @@ impl Zone {
     ) -> Option<Found<'z>> {
         let signed = self.signed.as_deref()?;
         let records = match rtype {
-            RecordType::NSEC => signed.set_at(key, rtype),
+            // The signatures of the name, also at an alias name, with no chase.
+            RecordType::NSEC | RecordType::RRSIG => signed.set_at(key, rtype),
             _ if *name != self.apex => return None,
             RecordType::SOA => std::slice::from_ref(&signed.soa),
             RecordType::ANY => &signed.apex_any,
@@ -316,21 +317,54 @@ impl Zone {
     /// is not signed.
     #[cold]
     pub(crate) fn made_nsec<'z>(&'z self, owner: &Name<'_>, name: &Name<'_>) -> Option<Found<'z>> {
+        self.made_of_overlay(owner, name, RecordType::NSEC)
+    }
+
+    /// The signatures at the wildcard `owner`, made for `name` in the same way.
+    #[cold]
+    pub(crate) fn made_rrsig<'z>(&'z self, owner: &Name<'_>, name: &Name<'_>) -> Option<Found<'z>> {
+        self.made_of_overlay(owner, name, RecordType::RRSIG)
+    }
+
+    /// The records of `rtype` of the overlay at the wildcard `owner`, with `name` as their owner.
+    #[cold]
+    fn made_of_overlay<'z>(
+        &'z self,
+        owner: &Name<'_>,
+        name: &Name<'_>,
+        rtype: RecordType,
+    ) -> Option<Found<'z>> {
         let mut buffer = [0u8; KEY];
         let key = key_in(owner, &mut buffer);
         let signed = self.signed.as_deref()?;
-        let records = signed.set_at(key, RecordType::NSEC);
-        let ttl = self.denial_set_ttl(records, signed.signatures_at(key, RecordType::NSEC));
+        let records = signed.set_at(key, rtype);
+        // The NSEC set takes the lifetime of a denial. A signature keeps its own.
+        let denial = (rtype == RecordType::NSEC)
+            .then(|| self.denial_set_ttl(records, signed.signatures_at(key, rtype)));
         let made: Vec<Record<'static>> = records
             .iter()
             .map(|record| {
                 let mut copy = record.clone();
                 copy.name = name.clone().into_owned();
-                copy.ttl = ttl;
+                copy.ttl = denial.unwrap_or(copy.ttl);
                 copy
             })
             .collect();
         (!made.is_empty()).then_some(Found::Made(made))
+    }
+
+    /// The name of the wildcard that made the sets of `name`. `None` for a name of the zone, and
+    /// for a name that no wildcard with records covers.
+    #[cold]
+    pub fn synthesis_source(&self, name: &Name<'_>) -> Option<Name<'static>> {
+        let mut buffer = [0u8; KEY];
+        if self.names.contains_key(key_in(name, &mut buffer)) {
+            return None;
+        }
+        match self.wildcard_source(name) {
+            WildcardSource::Data(held) => Some(held.name.clone()),
+            _ => None,
+        }
     }
 }
 

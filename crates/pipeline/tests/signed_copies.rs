@@ -488,28 +488,7 @@ fn the_signature_of_the_zone_goes_out_first() {
     let key = TestKey::ed25519(3);
     for chain in [CopyChain::Nsec, hashed(&[], 0, true)] {
         let mut records = transfer(&source(), std::slice::from_ref(&chain), &key);
-        let foreign: Records = records
-            .iter()
-            .filter_map(|record| {
-                let RData::Rrsig(rrsig) = &record.rdata else {
-                    return None;
-                };
-                let mut record = record.clone();
-                // The lowest algorithm sorts first.
-                record.rdata = RData::Rrsig(Rrsig::new(
-                    rrsig.type_covered(),
-                    dns_proto::Algorithm::new(1),
-                    rrsig.labels(),
-                    rrsig.original_ttl(),
-                    rrsig.signature_expiration(),
-                    rrsig.signature_inception(),
-                    1,
-                    name("another.test"),
-                    vec![7; 64],
-                ));
-                Some(record)
-            })
-            .collect();
+        let foreign = foreign_signatures(&records);
         records.extend(foreign);
         let zone = copy_of(records);
         assert_eq!(zone.warnings(), []);
@@ -517,6 +496,79 @@ fn the_signature_of_the_zone_goes_out_first() {
         assert!(!zone.is_usable(&stored[0]) && zone.is_usable(&stored[1]));
         hold(&zone, &format!("{chain:?}"));
     }
+}
+
+/// Also in the answers to ANY and the type RRSIG, behind an alias, beside the proof of a wildcard
+/// alias and in the additional section, each set has the signature of the zone first.
+#[test]
+fn the_signature_of_the_zone_is_first_behind_each_path() {
+    use RecordType as T;
+    let key = TestKey::ed25519(3);
+    let text = format!("{SOURCE}*.al IN CNAME mail\n");
+    let source = plain("example.test", &text).expect("a zone");
+    for chain in [CopyChain::Nsec, hashed(&[], 0, true)] {
+        let mut records = transfer(&source, std::slice::from_ref(&chain), &key);
+        let foreign = foreign_signatures(&records);
+        records.extend(foreign);
+        let server = Server::serving(vec![copy_of(records)]);
+        for (asked, qtype) in [
+            ("example.test", T::MX),
+            ("example.test", T::ANY),
+            ("a.b.wild.example.test", T::ANY),
+            ("mail.example.test", T::RRSIG),
+            ("a.b.wild.example.test", T::RRSIG),
+            ("www.example.test", T::A),
+            ("q.al.example.test", T::A),
+            ("x.old.example.test", T::A),
+        ] {
+            let reply = server.whole(asked, qtype, DO);
+            let what = format!("{asked} {qtype} {chain:?}");
+            let mut signed = 0;
+            for section in [&reply.answers, &reply.authorities, &reply.additionals] {
+                let mut sets = Vec::new();
+                for record in section {
+                    let RData::Rrsig(rrsig) = &record.rdata else {
+                        continue;
+                    };
+                    let set = (record.name.to_string(), rrsig.type_covered());
+                    if sets.contains(&set) {
+                        continue;
+                    }
+                    let signer = rrsig.signer_name().to_string();
+                    assert_eq!(signer, "example.test.", "{what}: {record}");
+                    sets.push(set);
+                    signed += 1;
+                }
+            }
+            assert!(signed > 0, "{what}");
+        }
+    }
+}
+
+/// A signature of another signer beside each signature of `records`, which sorts before it.
+fn foreign_signatures(records: &Records) -> Records {
+    records
+        .iter()
+        .filter_map(|record| {
+            let RData::Rrsig(rrsig) = &record.rdata else {
+                return None;
+            };
+            let mut record = record.clone();
+            // The lowest algorithm sorts first.
+            record.rdata = RData::Rrsig(Rrsig::new(
+                rrsig.type_covered(),
+                dns_proto::Algorithm::new(1),
+                rrsig.labels(),
+                rrsig.original_ttl(),
+                rrsig.signature_expiration(),
+                rrsig.signature_inception(),
+                1,
+                name("another.test"),
+                vec![7; 64],
+            ));
+            Some(record)
+        })
+        .collect()
 }
 
 /// A set of the copy with no signature goes out as it is, as from its primary: a set of the source, one
@@ -555,11 +607,12 @@ fn a_set_with_no_signature_goes_out_as_it_came() {
                 let what = format!("{asked} {qtype} {bits:?} {chain:?}");
                 let reply = server.whole(asked, qtype, bits);
                 assert_eq!(reply.rcode(), Rcode::NOERROR, "{what}");
-                assert_eq!(reply.answers.len(), answers, "{what}");
-                let signed = reply
-                    .answers
-                    .iter()
-                    .any(|held| held.record_type() == T::RRSIG);
+                let of_the_alias = usize::from(bits.dnssec && asked.starts_with("www."));
+                assert_eq!(reply.answers.len(), answers + of_the_alias, "{what}");
+                // The alias keeps its signature beside the set that has none.
+                let signed = reply.answers.iter().any(|held| {
+                    matches!(&held.rdata, RData::Rrsig(rrsig) if rrsig.type_covered() == covered)
+                });
                 assert!(!signed, "{what}");
                 let wanted = if bits.dnssec { proof } else { 0 };
                 assert_eq!(reply.authorities.len(), wanted, "{what}");

@@ -2211,6 +2211,7 @@ impl DnsService {
             mut response,
             extended,
             soa_line,
+            two_versions,
         } = response_of(
             answer,
             &request,
@@ -2220,6 +2221,11 @@ impl DnsService {
             recursion,
             transferring,
         );
+        if let Some(apex) = two_versions
+            && let Some(question) = request.questions.first()
+        {
+            self.two_versions(&apex, question, &policy);
+        }
         let finalized = self.finalized(
             &mut response,
             &request,
@@ -2553,6 +2559,8 @@ impl Forwarder {
                     timed_out: false,
                     touched: false,
                     unproven: false,
+                    hops: None,
+                    note: None,
                     costly: None,
                 }
             }

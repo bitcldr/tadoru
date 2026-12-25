@@ -5,19 +5,21 @@ use std::time::Instant;
 
 use dns_proto::{
     Ceiling, Class, ExtendedError, InfoCode, MAX_MESSAGE_LEN, Message, Name, Padded, Padding,
-    ProtoError, Question, RData, Rcode, Record, RecordType, Written,
+    ProtoError, Question, RData, Rcode, Record, RecordType, Rewrite, Written,
 };
 use metrics::counter;
 use query_log::Source;
 use tadoru_core::Transport;
+use tadoru_core::hops::{Clash, HopProofs};
 
-use crate::answer::Answer;
+use crate::answer::{Answer, Note};
 use crate::chase::chain_of;
 use crate::context::QueryContext;
 use crate::policy::Policy;
 use crate::route::Route;
 use crate::stop::Clock;
 use crate::{Response, dnssec_ok, telemetry};
+use resolver::MOST_ALIASES;
 
 /// The client's own DNSSEC bits, read from its query. The bits of an outgoing query are this
 /// server's where it validates, so these travel to the writer on their own.
@@ -115,11 +117,22 @@ enum AnySet {
 /// section keeps the proof of a wildcard, the NSEC and NSEC3 records and the RRSIG records that
 /// cover them, where DO is set, and nothing where it is clear. The additional section goes. An answer with no record, or with
 /// another code, is left as it is.
+///
+/// Where a DNAME rewrote the name, the set is one at the end of the chain, and the DNAME, the alias
+/// that it made and the signatures of the chain stay before it. Where the end of the chain holds no
+/// record, the answer is left as it is: the SOA or the NS set, the proofs and the glue are what the
+/// reply says of that name.
+///
+/// The type RRSIG has no rule in RFC 8482. A local answer to it keeps the signatures of one covered
+/// type, the smallest, so a small query does not draw each signature of a name.
 pub(crate) fn one_set_of_any(answer: &mut Answer<'_>, question: &Question<'_>, dnssec_ok: bool) {
-    if question.qtype != RecordType::ANY
-        || answer.rcode != Rcode::NOERROR
-        || answer.records.is_empty()
-    {
+    if answer.rcode != Rcode::NOERROR || answer.records.is_empty() {
+        return;
+    }
+    if question.qtype == RecordType::RRSIG && answer.source == Source::Local {
+        return one_covered_type(answer, question);
+    }
+    if question.qtype != RecordType::ANY {
         return;
     }
     let meta = |rtype: RecordType| {
@@ -132,8 +145,34 @@ pub(crate) fn one_set_of_any(answer: &mut Answer<'_>, question: &Question<'_>, d
         RData::Rrsig(signature) => Some(signature.type_covered()),
         _ => None,
     };
-    let at_name =
-        |record: &Record<'_>| record.name == question.name && record.class == question.qclass;
+    // The chain of a walk of the zones here. An answer from elsewhere has none, and there a
+    // DNAME rewrote the name where the chain goes on and the name holds nothing but the alias.
+    let walked = answer.note.take().and_then(|note| note.chain());
+    let made = match walked {
+        None if answer
+            .records
+            .iter()
+            .any(|record| record.record_type() == RecordType::DNAME)
+            && !answer.records.iter().any(|record| {
+                record.name == question.name
+                    && record.class == question.qclass
+                    && record.record_type() != RecordType::CNAME
+                    && covered(record) != Some(RecordType::CNAME)
+            }) =>
+        {
+            rewritten_names(&answer.records, question)
+        }
+        _ => Vec::new(),
+    };
+    let rewritten = walked.is_some() || made.len() > 1;
+    let end = match &walked {
+        Some(walked) => &walked.end,
+        None => made.last().unwrap_or(&question.name),
+    };
+    let in_chain = |record: &Record<'_>| walked.as_ref().is_some_and(|w| w.holds(record));
+    let at_name = |record: &Record<'_>| {
+        record.name == *end && record.class == question.qclass && !in_chain(record)
+    };
     let key_of = |record: &Record<'_>| match covered(record) {
         Some(rtype) => AnySet::SignaturesOf(rtype),
         None => AnySet::Of(record.record_type()),
@@ -191,13 +230,28 @@ pub(crate) fn one_set_of_any(answer: &mut Answer<'_>, question: &Question<'_>, d
             .or_else(|| smallest(signatures, true))
             .map(|key| (key, true)),
     };
+    // What stays beside the set at the end: the chain of the walk, and else the DNAME above the
+    // name and, in a chain that a DNAME made, each alias before its end.
     let dname_above = |record: &Record<'_>| {
+        let of_chain = |rtype: RecordType| match rtype {
+            RecordType::DNAME => std::iter::once(&question.name)
+                .chain(&made)
+                .any(|at| record.name != *at && at.is_subdomain_of(&record.name)),
+            RecordType::CNAME => {
+                rewritten
+                    && record.name != *end
+                    && (record.name == question.name || made.contains(&record.name))
+            }
+            _ => false,
+        };
+        if walked.is_some() {
+            return in_chain(record) && (dnssec_ok || covered(record).is_none());
+        }
         record.class == question.qclass
-            && record.name != question.name
-            && question.name.is_subdomain_of(&record.name)
-            && (record.record_type() == RecordType::DNAME
-                || (dnssec_ok && covered(record) == Some(RecordType::DNAME)))
+            && (of_chain(record.record_type())
+                || (dnssec_ok && covered(record).is_some_and(of_chain)))
     };
+    let empty_end = rewritten && !answer.records.iter().any(at_name);
     answer.records.retain(|record| {
         if !at_name(record) {
             return dname_above(record);
@@ -212,6 +266,10 @@ pub(crate) fn one_set_of_any(answer: &mut Answer<'_>, question: &Question<'_>, d
             (AnySet::SignaturesOf(_), AnySet::Of(_)) => false,
         }
     });
+    // The chain ends at a name with no record: what the reply says of that name stays whole.
+    if empty_end {
+        return;
+    }
     // The proof of a wildcard: NSEC and NSEC3, and the RRSIG records that cover them.
     match dnssec_ok {
         true => answer.authorities.retain(|record| {
@@ -222,6 +280,65 @@ pub(crate) fn one_set_of_any(answer: &mut Answer<'_>, question: &Question<'_>, d
     }
     answer.additionals.clear();
     answer.required = 0;
+}
+
+/// The name of `question`, and each name that a DNAME of `records` rewrote it to, in the order of
+/// the chain. An ordinary alias is followed by no question to ANY or to the type RRSIG, so the chain
+/// ends there.
+fn rewritten_names(records: &[Record<'_>], question: &Question<'_>) -> Vec<Name<'static>> {
+    let mut names = vec![question.name.clone().into_owned()];
+    while names.len() <= MOST_ALIASES {
+        let at = &names[names.len() - 1];
+        let next = records.iter().find_map(|record| match &record.rdata {
+            RData::Dname(into) if record.class == question.qclass => {
+                match at.rewritten(&record.name, into) {
+                    Rewrite::Into(next) => Some(next),
+                    Rewrite::NotBelow | Rewrite::TooLong => None,
+                }
+            }
+            _ => None,
+        });
+        match next {
+            Some(next) if !names.contains(&next) => names.push(next),
+            _ => break,
+        }
+    }
+    names
+}
+
+/// Of the signatures at the end of the chain of an answer to the type RRSIG, keep those of the
+/// covered type whose records are the smallest together. The lowest type code breaks a tie.
+fn one_covered_type(answer: &mut Answer<'_>, question: &Question<'_>) {
+    let walked = answer.note.take().and_then(|note| note.chain());
+    let end = walked.as_ref().map_or(&question.name, |walked| &walked.end);
+    let in_chain = |record: &Record<'_>| walked.as_ref().is_some_and(|w| w.holds(record));
+    let covered = |record: &Record<'_>| match &record.rdata {
+        RData::Rrsig(signature)
+            if record.name == *end && record.class == question.qclass && !in_chain(record) =>
+        {
+            Some(signature.type_covered())
+        }
+        _ => None,
+    };
+    let mut sizes: Vec<(RecordType, usize)> = Vec::new();
+    for record in &answer.records {
+        let Some(rtype) = covered(record) else {
+            continue;
+        };
+        match sizes.iter_mut().find(|(held, _)| *held == rtype) {
+            Some((_, size)) => *size += record.wire_len(),
+            None => sizes.push((rtype, record.wire_len())),
+        }
+    }
+    let Some((kept, _)) = sizes
+        .into_iter()
+        .min_by_key(|(rtype, size)| (*size, rtype.value()))
+    else {
+        return;
+    };
+    answer
+        .records
+        .retain(|record| covered(record).is_none_or(|rtype| rtype == kept));
 }
 
 /// The answer as this client gets it, and whether its AD bit is set.
@@ -308,6 +425,12 @@ pub(crate) fn written<'a>(
             )
         }),
     };
+    // The proof of each alias that a wildcard made, behind the authority section. An answer whose
+    // records went away has no alias left, so it gets none.
+    let hops_judged = match answer.hops.take() {
+        Some(hops) if asked.dnssec_ok => add_hops(&mut answer, *hops),
+        _ => true,
+    };
     // A SERVFAIL holds no data for AD to vouch for, though the SERVFAIL of a chain into a stopped
     // zone keeps the state of the answer it replaced. AD says that the records of the answer and
     // the authority sections are authentic (RFC 4035 section 3.2.3), so every other code keeps it,
@@ -315,9 +438,109 @@ pub(crate) fn written<'a>(
     // of NOERROR and NXDOMAIN that cleared AD there.
     let authentic = validation == tadoru_core::Validation::Secure
         && judged
+        && hops_judged
         && answer.rcode != Rcode::SERVFAIL
         && (asked.dnssec_ok || asked.authentic_data);
     (answer, authentic)
+}
+
+/// Put the proofs of `hops` whose alias `answer` holds behind its authority section, and say
+/// whether each one that went in was judged.
+///
+/// Two parts of a reply can hold other records for one set, which no validator checked as one.
+/// Where two zones signed them, as for the NSEC records of a name at a cut, the reply ends behind
+/// the last alias that the first zone gave there, and a resolver asks on from there. Else the reply
+/// is SERVFAIL.
+#[cold]
+fn add_hops(answer: &mut Answer<'_>, mut hops: HopProofs) -> bool {
+    if !matches!(
+        answer.rcode,
+        Rcode::NOERROR | Rcode::NXDOMAIN | Rcode::YXDOMAIN
+    ) {
+        return true;
+    }
+    hops.retain(&answer.records);
+    let mut added = hops.additions(&answer.authorities);
+    // What a cut keeps can hold a clash of its own, so cut again. Each pass takes a record or the
+    // authority section away, and the loop stops at one that takes neither, so it ends.
+    while let Err(clash) = &added
+        && clash.two_zones
+    {
+        let stays = cut_behind(&answer.records, clash);
+        if stays == answer.records.len() && answer.authorities.is_empty() {
+            break;
+        }
+        answer.records.truncate(stays);
+        answer.rcode = Rcode::NOERROR;
+        answer.soa_line = None;
+        answer.authorities = Vec::new();
+        answer.additionals = Vec::new();
+        answer.required = 0;
+        hops.retain(&answer.records);
+        added = hops.additions(&answer.authorities);
+    }
+    match added {
+        Ok(added) => {
+            answer.authorities.extend(added.records);
+            added.judged
+        }
+        Err(clash) => {
+            answer.note = Some(Box::new(Note::TwoVersions(clash.zone)));
+            answer.rcode = Rcode::SERVFAIL;
+            answer.authoritative = false;
+            answer.records = Vec::new();
+            answer.authorities = Vec::new();
+            answer.additionals = Vec::new();
+            answer.required = 0;
+            false
+        }
+    }
+}
+
+/// The count of the records of `records` that stay where the parts of `clash` cannot both go out:
+/// all up to the alias of the clash, and behind it each record that the zone of the clash speaks
+/// for.
+fn cut_behind(records: &[Record<'_>], clash: &Clash) -> usize {
+    let alias = records
+        .iter()
+        .position(|record| record.record_type() == clash.covered && record.name == clash.alias);
+    let Some(alias) = alias else {
+        return records.len();
+    };
+    records
+        .iter()
+        .skip(alias)
+        .position(|record| !signed_by(record, records, &clash.zone))
+        .map_or(records.len(), |other| alias + other)
+}
+
+/// Whether `zone` speaks for `record` of the answer section `records`: it signed the set of the
+/// record, or the record is the alias that a DNAME of the zone made.
+fn signed_by(record: &Record<'_>, records: &[Record<'_>], zone: &Name<'_>) -> bool {
+    let signer = |owner: &Name<'_>, covered: RecordType| {
+        records.iter().find_map(|held| match &held.rdata {
+            RData::Rrsig(rrsig) if held.name == *owner && rrsig.type_covered() == covered => {
+                Some(rrsig.signer_name())
+            }
+            _ => None,
+        })
+    };
+    let rtype = match &record.rdata {
+        RData::Rrsig(rrsig) => return rrsig.signer_name() == zone,
+        _ => record.record_type(),
+    };
+    match signer(&record.name, rtype) {
+        Some(signer) => signer == zone,
+        None => {
+            rtype == RecordType::CNAME
+                && records.iter().any(|dname| {
+                    dname.record_type() == RecordType::DNAME
+                        && dname.name != record.name
+                        && record.name.is_subdomain_of(&dname.name)
+                        && signer(&dname.name, RecordType::DNAME) == Some(zone)
+                })
+        }
+    }
 }
 
 /// The authority records a judged positive answer keeps: the proof of each set that a wildcard

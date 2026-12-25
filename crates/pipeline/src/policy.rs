@@ -751,8 +751,13 @@ pub(crate) fn without_blocked_additionals<'a>(
     answer
         .additionals
         .extend(extra.into_iter().filter(|record| {
-            tests_nothing(group, blocking, held, record.record_type())
-                || judged(&record.name, record.record_type(), group, blocking, held)
+            // A signature goes where the set that it covers goes.
+            let rtype = match &record.rdata {
+                RData::Rrsig(signature) => signature.type_covered(),
+                _ => record.record_type(),
+            };
+            tests_nothing(group, blocking, held, rtype)
+                || judged(&record.name, rtype, group, blocking, held)
                     .blocked()
                     .is_none()
         }));
