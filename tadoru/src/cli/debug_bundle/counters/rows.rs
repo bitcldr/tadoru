@@ -54,6 +54,7 @@ pub(super) const METRICS: &[(&str, &[Label])] = &[
     ("dns_malformed_packets_total", &[("transport", WORD)]),
     ("dns_truncated_responses_total", &[]),
     ("dns_refused_total", &[("reason", WORD)]),
+    ("dns_zone_proof_failed_total", &[("reason", WORD)]),
     ("dns_transfers_total", &[("kind", WORD), ("outcome", WORD), ("transport", WORD)]),
     ("dns_transfers_in_flight", &[]),
     ("dns_transfer_bytes_total", &[]),

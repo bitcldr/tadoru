@@ -904,6 +904,60 @@ fn no_limit_produces_an_oversized_or_split_message() {
     }
 }
 
+/// The signatures of one name are a set for each type that they cover. A cut at
+/// the signatures of the NSEC record keeps those of the SOA at the same owner,
+/// and two signatures over one type go together.
+#[test]
+fn the_signatures_of_two_types_at_one_name_are_two_sets() {
+    let apex = wire_name(&["example", "com"]);
+    let apex = Name::parse(&apex, 0).unwrap().0;
+    let query = Message::query(
+        0x1234,
+        Opcode::QUERY,
+        question_for(apex.clone(), RecordType::A),
+    );
+    let mut message = Message::response_to(&query, Edns::DEFAULT_PAYLOAD_SIZE);
+    let mut signature = |covered, key_tag| {
+        let rrsig = crate::Rrsig::new(
+            covered,
+            crate::Algorithm::ED25519,
+            2,
+            300,
+            2,
+            1,
+            key_tag,
+            apex.clone(),
+            vec![7; 64],
+        );
+        let ttl = Ttl::new(300).unwrap();
+        let record = Record::new(apex.clone(), Class::IN, ttl, RData::Rrsig(rrsig));
+        message.authorities.push(record);
+    };
+    for (covered, key_tag) in [
+        (RecordType::SOA, 1),
+        (RecordType::SOA, 2),
+        (RecordType::NSEC, 1),
+        (RecordType::NSEC, 2),
+    ] {
+        signature(covered, key_tag);
+    }
+    let mut full = Vec::new();
+    message.write(&mut full).unwrap();
+
+    let mut kept = std::collections::BTreeSet::new();
+    for limit in 60..=full.len() {
+        let mut out = Vec::new();
+        message.write_within(&mut out, limit).unwrap();
+        let parsed = Message::parse(&out).unwrap();
+        assert_eq!(
+            parsed.authorities,
+            message.authorities[..parsed.authorities.len()]
+        );
+        kept.insert(parsed.authorities.len());
+    }
+    assert_eq!(kept.into_iter().collect::<Vec<_>>(), [0, 2, 4]);
+}
+
 /// The last attempt keeps nothing from the section that overflowed, and the
 /// writer relies on that attempt fitting whenever a larger plan was tried.
 /// The premise is checked directly: a plan that keeps nothing from a section

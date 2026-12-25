@@ -741,6 +741,9 @@ dependencies = [
  "dns-proto",
  "libfuzzer-sys",
  "pipeline",
+ "resolver",
+ "ring",
+ "tadoru-core",
  "tokio",
  "zone",
 ]

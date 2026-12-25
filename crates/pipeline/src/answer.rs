@@ -151,6 +151,10 @@ pub(crate) struct Answer<'a> {
     /// deadline can move with no publish. So it goes into no store that another query reads, and a
     /// query that joined the work resolves again at its own clock. False for every other answer.
     pub(crate) touched: bool,
+    /// Whether a signed zone could not prove this answer, so it is SERVFAIL with no record. Such an
+    /// answer stays bare behind the aliases of a chase too: no alias goes in front of it and AA stays
+    /// clear. Not a failure of the question, so nothing holds it, and the next query tries again.
+    pub(crate) unproven: bool,
 }
 
 /// The text of code 0 on a SERVFAIL where every server's answer had an alias chain that cannot be
@@ -267,6 +271,7 @@ impl<'a> Answer<'a> {
             chain_judged: false,
             timed_out: false,
             touched: false,
+            unproven: false,
             expire: None,
         }
     }
@@ -475,6 +480,7 @@ impl<'a> Answer<'a> {
             chain_judged: false,
             timed_out: false,
             touched: false,
+            unproven: false,
             expire: None,
             costly: None,
             scope: 0,
@@ -675,6 +681,7 @@ impl<'a> Answer<'a> {
             chain_judged: false,
             timed_out: false,
             touched: false,
+            unproven: false,
             expire: None,
             costly: None,
             scope: 0,

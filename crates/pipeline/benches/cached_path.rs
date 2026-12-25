@@ -36,7 +36,11 @@
 //! this build, which answers them NXDOMAIN under these routes.
 //!
 //! `handle/zone-a-udp` answers `host<n>.example.test` from a zone that this server holds, and one
-//! that is not signed: the path through `answer_in_zone_from`.
+//! that is not signed: the path through `answer_in_zone_from`. `handle/zone-signed-a-udp-do` asks the
+//! same of a signed zone with DO set, so each answer carries its signature, and
+//! `handle/zone-signed-missing-udp-do` asks for a name that the zone does not hold, so each answer
+//! carries the SOA, two NSEC records and their signatures. `handle/zone-signed-missing-nsec3-udp-do`
+//! asks the same of a zone with NSEC3: up to three records, and four hashes for each answer.
 //!
 //! The numbers go in the benchmark record with the commit hash:
 //!
@@ -59,6 +63,9 @@ use pipeline::{
     DnsService, Forwarding, PeerAddress, QueryContext, Relays, Response, Transport, Upstream,
 };
 use tadoru_core::{Kept, Prefetch, RateLimits, RecordSet};
+
+#[path = "../tests/support/signed_zone.rs"]
+mod signed_zone;
 
 /// How many names the cache holds, and so how many different queries the loop sends.
 const NAMES: u32 = 1_000;
@@ -159,13 +166,27 @@ fn home_routes(settings: &mut pipeline::Settings) {
     );
 }
 
-/// The zone `example.test` with an A record at each of the `NAMES` hosts.
-fn zone_of_hosts(settings: &mut pipeline::Settings) {
+/// The text of the zone `example.test` with an A record at each of the `NAMES` hosts.
+fn text_of_hosts() -> String {
     let mut text = String::from("$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 60\n@ IN NS ns\n");
     text.push_str("ns IN A 192.0.2.1\n");
     for n in 0..NAMES {
         text.push_str(&format!("host{n}.example.test. IN A 192.0.2.1\n"));
     }
+    text
+}
+
+/// The zone of [`text_of_hosts`], signed.
+fn signed_zone_of_hosts(settings: &mut pipeline::Settings, denial: zone::signed_file::Denial) {
+    let keys = [signed_zone::TestKey::ed25519(1)];
+    let zone = signed_zone::signed("example.test", &text_of_hosts(), denial, &keys);
+    let zones = vec![zone.expect("a signed zone")];
+    settings.zones = Arc::new(zone::Zones::new(zones, zone::Served::Locally).expect("zones"));
+}
+
+/// The zone `example.test` with an A record at each of the `NAMES` hosts.
+fn zone_of_hosts(settings: &mut pipeline::Settings) {
+    let text = text_of_hosts();
     let zone = zone::Zone::read(
         zone::ZoneId::new("example-test").expect("an id"),
         Name::from_text("example.test").expect("a name"),
@@ -297,6 +318,47 @@ fn handle(c: &mut Criterion) {
             black_box(out.len())
         })
     });
+
+    let [nsec, nsec3] = [
+        zone::signed_file::Denial::Nsec,
+        zone::signed_file::Denial::Nsec3,
+    ]
+    .map(|denial| warm("com", |settings| signed_zone_of_hosts(settings, denial)));
+    for (case, signed, label, answers, authorities) in [
+        ("handle/zone-signed-a-udp-do", &nsec, "host", 2, &[0][..]),
+        ("handle/zone-signed-missing-udp-do", &nsec, "none", 0, &[6]),
+        (
+            "handle/zone-signed-missing-nsec3-udp-do",
+            &nsec3,
+            "none",
+            0,
+            &[4, 6, 8],
+        ),
+    ] {
+        let queries: Vec<Vec<u8>> = (0..NAMES)
+            .map(|n| {
+                let name = format!("{label}{n}.example.test");
+                let bits = signed_zone::Bits {
+                    size: Some(1_232),
+                    ..signed_zone::DO
+                };
+                signed_zone::query(&name, dns_proto::RecordType::A, bits)
+            })
+            .collect();
+        c.bench_function(case, |b| {
+            b.iter(|| {
+                next = next.wrapping_add(1);
+                out.clear();
+                let query = &queries[(next % NAMES) as usize];
+                let future = Box::pin(signed.handle(query, context(next % CLIENTS), &mut out));
+                let response = runtime.block_on(future);
+                assert!(matches!(response, Response::Answered));
+                assert_eq!(out[6..8], [0, answers]);
+                assert!(out[8] == 0 && authorities.contains(&out[9]));
+                black_box(out.len())
+            })
+        });
+    }
 
     let queries = Arc::new(queries);
     c.bench_function("handle/cached-a-udp-4-threads", |b| {

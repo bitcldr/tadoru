@@ -46,6 +46,9 @@ blake3.workspace = true
 # The name of an encrypted upstream in a test that builds one.
 rustls.workspace = true
 tempfile.workspace = true
+# The keys of a test zone with real signatures (`tests/support/signed_zone.rs`), because this crate does
+# not name the signer.
+ring.workspace = true
 # The capture of the lines of an IXFR answer.
 tracing-subscriber.workspace = true
 # The strict apply of a difference, so a test of an incremental answer reads it back.

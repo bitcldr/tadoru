@@ -681,7 +681,7 @@ jobs:
               message_parse_keeping tsig_find signed_data
           - crate: pipeline
             targets: >-
-              pipeline
+              pipeline signed_answer
           - crate: server
             targets: >-
               doh_request proxy_header plain_route tcp_frames

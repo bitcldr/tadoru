@@ -1128,6 +1128,7 @@ pub(crate) fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answe
         chain_judged: false,
         timed_out: false,
         touched: false,
+        unproven: false,
         expire: None,
         costly: None,
         scope: 0,

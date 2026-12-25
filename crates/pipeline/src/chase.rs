@@ -423,7 +423,12 @@ pub(crate) fn held_within(
 /// each route proved its part. Aliases in front that nobody judged, those of a zone of this server
 /// among them, leave the answer no stronger than `Unchecked`. Review found a chain of two Secure
 /// parts read as `Unchecked`.
-pub(crate) fn joined_chain<'a>(prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
+pub(crate) fn joined_chain<'a>(mut prefix: Answer<'a>, chased: Answer<'a>) -> Answer<'a> {
+    // An answer that a signed zone could not prove goes out bare.
+    if chased.unproven {
+        prefix.records.clear();
+        prefix.authoritative = false;
+    }
     let upstream = joined_upstream(&prefix, &chased);
     let path = joined_path(prefix.path.as_deref(), chased.path.as_deref());
     let verdict = joined_verdict(prefix.verdict, chased.verdict.clone());
@@ -507,7 +512,7 @@ pub(crate) fn ended_in_zone<'a>(
 ) -> Answer<'a> {
     let path = joined_path(before, answer.path.as_deref());
     Answer {
-        authoritative,
+        authoritative: authoritative && !answer.unproven,
         source,
         upstream,
         path,

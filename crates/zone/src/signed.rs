@@ -69,6 +69,15 @@ impl Signed {
         }
     }
 
+    /// This overlay with no index of its chain, for [`crate::testing::without_chain`].
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub(crate) fn without_chain(&self) -> Self {
+        Self {
+            chain: Chain::default(),
+            ..self.clone()
+        }
+    }
+
     /// The records at the owner of `key`.
     fn at(&self, key: &[u8]) -> &[Record<'static>] {
         self.owners.get(key).map(Vec::as_slice).unwrap_or_default()

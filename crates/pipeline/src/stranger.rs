@@ -21,8 +21,8 @@ use tadoru_core::RateLimits;
 
 use crate::{DnsService, Transport, rate, telemetry};
 
-/// The seconds between two warning lines of the budget of the server, so a flood that lasts writes
-/// one line a minute rather than one a second.
+/// The seconds between two warning lines of one kind, so a flood that lasts writes one line a minute
+/// rather than one a second.
 const WARNING_EVERY_SECONDS: u64 = 60;
 
 /// Why an answer to a stranger was refused.
@@ -103,18 +103,22 @@ impl ServerBudget {
         u32::try_from(seconds).unwrap_or(u32::MAX)
     }
 
-    /// Whether a refusal in `second` writes the warning line: the first refusal ever, and then the
-    /// first one a minute or more after the last line. One caller wins the line where many refuse
-    /// at once.
+    /// Whether a refusal in `second` writes the warning line, by the rule of [`warns`].
     fn warns(&self, second: u32) -> bool {
-        let mark = u64::from(second) + 1;
-        let last = self.warned.load(Ordering::Acquire);
-        let due = last == 0 || mark >= last + WARNING_EVERY_SECONDS;
-        due && self
-            .warned
-            .compare_exchange(last, mark, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+        warns(&self.warned, u64::from(second))
     }
+}
+
+/// Whether an event in `second` writes its warning line: the first one ever, and then the first one
+/// a minute or more after the last line. `last` holds the second of that line plus one, or zero
+/// where none was written. One caller wins the line where many come at once.
+pub(crate) fn warns(last: &AtomicU64, second: u64) -> bool {
+    let mark = second.saturating_add(1);
+    let held = last.load(Ordering::Acquire);
+    let due = held == 0 || mark >= held.saturating_add(WARNING_EVERY_SECONDS);
+    due && last
+        .compare_exchange(held, mark, Ordering::AcqRel, Ordering::Acquire)
+        .is_ok()
 }
 
 /// The second and the count of one word of [`ServerBudget::spent`].

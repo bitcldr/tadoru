@@ -28,9 +28,28 @@ path = ".."
 path = "../../zone"
 features = ["test-support"]
 
+# The target `signed_answer`: the keys of its zones, and the validator of its answers.
+[dependencies.resolver]
+path = "../../resolver"
+
+[dependencies.tadoru-core]
+path = "../../core"
+
+[dependencies.ring]
+version = "0.17"
+default-features = false
+features = ["alloc"]
+
 [[bin]]
 name = "pipeline"
 path = "fuzz_targets/pipeline.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signed_answer"
+path = "fuzz_targets/signed_answer.rs"
 test = false
 doc = false
 bench = false

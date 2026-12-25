@@ -44,15 +44,21 @@
 use std::num::NonZeroU16;
 
 use dns_proto::{
-    EXTENDED_ERROR, Edns, ExtendedError, Kept, Message, PADDING, Padded, Padding, Record,
-    RecordType,
+    EXTENDED_ERROR, Edns, ExtendedError, Kept, Message, PADDING, Padded, Padding, RData,
+    Record, RecordType,
 };
 use libfuzzer_sys::fuzz_target;
 
 /// Two records belong to one set when they share a name, a type, and a class
-/// (RFC 2181 section 5).
+/// (RFC 2181 section 5), and signatures the type that they cover too.
 fn same_set(a: &Record<'_>, b: &Record<'_>) -> bool {
-    a.record_type() == b.record_type() && a.class == b.class && a.name == b.name
+    a.record_type() == b.record_type()
+        && a.class == b.class
+        && a.name == b.name
+        && match (&a.rdata, &b.rdata) {
+            (RData::Rrsig(a), RData::Rrsig(b)) => a.type_covered() == b.type_covered(),
+            _ => true,
+        }
 }
 
 /// Are the records of `kept` a subsequence of `all`, in order?

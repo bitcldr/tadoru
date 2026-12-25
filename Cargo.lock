@@ -2088,6 +2088,7 @@ dependencies = [
  "pipeline",
  "query-log",
  "resolver",
+ "ring",
  "rustls",
  "serde_json",
  "tadoru-core",

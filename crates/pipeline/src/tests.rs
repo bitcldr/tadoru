@@ -18,6 +18,9 @@ mod meters;
 mod minimal_any;
 /// The answers of a zone to a client outside the recursion list over UDP.
 mod reflection;
+/// A signed zone behind the other steps. The zone with no chain needs debug assertions.
+#[cfg(debug_assertions)]
+mod signed_zone;
 /// The bar of a stranger and the budget of the server that every stranger shares.
 mod stranger_budget;
 /// The TSIG step of every request, and its refusals.

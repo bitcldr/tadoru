@@ -127,7 +127,7 @@ fn record(owner: &str, rdata: RData<'static>) -> Record<'static> {
 }
 
 /// A static stub at `apex` whose one server `dc1.<apex>` is at [`DC1`].
-fn stub(apex: &str) -> zone::StubZone {
+pub(super) fn stub(apex: &str) -> zone::StubZone {
     let text = format!("{apex}. 300 IN NS dc1.{apex}.\ndc1.{apex}. 300 IN A {DC1}\n");
     let servers = zone::StubServers::read(&name(apex), &text).expect("a stub this test wrote");
     zone::StubZone::new(
@@ -141,7 +141,11 @@ fn stub(apex: &str) -> zone::StubZone {
 
 /// The settings of a server in forward mode with no forwarder, whose stub walk sends the
 /// questions for [`DC1`] to `server`, with `stubs` beside `zones`.
-fn with_stubs(server: SocketAddr, stubs: Vec<zone::StubZone>, zones: Arc<zone::Zones>) -> Settings {
+pub(super) fn with_stubs(
+    server: SocketAddr,
+    stubs: Vec<zone::StubZone>,
+    zones: Arc<zone::Zones>,
+) -> Settings {
     let base = resolver::Iteration::new(
         resolver::UpstreamClient::new().with_timeout(Duration::from_millis(300)),
         Arc::new(resolver::Delegations::default()),
@@ -3660,6 +3664,44 @@ mod dnssec {
                 }
             }
         }
+    }
+
+    /// An alias out of a stub that validates, into a signed zone of this server that cannot prove its
+    /// answer: each query reaches the proof and gets a bare SERVFAIL, because the chase holds no
+    /// failure of this server. Break: mark the failure as one of the network.
+    #[test]
+    fn a_validating_stub_holds_no_failed_proof_of_a_zone() {
+        use crate::tests::signed_zone::{assert_bare, home, only};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let root = Signed::around_now(".");
+        let (public, dc) = (Served::at(60), Served::at(61));
+        let corp = delegated(&root, &public, "corp", &[&dc]);
+        dc.remove("www.corp", RecordType::A);
+        let target = RData::Cname(name("none.home.test"));
+        dc.put(corp.sign(vec![record("www.corp", target)]));
+        let zones = only(zone::testing::without_chain(home()));
+        let rules = vec![unprotected("corp")];
+        let recorder = metrics_exporter_prometheus::PrometheusBuilder::new().build_recorder();
+        metrics::with_local_recorder(&recorder, || {
+            runtime.block_on(async {
+                let settings =
+                    signed_settings(&root, &public, &[("corp", &[&dc])], rules, zones).await;
+                let service = DnsService::new().built_with(settings);
+                for turn in 1..=2 {
+                    let reply = answer_from(&service, &www_corp(true, false)).await;
+                    assert_bare(&reply, &format!("query {turn}"));
+                    assert!(!reply.flags.authentic_data(), "query {turn}");
+                }
+            });
+        });
+        let page = recorder.handle().render();
+        let line = "dns_zone_proof_failed_total{reason=\"not-signed\"} 2";
+        assert!(page.lines().any(|held| held == line), "{page}");
+        // The stub validates: its chain of trust was asked.
+        assert_eq!(public.heard("corp", RecordType::DS), 1);
     }
 
     /// A chain of three routes, from a stub through a second stub to a public name, carries
@@ -8589,7 +8631,7 @@ fn a_held_answer_keeps_the_aliases_in_front() {
 }
 
 /// A server of a stub that answers every name of it with an alias to `target`.
-async fn aliasing(target: &'static str) -> (SocketAddr, Arc<AtomicUsize>) {
+pub(super) async fn aliasing(target: &'static str) -> (SocketAddr, Arc<AtomicUsize>) {
     answering(move |query, reply| {
         let qname = query.questions[0].name.clone().into_owned();
         reply.answers.push(Record::new(
@@ -8694,7 +8736,7 @@ async fn an_alias_that_leaves_a_stub_into_a_zone_is_answered_from_the_zone() {
 }
 
 /// The rule of the stub at `apex` with its protection off.
-fn unprotected(apex: &str) -> tadoru_core::StubRule {
+pub(super) fn unprotected(apex: &str) -> tadoru_core::StubRule {
     tadoru_core::StubRule::new(name(apex), tadoru_core::Dnssec::Validate, false)
 }
 

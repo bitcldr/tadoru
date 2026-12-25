@@ -2413,6 +2413,22 @@ impl DnsService {
                     },
                 };
             }
+            // A signed zone looks the name up on its own, so an unsigned one pays for no more than the
+            // test, and no value of it lives across a wait below.
+            if holder.signed().is_some()
+                && dnssec_ok(request)
+                && let Some(signed) = self.signed_answer(
+                    request,
+                    holder,
+                    &name,
+                    &mut answer,
+                    refers(request, policy, recursion),
+                    expire,
+                    policy,
+                )
+            {
+                return signed;
+            }
             // The arms that answer return. The arms of an alias give the name to look up next.
             let target = match holder.look_up(&name, question.qtype) {
                 zone::Found::Data(records) => {
@@ -2561,9 +2577,7 @@ impl DnsService {
                 // ordinary route otherwise. The aliases before the cut stay in front of that answer.
                 // Every other client gets the referral, with the aliases in front of it too.
                 zone::Found::Referral(cut) => {
-                    let recursive =
-                        request.flags.recursion_desired() && recursion && policy.offers_recursion();
-                    if !recursive {
+                    if refers(request, policy, recursion) {
                         return Answer::referral(holder, cut, answer);
                     }
                     if answer.is_empty() {
@@ -2752,6 +2766,12 @@ impl<'p> Found<'p> {
             (None, None) => Route::Upstream,
         }
     }
+}
+
+/// Whether a delegation of a local zone answers with a referral. A client that asks for recursion and
+/// gets it is given an answer instead.
+fn refers(request: &Message<'_>, policy: &Policy, recursion: bool) -> bool {
+    !(request.flags.recursion_desired() && recursion && policy.offers_recursion())
 }
 
 /// The count of the routes that this thread read, which a test reads to hold a query to one route.

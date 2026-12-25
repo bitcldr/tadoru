@@ -69,6 +69,7 @@ mod row;
 pub mod scoped;
 mod search;
 mod settings;
+mod signed;
 mod steps;
 mod stop;
 mod stranger;
@@ -265,6 +266,8 @@ struct Inner {
     /// What every stranger together has been answered in the second that runs. Charged and shared
     /// as `strangers` is, and a builder gives the service it builds one of its own too.
     stranger_budget: Arc<stranger::ServerBudget>,
+    /// When the warning of an answer of a signed zone with no proof last went out.
+    proof_warnings: Arc<signed::ProofWarnings>,
     /// The costly failures each client prefix met a moment ago, which hold it off the same name
     /// for a second. Shared by every clone. It holds
     /// the grouping of its prefixes, so a builder gives the service it builds one of its own.
@@ -717,6 +720,7 @@ impl DnsService {
             rates: Arc::default(),
             strangers: Arc::default(),
             stranger_budget: Arc::default(),
+            proof_warnings: Arc::default(),
             suppressed: Arc::default(),
             holds: Arc::default(),
             scoped: Arc::default(),
@@ -2548,6 +2552,7 @@ impl Forwarder {
                     chain_judged: false,
                     timed_out: false,
                     touched: false,
+                    unproven: false,
                     costly: None,
                 }
             }

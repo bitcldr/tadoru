@@ -739,6 +739,7 @@ impl Forwarder {
             chain_judged: false,
             timed_out: false,
             touched: false,
+            unproven: false,
             costly: None,
             scope: 0,
             verdict,

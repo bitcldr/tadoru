@@ -384,7 +384,7 @@ jobs:
               message_parse_keeping tsig_find signed_data
           - crate: pipeline
             targets: >-
-              pipeline
+              pipeline signed_answer
           - crate: server
             targets: >-
               doh_request proxy_header plain_route tcp_frames
@@ -639,7 +639,7 @@ jobs:
         crates/core:presented_parse crates/blocklist-sources:redirect_beside
         crates/front:feed_page crates/core:tsig_stream crates/api:pkcs12_body
         crates/dns-proto:signed_data crates/signer:key_file crates/signer:pkcs8_import
-        crates/zone:signed_file
+        crates/zone:signed_file crates/pipeline:signed_answer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

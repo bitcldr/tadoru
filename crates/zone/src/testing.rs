@@ -27,6 +27,16 @@ thread_local! {
     pub static DIFFERENCES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// `zone`, a signed zone, with no index of its chain of denial, as no path makes one: it holds each
+/// record of its signed form, and each proof of it fails. For a test of a caller of
+/// [`Zone::proof`].
+pub fn without_chain(mut zone: Zone) -> Zone {
+    zone.signed = zone
+        .signed
+        .map(|signed| std::sync::Arc::new(signed.without_chain()));
+    zone
+}
+
 /// The copy of a zone that a secondary holds: each record that a transfer of the zone sends
 /// ([`Zone::transferable`]), by its identity, the owner in any case, the type and the canonical
 /// data, in its exact form. A set holds each record once by its identity, so the copy does too.

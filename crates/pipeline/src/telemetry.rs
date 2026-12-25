@@ -99,6 +99,13 @@ pub const REFUSED_ZONE: &str = "zone";
 /// The reason label of [`REFUSED`] for a REFUSED or NOTAUTH answer to a zone transfer.
 pub const REFUSED_TRANSFER: &str = "transfer";
 
+/// Answers of a signed zone to a query with DO that went out as SERVFAIL, because the zone could not
+/// prove them, by `reason`: `no-signature` for a set with no signature, `not-signed` for a zone with
+/// no chain of denial, `gap` for a chain with no record for the answer, `outside` for a name that is
+/// not in the zone, `hash-met` for a name that has the NSEC3 hash of a name of the zone, and `other`.
+/// Each one is a fault of the signed form, so it stays at zero.
+pub const ZONE_PROOF_FAILED: &str = "dns_zone_proof_failed_total";
+
 /// Zone transfers, by `transport` (`tcp`, `tls` or `quic`), by `kind` (`axfr` or `ixfr`) and by
 /// `outcome`: `sent` whole, `cut` before their last message, `busy` past a limit, or `failed` at a
 /// stopped zone.

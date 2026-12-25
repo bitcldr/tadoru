@@ -4,7 +4,8 @@ use crate::compress::NameOffsets;
 use crate::edns::OPTION_HEADER_LEN;
 use crate::padding::Padding;
 use crate::{
-    Edns, Flags, Header, Name, Opcode, ProtoError, Question, Rcode, Record, RecordType, Section,
+    Edns, Flags, Header, Name, Opcode, ProtoError, Question, RData, Rcode, Record, RecordType,
+    Section,
 };
 
 /// The largest a DNS message can be, because every length that describes one is
@@ -155,10 +156,17 @@ fn next_plan(attempt: usize, section: usize, index: usize) -> (usize, usize) {
 /// Do two records belong to one set?
 ///
 /// A set is the records that share a name, a type, and a class (RFC 2181
-/// section 5). The cheap comparisons come first, because most pairs differ in
-/// type.
+/// section 5). The signatures of a name are one set for each type that they
+/// cover, because each goes with the set that it signs (RFC 4035 section 2.2).
+/// The cheap comparisons come first, because most pairs differ in type.
 fn same_set(a: &Record<'_>, b: &Record<'_>) -> bool {
-    a.record_type() == b.record_type() && a.class == b.class && a.name == b.name
+    a.record_type() == b.record_type()
+        && a.class == b.class
+        && a.name == b.name
+        && match (&a.rdata, &b.rdata) {
+            (RData::Rrsig(a), RData::Rrsig(b)) => a.type_covered() == b.type_covered(),
+            _ => true,
+        }
 }
 
 /// Smallest question on the wire: root name, QTYPE, QCLASS.
