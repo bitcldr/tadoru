@@ -1539,12 +1539,16 @@ async fn a_leased_page_read_to_its_end_gives_its_lease_back_with_no_panic() {
     assert!(!logged.contains("a request of HTTP/3 panicked"), "{logged}");
 }
 
-/// A relay of UDP between one client and a door, which drops each datagram of the client once it
-/// is muted, so the door gets no acknowledgment of what it sent.
+/// A relay of UDP between one client and a door, which goes mute by itself once it passed a set
+/// count of octets of the door: it drops each later datagram of the client, so the door gets no
+/// acknowledgment of what it sent. The relay counts and drops in one task, so the point where it
+/// goes mute does not depend on when the task of a test runs.
 #[cfg(debug_assertions)]
 struct Muting {
     address: SocketAddr,
-    muted: Arc<std::sync::atomic::AtomicBool>,
+    /// The octets of the door to pass before the relay is mute, or `usize::MAX` until
+    /// [`Muting::mute_after`] sets them.
+    left: Arc<AtomicUsize>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -1553,19 +1557,26 @@ impl Muting {
     async fn to(door: SocketAddr) -> Self {
         let socket = Arc::new(tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap());
         let address = socket.local_addr().unwrap();
-        let muted = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let left = Arc::new(AtomicUsize::new(usize::MAX));
         let task = tokio::spawn({
-            let muted = Arc::clone(&muted);
+            let left = Arc::clone(&left);
             async move {
                 let mut client = None;
                 let mut buffer = vec![0_u8; 65_536];
                 while let Ok((length, from)) = socket.recv_from(&mut buffer).await {
                     let to = match from == door {
                         true => match client {
-                            Some(client) => client,
+                            Some(client) => {
+                                // An error says that no count is set, so there is none to lower.
+                                let _ =
+                                    left.try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                                        (left != usize::MAX).then(|| left.saturating_sub(length))
+                                    });
+                                client
+                            }
                             None => continue,
                         },
-                        false if muted.load(Ordering::SeqCst) => continue,
+                        false if left.load(Ordering::SeqCst) == 0 => continue,
                         false => {
                             client = Some(from);
                             door
@@ -1577,13 +1588,18 @@ impl Muting {
         });
         Self {
             address,
-            muted,
+            left,
             task,
         }
     }
 
-    fn mute(&self) {
-        self.muted.store(true, Ordering::SeqCst);
+    /// Go mute once `octets` more of the door passed.
+    fn mute_after(&self, octets: usize) {
+        self.left.store(octets, Ordering::SeqCst);
+    }
+
+    fn is_mute(&self) -> bool {
+        self.left.load(Ordering::SeqCst) == 0
     }
 }
 
@@ -1597,14 +1613,18 @@ impl Drop for Muting {
 /// A leased page whose whole answer and its end went into quinn, while the peer acknowledges
 /// none of its last data: the lease stays out until the deadline, past the end of the write,
 /// and goes back at it, after the stream resets, also after its end. The client grants the whole
-/// page, so the door writes it at once, and the relay drops each datagram of the client once its
-/// first octet came. Breaks: let the lease go with the last chunk that quinn copied, and it goes
-/// before the deadline. Keep a reset after the end from going out, and the client reads the page
-/// to its end with no reset.
+/// page, so the door writes it at once, and the relay drops each datagram of the client once it
+/// passed [`PASSED`] octets of the door, a small part of the page, so the end never reaches the
+/// client: a client that had it could read the page to its end before the reset came. Breaks: let
+/// the lease go with the last chunk that quinn copied, and it goes before the deadline. Keep a
+/// reset after the end from going out, and the client gets no reset.
 #[cfg(debug_assertions)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_leased_page_whose_end_is_not_acknowledged_keeps_its_lease_to_its_deadline() {
     const DEADLINE: Duration = Duration::from_secs(2);
+    // More than one flight of a new connection, so the first octet of the answer is among them,
+    // and far less than the page of [`crate::testing::filled_log`], some hundreds of kilobytes.
+    const PASSED: usize = 32 * 1024;
     let (_dir, running) = crate::testing::filled_log().await;
     let app = crate::testing::leased_router(running.store.clone(), DEADLINE);
     let (address, root) = door(app, Waits::SERVED);
@@ -1617,6 +1637,8 @@ async fn a_leased_page_whose_end_is_not_acknowledged_keeps_its_lease_to_its_dead
             .receive_window(quinn::VarInt::from_u32(32 << 20));
     })
     .await;
+    // Set before the request, which passes before the door has anything of its answer to send.
+    relay.mute_after(PASSED);
     let (mut send, mut recv) = connection.open_bi().await.unwrap();
     let sent = std::time::Instant::now();
     send.write_all(&head("GET", "/leased", &[])).await.unwrap();
@@ -1626,8 +1648,8 @@ async fn a_leased_page_whose_end_is_not_acknowledged_keeps_its_lease_to_its_dead
         .await
         .expect("a first octet within its deadline")
         .unwrap();
-    relay.mute();
     tokio::time::sleep(DEADLINE / 2).await;
+    assert!(relay.is_mute(), "the answer is too short to mute the relay");
     assert!(
         leases() > 0,
         "the lease went before the peer acknowledged the answer"
