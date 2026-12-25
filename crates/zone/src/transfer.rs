@@ -273,7 +273,8 @@ impl Zone {
     /// The records of one transfer of this zone, in the order of RFC 5936 section 2.2: the SOA
     /// record of the apex, every other record that [`Zone::holds`] gives, and the same SOA record
     /// again. The SOA is the record that the zone holds, its owner in the case of the file, so the
-    /// two ends and [`Zone::transferable`] hold the same octets.
+    /// two ends and [`Zone::transferable`] hold the same octets. A signed zone sends its served SOA
+    /// at both ends, and its keys and signatures among the other records.
     ///
     /// Each record comes once: the records of each name, the NS and DS sets of each cut, and each
     /// glue record. A record turned off, an ANAME and the time of a record are no part of it, because
@@ -284,7 +285,7 @@ impl Zone {
         let soa = self.soa_record();
         // By type, so no SOA sits between the two ends whatever the zone holds. A zone holds one.
         let middle = self
-            .holds()
+            .served_records()
             .filter(move |record| soa.is_some() && record.record_type() != RecordType::SOA);
         soa.into_iter().chain(middle).chain(soa)
     }

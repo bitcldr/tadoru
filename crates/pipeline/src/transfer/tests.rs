@@ -26,6 +26,8 @@ mod ixfr;
 mod runs;
 // The transfers out of the copy of a secondary, and EDNS EXPIRE on their first message.
 mod copied;
+// The serial that a transfer of a signed zone reads: the served one, not the one of its source.
+mod served_serial;
 // The transfers of a signed request, each message signed by the seal of its transfer.
 mod signed;
 // The gate of the transport and its session, the channel, and the transport in the counter and

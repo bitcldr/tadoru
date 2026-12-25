@@ -1131,6 +1131,7 @@ impl Zone {
         zone.overrides = self.overrides.clone();
         zone.split = self.split;
         zone.record_expiry = self.record_expiry;
+        zone.carry_signed(self);
         Ok(zone)
     }
 

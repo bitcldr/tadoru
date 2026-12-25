@@ -227,7 +227,7 @@ impl Body {
 
     fn serial(&self) -> Serial {
         match self {
-            Self::Whole(zone) => zone.soa().serial,
+            Self::Whole(zone) => zone.served_soa().serial,
             Self::Incremental(run) => run.serial,
         }
     }
@@ -396,7 +396,7 @@ impl Transfer {
             run,
             zone: zone.id().clone(),
             apex: zone.apex().clone(),
-            serial: zone.soa().serial,
+            serial: zone.served_soa().serial,
         }));
         Self::new(
             body,
@@ -845,8 +845,8 @@ impl DnsService {
             // Inside the whole-zone time of its apex, a client at any serial must take the whole
             // zone, which never goes over UDP: TC with no record sends it to TCP. The check reads
             // whether the list is empty and why it started empty, and no difference.
-            let behind =
-                client_serial != zone.soa().serial && !client_serial.is_ahead_of(zone.soa().serial);
+            let behind = client_serial != zone.served_soa().serial
+                && !client_serial.is_ahead_of(zone.served_soa().serial);
             return Decision::answer(match zones.in_whole_zone_time(zone) {
                 true => {
                     // No SOA goes, so no line says that one did.
@@ -887,7 +887,7 @@ impl DnsService {
         let whole_zone_time = settings.ixfr == Ixfr::Incremental && zones.in_whole_zone_time(zone);
         let kind = match question.qtype {
             RecordType::IXFR => {
-                let serial = zone.soa().serial;
+                let serial = zone.served_soa().serial;
                 let held = client_serial == serial || client_serial.is_ahead_of(serial);
                 if held && !whole_zone_time {
                     // `dns_transfers_total` counts the SOA answer over TCP as sent, as it did
@@ -1074,7 +1074,7 @@ fn run_of(
 ) -> Result<(dns_proto::Record<'static>, Vec<Arc<Difference>>), WholeReason> {
     // C is neither Z nor ahead of it here, so where Z is not ahead of C either, the two lie
     // exactly 2^31 apart.
-    if !zone.soa().serial.is_ahead_of(client) {
+    if !zone.served_soa().serial.is_ahead_of(client) {
         return Err(WholeReason::Undefined);
     }
     let Some(list) = zones.differences(zone) else {
@@ -1128,7 +1128,7 @@ fn with_the_soa<'a>(
         zone: zone.id().clone(),
         client: ctx.client_ip(),
         from,
-        serial: zone.soa().serial,
+        serial: zone.served_soa().serial,
         transport: ctx.transport().label(),
         kind: answer.label(),
     };

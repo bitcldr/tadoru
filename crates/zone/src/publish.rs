@@ -34,6 +34,7 @@ pub struct Published<'a> {
 pub enum Publish<'a> {
     /// The publish of a journal command onto a zone that serves: an update, a change of records,
     /// an ACME record, the aging sweep. `owners` are the owners of the records of its frames.
+    /// Where the zone before or after is signed, every owner is compared, as for a generation.
     Journal { owners: &'a [Name<'static>] },
     /// A generation that changes the zone: a hand edit, a `PATCH`, an import, a thaw, a rollback.
     Generation,
@@ -135,6 +136,7 @@ impl Zones {
     /// 3. The same SOA record as the list in exact form, and the same digest: the list as it is.
     /// 4. The serial of the list with another SOA record or digest: an empty list (`Digest`).
     /// 5. `Journal`: the list with the difference of the zone before and after at the owners.
+    ///    Where either version is signed, over every owner, as `Generation` compares them.
     /// 6. `Generation`: the list with the difference over every owner.
     /// 7. A difference past the room of the list: an empty list (`Bound`). Any other refusal of
     ///    the difference: an empty list (`Refused`).
@@ -239,6 +241,8 @@ fn decide(
     let Some(zone_before) = zone_before.filter(|zone| zone.serves()) else {
         return empty(Emptied::ServedNothing);
     };
+    // A signed zone is compared whole, so the octets of the whole answer are counted whole too.
+    let owners = owners.filter(|_| !zone_before.compares_whole_with(after));
     if zone_before.apex != after.apex {
         return empty(Emptied::Apex);
     }
@@ -252,7 +256,7 @@ fn decide(
         dns_proto::RData::Soa(listed) => Some(listed.serial),
         _ => None,
     };
-    if serial_of_list == Some(after.soa.serial) {
+    if serial_of_list == Some(after.served_soa().serial) {
         return empty(Emptied::Digest);
     }
     let whole = match owners {

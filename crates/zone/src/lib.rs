@@ -61,6 +61,7 @@ mod replay;
 mod reserve;
 mod serial;
 pub mod served;
+mod signed;
 mod stopped;
 mod stub;
 mod stub_learn;
@@ -111,6 +112,7 @@ pub use refreshed::Refreshed;
 pub use replay::ReplayError;
 pub use reserve::RecordReserve;
 pub use serial::SerialScheme;
+pub use signed::{Signed, SignedError};
 pub use stub::{
     MAX_STUB_ADDRESSES, MAX_STUB_SERVERS, StubError, StubServer, StubServers, StubWarning,
 };
@@ -268,7 +270,8 @@ impl Budget {
     pub fn add(&mut self, zone: &Zone) -> Result<(), ZoneError> {
         let targets: usize = zone.anames.values().map(|owner| owner.targets.len()).sum();
         // The records turned off count too: they are read and held.
-        self.spend(zone.records() + targets + zone.off.len(), zone.names())
+        let records = zone.records() + targets + zone.off.len() + zone.signed_records();
+        self.spend(records, zone.names())
     }
 
     /// The counts alone, so a test holds the boundary without reading a million records.
@@ -1410,6 +1413,8 @@ pub struct Zone {
     id: ZoneId,
     apex: Name<'static>,
     soa: Soa<'static>,
+    /// The overlay of a signed zone, or `None` for a zone that is not signed.
+    signed: Option<Arc<Signed>>,
     /// The lifetime on the SOA record itself, which a negative answer needs beside the SOA's
     /// own minimum field.
     soa_ttl: Ttl,
@@ -2100,6 +2105,7 @@ impl Zone {
             id,
             apex,
             soa,
+            signed: None,
             soa_ttl,
             names,
             empty,
@@ -3085,23 +3091,6 @@ impl Zone {
         self.parts_at(&key_of(name), true).iter()
     }
 
-    /// The SOA record a negative answer carries in its authority section.
-    ///
-    /// Its lifetime is the smaller of the SOA record's own TTL and the SOA's minimum field
-    /// (RFC 2308 section 5), which is the same rule the resolver uses for the negative answers
-    /// it caches.
-    pub fn negative_soa(&self) -> Record<'static> {
-        let seconds = self.soa_ttl.seconds().min(self.soa.minimum);
-        Record::new(
-            self.apex.clone(),
-            dns_proto::Class::IN,
-            // The smaller of two lifetimes, one of which is already a lifetime, so this cannot
-            // be out of range. The fallback keeps the promise without an `expect`.
-            Ttl::new(seconds).unwrap_or(self.soa_ttl),
-            RData::Soa(self.soa.clone()),
-        )
-    }
-
     /// What this zone holds for one name and one type.
     ///
     /// The name is assumed to belong to this zone, which is what [`Zones::covering`] decides.
@@ -3152,6 +3141,12 @@ impl Zone {
         // there is the SOA a negative answer carries, and not something a question reaches.
         if self.shape == Shape::Nothing {
             return Found::Missing;
+        }
+
+        if self.signed.is_some()
+            && let Some(found) = self.served_apex(name, key, rtype)
+        {
+            return found;
         }
 
         // An owner of an ANAME answers its addresses from the set, and holds no A or AAAA record of

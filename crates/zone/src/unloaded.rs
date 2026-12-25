@@ -37,6 +37,7 @@ impl Zone {
             id,
             apex,
             soa,
+            signed: None,
             soa_ttl: Ttl::ZERO,
             names: HashMap::new(),
             empty: HashSet::new(),
@@ -65,11 +66,11 @@ impl Zone {
         }
     }
 
-    /// The SOA of the zone, or `None` for a secondary that holds no copy ([`Zone::unloaded`]),
+    /// The SOA that the zone serves ([`Zone::served_soa`]), or `None` for a secondary that holds no copy ([`Zone::unloaded`]),
     /// whose SOA is a stand-in. A zone that is stopped for another reason keeps its own SOA, and
     /// gives it. Each reader of the serial of a zone outside the answer path reads this, and skips
     /// a zone that gives `None`.
     pub fn held_soa(&self) -> Option<&Soa<'static>> {
-        (!self.unloaded).then_some(&self.soa)
+        (!self.unloaded).then(|| self.served_soa())
     }
 }

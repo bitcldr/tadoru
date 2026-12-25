@@ -17,6 +17,7 @@ use super::*;
 use crate::aname::testing::Kept;
 
 mod catalogs;
+mod signed;
 mod transfers;
 mod tsig;
 

@@ -41,6 +41,7 @@ impl Zone {
             self.apex.heap_bound(),
             self.soa.mname.heap_bound(),
             self.soa.rname.heap_bound(),
+            self.signed.as_deref().map_or(0, signed),
             map(&self.names, |held: &Held| {
                 sum([held.name.heap_bound(), records(&held.records)])
             }),
@@ -110,6 +111,18 @@ impl Zone {
         self.times.shrink_to_fit();
         self.notes.shrink_to_fit();
     }
+}
+
+/// The overlay of a signed zone, with the block of its `Arc`.
+fn signed(signed: &crate::Signed) -> usize {
+    sum([
+        heap_block(16 + size_of::<crate::Signed>()),
+        signed.soa.heap_bound(),
+        signed.fields.mname.heap_bound(),
+        signed.fields.rname.heap_bound(),
+        map(&signed.owners, records),
+        records(&signed.apex_any),
+    ])
 }
 
 /// The parts of one cut: its name, its NS and DS sets, and the two lists of the glue that it

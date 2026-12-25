@@ -24,6 +24,7 @@ impl Zone {
             id: self.id.clone(),
             apex: self.apex.clone(),
             soa: self.soa.clone(),
+            signed: self.signed.as_ref().map(|signed| Arc::new(signed.headed())),
             soa_ttl: self.soa_ttl,
             names: HashMap::new(),
             empty: HashSet::new(),

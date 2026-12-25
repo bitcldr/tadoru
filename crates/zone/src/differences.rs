@@ -275,7 +275,7 @@ pub(crate) fn whole_octets_of(zone: &Zone) -> Option<usize> {
     let soa = zone.soa_record()?;
     // The SOA once more than the records hold it.
     Some(sum(
-        std::iter::once(soa.wire_len()).chain(zone.holds().map(Record::wire_len))
+        std::iter::once(soa.wire_len()).chain(zone.served_records().map(Record::wire_len))
     ))
 }
 

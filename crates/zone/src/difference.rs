@@ -90,7 +90,8 @@ impl Walked {
 pub enum Owners<'a> {
     /// Every owner of both versions.
     All,
-    /// Only these owners, in any case, and the apex. A record changes nowhere else. The publish of
+    /// Only these owners, in any case, and the apex. A record changes nowhere else in a zone that
+    /// is not signed. The publish of
     /// a journal command names the owners of the records of its frames: a change of records
     /// moves the records of a zone only at those owners, because the compile of a zone refuses a
     /// record below a cut that is no glue and drops none.
@@ -121,7 +122,8 @@ pub enum DifferenceError {
 }
 
 impl Zone {
-    /// The change from this version to `after`, at `owners`, of `limit` octets at most.
+    /// The change from this version to `after`, at `owners`, of `limit` octets at most. Where
+    /// either version is signed, every owner is compared whatever `owners` names.
     ///
     /// The checks run in this order: the same apex (`OtherApex`), an SOA record in both
     /// (`Stopped`), the serial of `after` ahead of this one (`NotAhead`), the walk within `limit`
@@ -158,7 +160,11 @@ impl Zone {
         let (Some(older), Some(newer)) = (self.soa_record(), after.soa_record()) else {
             return Err(DifferenceError::Stopped);
         };
-        if !after.soa.serial.is_ahead_of(self.soa.serial) {
+        if !after
+            .served_soa()
+            .serial
+            .is_ahead_of(self.served_soa().serial)
+        {
             return Err(DifferenceError::NotAhead);
         }
         let spent = older.wire_len().saturating_add(newer.wire_len());
@@ -167,6 +173,10 @@ impl Zone {
         }
         // The first pass counts the records and their octets, and keeps none. Only a difference
         // that fits the limit is walked again, into lists of exactly its counts.
+        let owners = match self.compares_whole_with(after) {
+            true => Owners::All,
+            false => owners,
+        };
         let owners = Walked::of(&self.apex, owners);
         let mut count = Walk::new(limit, spent, None);
         count.owners(self, after, &owners)?;
@@ -185,13 +195,15 @@ impl Zone {
             .map_err(DifferenceError::Sequence)
     }
 
-    /// The SOA record that a transfer of the zone sends at both ends: the first SOA that the zone
-    /// holds at its apex, in the case of its file. `None` for a stopped zone, which holds no
+    /// The SOA record that a transfer of the zone sends at both ends: the served SOA of a signed
+    /// zone, and else the first SOA that the zone holds at its apex, in the case of its file. `None` for a stopped zone, which holds no
     /// record.
     pub(crate) fn soa_record(&self) -> Option<&Record<'static>> {
-        self.names
+        let held = self
+            .names
             .get(key_in(&self.apex, &mut [0; KEY]))
-            .and_then(|held| held.of(RecordType::SOA).first())
+            .and_then(|held| held.of(RecordType::SOA).first())?;
+        Some(self.signed.as_deref().map_or(held, |signed| &signed.soa))
     }
 
     /// The records at the owner of `key`, as [`Zone::held_at`] gives them, in the places that the
@@ -224,6 +236,7 @@ impl Zone {
             cut.map(|cut| cut.ns.as_slice()).unwrap_or_default(),
             cut.map(|cut| cut.ds.as_slice()).unwrap_or_default(),
             glue.unwrap_or_default(),
+            &[],
         ])
     }
 
@@ -235,12 +248,20 @@ impl Zone {
 
 /// The records at one owner, in the places that a zone keeps them: its names (in two parts,
 /// around the SOA records that a difference leaves out), the NS and the DS set of a cut, and the
-/// glue. Read as one sequence, with no copy.
+/// glue. The last place is for the signatures and keys of a signed zone, which are apart from its
+/// names. Read as one sequence, with no copy.
 #[derive(Clone, Copy)]
-pub(crate) struct Parts<'z>([&'z [Record<'static>]; 5]);
+pub(crate) struct Parts<'z>([&'z [Record<'static>]; 6]);
 
 impl<'z> Parts<'z> {
-    const EMPTY: Self = Self([&[], &[], &[], &[], &[]]);
+    const EMPTY: Self = Self([&[], &[], &[], &[], &[], &[]]);
+
+    /// These parts with `records` of the overlay of a signed zone.
+    pub(crate) fn with_signed(mut self, records: &'z [Record<'static>]) -> Self {
+        let [.., last] = &mut self.0;
+        *last = records;
+        self
+    }
 
     fn len(&self) -> usize {
         self.0.iter().map(|part| part.len()).sum()
@@ -321,7 +342,7 @@ impl Walk {
                         .filter(|key| !before.cuts.contains_key(*key)),
                 );
                 for key in keys {
-                    self.owner(before.parts_at(key, false), after.parts_at(key, false))?;
+                    self.owner(before.served_parts_at(key), after.served_parts_at(key))?;
                 }
                 let only_after = after
                     .names
@@ -335,14 +356,14 @@ impl Walk {
                     )
                     .filter(|key| !before.holds_key(key));
                 for key in only_after {
-                    self.owner(Parts::EMPTY, after.parts_at(key, false))?;
+                    self.owner(Parts::EMPTY, after.served_parts_at(key))?;
                 }
             }
             Walked::Of(keys) => {
                 // Each owner once, compared in any case as the keys of a zone are, the apex last.
                 for key in keys {
                     owner_work();
-                    self.owner(before.parts_at(key, false), after.parts_at(key, false))?;
+                    self.owner(before.served_parts_at(key), after.served_parts_at(key))?;
                 }
             }
         }

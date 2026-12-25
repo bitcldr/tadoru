@@ -39,12 +39,12 @@ impl ContentDigest {
 
 impl Zone {
     /// The transferable part of [`Zone::digest`]: the uncompressed wire form of each record that
-    /// [`Zone::holds`] gives, sorted by its octets. Each form is what [`Record::write`] writes,
+    /// [`Zone::holds`] gives, or that a signed zone serves, sorted by its octets. Each form is what [`Record::write`] writes,
     /// with the case of every name kept. That is the set of records that a transfer of the zone
     /// sends, the SOA with its serial included. It holds no
     /// record turned off, no ANAME and no time of aging.
     pub fn transferable(&self) -> Vec<Vec<u8>> {
-        sorted(self.holds().map(wire_form))
+        sorted(self.served_records().map(wire_form))
     }
 
     /// The digest of the content of the zone, version [`ContentDigest::VERSION`].
@@ -56,6 +56,19 @@ impl Zone {
     /// network order. So the digest does not depend on the order in which the zone was built, and
     /// no two contents give the same stream.
     pub fn digest(&self) -> ContentDigest {
+        self.digest_of(self.transferable())
+    }
+
+    /// [`Zone::digest`] of the source alone: the records that [`Zone::holds`] gives, with the SOA
+    /// of the source, and no record of a signed form. For a zone that is not signed the two are
+    /// one.
+    pub fn source_digest(&self) -> ContentDigest {
+        self.digest_of(sorted(self.holds().map(wire_form)))
+    }
+
+    /// The digest of `records`, the sorted wire forms of one form of the zone, and of its ANAME
+    /// records.
+    fn digest_of(&self, records: Vec<Vec<u8>>) -> ContentDigest {
         let anames = self.anames().into_iter().flat_map(|owner| {
             owner
                 .targets()
@@ -63,7 +76,7 @@ impl Zone {
                 .map(move |target| aname_form(owner, target))
         });
         let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
-        hash_part(&mut hasher, &self.transferable());
+        hash_part(&mut hasher, &records);
         hash_part(&mut hasher, &sorted(anames));
         ContentDigest(*hasher.finalize().as_bytes())
     }
