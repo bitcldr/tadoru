@@ -8,7 +8,7 @@
 use std::sync::atomic::AtomicU64;
 use std::time::Instant;
 
-use dns_proto::{Message, Name, Rcode, Record, RecordType};
+use dns_proto::{Message, Name, Rcode, Record, RecordType, Ttl};
 use metrics::counter;
 use zone::{DenialProof, Found, ProofError, Zone};
 
@@ -133,7 +133,11 @@ fn answer<'a>(
             };
             let signatures = signatures(zone, &first.name, qtype)?;
             let mut records = std::mem::take(aliases);
-            records.extend(set.iter().chain(signatures).cloned());
+            let first = records.len();
+            records.extend(set.iter().chain(usable_first(zone, signatures)).cloned());
+            if qtype == RecordType::NSEC {
+                live_for(&mut records[first..], zone.denial_set_ttl(set, signatures));
+            }
             Answer::authoritative(records).with_addresses_in(zone)
         }
         // The set goes out at the name that was asked for, and its signature stands at the
@@ -148,13 +152,17 @@ fn answer<'a>(
             let signatures = signatures(zone, wildcard, qtype)?;
             let mut records = std::mem::take(aliases);
             records.extend(set.iter().cloned());
-            records.extend(signatures.iter().map(|signature| {
+            records.extend(usable_first(zone, signatures).map(|signature| {
                 let mut signature = signature.clone();
                 signature.name = first.name.clone();
+                // The zone made the NSEC set with the lifetime of a denial.
+                if qtype == RecordType::NSEC {
+                    signature.ttl = first.ttl;
+                }
                 signature
             }));
             let mut answer = Answer::authoritative(records).with_addresses_in(zone);
-            append(&mut answer.authorities, &proof)?;
+            append(zone, &mut answer.authorities, &proof)?;
             answer
         }
         // The bitmap of the denial says that the name has signatures.
@@ -169,9 +177,14 @@ fn answer<'a>(
             let mut added = Vec::new();
             if !cut.ds().is_empty() {
                 let signatures = signatures(zone, cut.name(), RecordType::DS)?;
-                added.extend(cut.ds().iter().chain(signatures).cloned());
+                added.extend(
+                    cut.ds()
+                        .iter()
+                        .chain(usable_first(zone, signatures))
+                        .cloned(),
+                );
             }
-            append(&mut added, &proof)?;
+            append(zone, &mut added, &proof)?;
             let mut answer = Answer::referral(zone, cut, std::mem::take(aliases));
             answer.authorities.extend(added);
             answer
@@ -201,35 +214,86 @@ fn denied<'a>(
     let ttl = answer.authorities.iter().map(|soa| soa.ttl).min();
     answer
         .authorities
-        .extend(signatures.iter().map(|signature| {
+        .extend(usable_first(zone, signatures).map(|signature| {
             let mut signature = signature.clone();
             signature.ttl = ttl.unwrap_or(signature.ttl);
             signature
         }));
-    append(&mut answer.authorities, &proof)?;
+    append(zone, &mut answer.authorities, &proof)?;
     Ok(answer)
 }
 
-/// Put each record of `proof` in `section`, with its signatures behind it.
-fn append<'a>(section: &mut Vec<Record<'a>>, proof: &DenialProof<'_>) -> Result<(), NoProof> {
+/// Give each of `records` the lifetime `ttl`.
+fn live_for(records: &mut [Record<'_>], ttl: Ttl) {
+    for record in records {
+        record.ttl = ttl;
+    }
+}
+
+/// Give the NSEC set `records` of `zone`, the answer to a question for that type with DO clear, the
+/// lifetime of a denial (RFC 9077 section 3).
+#[cold]
+pub(crate) fn lower_nsec(zone: &Zone, records: &mut [Record<'_>]) {
+    let Some(first) = records.first() else {
+        return;
+    };
+    let signatures = zone.signatures(&first.name, RecordType::NSEC);
+    let ttl = zone.denial_set_ttl(records, signatures);
+    live_for(records, ttl);
+}
+
+/// Put each record of `proof` in `section`, with its signatures behind it, for the lifetime that a
+/// denial of `zone` has.
+fn append<'a>(
+    zone: &Zone,
+    section: &mut Vec<Record<'a>>,
+    proof: &DenialProof<'_>,
+) -> Result<(), NoProof> {
     for proven in proof.records() {
         if proven.signatures.is_empty() {
             return Err(NoProof::NoSignature);
         }
-        section.push(proven.record.clone());
-        section.extend(proven.signatures.iter().cloned());
+        let set = std::slice::from_ref(proven.record);
+        let first = section.len();
+        section.extend(
+            set.iter()
+                .chain(usable_first(zone, proven.signatures))
+                .cloned(),
+        );
+        live_for(
+            &mut section[first..],
+            zone.denial_set_ttl(set, proven.signatures),
+        );
     }
     Ok(())
 }
 
-/// The signatures over the set of `covered` at `owner`, at least one.
+/// `signatures`, those over one set of `zone`, with the ones that a validator can use first. The primary
+/// of a copy can send one of another signer beside them, and a validator can take the zone of a denial
+/// from the first signature that it finds. The order in a set says nothing, so no other reader sees a
+/// difference (RFC 2181 section 5).
+fn usable_first<'z, 'a>(
+    zone: &Zone,
+    signatures: &'z [Record<'a>],
+) -> impl Iterator<Item = &'z Record<'a>> {
+    let first = |record: &Record<'_>| !zone.is_copy() || zone.is_usable(record);
+    let rest = signatures.iter().filter(move |record| !first(record));
+    signatures
+        .iter()
+        .filter(move |record| first(record))
+        .chain(rest)
+}
+
+/// The signatures over the set of `covered` at `owner`, at least one. A copy sends a set with no
+/// signature as its primary does. It holds none without a signature over its SOA record, its DS sets
+/// and its chain, so no denial and no referral of it goes out in part.
 fn signatures<'z>(
     zone: &'z Zone,
     owner: &Name<'_>,
     covered: RecordType,
 ) -> Result<&'z [Record<'static>], NoProof> {
     match zone.signatures(owner, covered) {
-        [] => Err(NoProof::NoSignature),
+        [] if !zone.is_copy() => Err(NoProof::NoSignature),
         signatures => Ok(signatures),
     }
 }

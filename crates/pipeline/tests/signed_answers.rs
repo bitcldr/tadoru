@@ -10,8 +10,8 @@ mod signed_zone;
 use dns_proto::{Message, RData, Rcode, Record, RecordType};
 use pipeline::Transport;
 use signed_zone::{
-    Bits, CLEAR, DO, EXAMPLE, OTHER, Server, SizedKey, TestKey, Took, altered, damage,
-    holds_whole_sets, judge, judge_drawn, keys_of, lines, name, plain, query, required_glue,
+    Bits, CLEAR, DO, EXAMPLE, OTHER, Server, SizedKey, TestKey, Took, altered, anchor_of, damage,
+    holds_whole_sets, judge, judge_drawn, keys_of, lines, name, plain, query, required_glue, serve,
     signed,
 };
 use zone::Zone;
@@ -741,41 +741,6 @@ fn a_drawn_signed_answer_holds_the_rules() {
     assert!(kinds.values().all(|count| *count > 3), "{kinds:?}");
 }
 
-/// Serve `zone` on loopback over UDP and TCP on one port, and give the port. The threads end with the
-/// process.
-fn serve(zone: &Zone) -> u16 {
-    use std::io::{Read, Write};
-    let udp = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
-    let port = udp.local_addr().unwrap().port();
-    let tcp = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
-    let over = |zone: Zone| Server::serving(vec![zone]);
-    let held = zone.clone();
-    std::thread::spawn(move || {
-        let server = over(held);
-        let mut buffer = [0_u8; 4_096];
-        while let Ok((length, from)) = udp.recv_from(&mut buffer) {
-            let reply = server.ask(&buffer[..length], Transport::Udp);
-            udp.send_to(&reply, from).unwrap();
-        }
-    });
-    let held = zone.clone();
-    std::thread::spawn(move || {
-        let server = over(held);
-        for stream in tcp.incoming() {
-            let mut stream = stream.unwrap();
-            let mut length = [0_u8; 2];
-            while stream.read_exact(&mut length).is_ok() {
-                let mut query = vec![0; usize::from(u16::from_be_bytes(length))];
-                stream.read_exact(&mut query).unwrap();
-                let reply = server.ask(&query, Transport::Tcp);
-                let length = u16::try_from(reply.len()).unwrap().to_be_bytes();
-                stream.write_all(&[&length[..], &reply].concat()).unwrap();
-            }
-        }
-    });
-    port
-}
-
 /// `delv` shares no code with this server, and it takes each kind of answer as fully validated with the
 /// key of the zone as its only anchor. It needs `delv` on this machine, and fails where it is absent.
 ///
@@ -806,14 +771,13 @@ fn delv_validates_each_answer() {
     {
         let dnskey = key.dnskey().clone();
         let zone = signed_zone::signed_at("example", EXAMPLE, denial, &[key], now).unwrap();
-        let port = serve(&zone).to_string();
+        let port = serve(move || {
+            let server = Server::serving(vec![zone.clone()]);
+            move |query: &[u8], transport| server.ask(query, transport)
+        })
+        .to_string();
         let file = tempfile::NamedTempFile::new().unwrap();
-        let anchor = format!(
-            "trust-anchors {{ \"example.\" static-key 257 3 {} \"{}\"; }};\n",
-            dnskey.algorithm().value(),
-            base64_of(dnskey.public_key())
-        );
-        std::fs::write(file.path(), anchor).unwrap();
+        std::fs::write(file.path(), anchor_of("example.", &dnskey)).unwrap();
         for (asked, qtype, negative) in questions {
             for transport in ["+notcp", "+tcp"] {
                 let output = std::process::Command::new("delv")
@@ -836,20 +800,4 @@ fn delv_validates_each_answer() {
             }
         }
     }
-}
-
-/// `octets` in base64 with its padding.
-fn base64_of(octets: &[u8]) -> String {
-    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    octets
-        .chunks(3)
-        .flat_map(|chunk| {
-            let held = [0, 1, 2].map(|at| u32::from(chunk.get(at).copied().unwrap_or(0)));
-            let bits = held[0] << 16 | held[1] << 8 | held[2];
-            (0..4).map(move |at| match at <= chunk.len() {
-                true => char::from(LETTERS[(bits >> (18 - 6 * at)) as usize & 63]),
-                false => '=',
-            })
-        })
-        .collect()
 }

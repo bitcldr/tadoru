@@ -82,6 +82,15 @@ fn meta(apex: &str, primaries: &[SocketAddr], more: &str) -> String {
     )
 }
 
+/// The bound of a signed copy never refuses what the reader of a whole transfer took: the octets of its
+/// messages, and at most three names of 255 octets that compression left out of each record.
+#[test]
+fn a_whole_transfer_meets_no_bound_of_a_signed_copy() {
+    let limits = super::attempt::limits();
+    let expanded = 3 * 255 * zone::MAX_RECORDS;
+    assert!(zone::copy::Copy::MAX_SIGNED_OCTETS >= limits.octets + expanded);
+}
+
 /// The zone of `apex`, its id the apex with a dash for each dot.
 fn zone_id(apex: &str) -> ZoneId {
     id(&apex.replace('.', "-"))

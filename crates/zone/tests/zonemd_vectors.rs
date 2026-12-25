@@ -13,7 +13,7 @@ use std::path::Path;
 
 use dns_proto::text::Word;
 use dns_proto::{Class, Name, RData, Record, RecordType, Serial, Ttl, Zonemd};
-use zone::copy::Copy;
+use zone::copy::{Copy, CopyError};
 use zone::zonemd::{HashAlgorithm, Scheme, ZonemdFailure, ZonemdOutcome, simple_digest, verify};
 use zone::{Line, LineError, Problem, Zone, ZoneError, ZoneId, read_line};
 
@@ -1066,5 +1066,50 @@ fn the_outcome_stays_for_another_order_another_case_and_a_duplicate() {
             other.extend(again);
             assert_eq!(verify(&example(), &other), outcome);
         }
+    }
+}
+
+/// The signed zone of A.4 is a copy of a secondary too: its NSEC chain is whole, its ZONEMD record is
+/// right, and it goes through the file of the copy. A changed signature breaks the digest, but not one
+/// over the ZONEMD set itself, which the digest leaves out (RFC 8976 section 3.3.1.1).
+#[test]
+fn the_signed_zone_of_a4_is_a_copy() {
+    let apex = Name::from_text("uri.arpa.").unwrap();
+    let id = || ZoneId::new("uri-arpa").unwrap();
+    let records = read_vectors("a4-uri.arpa.zone", "uri.arpa.");
+    let whole = |records: Vec<Record<'static>>| {
+        Copy::whole_signed(id(), apex.clone(), records).expect("a copy")
+    };
+    let right = |copy: &Copy| matches!(copy.verify_zonemd(), ZonemdOutcome::Verified { .. });
+    let copy = whole(records.clone());
+    assert!(copy.zone().signed().is_some());
+    assert_eq!(copy.zone().warnings(), []);
+    assert!(right(&copy));
+    assert!(matches!(
+        Copy::whole(id(), apex.clone(), records.clone()),
+        Err(CopyError::Signed { .. })
+    ));
+    let at = std::time::SystemTime::UNIX_EPOCH;
+    let from = "192.0.2.1:53".parse().unwrap();
+    let text = copy.to_text(from, at, at, zone::copy::CopyMark::Absent);
+    let (_, back) = Copy::read_signed(id(), apex.clone(), &text).expect("the file");
+    assert_eq!(back, copy);
+    assert!(right(&back));
+    for (covered, verifies) in [(RecordType::SOA, false), (RecordType::ZONEMD, true)] {
+        let mut records = records.clone();
+        let mut changed = 0;
+        for record in &mut records {
+            if let RData::Rrsig(rrsig) = &record.rdata
+                && rrsig.type_covered() == covered
+            {
+                let mut wire = wire_of(&record.rdata);
+                *wire.last_mut().unwrap() ^= 1;
+                let rdata = RData::parse(&wire, RecordType::RRSIG, 0..wire.len()).unwrap();
+                record.rdata = rdata.into_owned();
+                changed += 1;
+            }
+        }
+        assert!(changed > 0, "{covered}");
+        assert_eq!(right(&whole(records)), verifies, "{covered}");
     }
 }

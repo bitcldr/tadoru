@@ -152,6 +152,38 @@ pub enum ZoneWarning {
         rtype: RecordType,
         signatures: bool,
     },
+    /// A signed copy of a transfer whose apex has no DNSKEY set with a signature of the zone. A primary
+    /// that takes its signing off can remove the set first. A validator that trusts the zone finds
+    /// each answer bogus.
+    #[error(
+        "zone {id}: the signed copy has no DNSKEY set with a usable signature, so a validator that \
+         trusts the zone refuses its answers"
+    )]
+    KeysUnsigned { id: ZoneId },
+    /// Sets of a signed copy of a transfer with no usable signature, `count` of them, the first in
+    /// canonical order the one of `rtype` at `name`. They go out as they came.
+    #[error(
+        "zone {id}: {count} sets of the signed copy have no usable signature, the first one the \
+         {rtype} set at {name}, and a validator refuses them"
+    )]
+    SetUnsigned {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+        count: usize,
+    },
+    /// Names of a signed copy of a transfer, `count` of them, whose NSEC or NSEC3 record names other
+    /// types than the copy holds there. `name` is the first in canonical order. A denial at such a
+    /// name contradicts the zone, at the primary too.
+    #[error(
+        "zone {id}: the NSEC or NSEC3 records of {count} names of the signed copy name other types \
+         than the copy holds there, the first one at {name}"
+    )]
+    BitmapDiffers {
+        id: ZoneId,
+        name: Name<'static>,
+        count: usize,
+    },
     /// The warnings of a copy of a transfer past the first
     /// [`Copy::MAX_WARNINGS`](crate::copy::Copy::MAX_WARNINGS), which the copy counts and does
     /// not keep.

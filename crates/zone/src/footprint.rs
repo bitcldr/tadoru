@@ -207,7 +207,9 @@ fn warning(warning: &ZoneWarning) -> usize {
         ZoneWarning::NullMxBeside { id: zone, name }
         | ZoneWarning::AliasModeBeside { id: zone, name, .. }
         | ZoneWarning::DsDigestLength { id: zone, name, .. } => sum([id(zone), name.heap_bound()]),
-        ZoneWarning::More { id: zone, .. } => id(zone),
+        ZoneWarning::More { id: zone, .. } | ZoneWarning::KeysUnsigned { id: zone } => id(zone),
+        ZoneWarning::SetUnsigned { id: zone, name, .. }
+        | ZoneWarning::BitmapDiffers { id: zone, name, .. } => sum([id(zone), name.heap_bound()]),
         ZoneWarning::TargetIsAlias {
             id: zone,
             name,

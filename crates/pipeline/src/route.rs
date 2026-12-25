@@ -2434,7 +2434,11 @@ impl DnsService {
             // The arms that answer return. The arms of an alias give the name to look up next.
             let target = match holder.look_up(&name, question.qtype) {
                 zone::Found::Data(records) => {
+                    let first = answer.len();
                     answer.extend(records.iter().cloned());
+                    if question.qtype == RecordType::NSEC {
+                        crate::signed::lower_nsec(holder, &mut answer[first..]);
+                    }
                     return Answer::authoritative(answer)
                         .with_addresses_in(holder)
                         .with_expire(expire);

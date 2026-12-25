@@ -1377,18 +1377,13 @@ impl<'a> Reader<'_, 'a, '_> {
         // OPT and the types 128 to 255 are no data of a record, and a signer makes the DNSSEC types
         // of `SIGNED`. Neither is a type that this build lacks, so each refusal names its
         // own reason. The type word decides, so in a zone file `TYPE46 \# ...` is refused as
-        // RRSIG is. A copy takes RRSIG, NSEC and DNSKEY in the generic form, below.
+        // RRSIG is. A copy takes the types of `SIGNED` in the generic form, below.
         if not_record_data(rtype) {
             return Err(refuse(Problem::NotRecordData { rtype }));
         }
-        // The copy of the root keeps the RRSIG, NSEC and DNSKEY records of its source, and its
-        // writer puts each in the generic form, so the reader of a copy takes those three there.
-        let copied_signer = self.files.copy
-            && matches!(
-                rtype,
-                RecordType::RRSIG | RecordType::NSEC | RecordType::DNSKEY
-            )
-            && rest.first().is_some_and(generic);
+        // A copy keeps the records that a signer made, and its writer puts each in the generic form,
+        // so the reader of a copy takes them there.
+        let copied_signer = self.files.copy && rest.first().is_some_and(generic);
         if SIGNED.contains(&rtype) && !copied_signer {
             return Err(refuse(Problem::SignedType { rtype }));
         }

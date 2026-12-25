@@ -41,6 +41,9 @@
 //! `handle/zone-signed-missing-udp-do` asks for a name that the zone does not hold, so each answer
 //! carries the SOA, two NSEC records and their signatures. `handle/zone-signed-missing-nsec3-udp-do`
 //! asks the same of a zone with NSEC3: up to three records, and four hashes for each answer.
+//! `handle/zone-copied-missing-nsec3-150-udp-do` and `handle/zone-copied-missing-nsec3-150-salted-udp-do`
+//! ask it of the copy of a zone that another server signs, by the most iterations that a copy can have,
+//! with no salt and with the longest one.
 //!
 //! The numbers go in the benchmark record with the commit hash:
 //!
@@ -184,6 +187,22 @@ fn signed_zone_of_hosts(settings: &mut pipeline::Settings, denial: zone::signed_
     settings.zones = Arc::new(zone::Zones::new(zones, zone::Served::Locally).expect("zones"));
 }
 
+/// The copy of the zone of [`text_of_hosts`] that another server signs by NSEC3 with `salt`.
+fn copy_of_hosts(settings: &mut pipeline::Settings, salt: usize) {
+    let (id, apex) = (zone::ZoneId::new("copy"), Name::from_text("example.test"));
+    let (id, apex) = (id.expect("an id"), apex.expect("a name"));
+    let source = zone::Zone::read(id.clone(), apex.clone(), &text_of_hosts()).expect("a zone");
+    let chain = zone::fixtures::CopyChain::Nsec3 {
+        salt: vec![7; salt],
+        iterations: zone::copy::Copy::MAX_NSEC3_ITERATIONS,
+        named: true,
+    };
+    let records = zone::fixtures::signed_copy(&source, &[chain], 1);
+    let copy = zone::copy::Copy::whole_signed(id, apex, records).expect("a copy");
+    let zones = vec![copy.into_zone()];
+    settings.zones = Arc::new(zone::Zones::new(zones, zone::Served::Locally).expect("zones"));
+}
+
 /// The zone `example.test` with an A record at each of the `NAMES` hosts.
 fn zone_of_hosts(settings: &mut pipeline::Settings) {
     let text = text_of_hosts();
@@ -324,12 +343,27 @@ fn handle(c: &mut Criterion) {
         zone::signed_file::Denial::Nsec3,
     ]
     .map(|denial| warm("com", |settings| signed_zone_of_hosts(settings, denial)));
+    let [bare, salted] = [0, 255].map(|salt| warm("com", |settings| copy_of_hosts(settings, salt)));
     for (case, signed, label, answers, authorities) in [
         ("handle/zone-signed-a-udp-do", &nsec, "host", 2, &[0][..]),
         ("handle/zone-signed-missing-udp-do", &nsec, "none", 0, &[6]),
         (
             "handle/zone-signed-missing-nsec3-udp-do",
             &nsec3,
+            "none",
+            0,
+            &[4, 6, 8],
+        ),
+        (
+            "handle/zone-copied-missing-nsec3-150-udp-do",
+            &bare,
+            "none",
+            0,
+            &[4, 6, 8],
+        ),
+        (
+            "handle/zone-copied-missing-nsec3-150-salted-udp-do",
+            &salted,
             "none",
             0,
             &[4, 6, 8],

@@ -914,6 +914,7 @@ finding	b	crates/zone/src/notes.rs	clone	a statement under cfg(test): COMMENTS_C
 finding	b	crates/zone/src/notes.rs	debug_assert_notes_held	a macro under cfg(debug_assertions): cfg!
 finding	b	crates/zone/src/notes.rs	read	a statement under cfg(test): COMMENTS_MADE.with
 finding	b	crates/zone/src/policy.rs	rules_cover	a statement under cfg(test): RULE_VISITS.with
+finding	b	crates/zone/src/signed/copied.rs	agrees	a statement under cfg(test): COMPARED.with
 finding	b	crates/zone/src/zonemd.rs	apex_records	a statement under cfg(test): hooks::scanned
 finding	b	crates/zone/src/zonemd.rs	hash	a statement under cfg(test): hooks::hashed
 finding	b	crates/zone/src/zonemd.rs	of	a statement under cfg(test): hooks::built
@@ -1133,6 +1134,7 @@ finding	c	crates/zone/src/master/line.rs	-	thread_local!
 finding	c	crates/zone/src/notes.rs	-	thread_local!
 finding	c	crates/zone/src/notes.rs	-	thread_local!
 finding	c	crates/zone/src/policy.rs	-	thread_local!
+finding	c	crates/zone/src/signed/copied.rs	-	thread_local!
 finding	c	crates/zone/src/testing.rs	-	thread_local!
 finding	c	tadoru/src/accounts.rs	-	thread_local!
 finding	c	tadoru/src/cli.rs	-	thread_local!

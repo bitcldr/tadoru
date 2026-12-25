@@ -78,7 +78,7 @@ pub(crate) struct Hashed<'z> {
 }
 
 /// The keys of the names that have an NSEC3 record.
-fn keys(zone: &Zone) -> impl Iterator<Item = &Vec<u8>> {
+pub(crate) fn keys(zone: &Zone) -> impl Iterator<Item = &Vec<u8>> {
     zone.names.keys().chain(zone.cuts.keys()).chain(&zone.empty)
 }
 

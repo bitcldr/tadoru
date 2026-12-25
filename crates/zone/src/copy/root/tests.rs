@@ -552,9 +552,9 @@ fn a_copy_of_the_root_holds_its_mark() {
     assert_eq!((header.mark(), back), (None, copy));
 }
 
-/// The reader of a copy takes RRSIG, NSEC and DNSKEY in the generic form, and a zone file refuses
-/// the same line. The reader of a copy still refuses NSEC3 and the text form of a signer type, and
-/// the copy of a secondary refuses the record that it read.
+/// The reader of a copy takes the types that a signer makes in the generic form, and a zone file
+/// refuses the same line. The reader of a copy still refuses the text form of such a type. The copy of
+/// the root refuses the NSEC3 and the NSEC3PARAM record that it read, and `Copy::read` each of them.
 #[test]
 fn the_reader_of_a_copy_takes_a_signer_type_that_a_zone_file_refuses() {
     let line = ". 86400 IN RRSIG \\# 23 00060800000151806A00000069000000303900ABABABAB\n";
@@ -588,18 +588,24 @@ fn the_reader_of_a_copy_takes_a_signer_type_that_a_zone_file_refuses() {
         Err(CopyReadError::Line(ZoneError::Line { problem, .. })) => problem,
         other => panic!("{added} read as {other:?}"),
     };
-    assert_eq!(
-        refused("com. 60 IN NSEC3 \\# 9 01000000000000 0006\n"),
-        Problem::SignedType {
-            rtype: RecordType::NSEC3
-        }
-    );
-    assert_eq!(
-        refused("com. 60 IN NSEC3PARAM \\# 5 0100000000\n"),
-        Problem::SignedType {
-            rtype: RecordType::NSEC3PARAM
-        }
-    );
+    // The generic form reads, and the rule of the root then refuses the record.
+    for (rtype, data) in [
+        (
+            RecordType::NSEC3,
+            "\\# 26 010000000014 0101010101010101010101010101010101010101",
+        ),
+        (RecordType::NSEC3PARAM, "\\# 5 0100000000"),
+    ] {
+        let read = RootRecords::read(id(), &format!("{text}com. 60 IN {rtype} {data}\n"));
+        assert_eq!(
+            read,
+            Err(CopyReadError::Refused(CopyError::RootNsec3 {
+                id: id(),
+                name: name("com"),
+                rtype,
+            }))
+        );
+    }
     assert_eq!(
         refused("com. 60 IN NSEC ns.com. A\n"),
         Problem::SignedType {

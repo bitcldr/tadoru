@@ -10,6 +10,7 @@
 //! difference, [`Zone::digest`], an answer at the apex and NOTIFY read the served form. For a zone
 //! with no overlay the two are the same.
 
+mod copied;
 mod proof;
 
 use std::cmp::Ordering;
@@ -23,7 +24,7 @@ use dns_proto::{
 use crate::digest::wire_form;
 use crate::sign::nsec3;
 use crate::signed_file::Denial;
-use crate::{MAX_SET_RECORDS, Origin, Zone, key_of, record_key};
+use crate::{Held, MAX_SET_RECORDS, Origin, Zone, key_of, record_key};
 use proof::{Chain, Hashes, Names};
 pub use proof::{DenialProof, ProofError, Proven};
 
@@ -38,7 +39,7 @@ const MAX_SIGNED_RECORD: usize = MAX_MESSAGE_LEN - MESSAGE_ROOM;
 /// The records of an overlay by the key of their owner.
 type Owners = HashMap<Vec<u8>, Vec<Record<'static>>>;
 
-/// The overlay of a signed zone. [`Zone::with_signed`] makes it.
+/// The overlay of a signed zone. [`Zone::with_signed`] makes it, and `Zone::with_copied` for a copy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signed {
     /// The served SOA record: the source SOA with the served serial.
@@ -83,15 +84,13 @@ impl Signed {
         self.owners.get(key).map(Vec::as_slice).unwrap_or_default()
     }
 
-    /// The form of the chain that the overlay holds.
+    /// The form of the chain that the proofs come from. A copy can hold another chain beside it.
     pub(crate) fn denial(&self) -> Option<Denial> {
-        self.at(&key_of(&self.soa.name))
-            .iter()
-            .find_map(|record| match record.record_type() {
-                RecordType::NSEC => Some(Denial::Nsec),
-                RecordType::NSEC3PARAM => Some(Denial::Nsec3),
-                _ => None,
-            })
+        match &self.chain {
+            chain if chain.is_empty() => None,
+            Chain::Nsec(_) => Some(Denial::Nsec),
+            Chain::Nsec3(_) => Some(Denial::Nsec3),
+        }
     }
 
     /// The records of the overlay, without the served SOA.
@@ -289,6 +288,35 @@ pub(crate) fn check_set_ttl(
     Err(SignedError::Ttl { name, rtype })
 }
 
+/// Put the records of each owner in the order that a proof searches, and give the free room back.
+fn settle(owners: &mut Owners) {
+    for set in owners.values_mut() {
+        set.sort_by_cached_key(|record| (record.record_type().value(), record_key(record).2));
+        set.shrink_to_fit();
+    }
+    owners.shrink_to_fit();
+}
+
+/// The answer to ANY at the apex: the source records `held` with the served SOA, and the DNSKEY and
+/// the NSEC3PARAM records of `made`, the records of the overlay there.
+fn apex_any(
+    held: &Held,
+    soa: &Record<'static>,
+    made: Option<&Vec<Record<'static>>>,
+) -> Vec<Record<'static>> {
+    let made = made.into_iter().flatten().filter(|record| {
+        [RecordType::DNSKEY, RecordType::NSEC3PARAM].contains(&record.record_type())
+    });
+    let source = held
+        .records
+        .iter()
+        .map(|record| match record.record_type() {
+            RecordType::SOA => soa,
+            _ => record,
+        });
+    source.chain(made).cloned().collect()
+}
+
 /// Whether `name` has a capital letter. The length of a label is below the code of each letter.
 fn has_capitals(name: &Name<'_>) -> bool {
     name.wire().iter().any(u8::is_ascii_uppercase)
@@ -450,29 +478,9 @@ impl Zone {
             }
             owners.entry(key_of(&record.name)).or_default().push(record);
         }
-        for set in owners.values_mut() {
-            set.sort_by_cached_key(|record| (record.record_type().value(), record_key(record).2));
-            set.shrink_to_fit();
-        }
-        owners.shrink_to_fit();
+        settle(&mut owners);
         let chain = self.check_chain(&owners, denial)?;
-        let made = owners
-            .get(&apex_key)
-            .into_iter()
-            .flatten()
-            .filter(|record| {
-                [RecordType::DNSKEY, RecordType::NSEC3PARAM].contains(&record.record_type())
-            });
-        let apex_any: Vec<Record<'static>> = held
-            .records
-            .iter()
-            .map(|record| match record.record_type() {
-                RecordType::SOA => &soa,
-                _ => record,
-            })
-            .chain(made)
-            .cloned()
-            .collect();
+        let apex_any = apex_any(held, &soa, owners.get(&apex_key));
         self.signed = Some(Arc::new(Signed {
             soa,
             fields,

@@ -29,7 +29,7 @@ impl Default for Chain {
 }
 
 impl Chain {
-    fn is_empty(&self) -> bool {
+    pub(super) fn is_empty(&self) -> bool {
         match self {
             Self::Nsec(names) => names.len() == 0,
             Self::Nsec3(hashes) => hashes.list.is_empty(),
@@ -150,7 +150,7 @@ impl Signed {
     }
 
     /// The records of `rtype` at the owner of `key`. The records of an owner are sorted by type.
-    fn set_at(&self, key: &[u8], rtype: RecordType) -> &[Record<'static>] {
+    pub(super) fn set_at(&self, key: &[u8], rtype: RecordType) -> &[Record<'static>] {
         let held = self.at(key);
         let from = held.partition_point(|record| record.record_type().value() < rtype.value());
         let to = held.partition_point(|record| record.record_type().value() <= rtype.value());
@@ -159,7 +159,7 @@ impl Signed {
 
     /// The signatures over the set of `covered` at the owner of `key`. The data of a signature
     /// starts with the type that it covers, so the signatures of one type stand together.
-    fn signatures_at(&self, key: &[u8], covered: RecordType) -> &[Record<'static>] {
+    pub(super) fn signatures_at(&self, key: &[u8], covered: RecordType) -> &[Record<'static>] {
         let held = self.set_at(key, RecordType::RRSIG);
         let place = |record: &Record<'_>| match &record.rdata {
             RData::Rrsig(rrsig) => rrsig.type_covered().value().cmp(&covered.value()),
@@ -312,17 +312,21 @@ impl Zone {
     }
 
     /// The NSEC record of the wildcard `owner`, made for `name` as each other set of that wildcard
-    /// is (RFC 4592 section 4.7). `None` for a zone that is not signed.
+    /// is (RFC 4592 section 4.7), with the lifetime of [`Zone::denial_set_ttl`]. `None` for a zone that
+    /// is not signed.
     #[cold]
     pub(crate) fn made_nsec<'z>(&'z self, owner: &Name<'_>, name: &Name<'_>) -> Option<Found<'z>> {
         let mut buffer = [0u8; KEY];
         let key = key_in(owner, &mut buffer);
-        let records = self.signed.as_deref()?.set_at(key, RecordType::NSEC);
+        let signed = self.signed.as_deref()?;
+        let records = signed.set_at(key, RecordType::NSEC);
+        let ttl = self.denial_set_ttl(records, signed.signatures_at(key, RecordType::NSEC));
         let made: Vec<Record<'static>> = records
             .iter()
             .map(|record| {
                 let mut copy = record.clone();
                 copy.name = name.clone().into_owned();
+                copy.ttl = ttl;
                 copy
             })
             .collect();

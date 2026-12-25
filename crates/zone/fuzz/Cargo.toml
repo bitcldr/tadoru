@@ -151,3 +151,10 @@ path = "fuzz_targets/signed_file.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "signed_copy"
+path = "fuzz_targets/signed_copy.rs"
+test = false
+doc = false
+bench = false

@@ -60,7 +60,7 @@ use dns_proto::{Name, Record, Serial};
 
 use super::over::{self, CopyOver, StoredOver};
 use super::timers::{moment, whole_seconds};
-use super::{Copy, CopyError, RootRecords};
+use super::{Copy, CopyError, RootRecords, Signer};
 use crate::civil::{moment_of, moment_text};
 use crate::export::write_generic;
 use crate::master::{self, Files};
@@ -496,8 +496,27 @@ impl Copy {
         apex: Name<'static>,
         text: &str,
     ) -> Result<(CopyHeader, Self), CopyReadError> {
+        Self::read_by(id, apex, text, Signer::Refused)
+    }
+
+    /// [`Copy::read`] by the rules of [`Copy::whole_signed`]. The records that a signer makes read back
+    /// from the generic form octet for octet.
+    pub fn read_signed(
+        id: ZoneId,
+        apex: Name<'static>,
+        text: &str,
+    ) -> Result<(CopyHeader, Self), CopyReadError> {
+        Self::read_by(id, apex, text, Signer::Taken)
+    }
+
+    fn read_by(
+        id: ZoneId,
+        apex: Name<'static>,
+        text: &str,
+        signer: Signer,
+    ) -> Result<(CopyHeader, Self), CopyReadError> {
         let (header, records) = records_of(&id, &apex, text)?;
-        let copy = Self::whole(id, apex, records)?;
+        let copy = Self::whole_by(id, apex, records, signer)?;
         same_serial(&header, copy.zone.soa.serial)?;
         Ok((header, copy))
     }

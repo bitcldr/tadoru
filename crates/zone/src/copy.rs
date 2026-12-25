@@ -7,11 +7,10 @@
 //!    zone, is refused. The reader of a transfer holds both rules, and the copy holds them for each
 //!    other caller.
 //! 2. A copy that holds a record that a signer makes (RRSIG, NSEC, NSEC3, DNSKEY or NSEC3PARAM) is
-//!    refused whole. This build has no answer path for the proofs of a signed zone, and a copy
-//!    that served without them gives a validator answers that it reads as bogus. The reader of a
-//!    zone file refuses those types too. The reader of a copy takes RRSIG, NSEC and DNSKEY in the
-//!    generic form, which the copy of the root holds, and this step refuses them in the copy of a
-//!    secondary.
+//!    refused whole by [`Copy::whole`]. [`Copy::whole_signed`] takes them: step 4 judges the other
+//!    records alone, and the gate of `signed/copied.rs` then puts the ones of the signer beside
+//!    them. The reader of a zone file refuses those types. The reader of a copy takes them in the
+//!    generic form.
 //! 3. Each record is held once by its identity: the owner in any case, the type and the data in
 //!    canonical form (RFC 4034 section 6.2). The copy keeps each as the primary sent it, at its own
 //!    lifetime ([`Copy::received`]), and in the zone that it serves each set, one owner and one
@@ -23,7 +22,7 @@
 //!    the apex, two CNAME records at a name or a CNAME beside other data, data at a cut other than
 //!    its NS set, its DS set and the address of a server that a cut names, data below a cut other
 //!    than such an address, data below the owner of a DNAME, a DNAME beside a CNAME, and the bounds
-//!    of [`MAX_RECORDS`](crate::MAX_RECORDS) and [`MAX_NAMES`](crate::MAX_NAMES). Every other
+//!    of [`MAX_RECORDS`] and [`MAX_NAMES`](crate::MAX_NAMES). Every other
 //!    refusal of the compile of a zone file stays one too, such as two DNAME records at a name, a
 //!    chain of aliases past its bound, or an address under `localhost` that is not loopback.
 //! 5. A rule that only helps a person who writes a file gives a warning of the zone in place of
@@ -58,8 +57,8 @@ use crate::digest::wire_form;
 use crate::master::not_record_data;
 use crate::warning::{mixed_lifetimes, set_of};
 use crate::{
-    RecordKey, Zone, ZoneError, ZoneId, ZoneWarning, alias_target_faults, canonical_data,
-    canonical_order, key_of, made_by_a_signer, record_key,
+    MAX_RECORDS, RecordKey, Zone, ZoneError, ZoneId, ZoneWarning, alias_target_faults,
+    canonical_data, canonical_order, key_of, made_by_a_signer, record_key,
 };
 
 mod file;
@@ -151,7 +150,57 @@ pub struct Copy {
     received: Arc<Records>,
 }
 
-/// Why [`Copy::whole`] refused the records of a transfer.
+/// What a copy does with the records that a signer makes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Signer {
+    Refused,
+    Taken,
+}
+
+/// Why a signed copy has no chain that its denials can come from: a kind of chain, and what is wrong
+/// with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainFault {
+    /// NSEC or NSEC3.
+    pub rtype: RecordType,
+    pub reason: ChainReason,
+}
+
+impl ChainFault {
+    /// The most faults that a refusal keeps. A copy can name many NSEC3 chains.
+    pub const KEPT: usize = 5;
+}
+
+impl core::fmt::Display for ChainFault {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{}: {}", self.rtype, self.reason)
+    }
+}
+
+/// What is wrong with a chain of a signed copy.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ChainReason {
+    #[error("this server does not support its hash algorithm, flags or count of iterations")]
+    Unsupported,
+    #[error("it uses opt-out")]
+    OptOut,
+    #[error("two of its names, or two chains, have one owner")]
+    SharedOwner,
+    #[error("it has fewer signed records than the zone has names")]
+    TooFew,
+    #[error("no signed record of {name} names the next name of the zone")]
+    Gap { name: Name<'static> },
+    #[error("it has no record for the wildcard {name}, which only names below it make")]
+    EmptyWildcard { name: Name<'static> },
+}
+
+/// The words of the faults in [`CopyError::NoChain`].
+fn faults_text(faults: &[ChainFault]) -> String {
+    let faults: Vec<String> = faults.iter().map(ChainFault::to_string).collect();
+    faults.join("; ")
+}
+
+/// Why [`Copy::whole`] or [`Copy::whole_signed`] refused the records of a transfer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CopyError {
     /// A record that a signer makes, the first in canonical order. This build serves no signed
@@ -200,6 +249,39 @@ pub enum CopyError {
         name: Name<'static>,
         rtype: RecordType,
     },
+    /// A record that a signer makes, the first in canonical order, at a place where it proves
+    /// nothing: outside the zone, or a DNSKEY or NSEC3PARAM record below the apex.
+    #[error("zone {id}: the copy holds a {rtype} record at {name}, where no signer puts one")]
+    OffApex {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    /// A signed copy whose SOA record, or whose DS set at a delegation, has no signature that a
+    /// validator can use.
+    #[error("zone {id}: the {rtype} set at {name} of the signed copy has no usable signature")]
+    Unsigned {
+        id: ZoneId,
+        name: Name<'static>,
+        rtype: RecordType,
+    },
+    /// A signed copy with no whole chain. Each denial of a zone rests on one.
+    #[error(
+        "zone {id}: the signed copy has no whole chain of denial ({})",
+        faults_text(.faults)
+    )]
+    NoChain {
+        id: ZoneId,
+        /// At most [`ChainFault::KEPT`], in the order of the tries.
+        faults: Vec<ChainFault>,
+    },
+    /// A signed copy past [`Copy::MAX_SIGNED_OCTETS`].
+    #[error("zone {id}: the signed copy has {octets} octets, and the limit is {limit}")]
+    TooLarge {
+        id: ZoneId,
+        octets: usize,
+        limit: usize,
+    },
     /// A rule of a zone that decides what an answer holds, or a bound of a zone.
     #[error(transparent)]
     Zone(#[from] ZoneError),
@@ -245,6 +327,15 @@ impl Copy {
     /// [`ZoneWarning::More`].
     pub const MAX_WARNINGS: usize = 100;
 
+    /// The most octets of a signed copy in wire form. No whole transfer that the reader takes meets
+    /// it: 64 MiB of messages, and at most 765 octets that name compression left out of each of
+    /// [`MAX_RECORDS`] records. A row of incremental transfers can.
+    pub const MAX_SIGNED_OCTETS: usize = 144 << 20;
+
+    /// The most iterations of an NSEC3 chain that a copy proves with. A validator takes no more (RFC
+    /// 9276 section 3.2), and each denial costs this server four hashes.
+    pub const MAX_NSEC3_ITERATIONS: u16 = 150;
+
     /// The copy of the zone `id` at `apex` that `records` hold, its SOA record among them, in any
     /// order, by the rules of the module documentation. The zone holds each warning of step 5, up
     /// to [`Copy::MAX_WARNINGS`]. The steps take the records in canonical order, so each refusal
@@ -254,30 +345,82 @@ impl Copy {
         apex: Name<'static>,
         records: Vec<Record<'static>>,
     ) -> Result<Self, CopyError> {
+        Self::whole_by(id, apex, records, Signer::Refused)
+    }
+
+    /// [`Copy::whole`], but it takes the copy of a zone that another server signs. Its zone answers
+    /// with the signatures and the proofs of its primary, whose records it makes no change to. A copy
+    /// with no record of a signer is the one that [`Copy::whole`] gives.
+    ///
+    /// A signed copy has at most [`MAX_RECORDS`] records with the ones of the
+    /// signer. Its SOA record and each DS set of a delegation have a usable signature, and one NSEC or
+    /// NSEC3 chain is whole for each name of the zone. No signature is checked here: a validator does
+    /// that. Another set with no signature, and a bitmap that contradicts the zone, give a warning.
+    pub fn whole_signed(
+        id: ZoneId,
+        apex: Name<'static>,
+        records: Vec<Record<'static>>,
+    ) -> Result<Self, CopyError> {
+        Self::whole_by(id, apex, records, Signer::Taken)
+    }
+
+    fn whole_by(
+        id: ZoneId,
+        apex: Name<'static>,
+        records: Vec<Record<'static>>,
+        signer: Signer,
+    ) -> Result<Self, CopyError> {
         foreign(&id, &records)?;
         let signed = records
             .iter()
             .filter(|record| made_by_a_signer(record.record_type()))
             .min_by(|one, other| canonical_order(one, other));
-        if let Some(record) = signed {
+        if let (Signer::Refused, Some(record)) = (signer, signed) {
             return Err(CopyError::Signed {
                 id,
                 name: record.name.clone(),
                 rtype: record.record_type(),
             });
         }
+        let is_signed = signed.is_some();
         let received = received(records);
-        let served = in_canonical_order(lowered(received.values()));
-        let mut zone = Zone::compile_by(id, apex, served, Vec::new(), Rules::Copy)?;
+        if received.len() > MAX_RECORDS {
+            return Err(CopyError::Zone(ZoneError::TooManyRecords {
+                id,
+                records: received.len(),
+                limit: MAX_RECORDS,
+            }));
+        }
+        // Before the records are copied for the zone, so a copy that is too large costs no more.
+        if is_signed {
+            let octets = received.values().map(Record::wire_len).sum();
+            let limit = Self::MAX_SIGNED_OCTETS;
+            if octets > limit {
+                return Err(CopyError::TooLarge { id, octets, limit });
+            }
+        }
+        let (made, source): (Vec<_>, Vec<_>) = lowered(received.values())
+            .into_iter()
+            .partition(|record| made_by_a_signer(record.record_type()));
+        let source = in_canonical_order(source);
+        let mut zone = Zone::compile_by(id, apex, source, Vec::new(), Rules::Copy)?;
+        // The warnings of the signed form come first, so the bound of the warnings leaves none out.
+        if !made.is_empty() {
+            let (signed, warnings) = zone.with_copied(made)?;
+            zone = signed;
+            zone.warnings.splice(0..0, warnings);
+        }
         let holding = |target: &Name<'_>| target.is_subdomain_of(&zone.apex).then_some(&zone);
         // The warning is about what a secondary of this server does with a ZONEMD that comes with
-        // the copy, so a copy with no apex ZONEMD record has none.
+        // the copy, so a copy with no apex ZONEMD record has none. The digest leaves the ZONEMD
+        // records of the apex and the signatures over them out (RFC 8976 section 3.3.1.1).
         let mixed = match zone.holds_apex_zonemd() {
             true => mixed_lifetimes(received.values()),
             false => Vec::new(),
         };
         let mut warnings: Vec<ZoneWarning> = mixed
             .into_iter()
+            .filter(|(name, rtype, _)| *rtype != RecordType::ZONEMD || *name != zone.apex)
             .map(|(name, rtype, signatures)| ZoneWarning::MixedLifetimes {
                 id: zone.id.clone(),
                 name,
@@ -328,14 +471,32 @@ impl Copy {
         &self,
         differences: impl IntoIterator<Item = &'d Difference>,
     ) -> Result<Self, CopyApplyError> {
+        self.apply_by(differences, Signer::Refused)
+    }
+
+    /// [`Copy::apply`], whose end meets the rules of [`Copy::whole_signed`]. The records between two
+    /// differences meet none, so a primary can break its chain in one and close it in the next.
+    pub fn apply_signed<'d>(
+        &self,
+        differences: impl IntoIterator<Item = &'d Difference>,
+    ) -> Result<Self, CopyApplyError> {
+        self.apply_by(differences, Signer::Taken)
+    }
+
+    fn apply_by<'d>(
+        &self,
+        differences: impl IntoIterator<Item = &'d Difference>,
+        signer: Signer,
+    ) -> Result<Self, CopyApplyError> {
         let mut records = Records::clone(&self.received);
         for (at, difference) in differences.into_iter().enumerate() {
             records.apply(at, difference)?;
         }
-        Ok(Self::whole(
+        Ok(Self::whole_by(
             self.zone.id.clone(),
             self.zone.apex.clone(),
             records.into_records(),
+            signer,
         )?)
     }
 
