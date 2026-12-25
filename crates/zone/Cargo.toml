@@ -17,6 +17,8 @@ blake3.workspace = true
 # The hash of the ZONEMD digest of a zone (RFC 8976): SHA-384 and SHA-512. A crypto primitive
 # comes from ring or RustCrypto, never by hand.
 sha2.workspace = true
+# The hash of the owner names of an NSEC3 chain (RFC 5155), which has no other hash function.
+sha1.workspace = true
 
 [dev-dependencies]
 # The manifests that `tests/boundary.rs` reads, which holds this crate to the crates it may name.

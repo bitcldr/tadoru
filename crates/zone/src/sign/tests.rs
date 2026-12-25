@@ -155,6 +155,16 @@ pub(super) fn days(days: u16) -> SignatureDays {
     SignatureDays::new(days).unwrap()
 }
 
+/// `days` with an NSEC chain.
+pub(super) fn rules(days: u16) -> SigningRules {
+    rules_of(days, Denial::Nsec)
+}
+
+pub(super) fn rules_of(days: u16, denial: Denial) -> SigningRules {
+    let days = self::days(days);
+    SigningRules { days, denial }
+}
+
 pub(super) const FREE: Limit<'static> = Limit {
     signatures: usize::MAX,
     octets: usize::MAX,
@@ -162,12 +172,17 @@ pub(super) const FREE: Limit<'static> = Limit {
 };
 
 pub(super) fn draft(source: &Arc<Zone>, reuse: Reuse<'_>, keys: &[TestKey], now: u64) -> Draft {
-    Draft::of(source.clone(), reuse, days(30), keys, at(now), &FREE).unwrap()
+    Draft::of(source.clone(), reuse, rules(30), keys, at(now), &FREE).unwrap()
 }
 
 /// The first version of `source`, with the serial `n`.
 pub(super) fn first(source: &Arc<Zone>, keys: &[TestKey], n: u32) -> Arc<Zone> {
-    let draft = draft(source, Reuse::Nothing, keys, NOW);
+    first_of(source, keys, n, Denial::Nsec)
+}
+
+pub(super) fn first_of(source: &Arc<Zone>, keys: &[TestKey], n: u32, denial: Denial) -> Arc<Zone> {
+    let rules = rules_of(30, denial);
+    let draft = Draft::of(source.clone(), Reuse::Nothing, rules, keys, at(NOW), &FREE).unwrap();
     let changed = changed(draft.judge(Base::default(), keys, &FREE).unwrap());
     Arc::new(
         changed
@@ -200,7 +215,19 @@ pub(super) fn row(serial: u32, content: Option<&Zone>) -> Witnessed {
 
 /// What the run after `served` says, `now`.
 pub(super) fn next(source: &Arc<Zone>, served: &Arc<Zone>, keys: &[TestKey], now: u64) -> Judged {
-    draft(source, Reuse::Signed(served), keys, now)
+    next_of(source, served, keys, now, Denial::Nsec)
+}
+
+pub(super) fn next_of(
+    source: &Arc<Zone>,
+    served: &Arc<Zone>,
+    keys: &[TestKey],
+    now: u64,
+    denial: Denial,
+) -> Judged {
+    let (reuse, rules) = (Reuse::Signed(served), rules_of(30, denial));
+    Draft::of(source.clone(), reuse, rules, keys, at(now), &FREE)
+        .unwrap()
         .judge(base(served), keys, &FREE)
         .unwrap()
 }
@@ -323,13 +350,10 @@ pub(super) fn check(zone: &Zone, keys: &[TestKey], now: u64) {
             assert_eq!(record.ttl, records[0].ttl);
             assert_eq!(rrsig.original_ttl(), records[0].ttl.seconds());
             assert_eq!(rrsig.signer_name().wire(), zone.apex().wire());
-            let labels = records[0]
-                .name
-                .to_string()
-                .trim_end_matches('.')
-                .split('.')
-                .filter(|label| *label != "*")
-                .count();
+            // A wildcard label counts, but for the first one of the owner (RFC 4034 section 3.1.3).
+            let owner = records[0].name.to_string();
+            let owner = owner.trim_end_matches('.');
+            let labels = owner.strip_prefix("*.").unwrap_or(owner).split('.').count();
             assert_eq!(usize::from(rrsig.labels()), labels);
             assert!(u64::from(rrsig.signature_inception()) <= now);
             assert!(u64::from(rrsig.signature_expiration()) > now);
@@ -626,9 +650,9 @@ fn a_row_with_another_digest_is_no_proof_of_the_served_version() {
         let version = changed(judge(with(other))).finish(Serial::new(7), &keys, &FREE);
         // The signature of the served SOA is not there beside the new one.
         check(version.unwrap().zone(), &keys, NOW);
-        assert!(!kept.rests_on(&source, &with(other), &keys, days(30)));
+        assert!(!kept.rests_on(&source, &with(other), &keys, rules(30)));
     }
-    assert!(kept.rests_on(&source, &with(row(5, Some(&served))), &keys, days(30)));
+    assert!(kept.rests_on(&source, &with(row(5, Some(&served))), &keys, rules(30)));
 }
 
 /// All of the row fits but its state, so only the state can refuse. A zone with such a row stops, and
@@ -743,8 +767,8 @@ fn each_call_refuses_keys_that_changed_since_the_draft() {
     }
     let ready = changed(draft().judge(Base::default(), &keys, &FREE).unwrap());
     let version = ready.finish(Serial::new(6), &keys, &FREE).unwrap();
-    assert!(version.rests_on(&source, &Base::default(), &keys, days(30)));
-    assert!(!version.rests_on(&source, &Base::default(), &swapped, days(30)));
+    assert!(version.rests_on(&source, &Base::default(), &keys, rules(30)));
+    assert!(!version.rests_on(&source, &Base::default(), &swapped, rules(30)));
 }
 
 #[test]
@@ -754,7 +778,7 @@ fn a_version_rests_on_its_inputs_and_on_no_other() {
     let served = first(&source, &keys, 5);
     let version = same(next(&source, &served, &keys, NOW));
     let rests = |source: &Arc<Zone>, base: &Base, key: u8, last: u16| {
-        version.rests_on(source, base, &[TestKey::csk(key)], days(last))
+        version.rests_on(source, base, &[TestKey::csk(key)], rules(last))
     };
     assert!(rests(&source, &base(&served), 1, 30));
     // An equal value in another place is another input.
@@ -772,13 +796,15 @@ fn a_version_rests_on_its_inputs_and_on_no_other() {
     }
     assert!(!rests(&source, &base(&served), 2, 30));
     assert!(!rests(&source, &base(&served), 1, 29));
+    let other = rules_of(30, Denial::Nsec3);
+    assert!(!version.rests_on(&source, &base(&served), &keys, other));
 }
 
 #[test]
 fn a_source_that_a_signer_leaves_alone_is_refused_before_a_signature() {
     let keys = [TestKey::csk(1)];
     let refusal = |source: Arc<Zone>| {
-        Draft::of(source, Reuse::Nothing, days(30), &keys, at(NOW), &FREE).unwrap_err()
+        Draft::of(source, Reuse::Nothing, rules(30), &keys, at(NOW), &FREE).unwrap_err()
     };
     for (rtype, data) in [
         (59, "TYPE59 \\# 4 00010D02"),
@@ -829,7 +855,7 @@ fn a_set_with_two_lifetimes_or_no_canonical_form_is_refused_by_name() {
     let keys = [TestKey::csk(1)];
     let owner = name("www.example.test");
     let refusal = |zone: Arc<Zone>| {
-        Draft::of(zone, Reuse::Nothing, days(30), &keys, at(NOW), &FREE).unwrap_err()
+        Draft::of(zone, Reuse::Nothing, rules(30), &keys, at(NOW), &FREE).unwrap_err()
     };
     let error = refusal(read(5, BROKEN));
     assert!(
@@ -893,7 +919,7 @@ fn the_keys_of_a_zone_are_judged_before_a_signature() {
         ),
     ] {
         let source = plain(5);
-        let run = Draft::of(source, Reuse::Nothing, days(30), &keys, at(NOW), &FREE);
+        let run = Draft::of(source, Reuse::Nothing, rules(30), &keys, at(NOW), &FREE);
         assert_eq!(run.err(), expected.map(DraftError::Keys));
         if expected.is_some() {
             assert_eq!(made(&keys), 0);
@@ -980,7 +1006,7 @@ fn a_signature_goes_when_half_of_its_days_and_one_hour_are_left() {
     let source = plain(5);
     for last in [14u16, 15, 30, 90] {
         let run = |reuse: Reuse<'_>, now: u64| {
-            Draft::of(source.clone(), reuse, days(last), &keys, at(now), &FREE).unwrap()
+            Draft::of(source.clone(), reuse, rules(last), &keys, at(now), &FREE).unwrap()
         };
         let old = run(Reuse::Nothing, NOW);
         let due = NOW + u64::from(last) * DAY / 2 - HOUR;
@@ -1036,7 +1062,7 @@ fn a_due_signature_of_the_soa_alone_is_a_change() {
     let run = Draft::of(
         source.clone(),
         Reuse::Signed(&served),
-        days(14),
+        rules(14),
         &keys,
         at(NOW),
         &FREE,
@@ -1108,7 +1134,7 @@ fn a_run_works_in_the_first_hour_of_1970_and_past_the_turn_of_the_32_bits() {
     let run = Draft::of(
         source.clone(),
         Reuse::Nothing,
-        days(30),
+        rules(30),
         &keys,
         before,
         &FREE,
@@ -1286,7 +1312,7 @@ fn a_run_stops_at_each_question() {
                 true => Reuse::Signed(&served),
                 false => Reuse::Nothing,
             };
-            let draft = Draft::of(source.clone(), reuse, days(30), &keys, at(NOW), &limit)?;
+            let draft = Draft::of(source.clone(), reuse, rules(30), &keys, at(NOW), &limit)?;
             match draft.judge(base(&served), &keys, &limit)? {
                 Judged::Same(_) => Ok(()),
                 Judged::Changed(changed) => {
@@ -1335,7 +1361,7 @@ fn each_part_of_a_run_asks_whether_to_stop() {
         ..FREE
     };
     let new = |reuse: Reuse<'_>| {
-        Draft::of(source.clone(), reuse, days(30), &keys, at(NOW), &limit).unwrap()
+        Draft::of(source.clone(), reuse, rules(30), &keys, at(NOW), &limit).unwrap()
     };
     // The builder of the chain, twice. Then NS, A, A, TXT, DNSKEY and three of the chain, each with
     // one signature.
@@ -1371,7 +1397,7 @@ fn a_stop_during_the_last_signature_of_a_draft_ends_the_judgement() {
     let run = Draft::of(
         source.clone(),
         Reuse::Nothing,
-        days(30),
+        rules(30),
         &keys,
         at(NOW),
         &limit,
@@ -1431,7 +1457,7 @@ fn a_run_ends_at_its_limit_and_not_before() {
             octets,
             ..FREE
         };
-        let draft = Draft::of(source.clone(), reuse, days(30), keys, at(NOW), &limit)?;
+        let draft = Draft::of(source.clone(), reuse, rules(30), keys, at(NOW), &limit)?;
         match draft.judge(base, keys, &limit)? {
             Judged::Same(version) => Ok(version.work()),
             Judged::Changed(changed) => changed
@@ -1489,7 +1515,7 @@ fn a_key_that_gives_no_signature_ends_the_run_with_the_name_of_the_set() {
         let run = Draft::of(
             source.clone(),
             Reuse::Nothing,
-            days(30),
+            rules(30),
             &keys,
             at(NOW),
             &FREE,
@@ -1510,7 +1536,8 @@ fn the_size_worked_out_before_a_run_is_the_size_of_the_signed_zone() {
         5,
         &format!(
             "www IN A 192.0.2.80\nwww IN A 192.0.2.81\n*.w IN MX 1 mail\nsub IN NS ns.sub\n\
-             sub IN DS 1 13 2 {DIGEST}\nns.sub IN A 192.0.2.2\nself IN NS self\nself IN A 192.0.2.3\n"
+             sub IN DS 1 13 2 {DIGEST}\nns.sub IN A 192.0.2.2\nself IN NS self\nself IN A 192.0.2.3\n\
+             a.b.empty IN A 192.0.2.4\n"
         ),
     );
     let csk = TestKey::csk;
@@ -1535,13 +1562,15 @@ fn the_size_worked_out_before_a_run_is_the_size_of_the_signed_zone() {
             signature: 40,
             public_key: 64,
         };
-        let size = source.signed_size(&shape);
-        let zone = first(&source, &keys, 6);
-        let expected = SignedSize {
-            signatures: rrsigs(&zone).count(),
-            records: zone.served_records().count(),
-            octets: zone.transferable().iter().map(Vec::len).sum(),
-        };
-        assert_eq!(size, expected);
+        for denial in [Denial::Nsec, Denial::Nsec3] {
+            let size = source.signed_size(&shape, denial);
+            let zone = first_of(&source, &keys, 6, denial);
+            let expected = SignedSize {
+                signatures: rrsigs(&zone).count(),
+                records: zone.served_records().count(),
+                octets: zone.transferable().iter().map(Vec::len).sum(),
+            };
+            assert_eq!(size, expected, "{denial:?}");
+        }
     }
 }

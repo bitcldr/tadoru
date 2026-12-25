@@ -2,21 +2,25 @@
 //! never a panic.
 //!
 //! The first octet chooses the input. Zero, the rest is the file as it is. Else the rest edits a
-//! valid file of one signed zone, three octets for each edit: where, and what. With the bit 4 of
-//! the first octet that zone has its NSEC chain. With the two low bits of the first octet, the target then puts a right checksum on the header and a right digest
-//! on the body, as both stand after the edits, so the rules of the body are reached, which random
-//! octets never pass.
+//! valid file of one signed zone, three octets for each edit: where, and what. With the
+//! bit 4 of the first octet that zone has its NSEC chain, and with the bit 8 its NSEC3 chain. With
+//! the two low bits of the first octet, the target then puts a right checksum on the header and a
+//! right digest on the body, as both stand after the edits, so the rules of the body are reached,
+//! which random octets never pass.
 //!
 //! A file that reads and goes onto its source writes again to the same octets.
 #![no_main]
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, UNIX_EPOCH};
 
 use dns_proto::{
-    Algorithm, Class, Dnskey, DnskeyFlags, Name, Nsec, RData, Record, RecordType, Rrsig, Serial,
-    Ttl, TypeBitmap,
+    Algorithm, Class, Dnskey, DnskeyFlags, Name, RData, Record, RecordType, Rrsig, Serial, Ttl,
 };
 use libfuzzer_sys::fuzz_target;
+use zone::sign::{
+    Covered, Draft, Judged, Limit, NoSignature, Reuse, SignatureDays, SigningRules, ZoneKey,
+};
 use zone::signed_file::{Base, Change, Denial, Encoded, Header, Made, Policy, SignedFile};
 use zone::{Zone, ZoneId};
 
@@ -33,86 +37,118 @@ fn source() -> Zone {
     Zone::read(id, apex(), SOURCE).expect("a zone")
 }
 
-/// The owners of the chain in canonical order, each with its types beside RRSIG and NSEC.
-const CHAIN: [(&str, &[RecordType]); 4] = [
-    (
-        "example.test",
-        &[RecordType::NS, RecordType::SOA, RecordType::DNSKEY],
-    ),
-    ("mixed.example.test", &[RecordType::TXT]),
-    ("ns.example.test", &[RecordType::A]),
-    ("sub.example.test", &[RecordType::NS]),
-];
+/// A key whose signature is always the same octets.
+struct Key(Dnskey<'static>);
 
-/// The file of the signed source, with no chain and with one.
-fn valid(chain: bool) -> &'static [u8] {
-    static FILES: [OnceLock<Vec<u8>>; 2] = [OnceLock::new(), OnceLock::new()];
-    FILES[usize::from(chain)].get_or_init(|| {
-        let zone = source();
-        let mut soa = zone
-            .holds()
-            .find(|record| record.record_type() == RecordType::SOA)
-            .expect("a SOA")
-            .clone();
-        let RData::Soa(fields) = &mut soa.rdata else {
-            panic!("no SOA");
-        };
-        fields.serial = Serial::new(1_000_000);
-        let key = Dnskey::new(
-            DnskeyFlags::new(257),
-            Dnskey::PROTOCOL,
+impl ZoneKey for Key {
+    fn dnskey(&self) -> &Dnskey<'static> {
+        &self.0
+    }
+
+    fn signs(&self, _: Covered) -> bool {
+        true
+    }
+
+    fn sign(&self, _: &[u8]) -> Result<Vec<u8>, NoSignature> {
+        Ok(vec![2; 64])
+    }
+
+    fn made(&self, _: &[u8], _: &[u8]) -> bool {
+        true
+    }
+}
+
+fn key() -> Key {
+    Key(Dnskey::new(
+        DnskeyFlags::new(257),
+        Dnskey::PROTOCOL,
+        Algorithm::ECDSAP256SHA256,
+        vec![1; 64],
+    ))
+}
+
+/// The source as the signer signs it, with a chain of `denial`.
+fn chained(denial: Denial) -> Zone {
+    let rules = SigningRules {
+        days: SignatureDays::new(30).expect("days"),
+        denial,
+    };
+    let limit = Limit {
+        signatures: usize::MAX,
+        octets: usize::MAX,
+        stop: &|| false,
+    };
+    let (keys, now) = ([key()], UNIX_EPOCH + Duration::from_secs(1_900_000_000));
+    let source = Arc::new(source());
+    let draft = Draft::of(source, Reuse::Nothing, rules, &keys, now, &limit).expect("a draft");
+    let base = zone::sign::Base::default();
+    match draft.judge(base, &keys, &limit).expect("a judgement") {
+        Judged::Changed(changed) => changed
+            .finish(Serial::new(1_000_000), &keys, &limit)
+            .expect("a version")
+            .into_zone(),
+        Judged::Same(_) => panic!("there is no version before"),
+    }
+}
+
+/// The source with the signatures of a version from before the chain.
+fn chainless() -> Zone {
+    let zone = source();
+    let mut soa = zone
+        .holds()
+        .find(|record| record.record_type() == RecordType::SOA)
+        .expect("a SOA")
+        .clone();
+    let RData::Soa(fields) = &mut soa.rdata else {
+        panic!("no SOA");
+    };
+    fields.serial = Serial::new(1_000_000);
+    let Key(key) = key();
+    let signature = |owner: &str, covered, ttl| {
+        let owner = Name::from_text(owner).expect("a name");
+        let signature = Rrsig::new(
+            covered,
             Algorithm::ECDSAP256SHA256,
-            vec![1; 64],
+            u8::try_from(owner.rrsig_label_count()).expect("few labels"),
+            ttl,
+            2_000_000_000,
+            1_900_000_000,
+            key.key_tag(),
+            apex(),
+            vec![2; 64],
         );
-        let signature = |owner: &str, covered, ttl| {
-            let owner = Name::from_text(owner).expect("a name");
-            let signature = Rrsig::new(
-                covered,
-                Algorithm::ECDSAP256SHA256,
-                u8::try_from(owner.rrsig_label_count()).expect("few labels"),
-                ttl,
-                2_000_000_000,
-                1_900_000_000,
-                key.key_tag(),
-                apex(),
-                vec![2; 64],
-            );
-            let ttl = Ttl::new(ttl).expect("a ttl");
-            Record::new(owner, Class::IN, ttl, RData::Rrsig(signature))
-        };
-        let mut overlay = vec![
-            Record::new(
-                apex(),
-                Class::IN,
-                Ttl::new(3_600).expect("a ttl"),
-                RData::Dnskey(key.clone()),
-            ),
-            signature("example.test", RecordType::SOA, 300),
-            signature("Mixed.example.test", RecordType::TXT, 300),
-        ];
-        let owners = if chain { &CHAIN[..] } else { &[] };
-        for (at, (owner, types)) in owners.iter().enumerate() {
-            let next = owners[(at + 1) % owners.len()].0;
-            let types = [*types, &[RecordType::RRSIG, RecordType::NSEC]].concat();
-            let nsec = Nsec {
-                next_domain_name: Name::from_text(next).expect("a name"),
-                type_bit_maps: TypeBitmap::from_types(&types),
-            };
-            overlay.push(Record::new(
-                Name::from_text(owner).expect("a name"),
-                Class::IN,
-                Ttl::new(300).expect("a ttl"),
-                RData::Nsec(nsec),
-            ));
-            overlay.push(signature(owner, RecordType::NSEC, 300));
-        }
-        let zone = zone.with_signed(soa, overlay).expect("a signed zone");
+        let ttl = Ttl::new(ttl).expect("a ttl");
+        Record::new(owner, Class::IN, ttl, RData::Rrsig(signature))
+    };
+    let mut overlay = vec![
+        Record::new(
+            apex(),
+            Class::IN,
+            Ttl::new(3_600).expect("a ttl"),
+            RData::Dnskey(key.clone()),
+        ),
+        signature("example.test", RecordType::SOA, 300),
+        signature("Mixed.example.test", RecordType::TXT, 300),
+    ];
+    zone.with_signed(soa, overlay).expect("a signed zone")
+}
+
+/// The file of the signed source, with no chain and with each one.
+fn valid(denial: Option<Denial>) -> &'static [u8] {
+    static FILES: [OnceLock<Vec<u8>>; 3] = [const { OnceLock::new() }; 3];
+    let at = match denial {
+        None => 0,
+        Some(Denial::Nsec) => 1,
+        Some(Denial::Nsec3) => 2,
+    };
+    FILES[at].get_or_init(|| {
+        let zone = denial.map_or_else(chainless, chained);
         let made = Made {
             key: [3; 32],
             policy: Policy {
                 algorithm: Algorithm::ECDSAP256SHA256,
                 split_keys: false,
-                denial: Denial::Nsec,
+                denial: denial.unwrap_or(Denial::Nsec),
                 signature_days: 30,
             },
             base: Base::Row {
@@ -223,7 +259,12 @@ fuzz_target!(|data: &[u8]| {
         check(rest);
         return;
     }
-    let mut file = valid(mode & 4 != 0).to_vec();
+    let mut file = valid(match mode & 12 {
+        0 => None,
+        4 => Some(Denial::Nsec),
+        _ => Some(Denial::Nsec3),
+    })
+    .to_vec();
     for edit in rest.chunks_exact(3) {
         let at = usize::from(u16::from_be_bytes([edit[0], edit[1]])) % (file.len() + 1);
         match mode >> 6 {

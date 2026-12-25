@@ -328,6 +328,42 @@ impl Nsec3<'_> {
     /// The length of a SHA-1 hash, the only NSEC3 hash algorithm assigned.
     pub const SHA1_LEN: usize = 20;
 
+    /// The hash of `name` (RFC 5155 section 5): `IH(salt, x, 0) = H(x || salt)`, then
+    /// `IH(salt, x, k) = H(IH(salt, x, k - 1) || salt)`. `x` is the name in canonical wire form.
+    /// `sha1` is the hash function of the caller, because this crate holds none.
+    pub fn hash<E>(
+        name: &Name<'_>,
+        salt: &[u8],
+        iterations: u16,
+        sha1: impl Fn(&[u8]) -> Result<HashedName, E>,
+    ) -> Result<HashedName, E> {
+        let mut input = Vec::with_capacity(Name::MAX_WIRE + salt.len());
+        name.write_canonical(&mut input);
+        input.extend_from_slice(salt);
+        let mut hash = sha1(&input)?;
+        for _ in 0..iterations {
+            input.clear();
+            input.extend_from_slice(&hash);
+            input.extend_from_slice(salt);
+            hash = sha1(&input)?;
+        }
+        Ok(hash)
+    }
+
+    /// The owner of the NSEC3 record of `hash` in `zone`, in lower case: the hash in base32hex, in
+    /// front of the zone. [`Nsec3::hashed_owner`] reads it back. `None` where that is no name,
+    /// because `zone` has more than 222 octets.
+    pub fn owner_of(hash: &HashedName, zone: &Name<'_>) -> Option<Name<'static>> {
+        // 20 octets give 32 characters.
+        let mut wire = vec![32];
+        wire.extend(base32hex(hash));
+        wire.extend_from_slice(zone.wire());
+        // The length of a label is below the code of each letter.
+        wire.make_ascii_lowercase();
+        let (name, _) = Name::parse(&wire, 0).ok()?;
+        Some(name.into_owned())
+    }
+
     /// The SHA-1 hash that `owner` spells, where it is one label of base32hex in front of `zone`,
     /// or `None`. That is the owner an NSEC3 record of `zone` must have (RFC 5155 section 3).
     ///
@@ -475,23 +511,18 @@ fn write_salt(f: &mut fmt::Formatter<'_>, salt: &[u8]) -> fmt::Result {
 
 /// Bytes in base32hex, unpadded (RFC 4648 section 7), the form of an NSEC3 hash.
 fn write_base32hex(f: &mut fmt::Formatter<'_>, bytes: &[u8]) -> fmt::Result {
+    base32hex(bytes).try_for_each(|character| fmt::Write::write_char(f, char::from(character)))
+}
+
+/// The characters of `bytes` in base32hex, with capital letters and no padding.
+fn base32hex(bytes: &[u8]) -> impl Iterator<Item = u8> {
     const ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHIJKLMNOPQRSTUV";
-    let mut buffer: u32 = 0;
-    let mut bits = 0;
-    for byte in bytes {
-        buffer = (buffer << 8) | u32::from(*byte);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            let index = (buffer >> bits) & 0x1F;
-            fmt::Write::write_char(f, char::from(ALPHABET[index as usize]))?;
-        }
-    }
-    if bits > 0 {
-        let index = (buffer << (5 - bits)) & 0x1F;
-        fmt::Write::write_char(f, char::from(ALPHABET[index as usize]))?;
-    }
-    Ok(())
+    (0..(bytes.len() * 8).div_ceil(5)).map(|at| {
+        let bit = at * 5;
+        let octet = |at: usize| u16::from(bytes.get(at).copied().unwrap_or_default());
+        let pair = (octet(bit / 8) << 8) | octet(bit / 8 + 1);
+        ALPHABET[usize::from((pair >> (11 - bit % 8)) & 0x1F)]
+    })
 }
 
 impl Nsec3Param<'_> {
@@ -765,5 +796,49 @@ mod tests {
             Nsec3::new(Nsec3Hash::SHA1, 0, 0, vec![0; 256], vec![1], bitmap()).is_none(),
             "a long salt"
         );
+    }
+
+    /// `hashed_owner` reads what `owner_of` writes, in either case. The longest zone that leaves
+    /// room for a hash has 222 octets.
+    #[test]
+    fn the_owner_of_a_hash_reads_back_and_fits_up_to_222_octets() {
+        let hash: HashedName = std::array::from_fn(|at| (at * 13) as u8);
+        let zone = |last: usize| {
+            let labels = [63, 63, 63, last].map(|length| "a".repeat(length));
+            Name::from_text(&labels.join(".")).unwrap()
+        };
+        for zone in [
+            Name::root(),
+            Name::from_text("Example.test").unwrap(),
+            zone(28),
+        ] {
+            let owner = Nsec3::owner_of(&hash, &zone).unwrap();
+            assert_eq!(owner.wire()[0], 32);
+            assert!(!owner.wire().iter().any(u8::is_ascii_uppercase));
+            assert_eq!(owner.wire()[33..], zone.wire().to_ascii_lowercase());
+            assert_eq!(Nsec3::hashed_owner(&owner, &zone), Some(hash));
+        }
+        assert_eq!(zone(28).wire_len(), 222);
+        assert_eq!(zone(29).wire_len(), 223);
+        assert_eq!(Nsec3::owner_of(&hash, &zone(29)), None);
+    }
+
+    /// The hash function of the caller sees the name in small letters with the salt, then each hash
+    /// with the salt. The hashes of the RFC are in the tests of the crates that have a SHA-1.
+    #[test]
+    fn a_hash_goes_through_each_iteration_with_the_salt() {
+        let seen = std::cell::RefCell::new(Vec::new());
+        let count = |octets: &[u8]| {
+            seen.borrow_mut().push(octets.to_vec());
+            Ok::<_, ()>([seen.borrow().len() as u8; 20])
+        };
+        let name = Name::from_text("A.Example").unwrap();
+        assert_eq!(Nsec3::hash(&name, b"\xAB\xCD", 2, count), Ok([3; 20]));
+        let round = |hash: u8| [&[hash; 20][..], b"\xAB\xCD"].concat();
+        assert_eq!(
+            *seen.borrow(),
+            [b"\x01a\x07example\x00\xAB\xCD".to_vec(), round(1), round(2)]
+        );
+        assert_eq!(Nsec3::hash(&name, &[], 0, |_| Err("none")), Err("none"));
     }
 }

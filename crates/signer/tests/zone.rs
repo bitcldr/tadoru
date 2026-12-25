@@ -14,8 +14,10 @@ use dns_proto::{Dnskey, Name, RData, Record, RecordType, Rrsig, Serial};
 use signer::{KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm, StoredKey};
 use support::{ed25519, holds, p256, rsa_key, stored};
 use zone::sign::{
-    Base, Covered, Draft, Judged, KeyShape, Limit, Reuse, SignatureDays, Version, ZoneKey,
+    Base, Covered, Draft, Judged, KeyShape, Limit, Reuse, SignatureDays, SigningRules, Version,
+    ZoneKey,
 };
+use zone::signed_file::Denial;
 use zone::{ContentDigest, RowState, Witnessed, Zone, ZoneId};
 
 const FREE: Limit<'static> = Limit {
@@ -47,8 +49,11 @@ fn run_at(
     base: Base,
     keys: &[StoredKey],
 ) -> Judged {
-    let days = SignatureDays::new(30).unwrap();
-    Draft::of(source.clone(), reuse, days, keys, now, &FREE)
+    let rules = SigningRules {
+        days: SignatureDays::new(30).unwrap(),
+        denial: Denial::Nsec,
+    };
+    Draft::of(source.clone(), reuse, rules, keys, now, &FREE)
         .unwrap()
         .judge(base, keys, &FREE)
         .unwrap()
@@ -205,13 +210,16 @@ fn two_active_keys_sign_each_set_with_their_own_fields() {
         };
         // The exponents of the two RSA keys have other lengths, so the longer key is the bound.
         let (signature, public_key) = one(&keys[0]).max(one(&keys[1]));
-        let size = source.signed_size(&KeyShape {
-            keys: 2,
-            sign_keys: 2,
-            sign_rest: 2,
-            signature,
-            public_key,
-        });
+        let size = source.signed_size(
+            &KeyShape {
+                keys: 2,
+                sign_keys: 2,
+                sign_rest: 2,
+                signature,
+                public_key,
+            },
+            Denial::Nsec,
+        );
         assert_eq!(size.signatures, 2 * SETS);
         assert_eq!(size.records, records(version.zone()).len());
         let served: usize = version.zone().transferable().iter().map(Vec::len).sum();
@@ -277,13 +285,16 @@ fn the_size_of_a_zone_with_two_rsa_sizes_is_an_upper_bound() {
     );
     let served: usize = version.zone().transferable().iter().map(Vec::len).sum();
     let size = |signature: usize, public_key: usize| {
-        source.signed_size(&KeyShape {
-            keys: 2,
-            sign_keys: 2,
-            sign_rest: 2,
-            signature,
-            public_key,
-        })
+        source.signed_size(
+            &KeyShape {
+                keys: 2,
+                sign_keys: 2,
+                sign_rest: 2,
+                signature,
+                public_key,
+            },
+            Denial::Nsec,
+        )
     };
     let public = keys.each_ref().map(|key| key.dnskey().public_key().len());
     let largest = size(512, public[1]);

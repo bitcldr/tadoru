@@ -6,7 +6,7 @@ use dns_proto::{Algorithm, Serial};
 use super::*;
 use crate::digest::wire_form;
 use crate::sign::tests::{
-    FREE, NOW, TestKey, at, changed, check, days, first, made, name, next, read, same,
+    FREE, NOW, TestKey, at, changed, check, first, made, name, next, read, rules, same,
 };
 use crate::sign::{Draft, Reuse, takes_signature};
 use crate::signed_file::{Base, Change, Denial, Encoded, Made, Policy, SignedFile};
@@ -313,7 +313,7 @@ fn a_change_signs_its_set_and_the_records_of_the_chain_that_name_it() {
 
 #[test]
 fn an_empty_wildcard_is_refused_by_name_before_a_signature() {
-    let refused = |body: &str| takes_signature(&read(5, body));
+    let refused = |body: &str| takes_signature(&read(5, body), Denial::Nsec);
     let wildcard = |owner: &str| {
         let name = name(owner);
         Err(DraftError::Signed(SignedError::EmptyWildcard { name }))
@@ -333,7 +333,7 @@ fn an_empty_wildcard_is_refused_by_name_before_a_signature() {
     }
     let keys = [TestKey::csk(1)];
     let source = read(5, "x.*.a IN A 192.0.2.1\n");
-    let run = Draft::of(source, Reuse::Nothing, days(30), &keys, at(NOW), &FREE);
+    let run = Draft::of(source, Reuse::Nothing, rules(30), &keys, at(NOW), &FREE);
     assert_eq!(run.unwrap_err(), wildcard("*.a.example.test").unwrap_err());
     assert_eq!(made(&keys), 0);
 }

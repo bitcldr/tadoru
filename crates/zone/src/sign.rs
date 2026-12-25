@@ -1,11 +1,10 @@
 //! The signatures of a zone (RFC 4034 section 3, RFC 4035 section 2).
 //!
-//! [`Draft::of`] makes the NSEC chain, and signs it and each set of a source but the SOA.
-//! [`Draft::judge`] says if the zone that is served would change. Where it would not, the served SOA
-//! and its signature stay as they are. Where it would, [`Changed::finish`] signs the SOA with a new
-//! serial. A signature of ECDSA is
-//! another one each time, so a second signature of one SOA is other content under one serial. No
-//! call here makes one at a serial that [`Base`] names.
+//! [`Draft::of`] makes the NSEC or the NSEC3 chain, and signs it and each set of a source but the
+//! SOA. [`Draft::judge`] says if the zone that is served would change. Where it would not, the
+//! served SOA and its signature stay as they are. Where it would, [`Changed::finish`] signs the SOA
+//! with a new serial. A signature of ECDSA is another one each time, so a second signature of one
+//! SOA is other content under one serial. No call here makes one at a serial that [`Base`] names.
 //!
 //! All of it is pure and in memory. The private keys are behind [`ZoneKey`], which another crate
 //! implements. A run ends in the middle where [`Limit::stop`] says so, and then gives nothing.
@@ -20,9 +19,12 @@ use dns_proto::{
 
 use crate::difference::{Shown, same_records};
 use crate::master::SIGNED;
+use crate::signed::CHAIN;
+use crate::signed_file::Denial;
 use crate::{ContentDigest, RowState, SignedError, Witnessed, Zone, key_of};
 
 mod nsec;
+pub(crate) mod nsec3;
 mod size;
 mod times;
 
@@ -43,6 +45,16 @@ const MAX_KEYS: usize = 8;
 
 /// The most keys that sign one set: the old and the new key of a rollover.
 const MAX_SIGNERS: usize = 2;
+
+/// How many names a run takes between two questions of [`Limit::stop`].
+const STRIDE: usize = 4_096;
+
+/// How a zone is signed, beside its keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SigningRules {
+    pub days: SignatureDays,
+    pub denial: Denial,
+}
 
 /// Which sets a key signs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -341,12 +353,13 @@ impl<'a> Old<'a> {
             let data = self.keys.iter().map(|record| &record.rdata);
             return CanonicalSet::new(owner, Class::IN, rtype, data).ok();
         }
-        // The signer makes it, so it is in the overlay, also at a cut. There is one at an owner.
-        if rtype == RecordType::NSEC {
-            let nsec = overlay_at(self.overlay, key)
+        // The signer makes it, so it is in the overlay, also at a cut and at an owner that the
+        // source does not know. There is one at an owner.
+        if CHAIN.contains(&rtype) {
+            let made = overlay_at(self.overlay, key)
                 .iter()
                 .find(|record| record.record_type() == rtype)?;
-            return Set::new(&[], std::slice::from_ref(nsec))?.canonical().ok();
+            return Set::new(&[], std::slice::from_ref(made))?.canonical().ok();
         }
         let records = match (zone.cuts.get(key), zone.names.get(key)) {
             (Some(cut), _) if rtype == RecordType::DS => cut.ds(),
@@ -577,7 +590,7 @@ pub struct Draft {
     source: Arc<Zone>,
     overlay: Overlay,
     keys: Vec<KeyUse>,
-    days: SignatureDays,
+    rules: SigningRules,
     /// The time of the run, in seconds since 1970 modulo 2^32.
     now: u32,
     work: Work,
@@ -586,9 +599,10 @@ pub struct Draft {
 }
 
 impl Draft {
-    /// Makes the NSEC chain of `source`. Signs it, and each set of `source` that gets a signature but
-    /// the SOA, with each of `keys` that signs it. A signature of `reuse` stays where it still covers its set and has more than half of
-    /// `days` and one hour left. Every key of `keys` goes into the DNSKEY set.
+    /// Makes the chain of `source` in the form of `rules`. Signs it, and each set of `source` that
+    /// gets a signature but the SOA, with each of `keys` that signs it. A signature of `reuse` stays
+    /// where it still covers its set and has more than half of the days of `rules` and one hour left.
+    /// Every key of `keys` goes into the DNSKEY set.
     ///
     /// # Errors
     ///
@@ -597,14 +611,14 @@ impl Draft {
     pub fn of<K: ZoneKey>(
         source: Arc<Zone>,
         reuse: Reuse<'_>,
-        days: SignatureDays,
+        rules: SigningRules,
         keys: &[K],
         now: SystemTime,
         limit: &Limit<'_>,
     ) -> Result<Self, DraftError> {
         let uses = uses(keys)?;
         let now = times::wire(now).ok_or(DraftError::Time)?;
-        takes_signature(&source)?;
+        takes_records(&source)?;
         let apex_key = key_of(&source.apex);
         let dnskeys: Vec<Record<'static>> = uses
             .iter()
@@ -613,12 +627,18 @@ impl Draft {
                 Record::new(source.apex.clone(), Class::IN, DNSKEY_TTL, data)
             })
             .collect();
-        let chain = nsec::chain(&source, limit)?;
+        let chain = match rules.denial {
+            Denial::Nsec => {
+                takes_nsec(&source)?;
+                nsec::chain(&source, limit)?
+            }
+            Denial::Nsec3 => nsec3::chain(&source, limit)?,
+        };
         let reuses = !matches!(reuse, Reuse::Nothing);
         let mut run = Run {
             apex: &source.apex,
             old: Old::of(reuse),
-            days,
+            days: rules.days,
             now,
             limit: *limit,
             work: Work::default(),
@@ -628,7 +648,7 @@ impl Draft {
         let mut overlay = Overlay::new();
         let made = chain
             .iter()
-            .filter_map(|(key, nsec)| Set::new(key, std::slice::from_ref(nsec)));
+            .filter_map(|(key, record)| Set::new(key, std::slice::from_ref(record)));
         let sets = source_sets(&source).chain(Set::new(&apex_key, &dnskeys));
         for set in sets.chain(made) {
             let signed = run.cover(&set, keys)?;
@@ -641,14 +661,14 @@ impl Draft {
         }
         let work = run.work;
         overlay.entry(apex_key).or_default().extend(dnskeys);
-        for (key, nsec) in chain {
-            overlay.entry(key).or_default().push(nsec);
+        for (key, record) in chain {
+            overlay.entry(key).or_default().push(record);
         }
         Ok(Self {
             source,
             overlay,
             keys: uses,
-            days,
+            rules,
             now,
             work,
             reuses,
@@ -744,7 +764,7 @@ impl Draft {
         Run {
             apex: &self.source.apex,
             old: Old::of(reuse),
-            days: self.days,
+            days: self.rules.days,
             now: self.now,
             limit: *limit,
             work: self.work,
@@ -809,7 +829,7 @@ impl Draft {
             source: self.source,
             base,
             keys: self.keys,
-            days: self.days,
+            rules: self.rules,
         })
     }
 }
@@ -897,7 +917,7 @@ pub struct Version {
     source: Arc<Zone>,
     base: Base,
     keys: Vec<KeyUse>,
-    days: SignatureDays,
+    rules: SigningRules,
 }
 
 impl Version {
@@ -921,7 +941,7 @@ impl Version {
         source: &Arc<Zone>,
         base: &Base,
         keys: &[K],
-        days: SignatureDays,
+        rules: SigningRules,
     ) -> bool {
         let served = match (&self.base.served, &base.served) {
             (Some(one), Some(other)) => Arc::ptr_eq(one, other),
@@ -931,22 +951,36 @@ impl Version {
         Arc::ptr_eq(&self.source, source)
             && served
             && self.base.row == base.row
-            && self.days == days
+            && self.rules == rules
             && uses(keys).is_ok_and(|keys| keys == self.keys)
     }
 }
 
-/// Refuse a source that a signer leaves alone, by what it is and what it holds. It needs no key, so a
-/// caller can ask it before it makes one. [`Draft::of`] asks it too.
+/// Refuse a source that a signer leaves alone, by what it is and what it holds, and one that can
+/// have no chain of `denial`. It needs no key, so a caller can ask it before it makes one.
+/// [`Draft::of`] asks the same. For NSEC3 it hashes each name.
 ///
 /// # Errors
 ///
 /// [`DraftError`] with the name that is in the way.
-pub fn takes_signature(source: &Zone) -> Result<(), DraftError> {
-    source.takes_signature()?;
-    if let Some(name) = source.empty_wildcard() {
-        return Err(SignedError::EmptyWildcard { name }.into());
+pub fn takes_signature(source: &Zone, denial: Denial) -> Result<(), DraftError> {
+    takes_records(source)?;
+    match denial {
+        Denial::Nsec => takes_nsec(source),
+        Denial::Nsec3 => nsec3::hashed(source, |_| Ok(())).map(|_| ()),
     }
+}
+
+fn takes_nsec(source: &Zone) -> Result<(), DraftError> {
+    match source.empty_wildcard() {
+        Some(name) => Err(SignedError::EmptyWildcard { name }.into()),
+        None => Ok(()),
+    }
+}
+
+/// [`takes_signature`] for either chain.
+fn takes_records(source: &Zone) -> Result<(), DraftError> {
+    source.takes_signature()?;
     if let Some(record) = source
         .holds()
         .find(|record| SIGNED.contains(&record.record_type()))

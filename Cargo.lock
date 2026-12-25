@@ -3942,6 +3942,7 @@ dependencies = [
  "dns-proto",
  "flate2",
  "rustix",
+ "sha1",
  "sha2",
  "thiserror",
  "toml",

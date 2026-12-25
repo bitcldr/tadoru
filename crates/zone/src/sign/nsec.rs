@@ -7,11 +7,9 @@
 
 use dns_proto::{Class, Name, Nsec, RData, Record, RecordType, TypeBitmap};
 
-use super::{DraftError, Limit, Work};
+use super::{DraftError, Limit, STRIDE, Work};
+use crate::signed::name_of;
 use crate::{Zone, key_of};
-
-/// How many names a run takes between two questions of [`Limit::stop`].
-const STRIDE: usize = 4_096;
 
 /// Each owner of an NSEC record, by its key, with the types that its record names, in no order.
 pub(super) fn owners(
@@ -52,15 +50,15 @@ pub(super) fn chain(
         false => Ok(()),
     };
     let mut names = Vec::with_capacity(source.names.len() + source.cuts.len());
-    for (at, (key, name, types)) in owners(source).enumerate() {
+    for (at, (key, _, types)) in owners(source).enumerate() {
         ask(at)?;
-        names.push((key, lower(name), types));
+        names.push((key, name_of(key), types));
     }
     names.sort_unstable_by(|(_, one, _), (_, other, _)| one.canonical_cmp(other));
     let ttl = source.denial_ttl();
     let mut chain = Vec::with_capacity(names.len());
     // From the last name to the first, so each record finds the name after it.
-    let mut next = lower(&source.apex);
+    let mut next = name_of(&key_of(&source.apex));
     for (at, (key, name, types)) in names.into_iter().rev().enumerate() {
         ask(at)?;
         let nsec = Nsec {
@@ -74,14 +72,16 @@ pub(super) fn chain(
     Ok(chain)
 }
 
-/// `name` in lower case. The length of a label is below the code of each letter.
-fn lower(name: &Name<'static>) -> Name<'static> {
-    let wire = name.wire().to_ascii_lowercase();
-    match Name::parse(&wire, 0) {
-        Ok((name, _)) => name.into_owned(),
-        // The octets of a name read as a name.
-        Err(_) => name.clone(),
-    }
+/// The count of the records of the chain of `zone`, and their octets, where `sign` takes the
+/// length of the owner of each.
+pub(super) fn size(zone: &Zone, sign: &mut impl FnMut(usize)) -> (usize, usize) {
+    owners(zone).fold((0, 0), |(records, octets), (_, owner, types)| {
+        let owner = owner.wire_len();
+        sign(owner);
+        // Each owner is the next name of one record.
+        let record = 2 * owner + super::size::HEAD + types.as_bytes().len();
+        (records + 1, octets + record)
+    })
 }
 
 #[cfg(test)]

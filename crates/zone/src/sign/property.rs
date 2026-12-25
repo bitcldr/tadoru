@@ -2,13 +2,16 @@
 //! stays, DS sets, keys that come, change what they sign and go, key tags that two keys share, time, and the days of a signature.
 //!
 //! After each step, a run that keeps old signatures serves what a run with none serves, but for the
-//! times and the octets of the signatures, and each signature is right. The NSEC chain is the one
-//! that the model says, and it proves each answer of the source to a few names. The version is the same
+//! times and the octets of the signatures, and each signature is right. The kind of the chain is drawn
+//! too. The chain is the one that the model says, and an NSEC chain proves each answer of the source
+//! to a few names. The version is the same
 //! exactly where the digest stays with the old SOA and the signatures of that SOA can stay.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::tests::{FREE, NOW, TestKey, at, base, check, days, draft};
+use super::tests::{FREE, NOW, TestKey, at, base, check, days, rules_of};
+use dns_proto::{HashedName, Nsec3};
+
 use super::*;
 use crate::digest::wire_form;
 use crate::testing::Draw;
@@ -30,6 +33,7 @@ struct Model {
     hosts: BTreeSet<usize>,
     /// The one record of `o` and of `p.o`: `None`, or whether it is turned on.
     offs: [Option<bool>; 2],
+    denial: Denial,
 }
 
 /// How often the source gave each kind of answer.
@@ -249,6 +253,61 @@ impl Model {
         }
     }
 
+    /// Holds that `zone` has the NSEC3 record of each name of the model and of each empty name above
+    /// one, with exactly its types and the next hash, and no other. Gives the count of the empty names.
+    fn holds_hashes(&self, zone: &Zone) -> usize {
+        use RecordType as T;
+        let mut types = self.chain();
+        for (owner, types) in &mut types {
+            types.remove(&T::NSEC);
+            if owner.is_empty() {
+                types.insert(T::NSEC3PARAM);
+            }
+            if *types == BTreeSet::from([T::NS, T::RRSIG]) {
+                types.remove(&T::RRSIG);
+            }
+        }
+        let owners: Vec<Labels> = types.keys().cloned().collect();
+        for owner in &owners {
+            for count in 1..owner.len() {
+                types.entry(owner[..count].to_vec()).or_default();
+            }
+        }
+        let hashes: BTreeMap<HashedName, &BTreeSet<T>> = types
+            .iter()
+            .map(|(owner, types)| {
+                let mut text = String::new();
+                for label in owner.iter().rev() {
+                    text += &format!("{}.", String::from_utf8_lossy(label));
+                }
+                let name = Name::from_text(&format!("{text}home.arpa")).unwrap();
+                (nsec3::hash_of(&name), types)
+            })
+            .collect();
+        assert_eq!(hashes.len(), types.len());
+        let order: Vec<HashedName> = hashes.keys().copied().collect();
+        let expected: BTreeMap<HashedName, (Vec<u8>, BTreeSet<T>)> = hashes
+            .iter()
+            .enumerate()
+            .map(|(at, (hash, types))| {
+                let next = order[(at + 1) % order.len()];
+                (*hash, (next.to_vec(), (*types).clone()))
+            })
+            .collect();
+        let mut found = BTreeMap::new();
+        for record in zone.served_records() {
+            if let RData::Nsec3(nsec3) = &record.rdata {
+                assert_eq!(record.ttl.seconds(), self.minimum.min(300));
+                let hash = Nsec3::hashed_owner(&record.name, zone.apex()).unwrap();
+                let next = nsec3.next_hashed_owner_name().to_vec();
+                let types = nsec3.type_bit_maps().types().collect();
+                assert!(found.insert(hash, (next, types)).is_none());
+            }
+        }
+        assert_eq!(found, expected);
+        types.len() - owners.len()
+    }
+
     fn edit(&mut self, draw: &mut Draw) {
         self.serial += u32::try_from(draw.below(3)).unwrap();
         let owner = [String::from("H"), String::from("h"), String::from("*.g")][draw.below(3)]
@@ -437,8 +496,14 @@ fn digest_stays(zone: &Zone, served: &Zone) -> bool {
         .is_ok_and(|hybrid| hybrid.digest() == served.digest())
 }
 
-fn full(source: &Arc<Zone>, keys: &[TestKey], now: u64) -> Zone {
-    let judged = draft(source, Reuse::Nothing, keys, now).judge(Base::default(), keys, &FREE);
+/// A draft with no old signature.
+fn draft(source: &Arc<Zone>, keys: &[TestKey], now: u64, denial: Denial) -> Draft {
+    let rules = rules_of(30, denial);
+    Draft::of(source.clone(), Reuse::Nothing, rules, keys, at(now), &FREE).unwrap()
+}
+
+fn full(source: &Arc<Zone>, keys: &[TestKey], now: u64, denial: Denial) -> Zone {
+    let judged = draft(source, keys, now, denial).judge(Base::default(), keys, &FREE);
     match judged.unwrap() {
         Judged::Changed(changed) => changed
             .finish(Serial::new(1), keys, &FREE)
@@ -453,6 +518,7 @@ fn a_run_that_keeps_signatures_serves_what_a_full_run_serves() {
     let (mut sames, mut changes, mut kept, mut checked_soa) = (0, 0, 0, 0);
     let mut crossed = Crossed::default();
     let mut answers = Seen::new();
+    let mut empties = 0;
     let signers = |keys: &[TestKey]| keys.iter().filter(|key| key.signs(Covered::Rest)).count();
     for seed in 1..=150u64 {
         let mut draw = Draw(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
@@ -463,11 +529,12 @@ fn a_run_that_keeps_signatures_serves_what_a_full_run_serves() {
             cuts: BTreeMap::new(),
             hosts: BTreeSet::from([0, 1, 2]),
             offs: [None; 2],
+            denial: [Denial::Nsec, Denial::Nsec3][draw.below(2)],
         };
         let mut now = NOW;
         let mut list = keys(&mut draw);
-        let mut served = Arc::new(full(&model.zone(), &list, now));
-        let mut draft_before = draft(&model.zone(), Reuse::Nothing, &list, now);
+        let mut served = Arc::new(full(&model.zone(), &list, now, model.denial));
+        let mut draft_before = draft(&model.zone(), &list, now, model.denial);
         for _ in 0..12 {
             let before = (model.clone(), signers(&list));
             match draw.below(11) {
@@ -476,14 +543,24 @@ fn a_run_that_keeps_signatures_serves_what_a_full_run_serves() {
                 4 => now += u64::try_from(draw.below(9)).unwrap() * DAY,
                 5 => model.serial += 1,
                 6..=8 => model.cross(&mut draw),
+                9 => {
+                    model.denial = match model.denial {
+                        Denial::Nsec => Denial::Nsec3,
+                        Denial::Nsec3 => Denial::Nsec,
+                    };
+                }
                 _ => {}
             }
             let last = days([14, 30][draw.below(2)]);
             let source = model.zone();
             let run = |reuse: Reuse<'_>| {
-                Draft::of(source.clone(), reuse, last, &list, at(now), &FREE).unwrap()
+                let rules = SigningRules {
+                    days: last,
+                    denial: model.denial,
+                };
+                Draft::of(source.clone(), reuse, rules, &list, at(now), &FREE).unwrap()
             };
-            let whole = full(&source, &list, now);
+            let whole = full(&source, &list, now, model.denial);
 
             // A draft that is one step behind gives the same sets.
             let from_draft = run(Reuse::Draft(&draft_before));
@@ -527,7 +604,10 @@ fn a_run_that_keeps_signatures_serves_what_a_full_run_serves() {
             };
             assert_eq!(stripped(&zone), stripped(&whole), "seed {seed}");
             check(&zone, &list, now);
-            model.holds_chain(&source, &zone, &mut answers);
+            match model.denial {
+                Denial::Nsec => model.holds_chain(&source, &zone, &mut answers),
+                Denial::Nsec3 => empties += model.holds_hashes(&zone),
+            }
             let (old, signed) = &before;
             crossed.see((old, &served, *signed), (&model, &zone, signers(&list)));
             served = Arc::new(zone);
@@ -542,8 +622,9 @@ fn a_run_that_keeps_signatures_serves_what_a_full_run_serves() {
         crossed.to_glue > 40 && crossed.to_data > 40 && crossed.ds_alone > 40,
         "{crossed:?}"
     );
+    assert!(empties > 500, "{empties}");
     assert_eq!(answers.len(), 8, "{answers:?}");
-    assert!(answers.values().all(|count| *count > 500), "{answers:?}");
+    assert!(answers.values().all(|count| *count > 300), "{answers:?}");
 }
 
 fn last_days(days: SignatureDays) -> u16 {

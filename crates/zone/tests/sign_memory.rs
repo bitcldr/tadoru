@@ -17,8 +17,10 @@ use std::time::{Duration, SystemTime};
 
 use dns_proto::{Algorithm, Dnskey, DnskeyFlags, Name, Serial};
 use zone::sign::{
-    Base, Covered, Draft, Judged, Limit, NoSignature, Reuse, SignatureDays, Version, ZoneKey,
+    Base, Covered, Draft, Judged, Limit, NoSignature, Reuse, SignatureDays, SigningRules, Version,
+    ZoneKey,
 };
+use zone::signed_file::Denial;
 use zone::{ContentDigest, RowState, Witnessed, Zone, ZoneId};
 
 const SIGNATURE: usize = 512;
@@ -61,9 +63,32 @@ fn keys(count: u8) -> Vec<Key> {
         .collect()
 }
 
+/// What a case signs with, and the names of its zone.
+struct Case {
+    keys: Vec<Key>,
+    denial: Denial,
+    /// Whether each name has two empty names of its own above it.
+    deep: bool,
+}
+
+impl Case {
+    /// The case of `kind`: `nsec`, `nsec3`, or `deep`, which has NSEC3 too.
+    fn new(count: u8, kind: &str) -> Self {
+        let denial = match kind {
+            "nsec" => Denial::Nsec,
+            _ => Denial::Nsec3,
+        };
+        Self {
+            keys: keys(count),
+            denial,
+            deep: kind == "deep",
+        }
+    }
+}
+
 /// A zone with `names` names of about 150 octets with one address each, and `apex` TXT records at
 /// its apex.
-fn source(names: usize, apex: usize) -> Arc<Zone> {
+fn source(names: usize, apex: usize, deep: bool) -> Arc<Zone> {
     let (one, other) = ("a".repeat(60), "b".repeat(60));
     let mut text = String::from(
         "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n",
@@ -72,44 +97,51 @@ fn source(names: usize, apex: usize) -> Arc<Zone> {
         text += &format!("@ IN TXT \"{number}\"\n");
     }
     for number in 0..names {
-        text += &format!("h{number}.{one}.{other} IN A 192.0.2.1\n");
+        text += &match deep {
+            false => format!("h{number}.{one}.{other} IN A 192.0.2.1\n"),
+            true => format!("{one}.{other}.h{number} IN A 192.0.2.1\n"),
+        };
     }
     let id = ZoneId::new("example-test").unwrap();
     Arc::new(Zone::read(id, Name::from_text("example.test").unwrap(), &text).unwrap())
 }
 
-fn draft(source: &Arc<Zone>, reuse: Reuse<'_>, keys: &[Key]) -> Draft {
+fn draft(source: &Arc<Zone>, reuse: Reuse<'_>, case: &Case) -> Draft {
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    let days = SignatureDays::new(30).unwrap();
-    Draft::of(source.clone(), reuse, days, keys, now, &FREE).unwrap()
+    let rules = SigningRules {
+        days: SignatureDays::new(30).unwrap(),
+        denial: case.denial,
+    };
+    Draft::of(source.clone(), reuse, rules, &case.keys, now, &FREE).unwrap()
 }
 
-fn finish(draft: Draft, base: Base, n: u32, keys: &[Key]) -> Version {
-    match draft.judge(base, keys, &FREE).unwrap() {
-        Judged::Changed(changed) => changed.finish(Serial::new(n), keys, &FREE).unwrap(),
+fn finish(draft: Draft, base: Base, n: u32, case: &Case) -> Version {
+    match draft.judge(base, &case.keys, &FREE).unwrap() {
+        Judged::Changed(changed) => changed.finish(Serial::new(n), &case.keys, &FREE).unwrap(),
         Judged::Same(_) => panic!("the version is the same"),
     }
 }
 
-/// One step in this child, `<names>:<apex>:<keys>:<step>`.
+/// One step in this child, `<names>:<apex>:<keys>:<kind>:<step>`.
 fn ran_as_child() -> bool {
     let Some((step, _)) = child_step() else {
         return false;
     };
     let parts: Vec<&str> = step.split(':').collect();
     let read = |at: usize| parts[at].parse::<usize>().unwrap();
-    let (names, apex, keys) = (read(0), read(1), keys(u8::try_from(read(2)).unwrap()));
-    let source = source(names, apex);
-    match parts[3] {
+    let (names, apex) = (read(0), read(1));
+    let case = Case::new(u8::try_from(read(2)).unwrap(), parts[3]);
+    let source = source(names, apex, case.deep);
+    match parts[4] {
         "one draft" => report(peak_of(|| {
-            let draft = draft(&source, Reuse::Nothing, &keys);
-            assert!(draft.work().signatures >= names * keys.len());
+            let draft = draft(&source, Reuse::Nothing, &case);
+            assert!(draft.work().signatures >= names * case.keys.len());
         })),
         "two drafts" => report(peak_of(|| {
-            let drafts = [(); 2].map(|()| draft(&source, Reuse::Nothing, &keys));
+            let drafts = [(); 2].map(|()| draft(&source, Reuse::Nothing, &case));
             assert_eq!(drafts[0].work(), drafts[1].work());
         })),
-        stage => report(stages(stage, &source, names, apex, &keys)),
+        stage => report(stages(stage, &source, names, apex, &case)),
     }
     true
 }
@@ -121,7 +153,7 @@ fn stages(
     source: &Arc<Zone>,
     names: usize,
     apex: usize,
-    keys: &[Key],
+    case: &Case,
 ) -> Result<u64, String> {
     let whole = |step: &mut dyn FnMut()| {
         peak_of(step)?;
@@ -130,13 +162,13 @@ fn stages(
     if stage == "source" {
         return whole(&mut || {});
     }
-    let first = draft(source, Reuse::Nothing, keys);
-    let served = Arc::new(finish(first, Base::default(), 1, keys).into_zone());
+    let first = draft(source, Reuse::Nothing, case);
+    let served = Arc::new(finish(first, Base::default(), 1, case).into_zone());
     if stage == "live" {
         return whole(&mut || {});
     }
-    let before = draft(source, Reuse::Signed(&served), keys);
-    let next = self::source(names + 1, apex);
+    let before = draft(source, Reuse::Signed(&served), case);
+    let next = self::source(names + 1, apex, case.deep);
     let one = Serial::new(1);
     let row = Witnessed::new(one, one, None, ContentDigest::VERSION, RowState::Served).unwrap();
     let base = Base {
@@ -144,16 +176,21 @@ fn stages(
         row: Some(row),
     };
     let mut second = None;
-    let of = whole(&mut || second = Some(draft(&next, Reuse::Draft(&before), keys)))?;
+    let of = whole(&mut || second = Some(draft(&next, Reuse::Draft(&before), case)))?;
     let mut version = None;
     let signed = whole(&mut || {
         version = second
             .take()
-            .map(|second| finish(second, base.clone(), 2, keys));
+            .map(|second| finish(second, base.clone(), 2, case));
     })?;
     let version = version.unwrap();
-    // The record of the chain before the new name is another one.
-    assert_eq!(before.work().kept, version.work().kept + keys.len());
+    // The record of the chain before each new name is another one, and two of three new names can
+    // stand one after the other.
+    let gone = (before.work().kept - version.work().kept) / case.keys.len();
+    assert!(
+        (1..=if case.deep { 3 } else { 1 }).contains(&gone),
+        "{gone}"
+    );
     let digest = whole(&mut || assert_ne!(version.zone().digest(), served.digest()))?;
     match stage {
         "of" => Ok(of),
@@ -177,7 +214,7 @@ fn a_draft_holds_each_signature_once() {
     let overlay = 20_000 * (136 + 150 + 14 + SIGNATURE as u64)
         + 5_000 * (136 + 150 + 150 + 8)
         + 5_000 * (150 + 48);
-    let Some(control) = in_a_child(TEST, "5000:0:2:two drafts", &directory) else {
+    let Some(control) = in_a_child(TEST, "5000:0:2:nsec:two drafts", &directory) else {
         return;
     };
     let Some(reaches) = control_reaches(control, 2 * overlay) else {
@@ -189,7 +226,7 @@ fn a_draft_holds_each_signature_once() {
          see them{}",
         note()
     );
-    let Some(peak) = in_a_child(TEST, "5000:0:2:one draft", &directory) else {
+    let Some(peak) = in_a_child(TEST, "5000:0:2:nsec:one draft", &directory) else {
         return;
     };
     assert!(
@@ -209,9 +246,15 @@ fn measure_the_stages_of_a_second_round() {
     if ran_as_child() || !can_measure() {
         return;
     }
-    for keys in [1, 2] {
+    for (keys, kind) in [
+        (1, "nsec"),
+        (2, "nsec"),
+        (1, "nsec3"),
+        (2, "nsec3"),
+        (1, "deep"),
+    ] {
         for stage in ["source", "live", "of", "finish", "digest"] {
-            let step = format!("89990:10000:{keys}:{stage}");
+            let step = format!("89990:10000:{keys}:{kind}:{stage}");
             if let Some(peak) = in_a_child(TEST, &step, &std::env::temp_dir()) {
                 println!("MEASURE {step} {} MB", peak / 1_000_000);
             }

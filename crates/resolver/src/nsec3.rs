@@ -306,21 +306,13 @@ pub(crate) fn charged_hash(
     Ok(hash)
 }
 
-/// The hash of RFC 5155 section 5: `IH(salt, x, 0) = H(x || salt)`, then
-/// `IH(salt, x, k) = H(IH(salt, x, k - 1) || salt)`. `x` is the name in canonical wire form.
-/// SHA-1, by the one crypto file of the crate.
+/// The hash of RFC 5155 section 5, with SHA-1 by the one crypto file of the crate.
 pub(crate) fn nsec3_hash(name: &Name<'_>, salt: &[u8], iterations: u16) -> Option<HashedName> {
-    let mut input = Vec::with_capacity(Name::MAX_WIRE + salt.len());
-    name.write_canonical(&mut input);
-    input.extend_from_slice(salt);
-    let mut hash: HashedName = digest(DigestType::SHA1, &input)?.as_ref().try_into().ok()?;
-    for _ in 0..iterations {
-        input.clear();
-        input.extend_from_slice(&hash);
-        input.extend_from_slice(salt);
-        hash = digest(DigestType::SHA1, &input)?.as_ref().try_into().ok()?;
-    }
-    Some(hash)
+    let sha1 = |octets: &[u8]| {
+        let digest = digest(DigestType::SHA1, octets).ok_or(())?;
+        digest.as_ref().try_into().map_err(|_| ())
+    };
+    Nsec3::hash(name, salt, iterations, sha1).ok()
 }
 
 #[cfg(test)]

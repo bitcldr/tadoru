@@ -953,6 +953,7 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "blake3",
  "dns-proto",
+ "sha1",
  "sha2",
  "thiserror",
 ]

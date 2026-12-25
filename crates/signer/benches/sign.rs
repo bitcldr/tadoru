@@ -25,11 +25,13 @@ use std::hint::black_box;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
+use criterion::measurement::WallTime;
+use criterion::{BenchmarkGroup, BenchmarkId, Criterion, criterion_group, criterion_main};
 use dns_proto::{Name, Serial};
 use signer::{KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm, SigningKey, StoredKey};
 use support::{base64, ed25519_pkcs8, holds, load, p256, p256_pkcs8, rsa_key, stored};
-use zone::sign::{Base, Draft, Judged, Limit, Reuse, SignatureDays, Version};
+use zone::sign::{Base, Draft, Judged, Limit, Reuse, SignatureDays, SigningRules, Version};
+use zone::signed_file::Denial;
 use zone::{ContentDigest, RowState, Witnessed, Zone, ZoneId};
 
 const SHORT: usize = 200;
@@ -151,14 +153,15 @@ fn key(c: &mut Criterion) {
 }
 
 /// A zone of about `names` names with one address each. `last` is the last octet of the first one.
-fn zone(names: usize, last: u8) -> Arc<Zone> {
+/// `above` stands in front of each name but that one, so `a.b.` makes two empty names of each.
+fn zone(names: usize, last: u8, above: &str) -> Arc<Zone> {
     let mut text = format!(
         "$TTL 300\n@ IN SOA ns admin {last} 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n\
          h0 IN A 192.0.2.{last}\n"
     );
     // The SOA, the NS and two addresses are there, and a zone has 100,000 records at most.
     for number in 1..names - 3 {
-        text += &format!("h{number} IN A 192.0.2.1\n");
+        text += &format!("{above}h{number} IN A 192.0.2.1\n");
     }
     let apex = Name::from_text("example.test").unwrap();
     Arc::new(Zone::read(ZoneId::new("example-test").unwrap(), apex, &text).unwrap())
@@ -178,19 +181,22 @@ fn base(zone: Arc<Zone>) -> Base {
 }
 
 /// A whole run over `source` after `base`: the draft, the judgement, and the new version.
-fn version(source: &Arc<Zone>, base: &Base, keys: &[StoredKey]) -> Version {
+fn version(source: &Arc<Zone>, base: &Base, keys: &[StoredKey], denial: Denial) -> Version {
     let limit = Limit {
         signatures: usize::MAX,
         octets: usize::MAX,
         stop: &|| false,
     };
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
-    let days = SignatureDays::new(30).unwrap();
+    let rules = SigningRules {
+        days: SignatureDays::new(30).unwrap(),
+        denial,
+    };
     let reuse = match &base.served {
         Some(served) => Reuse::Signed(served),
         None => Reuse::Nothing,
     };
-    let draft = Draft::of(source.clone(), reuse, days, keys, now, &limit).unwrap();
+    let draft = Draft::of(source.clone(), reuse, rules, keys, now, &limit).unwrap();
     let next = base.row.map_or(Serial::new(1), |row| row.serial().plus(1));
     match draft.judge(base.clone(), keys, &limit).unwrap() {
         Judged::Same(version) => *version,
@@ -206,24 +212,39 @@ fn zones(c: &mut Criterion) {
         RolloverState::Active,
         &p256(),
     )];
-    let mut group = c.benchmark_group("zone");
+    for (name, denial, above) in [
+        ("zone", Denial::Nsec, ""),
+        ("zone-nsec3", Denial::Nsec3, ""),
+        ("zone-nsec3-deep", Denial::Nsec3, "a.b."),
+    ] {
+        zones_of(c.benchmark_group(name), &keys, denial, above);
+    }
+}
+
+fn zones_of(
+    mut group: BenchmarkGroup<'_, WallTime>,
+    keys: &[StoredKey],
+    denial: Denial,
+    above: &str,
+) {
+    let version = |source: &Arc<Zone>, base: &Base| version(source, base, keys, denial);
     group.sample_size(10);
     for names in [1_000, 10_000, 100_000] {
-        let (source, other) = (zone(names, 1), zone(names, 2));
+        let (source, other) = (zone(names, 1, above), zone(names, 2, above));
         let none = Base::default();
-        let served = Arc::new(version(&source, &none, &keys).into_zone());
+        let served = Arc::new(version(&source, &none).into_zone());
         let after = base(served.clone());
         // Each case does the work of its name: the signatures of a run with no change are 0, and
         // one changed set and the SOA make two.
-        assert_eq!(version(&source, &after, &keys).work().signatures, 0);
-        assert_eq!(version(&other, &after, &keys).work().signatures, 2);
+        assert_eq!(version(&source, &after).work().signatures, 0);
+        assert_eq!(version(&other, &after).work().signatures, 2);
         for (case, source, before) in [
             ("first", &source, &none),
             ("no-change", &source, &after),
             ("one-change", &other, &after),
         ] {
             group.bench_function(BenchmarkId::new(case, names), |b| {
-                b.iter(|| version(black_box(source), before, &keys));
+                b.iter(|| version(black_box(source), before));
             });
         }
         group.bench_function(BenchmarkId::new("digest", names), |b| {

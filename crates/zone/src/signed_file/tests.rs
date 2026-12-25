@@ -1,8 +1,8 @@
 //! The files of a signed version: what a write gives, and each way a read can fail.
 
 use dns_proto::{
-    Algorithm, Class, Dnskey, DnskeyFlags, Name, Nsec, RData, Record, RecordType, Rrsig, Serial,
-    Ttl, TypeBitmap,
+    Algorithm, Class, Dnskey, DnskeyFlags, Name, Nsec, Nsec3Hash, Nsec3Param, RData, Record,
+    RecordType, Rrsig, Serial, Ttl, TypeBitmap,
 };
 
 use super::{
@@ -853,7 +853,7 @@ fn an_empty_signature_and_a_capital_in_the_chain_are_refused_in_a_file_and_by_th
 
 /// The writer makes no such file, so the test takes the form of the chain away from it.
 #[test]
-fn a_file_that_names_another_chain_than_it_has_is_not_written_and_gives_no_zone() {
+fn a_file_that_names_another_chain_than_it_has_is_not_written_and_not_read() {
     let mut other = made();
     other.policy.denial = Denial::Nsec3;
     let mut encoded = Encoded::of(&chained()).unwrap();
@@ -862,11 +862,35 @@ fn a_file_that_names_another_chain_than_it_has_is_not_written_and_gives_no_zone(
     assert!(file.is_empty());
     encoded.denial = None;
     encoded.write_to(&other, &mut file).unwrap();
-    let error = read(&file).unwrap().onto(source()).unwrap_err();
-    assert_eq!(error, OtherSource::Refused(SignedError::OtherDenial));
+    let error = refused(&file);
+    assert_eq!(error.class(), FailureClass::Damaged);
+    assert!(
+        matches!(error, SignedFileError::Overlay(SignedError::OtherDenial)),
+        "{error}"
+    );
+    // The gate holds the same rule for itself.
+    let records = chained().signed().unwrap().records().cloned().collect();
+    let gate = source().with_signed_by(soa(&source(), N), records, Denial::Nsec3);
+    assert_eq!(gate.unwrap_err(), SignedError::OtherDenial);
     // A version with no chain names either.
     let plain = file_of(&signed(), &other);
     assert!(read(&plain).unwrap().onto(source()).is_ok());
+}
+
+/// Each record is right on its own, and so is the digest over the body.
+#[test]
+fn a_file_with_records_of_both_chains_is_not_read() {
+    let zone = chained();
+    assert!(read(&crafted(changed_from(&zone, |_| {}))).is_ok());
+    let both = changed_from(&zone, |records| {
+        let parameters = Nsec3Param::new(Nsec3Hash::SHA1, 0, 0, Vec::new()).unwrap();
+        records.push(record("example.test", 300, RData::Nsec3Param(parameters)));
+    });
+    let error = refused(&crafted(both));
+    assert!(
+        matches!(error, SignedFileError::Overlay(SignedError::TwoChains)),
+        "{error}"
+    );
 }
 
 #[test]

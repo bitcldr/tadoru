@@ -27,7 +27,7 @@ use dns_proto::{Algorithm, Class, Name, RData, Record, RecordType, Serial};
 
 use crate::digest::{Hasher, wire_form, write_lowercase};
 use crate::journal::JournalId;
-use crate::signed::{check_overlay_record, keys_ttl};
+use crate::signed::{chain_kind, check_overlay_record, keys_ttl};
 use crate::{ContentDigest, SignedError, Zone, made_by_a_signer};
 
 const MAGIC: [u8; 8] = *b"TDRSIGN\0";
@@ -666,7 +666,7 @@ pub struct Encoded {
     source: ContentDigest,
     version: VersionId,
     /// The form of the chain of the version.
-    denial: Option<Denial>,
+    pub(crate) denial: Option<Denial>,
     forms: Vec<Vec<u8>>,
     octets: u64,
 }
@@ -888,6 +888,10 @@ impl SignedFile {
         if let Some((name, covered)) = without_key(overlay.iter()) {
             return Err(SignedFileError::NoKey { name, covered });
         }
+        // A caller promotes a file that reads, so a kind that no source can take is refused here. A
+        // file with no chain passes, as an older build wrote it.
+        let named = Some(header.made.policy.denial);
+        chain_kind(overlay.iter(), named).map_err(SignedFileError::Overlay)?;
         Ok(SignedFile {
             header,
             soa,
