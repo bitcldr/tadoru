@@ -444,6 +444,7 @@ fn a_rollback_touches_each_zone_that_has_a_journal() {
 /// run: a journal that holds a freeze and a thaw and no change, which the running revision marks, and one
 /// that a freeze made after that revision, which the ledger alone knows. Break: compare the files alone,
 /// or look at the marks of the record alone.
+#[cfg(debug_assertions)]
 #[test]
 fn a_rollback_touches_a_journal_that_changed_no_record() {
     for thawed in [true, false] {

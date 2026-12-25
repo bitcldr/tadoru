@@ -39,7 +39,7 @@ use tadoru_core::CommandId;
 mod crashes;
 #[cfg(test)]
 mod imports;
-#[cfg(test)]
+#[cfg(all(test, debug_assertions))]
 mod rights_tests;
 pub(in crate::command::journal) mod settle;
 

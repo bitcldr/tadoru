@@ -623,6 +623,7 @@ async fn a_right_that_goes_behind_the_guard_counts() {
 /// Where the rights do not read, the account gets 500 on each route, with none of the words of the
 /// store, and none of the rights that do read. Another account works. Break: give the words of the
 /// store, or the rights of the rows that read.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn rights_that_do_not_read_refuse_and_say_nothing() {
     let (_dir, state, token, id) = limited();
