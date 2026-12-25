@@ -78,9 +78,10 @@ use super::hooks;
 use super::record_answer::{self, Repeat, Stored};
 use super::record_change::{self, QuotaScope, RecordSubmission, RecordWork};
 use super::updates::{Head, Writing};
-use crate::command::ConfigManager;
 use crate::command::ZonesHandle;
+use crate::command::applying::Purpose;
 use crate::command::secondaries::Journalless;
+use crate::command::{ConfigManager, Shut};
 
 /// `count` as a quota, where it is at least 1.
 const fn quota(count: u64) -> NonZeroU64 {
@@ -623,7 +624,7 @@ impl ConfigManager {
     /// ledger that does not read holds every zone. A settled row, or no row, holds nothing. Then
     /// the answer is `500` `internal`, which stores nothing.
     fn quarantine(&self, submission: &RecordSubmission) -> RecordChangeAnswer {
-        let applying = self.hold_applying();
+        let applying = self.hold_for(Purpose::Memory);
         let key = submission.key();
         let held = match self.control.record_change_of(&key) {
             Ok(Some(row)) => match row.result() {
@@ -683,17 +684,24 @@ impl ConfigManager {
                 }
             }
         }
-        let Ok(applying) = self.hold_applying() else {
-            return answered(RecordChangeAnswer::Again {
-                status: 503,
-                rule: Some("stopping"),
-                detail: String::from(
-                    "the server is stopping and took no change. Send it again once the server is \
-                     back",
-                ),
-                retry_after: None,
-                command: None,
-            });
+        let applying = match self.hold_for(Purpose::Write) {
+            Ok(applying) => applying,
+            Err(shut @ Shut::NotSettled { .. }) => {
+                let words = crate::command::CommandError::from(shut).to_string();
+                return answered(RecordChangeAnswer::again(words));
+            }
+            Err(Shut::Stopping) => {
+                return answered(RecordChangeAnswer::Again {
+                    status: 503,
+                    rule: Some("stopping"),
+                    detail: String::from(
+                        "the server is stopping and took no change. Send it again once the server \
+                         is back",
+                    ),
+                    retry_after: None,
+                    command: None,
+                });
+            }
         };
         // Step 1, first under the lock: a zone that owes the result of a change of records tries
         // it, at the clock of the request, and takes no change where it stays owed. A

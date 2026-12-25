@@ -418,6 +418,10 @@ async fn round(
                     | ExpiryOutcome::Failed { reason, .. } => {
                         watch.details.insert(id.as_str().to_owned(), reason.clone());
                     }
+                    ExpiryOutcome::Deferred { reason } => {
+                        tracing::debug!(target: TARGET, zone = %id, %reason, "an expiry sweep waits, and the zone is tried again in a minute");
+                        watch.details.remove(id.as_str());
+                    }
                     _ => {}
                 }
                 schedule.record(&id, &outcome, Instant::now());

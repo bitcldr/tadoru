@@ -46,6 +46,7 @@ use super::ids::{SyncParts, catalog_sync_id};
 use super::{
     Applied, Command, CommandError, ConfigManager, Locked, Payload, RecordTag, ZonesHandle,
 };
+use crate::command::applying::Purpose;
 use crate::generation::Catalogs;
 use settings::error::ConfigError;
 use settings::live::Snapshot;
@@ -130,6 +131,10 @@ mod tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod clock_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod open_change_tests;
 
 // The tests read hooks of `state` that a build with debug assertions alone holds.
 #[cfg(all(test, debug_assertions))]
@@ -290,7 +295,7 @@ impl ZonesHandle<'_> {
         added_in_window: usize,
         now: UnixSeconds,
     ) -> Result<PlanRead, CommandError> {
-        let applying = self.manager.hold_applying()?;
+        let applying = self.manager.hold_for(Purpose::Read)?;
         Ok(
             match applying
                 .locked()
@@ -323,7 +328,9 @@ impl ZonesHandle<'_> {
     /// revision in force is not the one that the live pointer serves: the sync waits until a
     /// revision is published. After the row, with a `failed` row that spends the id, where the
     /// copy of a fresh member does not delete: its words name the directory of the member, which
-    /// the operator makes writable.
+    /// the operator makes writable. [`CommandError::NotSettled`] where a change of signed zones is
+    /// not at its end and the ledger holds no answer for this try: nothing is recorded, so the same
+    /// try can run later.
     pub fn submit_catalog_sync(
         self,
         sync: SyncTry,
@@ -355,9 +362,22 @@ impl ZonesHandle<'_> {
             attempt,
         } = sync;
         hooks::before_sync_lock(manager);
-        let mut tried = manager.hold_applying_tried()?;
+        let mut tried = manager.hold_for_tried(Purpose::Command)?;
         let now = clock();
         let locked = tried.locked();
+        // While a change of signed zones is not at its end, no plan of now counts: the pointer can
+        // be ahead of what serves, and can still go back. A repeat gets the answer of the ledger.
+        if let Err(shut) = locked.nothing_open() {
+            let sync = SyncTry {
+                catalog,
+                release,
+                attempt,
+            };
+            if let Some(id) = locked.id_on_served(&sync, added_in_window, now.value()) {
+                tried.clear(&id, Again::Never)?;
+            }
+            return Err(shut.into());
+        }
         let PlanBasis {
             serial,
             copy,
@@ -367,25 +387,9 @@ impl ZonesHandle<'_> {
             Err(unplanned) => return Ok(Synced::Ended(SyncEnded::Unplanned(unplanned))),
             Ok(basis) => basis,
         };
-        let planned = match (plan, release) {
-            (CatalogPlan::Over(over), _) => return Ok(Synced::Ended(SyncEnded::Over(over))),
-            (CatalogPlan::Held(planned, held), None) => {
-                return Ok(Synced::Ended(SyncEnded::Held(planned, held)));
-            }
-            (CatalogPlan::Held(planned, held), Some(named)) if *held.digest() == named => planned,
-            (CatalogPlan::Held(_, held), Some(named)) => {
-                return Ok(Synced::Ended(SyncEnded::CatalogMoved {
-                    named,
-                    plan: *held.digest(),
-                }));
-            }
-            (CatalogPlan::Ready(planned), Some(named)) if *planned.digest() != named => {
-                return Ok(Synced::Ended(SyncEnded::CatalogMoved {
-                    named,
-                    plan: *planned.digest(),
-                }));
-            }
-            (CatalogPlan::Ready(planned), _) => planned,
+        let planned = match planned_for(plan, release) {
+            Ok(planned) => planned,
+            Err(ended) => return Ok(Synced::Ended(*ended)),
         };
         if planned.is_empty() {
             return Ok(Synced::Ended(SyncEnded::Empty(planned)));
@@ -427,13 +431,32 @@ impl ZonesHandle<'_> {
             clock,
         });
         let clear = ClearPrepared { manager };
-        let applied = manager.apply_locked(tried.generation(), command, Again::Never, now.value());
+        let applied = manager.apply_locked(tried.generation()?, command, Again::Never, now.value());
         drop(clear);
         Ok(Synced::Applied {
             applied: applied?,
             planned,
         })
     }
+}
+
+/// The plan that a sync applies: `plan`, where nothing holds it, or where `release` names it. The
+/// error is how the sync ends with no command.
+fn planned_for(plan: CatalogPlan, release: Option<PlanDigest>) -> Result<Planned, Box<SyncEnded>> {
+    let moved = |named: PlanDigest, plan: PlanDigest| SyncEnded::CatalogMoved { named, plan };
+    let ended = match (plan, release) {
+        (CatalogPlan::Over(over), _) => SyncEnded::Over(over),
+        (CatalogPlan::Held(planned, held), None) => SyncEnded::Held(planned, held),
+        (CatalogPlan::Held(planned, held), Some(named)) if *held.digest() == named => {
+            return Ok(planned);
+        }
+        (CatalogPlan::Held(_, held), Some(named)) => moved(named, *held.digest()),
+        (CatalogPlan::Ready(planned), Some(named)) if *planned.digest() != named => {
+            moved(named, *planned.digest())
+        }
+        (CatalogPlan::Ready(planned), _) => return Ok(planned),
+    };
+    Err(Box::new(ended))
 }
 
 impl ConfigManager {
@@ -619,6 +642,34 @@ impl Locked<'_> {
         }
     }
 
+    /// The id of the row of `sync`, planned on the revision that the live pointer serves, which is
+    /// what a sync before the open change of signed zones planned on. `None` where that plan makes
+    /// no command or does not read, so no row can answer for it. It writes nothing.
+    fn id_on_served(
+        &self,
+        sync: &SyncTry,
+        added_in_window: usize,
+        now: i64,
+    ) -> Option<tadoru_core::CommandId> {
+        let published = self.live.as_ref()?.snapshot();
+        let basis = self
+            .plan_on(&published, &sync.catalog, added_in_window, now)
+            .ok()?
+            .ok()?;
+        let planned = planned_for(basis.plan, sync.release).ok()?;
+        (!planned.is_empty()).then(|| {
+            catalog_sync_id(&SyncParts {
+                catalog: &sync.catalog,
+                serial: basis.serial,
+                copy: basis.copy,
+                base: basis.base,
+                plan: *planned.digest().as_bytes(),
+                release: sync.release.map(|release| *release.as_bytes()),
+                attempt: sync.attempt,
+            })
+        })
+    }
+
     /// [`ZonesHandle::catalog_plan`] with the lock held.
     fn plan_catalog(
         &self,
@@ -645,7 +696,20 @@ impl Locked<'_> {
                 ),
             )));
         }
-        let files = self.current_files(current)?;
+        self.plan_on(&published, id, added_in_window, now)
+    }
+
+    /// The plan of `id` on the revision that `published` serves.
+    fn plan_on(
+        &self,
+        published: &Snapshot,
+        id: &ZoneId,
+        added_in_window: usize,
+        now: i64,
+    ) -> Result<Result<PlanBasis, Unplanned>, CommandError> {
+        let gone = Ok(Err(Unplanned::Gone));
+        let revision = published.revision;
+        let files = self.current_files(Some(revision))?;
         let standing = settings::zones::catalog_standing_in_set(
             &self.roots.config.path,
             &files,
@@ -656,7 +720,7 @@ impl Locked<'_> {
         let Some(scope) = standing.scope(id) else {
             return gone;
         };
-        let (serial, copy, catalog) = match self.read_catalog(&published, id, now) {
+        let (serial, copy, catalog) = match self.read_catalog(published, id, now) {
             Ok(read) => read,
             Err(unplanned) => return Ok(Err(unplanned)),
         };
@@ -674,7 +738,7 @@ impl Locked<'_> {
             .iter()
             .filter(|other| other.id() != id)
             .map(|other| {
-                let read = self.read_catalog(&published, other.id(), now).ok();
+                let read = self.read_catalog(published, other.id(), now).ok();
                 (other.id().clone(), read.map(|(_, _, catalog)| catalog))
             })
             .collect();
@@ -689,7 +753,7 @@ impl Locked<'_> {
         ids.sort();
         let stopped: Vec<_> = ids
             .into_iter()
-            .filter(|id| served_zone(&published, id).is_none_or(|zone| zone.stopped().is_some()))
+            .filter(|id| served_zone(published, id).is_none_or(|zone| zone.stopped().is_some()))
             .filter_map(|id| self.zone_book().held_copy(id))
             .collect();
         in_force.add_dnames_of(stopped.iter().map(|held| held.copy().zone()));

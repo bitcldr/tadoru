@@ -135,7 +135,20 @@ impl Parts<'_> {
             command: id.clone(),
             path: ask.file.clone(),
         };
-        if let Err(failed) = self.inner.files.write_stage(&record, &ask.password) {
+        #[cfg(test)]
+        self.inner
+            .pair_hooks
+            .run(&self.inner.pair_hooks.before_stage);
+        // Under the lock, so no stage is written while a change of signed zones waits to end. The
+        // wait for the lock can pass the deadline, and the route then gives no more answer.
+        let staged = config::command::Transactions::of(self.manager)
+            .stage(|| {
+                (Instant::now() < ask.deadline)
+                    .then(|| self.inner.files.write_stage(&record, &ask.password))
+            })
+            .map_err(Pkcs12Failed::Command)?
+            .ok_or(Pkcs12Failed::Busy)?;
+        if let Err(failed) = staged {
             tracing::warn!(target: TARGET, error = %failed, "the staged password of a change of the PKCS #12 file was not written");
             return Err(Pkcs12Failed::Unwritten);
         }
@@ -311,6 +324,8 @@ enum Checked {
 #[cfg(test)]
 #[derive(Default)]
 pub(super) struct Hooks {
+    /// After the file of the ask was judged, before the gate and the write of the stage.
+    pub(super) before_stage: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Once the book holds the stage, before the submit.
     pub(super) after_stage: Option<Arc<dyn Fn() + Send + Sync>>,
     /// After the submit, before the end.

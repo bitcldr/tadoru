@@ -131,6 +131,10 @@ pub enum Unjudged {
     /// so no pass judges a file until `tadoru config recover-pending` sets it aside. Applying an
     /// edit could write over a list that it owes.
     PendingUnusable(String),
+    /// The change of signed zones of this command is not at its end, so the revision that runs can
+    /// still go forward or back, and no file is compared with it. The next pass after its end takes
+    /// each edit that waited.
+    NotSettled(CommandId),
 }
 
 impl std::fmt::Display for Unjudged {
@@ -149,6 +153,11 @@ impl std::fmt::Display for Unjudged {
                  {problem}. No edit of a file is applied until it is set aside: stop the server \
                  and run `tadoru config recover-pending`",
                 pending::FILE
+            ),
+            Self::NotSettled(command) => write!(
+                f,
+                "the change {command} of signed zones has not settled, so no edit of a file is \
+                 taken until it does"
             ),
         }
     }
@@ -256,11 +265,21 @@ impl Reconciler {
         let root = self.manager.roots().config.path.clone();
         let manager = Arc::clone(&self.manager);
 
-        let (outcomes, pass) = self.manager.apply_all_with(
+        let judged = self.manager.apply_all_with(
             |revision| decide(&manager, &root, revision.value()),
             again,
             now,
-        )?;
+        );
+        let (outcomes, pass) = match judged {
+            // The applier said it in the log, once for each such change.
+            Err(CommandError::NotSettled { command }) => {
+                return Ok(Reconciled {
+                    unjudged: Some(Unjudged::NotSettled(command)),
+                    ..Reconciled::default()
+                });
+            }
+            judged => judged?,
+        };
         self.forget_logged_except(pass.revision);
 
         // Once for each freeze in the process, whichever reconciler sees it first: the one of the
@@ -394,6 +413,10 @@ impl Reconciler {
                     reconciled.restored = done.written;
                     self.report_damaged(pass.revision, done.damaged, &mut reconciled);
                 }
+                Err(error @ CommandError::NotSettled { .. }) => tracing::info!(
+                    error = %error.logged(),
+                    "what this server wrote and did not finish writing is put back by a later pass"
+                ),
                 Err(error) => tracing::error!(
                     error = %error.logged(),
                     "could not put back what this server wrote"
@@ -413,6 +436,16 @@ impl Reconciler {
                     continue;
                 }
                 CommandOutcome::Unchanged(_) => continue,
+                // No refusal, so a deletion that waits puts no file back, and the next pass judges
+                // the files again.
+                CommandOutcome::Deferred(id) => {
+                    tracing::info!(
+                        command = %id,
+                        files = %files_of(&touched, &id),
+                        "an edit waits for a change of signed zones that has not settled"
+                    );
+                    continue;
+                }
                 CommandOutcome::Refused(id, reason, logged) => (id, reason, Some(logged)),
                 // The ledger keeps the text of the refusal alone, which can quote a value, so
                 // its line names the command and no reason.
@@ -466,6 +499,10 @@ impl Reconciler {
                     reconciled.restored.extend(done.written);
                     self.report_damaged(pass.revision, done.damaged, &mut reconciled);
                 }
+                Err(error @ CommandError::NotSettled { .. }) => tracing::info!(
+                    error = %error.logged(),
+                    "a file whose deletion was refused is put back by a later pass"
+                ),
                 Err(error) => tracing::error!(
                     error = %error.logged(),
                     "could not put back a file whose deletion was refused"

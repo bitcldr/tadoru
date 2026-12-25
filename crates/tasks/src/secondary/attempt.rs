@@ -414,6 +414,7 @@ pub(super) fn metered<T>(shared: &Shared, count: impl FnOnce() -> T) -> T {
 pub(super) fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
     match refused {
         LoadRefused::Stopping
+        | LoadRefused::NotSettled { .. }
         | LoadRefused::Late
         | LoadRefused::Left
         | LoadRefused::Off
@@ -452,6 +453,7 @@ pub(super) fn load_class(refused: &LoadRefused) -> Ended {
         | LoadRefused::Witness { .. } => Ended::Witness,
         LoadRefused::Set(_) => Ended::Build,
         LoadRefused::Stopping
+        | LoadRefused::NotSettled { .. }
         | LoadRefused::Left
         | LoadRefused::Off
         | LoadRefused::Gone(_)

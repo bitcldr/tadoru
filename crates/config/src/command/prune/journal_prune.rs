@@ -21,6 +21,7 @@ use zone::journal::Header;
 use super::hooks;
 use crate::command::ConfigManager;
 use crate::command::ZonesHandle;
+use crate::command::applying::Purpose;
 use crate::command::journal::updates::{Head, ZoneState, history_start};
 use zone_store::journal::FILE;
 use zone_store::journal::chain::{Standing, named_by, recorded};
@@ -144,7 +145,7 @@ impl<'a> Held<'a> {
     }
 
     fn take(manager: &'a ConfigManager) -> Option<Self> {
-        let applying = manager.hold_applying().ok()?;
+        let applying = manager.hold_for(Purpose::Write).ok()?;
         hooks::prune_locked(true);
         hooks::rewrite_locked(true);
         Some(Self { applying })

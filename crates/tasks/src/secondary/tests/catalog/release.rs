@@ -462,3 +462,31 @@ async fn an_uncertain_release_reports_the_next_catalog_with_the_count_before_its
     let text = kept.text();
     assert!(!text.contains("NEW_APEXES"), "{text}");
 }
+
+/// A release that meets a change of signed zones answers `Failed` with the words of the change, and
+/// not `Unknown`: the pace is not fenced, and the same release applies after the end of the change.
+/// Break: an error of unknown outcome in the release.
+#[cfg(debug_assertions)]
+#[tokio::test(start_paused = true)]
+async fn a_release_waits_for_a_change_of_signed_zones() {
+    let (server, members) = four().await;
+    tokio::time::advance(Duration::from_secs(61)).await;
+    server.load(X, 2, &members[..1]);
+    server.settle().await;
+    let digest = server.held_digest(X);
+    let open = config::CommandId::new("signs").unwrap();
+    config::open_change_for_tests(&server.running.manager, &open, true);
+    let answer = server.release(X, digest, Duration::from_secs(5)).await;
+    let CatalogReleased::Failed(words) = &answer else {
+        panic!("the release did not wait: {answer:?}");
+    };
+    assert!(words.contains("signs"), "{words}");
+    let report = server.report(X).expect("a report");
+    let outcome = report.last_sync.as_ref().map(|last| last.outcome);
+    assert_eq!(outcome, Some(zone::catalog::SyncOutcome::Failed));
+    assert_eq!(server.syncs().len(), 1);
+    config::open_change_for_tests(&server.running.manager, &open, false);
+    let answer = server.release(X, digest, Duration::from_secs(5)).await;
+    assert!(matches!(answer, CatalogReleased::Synced(_)), "{answer:?}");
+    assert_eq!(of(&server, "f"), 1);
+}

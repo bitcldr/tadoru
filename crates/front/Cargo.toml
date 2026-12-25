@@ -122,6 +122,8 @@ server = { workspace = true, features = ["test-support"] }
 # The hooks of `api` that the binary turns on for its tests, so the tests here run against the same
 # build of it.
 api = { workspace = true, features = ["test-support"] }
+# The hook that holds a change of signed zones open, for the test of the staged password.
+config = { workspace = true, features = ["test-support"] }
 # A held reader of the account store, and the points inside the backup of the store of the
 # self-signed certificate.
 state = { workspace = true, features = ["test-support"] }

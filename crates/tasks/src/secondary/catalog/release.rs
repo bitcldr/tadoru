@@ -215,7 +215,7 @@ pub(super) fn run(
                 let words = String::from("the server is stopping");
                 return (pending, CatalogReleased::Failed(words), None);
             }
-            Err(error @ CommandError::ZoneState(_)) => {
+            Err(error @ (CommandError::ZoneState(_) | CommandError::NotSettled { .. })) => {
                 pace.failed(&catalog, after);
                 let words = error.to_string();
                 let ran = seen(failed(&held, words.clone()));

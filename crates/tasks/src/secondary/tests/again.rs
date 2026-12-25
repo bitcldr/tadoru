@@ -143,6 +143,34 @@ async fn the_files_of_a_copy_that_the_applier_holds_stay() {
     ));
 }
 
+/// The files of a copy stay while a change of signed zones is not at its end, and the zone stays in
+/// the list of the task, so its next try after that end deletes them. Break: `CopyFiles::NotSettled`
+/// taken as done, and the files stay until the next start.
+#[cfg(debug_assertions)]
+#[tokio::test(start_paused = true)]
+async fn the_files_of_a_copy_go_after_a_change_of_signed_zones() {
+    let (_primary, running) = one((300, 60, 7200)).await;
+    running.tries_end(1, Duration::from_secs(60)).await;
+    running.revise(
+        "gone",
+        Payload::DeleteFile {
+            path: meta_path("copy.test"),
+        },
+    );
+    let open = config::CommandId::new("signs").unwrap();
+    config::open_change_for_tests(&running.manager, &open, true);
+    tokio::time::sleep(super::super::REMOVAL_RETRY * 3).await;
+    assert!(running.copy_file("copy.test").exists());
+    config::open_change_for_tests(&running.manager, &open, false);
+    running
+        .until(
+            "the files of the copy go",
+            super::super::REMOVAL_RETRY * 2,
+            |running| !running.copy_file("copy.test").exists(),
+        )
+        .await;
+}
+
 /// A zone that a revision deletes and the next makes again, both before the task looks, left in
 /// between: the applier no longer holds its copy. The task deletes its files before its first
 /// try, which the primary refuses, and the next try asks for AXFR. Break: a zone whose cell of

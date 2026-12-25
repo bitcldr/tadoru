@@ -16,8 +16,12 @@ use std::path::Path;
 
 use settings::error::ConfigError;
 use state::StoreError;
+use tadoru_core::CommandId;
 use tadoru_core::query_log_settings::{Room, Storage};
 
+#[cfg(test)]
+use super::applying::TurnHook;
+use super::applying::{Locked, Purpose};
 #[cfg(test)]
 use super::{Command, CommandOutcome};
 use super::{CommandError, ConfigManager};
@@ -225,11 +229,20 @@ thread_local! {
     /// A step of a test after the outcome of the command at each place of an `apply_all` on this
     /// thread, before its lists leave the record of what the pass owes.
     pub(crate) static AFTER_COMMAND: RefCell<Option<Step>> = const { RefCell::new(None) };
+    /// What a test runs with the turn of the lock before the command at the place given: a change
+    /// of what the applier holds in the middle of a pass.
+    pub(in crate::command) static TURN_BEFORE: RefCell<Option<(usize, TurnHook)>> =
+        const { RefCell::new(None) };
 }
 
-/// Run the step of [`BEFORE_COMMAND`] before the command at place `at`, where a test set one.
+/// Run the step of [`BEFORE_COMMAND`] before the command at place `at`, and the one of
+/// [`TURN_BEFORE`] for that place, where a test set one.
 #[cfg(test)]
-pub(super) fn before_command(at: usize) {
+pub(super) fn before_command(at: usize, locked: Locked<'_>) {
+    let turn = TURN_BEFORE.with(|kept| kept.borrow_mut().take_if(|(place, _)| *place == at));
+    if let Some((_, turn)) = turn {
+        turn(locked);
+    }
     let step = BEFORE_COMMAND.with(|step| step.borrow_mut().take());
     if let Some(mut step) = step {
         step(at);
@@ -240,7 +253,7 @@ pub(super) fn before_command(at: usize) {
 /// A build that is no test of this crate runs no step between the commands of a pass.
 #[cfg(not(test))]
 #[inline(always)]
-pub(super) fn before_command(_: usize) {}
+pub(super) fn before_command(_: usize, _: Locked<'_>) {}
 
 /// Run the step of [`AFTER_COMMAND`] after the outcome of the command at place `at`.
 #[cfg(test)]
@@ -445,7 +458,25 @@ pub fn hold_witness_for_tests(manager: &ConfigManager) -> impl Sized + '_ {
 /// closed.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub fn hold_applier_for_tests(manager: &ConfigManager) -> Option<impl Sized + '_> {
-    manager.hold_applying().ok()
+    manager.hold_for(Purpose::Read).ok()
+}
+
+/// Hold the change of signed zones of `command` open in `manager`, where `open`, as one whose steps
+/// go on, so every other writer waits, or else let it go: for a test of what a caller does with
+/// the refusal.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn open_change_for_tests(manager: &ConfigManager, command: &CommandId, open: bool) {
+    let state = open.then_some(super::applying::owner::State::Walking);
+    manager.hold_plain().locked().owner().put(command, state);
+}
+
+/// Hold the change of signed zones of `command` open from right before the command at place `at` of
+/// the next pass on this thread ([`TURN_BEFORE`]).
+#[cfg(test)]
+pub(crate) fn open_change_before(at: usize, command: CommandId) {
+    let state = Some(super::applying::owner::State::Walking);
+    let opens: TurnHook = Box::new(move |locked| locked.owner().put(&command, state));
+    TURN_BEFORE.with(|turn| *turn.borrow_mut() = Some((at, opens)));
 }
 
 /// Skip the check of a hand edit on this thread, for the rest of a test of another crate that

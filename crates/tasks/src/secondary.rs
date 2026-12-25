@@ -1665,7 +1665,20 @@ impl Task {
                 deleting
                     .into_iter()
                     .filter_map(|id| match remove_copy_files(manager, shared, &id) {
-                        Ok(_) => None,
+                        // Nothing was deleted, so the zone stays in the list of the task.
+                        Ok(config::CopyFiles::NotSettled) => {
+                            tracing::debug!(
+                                target: TARGET,
+                                zone = %id,
+                                "the copy of a zone that is no longer a secondary stays while a change of signed zones has not settled, and the task tries again"
+                            );
+                            Some((id, String::from("a change of signed zones has not settled")))
+                        }
+                        Ok(
+                            config::CopyFiles::Removed(_)
+                            | config::CopyFiles::Held
+                            | config::CopyFiles::Stopping,
+                        ) => None,
                         // A mount at the directory of the zone, or a system with no openat2,
                         // holds the zone back until a person acts, so it logs at error.
                         Err(

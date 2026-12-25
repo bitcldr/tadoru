@@ -66,7 +66,8 @@ pub use command::hooks::older_build_for_tests;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use command::hooks::{
     hold_applier_for_tests, hold_witness_for_tests, limit_files_for_tests, note_due_for_tests,
-    publish_view_for_tests, set_checkpoint_limits_for_tests, uncheck_hand_edits_for_tests,
+    open_change_for_tests, publish_view_for_tests, set_checkpoint_limits_for_tests,
+    uncheck_hand_edits_for_tests,
 };
 pub use command::{
     Against, Applied, CheckedChange, Checkpointed, Command, CommandError, CommandOutcome,

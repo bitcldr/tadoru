@@ -45,11 +45,12 @@ use zone::copy::{Copy, CopyDeadline, CopyOver, CopyStamp, CopyTimers, StoredOver
 use zone::{ContentDigest, Origin, ZoneId, ZoneWarning};
 use zone_store::secondary_copies::{Checked, PlaceError, Staged};
 
+use crate::command::applying::Purpose;
 use crate::command::journal::updates::Writing;
 use crate::command::journal::updates::held_set::SetRefused;
 use crate::command::witness::copies::CopyJudged;
 use crate::command::witness::lists::PublishedAs;
-use crate::command::{ConfigManager, Locked, ZonesHandle};
+use crate::command::{CommandId, ConfigManager, Locked, Shut, ZonesHandle};
 use settings::error::ConfigError;
 use settings::live::Snapshot;
 use settings::local_root_state::{RootUse, StartCheck};
@@ -239,6 +240,12 @@ pub enum LoadRefused {
     /// The applier is closed for a stop of the server.
     #[error("the server is stopping, so the copy does not load")]
     Stopping,
+    /// The change `command` of signed zones is not at its end. The load wrote nothing, and a later
+    /// try takes the copy.
+    #[error(
+        "the change {command} of signed zones has not settled, so the copy changes nothing now"
+    )]
+    NotSettled { command: CommandId },
     /// The load took the lock of the applier after the deadline of its try.
     #[error("the load waited for the lock past the deadline of its try, so the copy does not load")]
     Late,
@@ -461,6 +468,15 @@ pub(in crate::command) enum Ended {
     Crashed,
 }
 
+impl From<Shut> for LoadRefused {
+    fn from(shut: Shut) -> Self {
+        match shut {
+            Shut::Stopping => Self::Stopping,
+            Shut::NotSettled { command } => Self::NotSettled { command },
+        }
+    }
+}
+
 impl From<LoadRefused> for Ended {
     fn from(refused: LoadRefused) -> Self {
         Self::Refused(refused)
@@ -486,7 +502,7 @@ impl ZonesHandle<'_> {
     /// The copy of zone `id` that the applier holds, with its deadline, or `None` where it holds
     /// none or the applier is closed.
     pub fn held_copy(self, id: &ZoneId) -> Option<HeldCopy> {
-        let applying = self.manager.hold_applying().ok()?;
+        let applying = self.manager.hold_for(Purpose::Read).ok()?;
         applying.locked().held_copy(id)
     }
 
@@ -496,7 +512,7 @@ impl ZonesHandle<'_> {
     /// in force proved in this run ([`unencrypted`]). Each try of such a zone is a whole
     /// transfer. Read in one hold of the lock, against the revision in force.
     pub fn held_copy_proof(self, id: &ZoneId) -> (Option<HeldCopy>, Proof) {
-        let Ok(applying) = self.manager.hold_applying() else {
+        let Ok(applying) = self.manager.hold_for(Purpose::Read) else {
             return (None, Proof::default());
         };
         let locked = applying.locked();
@@ -524,7 +540,7 @@ impl ZonesHandle<'_> {
     /// serves and the records as its primary sent them, and the copy of the local root
     /// ([`zone::copy::RootRecords::footprint`]).
     pub fn copies_footprint(self) -> usize {
-        match self.manager.hold_applying() {
+        match self.manager.hold_for(Purpose::Read) {
             Ok(applying) => {
                 let book = applying.locked().zone_book();
                 book.copies_footprint()
@@ -566,7 +582,7 @@ impl ConfigManager {
             .and_then(|early| answering_at(early, id, serial))
             .map(zone::Zone::digest);
         hooks::before_lock(self);
-        let applying = self.hold_applying().map_err(|_| LoadRefused::Stopping)?;
+        let applying = self.hold_for(Purpose::Write).map_err(LoadRefused::from)?;
         let locked = applying.locked();
         // Step 1: the zone is still the one that asked.
         if Instant::now() >= load.deadline {

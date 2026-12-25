@@ -396,7 +396,8 @@ fn submitted(
             }
             Ok(Synced::Ended(ended)) => return Some(Done::Ended(ended)),
             Err(CommandError::Stopping) => return None,
-            Err(error @ CommandError::ZoneState(_)) => {
+            // Neither recorded anything, so the names of the plan do not count.
+            Err(error @ (CommandError::ZoneState(_) | CommandError::NotSettled { .. })) => {
                 pace.failed(id, after);
                 return Some(Done::Failed {
                     planned,

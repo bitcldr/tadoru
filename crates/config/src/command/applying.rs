@@ -1,12 +1,16 @@
 //! The lock of the command applier, held, and the try of what this process owes that comes
 //! with it.
 
+use tadoru_core::{Again, CommandId};
 use zone::ZoneId;
 
+use crate::command::applying::owner::Owner;
 use crate::command::journal::book::ZoneBook;
 use crate::command::witness::book::WitnessBook;
-use crate::command::{Closed, CommandError, ConfigManager};
+use crate::command::{CommandError, ConfigManager, Shut, repeat_answer};
 use crate::gate::{GateGuard, Turn};
+
+pub(in crate::command) mod owner;
 
 /// The state behind the gate of the applier: what a writer changes, held by aggregate. Only a
 /// turn of the held gate reaches it.
@@ -14,6 +18,32 @@ use crate::gate::{GateGuard, Turn};
 pub(in crate::command) struct Books {
     pub(in crate::command) zones: ZoneBook,
     pub(in crate::command) witness: WitnessBook,
+    pub(in crate::command) owner: Owner,
+}
+
+/// What a writer takes the lock of the applier for, which says whether it goes on while a
+/// generation that changes signed zones is not at its end ([`Owner`]). Each caller of
+/// [`ConfigManager::hold_for`] names one, so a new writer chooses here and passes no gate by
+/// silence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(in crate::command) enum Purpose {
+    /// It writes nothing. A dry run is one.
+    Read,
+    /// It changes what this process holds in memory for itself, and no zone, row or file that a
+    /// generation writes.
+    Memory,
+    /// It can only stop a zone.
+    Stop,
+    /// It writes rows of the ledger or of the audit that no generation waits for.
+    Ledger,
+    /// It writes a zone, a file or a row. The lock itself refuses it under the bar.
+    Write,
+    /// It is a command with an id. The lock lets it in, because a repeat gets the answer that the
+    /// ledger holds, and [`AfterTry::clear`] or [`Locked::nothing_open`] refuses a new one before its
+    /// first write.
+    Command,
+    /// The recovery and the replay of a start, which run before any other writer.
+    Recovery,
 }
 
 /// A manager with the turn of its own gate: what a write of a book takes. Only a hold of the gate
@@ -48,6 +78,19 @@ impl<'a> Locked<'a> {
     pub(in crate::command) fn witness_book(&self) -> &'a WitnessBook {
         &self.turn.state().witness
     }
+
+    /// The owner of a generation of this manager that changes signed zones.
+    pub(in crate::command) fn owner(&self) -> &'a Owner {
+        &self.turn.state().owner
+    }
+
+    /// Refuse a new command or generation while one that changes signed zones is not at its end.
+    pub(in crate::command) fn nothing_open(&self) -> Result<(), Shut> {
+        match self.owner().open() {
+            Some(command) => Err(Shut::NotSettled { command }),
+            None => Ok(()),
+        }
+    }
 }
 
 /// The gate of the applier, held with no check of whether it is open, for two writes of the start,
@@ -70,7 +113,7 @@ impl Plain<'_> {
 }
 
 /// The lock of the command applier, held. A check that must run under the lock takes it as its
-/// first argument, and only [`ConfigManager::hold_applying`] makes one, from the lock of that
+/// first argument, and only [`ConfigManager::hold_for`] makes one, from the lock of that
 /// manager. So the compiler holds the check of the policy under the lock. Review found a test that
 /// could not tell a check under the lock from one just before it.
 pub(in crate::command) struct Applying<'a> {
@@ -79,7 +122,7 @@ pub(in crate::command) struct Applying<'a> {
 }
 
 /// The lock of the applier, held since a try of every result that this process owes.
-/// [`ConfigManager::hold_applying_tried`] makes it with the lock in one step, so the try comes
+/// [`ConfigManager::hold_for_tried`] makes it with the lock in one step, so the try comes
 /// before any read, and so does [`ConfigManager::hold_applying_tried_for`]. Each generation under
 /// it takes a [`Tried`] of its own ([`AfterTry::generation`]): the first is the try that came with
 /// the lock, and each later one tries again, so a pass of the watcher that runs two commands tries
@@ -111,12 +154,18 @@ impl<'a> Applying<'a> {
 
     /// Try every result that this process owes, under this lock: one that settles goes, and one
     /// that stays owed holds its zone through the generation, which goes on and does not wait.
-    /// Private, so only the two ways to take the lock with the try call it.
+    /// Private, so only the two ways to take the lock with the try call it. Nothing is tried while
+    /// a generation that changes signed zones is not at its end: the try writes, and each caller
+    /// makes a generation, which that one refuses.
     fn tried(self) -> AfterTry<'a> {
-        let stopped = self.locked().try_every_owed();
+        let open = self.locked().owner().open().is_some();
+        let stopped = match open {
+            true => Vec::new(),
+            false => self.locked().try_every_owed(),
+        };
         AfterTry {
             applying: self,
-            fresh: true,
+            fresh: !open,
             stopped,
         }
     }
@@ -128,16 +177,37 @@ impl AfterTry<'_> {
         self.applying.locked()
     }
 
+    /// Refuse command `id` before anything of it runs, while a generation that changes signed zones
+    /// is not at its end: with the answer that the ledger holds for `id` under `again`, or else as
+    /// not settled, with no row and no revision. With no such generation it reads nothing.
+    pub(in crate::command) fn clear(
+        &self,
+        id: &CommandId,
+        again: Again,
+    ) -> Result<(), CommandError> {
+        let locked = self.locked();
+        let Err(shut) = locked.nothing_open() else {
+            return Ok(());
+        };
+        match locked.control.answer_of(id, again)? {
+            Some(recorded) => Err(repeat_answer(recorded)),
+            None => Err(shut.into()),
+        }
+    }
+
     /// The try of the next generation under this lock: the try that came with the lock, where no
-    /// generation took it yet, or else a try again now.
-    pub(in crate::command) fn generation(&mut self) -> Tried<'_> {
+    /// generation took it yet, or else a try again now. It is refused while a generation that
+    /// changes signed zones is not at its end, before the try, which writes. A generation takes a
+    /// [`Tried`], so none passes this gate, the later ones of a pass included.
+    pub(in crate::command) fn generation(&mut self) -> Result<Tried<'_>, Shut> {
+        self.locked().nothing_open()?;
         if !std::mem::replace(&mut self.fresh, false) {
             let stopped = self.applying.locked().try_every_owed();
             self.stopped.extend(stopped);
         }
-        Tried {
+        Ok(Tried {
             locked: self.applying.locked(),
-        }
+        })
     }
 
     /// Each zone that a try under this lock stopped, with the reason, so a writer that would read
@@ -181,15 +251,22 @@ impl Drop for Applying<'_> {
 }
 
 impl ConfigManager {
-    /// Take the lock of the command applier, as every writer does, as the proof of [`Applying`].
+    /// Take the lock of the command applier for `purpose`, as every writer does, as the proof of
+    /// [`Applying`].
     /// The one way to take it, so every writer meets the gate: where [`ConfigManager::close`]
     /// closed the applier, or has begun to, the lock is let go at once and the writer refuses
     /// before it reads or writes anything. The flag is read with the lock held, so a close that
-    /// began while this waited is seen.
-    pub(in crate::command) fn hold_applying(&self) -> Result<Applying<'_>, Closed> {
+    /// began while this waited is seen. A [`Purpose::Write`] is refused the same way while a
+    /// generation bars every other writer.
+    pub(in crate::command) fn hold_for(&self, purpose: Purpose) -> Result<Applying<'_>, Shut> {
         let guard = self.applier.lock();
         if !guard.is_open() || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
-            return Err(Closed);
+            return Err(Shut::Stopping);
+        }
+        if purpose == Purpose::Write
+            && let Some(command) = guard.turn().state().owner.bar()
+        {
+            return Err(Shut::NotSettled { command });
         }
         Ok(Applying {
             manager: self,
@@ -197,13 +274,44 @@ impl ConfigManager {
         })
     }
 
-    /// Take the lock of the command applier and try every result that this process owes, in one
-    /// step, as every generation does first.
-    pub(in crate::command) fn hold_applying_tried(&self) -> Result<AfterTry<'_>, Closed> {
-        Ok(self.hold_applying()?.tried())
+    /// [`ConfigManager::hold_for`] with [`Purpose::Write`], for a write that goes on in a stop.
+    /// `None` where the applier is closed or closes, and no change of signed zones bars the write.
+    /// The bar is asked first, under the same lock. After `None`, no such change can open: a closed
+    /// applier starts no generation.
+    pub(in crate::command) fn hold_for_stage(&self) -> Result<Option<Applying<'_>>, Shut> {
+        let guard = self.applier.lock();
+        if let Some(command) = guard.turn().state().owner.bar() {
+            return Err(Shut::NotSettled { command });
+        }
+        let open = guard.is_open() && !self.closing.load(std::sync::atomic::Ordering::SeqCst);
+        Ok(open.then_some(Applying {
+            manager: self,
+            guard,
+        }))
     }
 
-    /// [`ConfigManager::hold_applying_tried`] for the checkpoint with the server stopped. Right
+    /// Take the lock of the command applier for `purpose` and try every result that this process
+    /// owes, in one step, as every generation does first.
+    pub(in crate::command) fn hold_for_tried(
+        &self,
+        purpose: Purpose,
+    ) -> Result<AfterTry<'_>, Shut> {
+        Ok(self.hold_for(purpose)?.tried())
+    }
+
+    /// The lock of the applier for a test, which no gate refuses but the one of a stop.
+    #[cfg(test)]
+    pub(in crate::command) fn hold_applying(&self) -> Result<Applying<'_>, Shut> {
+        self.hold_for(Purpose::Memory)
+    }
+
+    /// [`ConfigManager::hold_applying`], with the try of what this process owes.
+    #[cfg(test)]
+    pub(in crate::command) fn hold_applying_tried(&self) -> Result<AfterTry<'_>, Shut> {
+        self.hold_for_tried(Purpose::Memory)
+    }
+
+    /// [`ConfigManager::hold_for_tried`] for the checkpoint with the server stopped. Right
     /// after the lock, and before anything is tried, it refuses a manager whose pointer `live` now
     /// serves a server ([`ConfigManager::serving_refusal`]): a writer can publish while the
     /// checkpoint waits for the lock. Then zone `id` is refused where it owes a result, so that
@@ -216,7 +324,7 @@ impl ConfigManager {
         id: &ZoneId,
         live: &settings::live::Live,
     ) -> Result<AfterTry<'_>, CommandError> {
-        let applying = self.hold_applying()?;
+        let applying = self.hold_for(Purpose::Write)?;
         if let Some(refused) = self.serving_refusal(live) {
             return Err(refused);
         }

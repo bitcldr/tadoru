@@ -13,6 +13,7 @@ use zone_store::secondary_copies::{Checked, Staged};
 use super::super::hooks;
 use super::super::{AskHolds, CheckRefused, Committed, CopyTransfer, Ended, LoadRefused};
 use super::{Took, late, refusal};
+use crate::command::applying::Purpose;
 use crate::command::witness::copies::{CopyAt, CopyJudged};
 use crate::command::{ConfigManager, Locked, ZonesHandle};
 use settings::local_root_state::HeldRoot;
@@ -127,8 +128,8 @@ impl ZonesHandle<'_> {
         let manager = self.manager;
         hooks::before_lock(manager);
         let applying = manager
-            .hold_applying()
-            .map_err(|_| CheckRefused::Stopping)?;
+            .hold_for(Purpose::Write)
+            .map_err(CheckRefused::from)?;
         let locked = applying.locked();
         refusal(check.holds.as_ref()).map_err(CheckRefused::Refused)?;
         let not_held = || CheckRefused::NotHeld {
@@ -186,7 +187,7 @@ impl ConfigManager {
         now: i64,
     ) -> Result<Committed<RootLoaded, HeldRoot>, Ended> {
         hooks::before_lock(self);
-        let applying = self.hold_applying().map_err(|_| LoadRefused::Stopping)?;
+        let applying = self.hold_for(Purpose::Write).map_err(LoadRefused::from)?;
         let locked = applying.locked();
         let id = load.id.clone();
         let serial = load.records.serial();

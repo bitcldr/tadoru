@@ -17,10 +17,11 @@ use state::{WitnessRow, WitnessWrite};
 use tadoru_core::CommandId;
 use zone::{Judgment, Witnessed};
 
-use super::super::{ConfigManager, Owed};
+use super::super::{ConfigManager, Owed, Shut};
 use super::gate::{BoundLine, served_row, system_time, witnessed_of};
 use super::{STOP_WAITS, WaitKind, apex_of};
 use crate::command::WitnessHandle;
+use crate::command::applying::Purpose;
 use crate::command::journal::record_submit::Barrier;
 use crate::command::journal::updates::{Head, Writing};
 
@@ -54,8 +55,8 @@ pub enum MoveOutcome {
     /// The judgment under the lock found the zone at its row or ahead of it, and the zone serves
     /// with no move.
     Lifted,
-    /// The move waits, and the zone stays stopped: for an owed result, a freeze, or a zone turned
-    /// off.
+    /// The move waits, and the zone stays stopped: for an owed result, a freeze, a zone turned off,
+    /// or a change of signed zones that is not at its end.
     Waits(String),
     /// The zone stopped for another reason, which holds it until the process ends.
     Stopped(String),
@@ -101,10 +102,13 @@ impl ConfigManager {
     /// Move the serial of zone `id` past the serial that its apex served, where the zone waits
     /// for that move, at `now`.
     fn submit_serial_move(&self, id: &zone::ZoneId, now: i64) -> MoveOutcome {
-        let applying = match self.hold_applying() {
+        let applying = match self.hold_for(Purpose::Write) {
             Ok(applying) => applying,
-            Err(closed) => {
-                return MoveOutcome::Failed(super::CommandError::from(closed).to_string());
+            Err(shut @ Shut::NotSettled { .. }) => {
+                return MoveOutcome::Waits(super::CommandError::from(shut).to_string());
+            }
+            Err(shut @ Shut::Stopping) => {
+                return MoveOutcome::Failed(super::CommandError::from(shut).to_string());
             }
         };
         let Some(wait) = self.wait_for_move(id) else {

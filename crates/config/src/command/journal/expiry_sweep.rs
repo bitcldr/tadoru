@@ -68,6 +68,9 @@ pub enum ExpiryOutcome {
     Blocked(ClockBlock),
     /// The writer passes over the zone in its state: no row, no frame.
     Passed(PassedOver),
+    /// A change of signed zones is not at its end, for this reason: no row, no frame. It is no
+    /// failure, and the scheduler tries again after a minute.
+    Deferred { reason: String },
     /// A check refused the zone after the sweep, so every record stays: no row, no frame. The
     /// scheduler tries again after one hour.
     Refused {

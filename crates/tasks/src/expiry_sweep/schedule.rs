@@ -31,6 +31,10 @@ pub(crate) const POLL: Duration = Duration::from_secs(1);
 /// The wait after a refusal, of a rule, of the room, of a check across files or of the bound.
 pub(crate) const REFUSED: Duration = Duration::from_secs(60 * 60);
 
+/// The wait after a sweep that a change of signed zones deferred. That change ends by itself or
+/// waits for a person, and its end publishes no event that every zone sees.
+pub(crate) const DEFERRED: Duration = Duration::from_secs(60);
+
 /// The waits after the first, second and later failures in a row: 1, 2, 4, 8, 16, 32, then 60
 /// minutes. The count of failures stops at the last.
 const FAILED: [Duration; 7] = [
@@ -118,7 +122,7 @@ struct Entry {
     next: Option<zone::Expiry>,
     /// When the zone is due by its records, in the time of the runtime, from the last read.
     due: Option<Instant>,
-    /// Not before this, after a failure or a refusal.
+    /// Not before this, after a failure, a refusal or a deferral.
     retry: Option<Instant>,
     /// The failures in a row, at most `FAILED.len() - 1`.
     failures: usize,
@@ -318,6 +322,8 @@ impl Schedule {
                 entry.failures = (entry.failures + 1).min(FAILED.len() - 1);
                 entry.held = Some(Held::Failed);
             }
+            // No failure, so the count of the failures stays, and the report names none.
+            ExpiryOutcome::Deferred { .. } => entry.retry = Some(now + DEFERRED),
             ExpiryOutcome::Nothing => entry.waits = Some(Waiting::Nothing),
             ExpiryOutcome::Passed(state) => entry.waits = Some(Waiting::Passed(*state)),
             ExpiryOutcome::Blocked(block) => entry.waits = Some(Waiting::Blocked(*block)),

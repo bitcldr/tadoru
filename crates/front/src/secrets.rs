@@ -549,7 +549,7 @@ impl Inner {
                 "a settle of the staged password of tls_pkcs12_file did not finish: {failed}. The \
                  server tries again every 30 seconds"
             ))),
-            Err(_) => Err(Failure::Stopping),
+            Err(error) => Err(not_run(&error)),
             Ok(_) if let Some(words) = self.book.load().staging.pending() => {
                 Err(Failure::Pending(words))
             }
@@ -582,7 +582,7 @@ impl Inner {
                         })),
                     }
                 })
-                .unwrap_or(Err(Failure::Stopping)),
+                .unwrap_or_else(|error| Err(not_run(&error))),
             _ => change(),
         }
     }
@@ -757,6 +757,15 @@ impl Inner {
             file: &self.tsig.0,
             served: &self.tsig.1,
         }
+    }
+}
+
+/// The answer of a change that the applier let in for nothing, as `error`: the password waits while
+/// a change of signed zones is not at its end, and any other end is a stop. Nothing was written.
+fn not_run(error: &config::CommandError) -> Failure {
+    match error {
+        config::CommandError::NotSettled { .. } => Failure::Pending(error.to_string()),
+        _ => Failure::Stopping,
     }
 }
 

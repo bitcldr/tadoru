@@ -16,6 +16,7 @@ use tadoru_core::ChangeOrigin;
 use super::hooks;
 use crate::command::StoppedHandle;
 use crate::command::ZonesHandle;
+use crate::command::applying::Purpose;
 use crate::command::journal::updates::{Head, ZoneRecord};
 use crate::command::signing::guard::StartBars;
 use crate::command::witness::{ThawCause, ThawJudged};
@@ -104,12 +105,13 @@ impl ConfigManager {
     ) -> Result<Thaw, CommandError> {
         // Every owed result is tried with the lock, as for every generation. A zone that
         // still owes one is in the way, so the refusal is kept under no key.
-        let mut tried = self.hold_applying_tried()?;
+        let mut tried = self.hold_for_tried(Purpose::Command)?;
+        tried.clear(&id, tadoru_core::Again::Never)?;
         self.signing_refusal(zone)?;
         self.owed_refusal(zone)?;
         let summary = format!("zone thaw {zone}, refused");
         match self.thaw_locked(
-            tried.generation(),
+            tried.generation()?,
             zone,
             id.clone(),
             origin.clone(),

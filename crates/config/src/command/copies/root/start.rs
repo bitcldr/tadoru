@@ -27,8 +27,9 @@ use zone_store::secondary_copies::{CopyUnread, PlaceError, Stored};
 
 use super::super::seconds_until;
 use super::Noted;
+use crate::command::applying::Purpose;
 use crate::command::witness::copies::CopyJudged;
-use crate::command::{CommandError, Locked, ZonesHandle};
+use crate::command::{CommandError, Locked, Shut, ZonesHandle};
 use settings::live::Snapshot;
 use settings::local_root_state::{HeldRoot, RootGeneration, StartCheck};
 use settings::zonemd_check::{Verification, judged};
@@ -45,6 +46,8 @@ pub enum RootAside {
     NotHeld,
     /// The applier is closed for a stop of the server, so nothing moved.
     Stopping,
+    /// A change of signed zones is not at its end, so nothing moved.
+    NotSettled,
 }
 
 impl Locked<'_> {
@@ -236,8 +239,10 @@ impl ZonesHandle<'_> {
         serial: Serial,
         generation: RootGeneration,
     ) -> Result<RootAside, PlaceError> {
-        let Ok(applying) = self.manager.hold_applying() else {
-            return Ok(RootAside::Stopping);
+        let applying = match self.manager.hold_for(Purpose::Write) {
+            Ok(applying) => applying,
+            Err(Shut::Stopping) => return Ok(RootAside::Stopping),
+            Err(Shut::NotSettled { .. }) => return Ok(RootAside::NotSettled),
         };
         let locked = applying.locked();
         let published = self.manager.live.as_ref().map(|live| live.snapshot());

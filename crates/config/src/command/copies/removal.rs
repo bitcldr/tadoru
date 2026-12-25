@@ -4,7 +4,8 @@
 use zone::ZoneId;
 use zone_store::secondary_copies::PlaceError;
 
-use crate::command::{ConfigManager, ZonesHandle};
+use crate::command::applying::Purpose;
+use crate::command::{ConfigManager, Shut, ZonesHandle};
 
 /// What [`ZonesHandle::remove_copy_files`] did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,6 +17,8 @@ pub enum CopyFiles {
     Held,
     /// The applier is closed for a stop of the server, so nothing was deleted.
     Stopping,
+    /// A change of signed zones is not at its end, so nothing was deleted. The caller asks again.
+    NotSettled,
 }
 
 impl ZonesHandle<'_> {
@@ -28,8 +31,10 @@ impl ZonesHandle<'_> {
     ///
     /// A deletion of a file that failed.
     pub fn remove_copy_files(self, id: &ZoneId) -> Result<CopyFiles, PlaceError> {
-        let Ok(applying) = self.manager.hold_applying() else {
-            return Ok(CopyFiles::Stopping);
+        let applying = match self.manager.hold_for(Purpose::Write) {
+            Ok(applying) => applying,
+            Err(Shut::Stopping) => return Ok(CopyFiles::Stopping),
+            Err(Shut::NotSettled { .. }) => return Ok(CopyFiles::NotSettled),
         };
         let locked = applying.locked();
         if locked.held_copy(id).is_some() || locked.holds_root_at(id) {

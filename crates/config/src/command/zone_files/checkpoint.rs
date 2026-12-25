@@ -18,6 +18,7 @@ use super::hooks;
 use crate::command::StoppedHandle;
 use crate::command::UpdateFailed;
 use crate::command::ZonesHandle;
+use crate::command::applying::Purpose;
 use crate::command::journal::updates::{Head, ReadFor};
 use crate::command::{Applied, Command, CommandError, CommandId, ConfigManager, Payload};
 use crate::generation::{ConfigGeneration, FileSet, JournalMark};
@@ -158,41 +159,24 @@ impl ConfigManager {
         // Every owed result is tried with the lock, as for every generation. A zone that
         // still owes one is in the way, so the refusal is kept under no key. A
         // zone that the try stopped goes on to the answer for a stopped zone.
-        let mut tried = self.hold_applying_tried()?;
+        let mut tried = self.hold_for_tried(Purpose::Command)?;
+        let answered = || match &id {
+            Some(id) if keyed => self.control.get(id),
+            _ => Ok(None),
+        };
+        // While a change of signed zones is not at its end, a key that the ledger holds gets its
+        // answer, and a new checkpoint waits with nothing kept. The change has a row that waits,
+        // which would refuse the checkpoint below and keep that refusal under its key.
+        if let Err(shut) = tried.locked().nothing_open() {
+            return match answered()? {
+                Some(row) => repeated_checkpoint(row),
+                None => Err(shut.into()),
+            };
+        }
         self.signing_refusal(zone)?;
         self.owed_refusal(zone)?;
-        if keyed
-            && let Some(id) = &id
-            && let Some(row) = self.control.get(id)?
-        {
-            let already = row
-                .summary
-                .rsplit_once(ALREADY_IN)
-                .and_then(|(_, revision)| revision.parse::<u64>().ok());
-            return match (row.state, row.revision, already) {
-                (tadoru_core::CommandState::Activated, Some(revision), _) => Ok(HandCheckpoint {
-                    checkpointed: Checkpointed::Made(crate::command::Applied {
-                        id: row.id,
-                        revision,
-                    }),
-                    layout_kept: None,
-                }),
-                (tadoru_core::CommandState::Activated, None, Some(revision)) => {
-                    Ok(HandCheckpoint {
-                        checkpointed: Checkpointed::Already {
-                            revision: Revision::new(revision),
-                        },
-                        layout_kept: None,
-                    })
-                }
-                (tadoru_core::CommandState::Failed, ..) => Err(CommandError::AlreadyFailed {
-                    id: row.id,
-                    problem: row
-                        .problem
-                        .unwrap_or_else(|| String::from("no reason was recorded")),
-                }),
-                (state, ..) => Err(CommandError::Unfinished { id: row.id, state }),
-            };
+        if let Some(row) = answered()? {
+            return repeated_checkpoint(row);
         }
         let decided = self.waiting_row(zone, None).and_then(|waiting| {
             if let Some(waiting) = waiting {
@@ -203,7 +187,7 @@ impl ConfigManager {
             }
             let current = self.verified_current()?;
             self.checkpoint_kept(
-                tried.generation(),
+                tried.generation()?,
                 zone,
                 now,
                 current.map(Revision::value),
@@ -258,6 +242,36 @@ impl ConfigManager {
                 _ => Err(error),
             },
         }
+    }
+}
+
+/// The answer that `row`, the row of the key of a checkpoint by hand, gives each repeat of the key.
+fn repeated_checkpoint(row: state::Recorded) -> Result<HandCheckpoint, CommandError> {
+    let already = row
+        .summary
+        .rsplit_once(ALREADY_IN)
+        .and_then(|(_, revision)| revision.parse::<u64>().ok());
+    match (row.state, row.revision, already) {
+        (tadoru_core::CommandState::Activated, Some(revision), _) => Ok(HandCheckpoint {
+            checkpointed: Checkpointed::Made(crate::command::Applied {
+                id: row.id,
+                revision,
+            }),
+            layout_kept: None,
+        }),
+        (tadoru_core::CommandState::Activated, None, Some(revision)) => Ok(HandCheckpoint {
+            checkpointed: Checkpointed::Already {
+                revision: Revision::new(revision),
+            },
+            layout_kept: None,
+        }),
+        (tadoru_core::CommandState::Failed, ..) => Err(CommandError::AlreadyFailed {
+            id: row.id,
+            problem: row
+                .problem
+                .unwrap_or_else(|| String::from("no reason was recorded")),
+        }),
+        (state, ..) => Err(CommandError::Unfinished { id: row.id, state }),
     }
 }
 
@@ -378,7 +392,7 @@ impl StoppedHandle<'_> {
             }
         }
         let (checkpointed, layout_kept) = self.manager.checkpoint_kept(
-            tried.generation(),
+            tried.generation()?,
             zone,
             now.value(),
             current.map(Revision::value),
@@ -1893,9 +1907,12 @@ impl ZonesHandle<'_> {
         // A closed applier takes no checkpoint. The next start finds the due zones again from the
         // journals. The tick makes a generation, so every owed result is tried with the lock and
         // before any read, as for every generation.
-        let Ok(mut tried) = self.manager.hold_applying_tried() else {
+        let Ok(mut tried) = self.manager.hold_for_tried(Purpose::Write) else {
             return None;
         };
+        // A change of signed zones that is not at its end takes no other generation. No zone is
+        // taken from the queue, so none is kept as failed, and the next tick tries again.
+        tried.locked().nothing_open().ok()?;
         // A due zone that the try stopped is answered as stopped, and nothing of it is read. It
         // records no failure of a checkpoint: a stopped zone takes none until a start, which finds
         // the due zones again from the journals.
@@ -2060,13 +2077,16 @@ impl ZonesHandle<'_> {
                     manager: self.manager,
                     zone: Some((zone.clone(), due)),
                 };
-                let outcome = self.manager.checkpoint_locked(
-                    tried.generation(),
-                    &zone,
-                    now.value(),
-                    running.map(Revision::value),
-                    Asked::Trigger,
-                );
+                let outcome = match tried.generation() {
+                    Ok(tried) => self.manager.checkpoint_locked(
+                        tried,
+                        &zone,
+                        now.value(),
+                        running.map(Revision::value),
+                        Asked::Trigger,
+                    ),
+                    Err(shut) => Err(shut.into()),
+                };
                 guard.zone = None;
                 outcome
             }

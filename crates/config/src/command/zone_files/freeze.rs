@@ -16,6 +16,7 @@ use super::checkpoint::Asked;
 use super::hooks;
 use crate::command::StoppedHandle;
 use crate::command::ZonesHandle;
+use crate::command::applying::Purpose;
 use crate::command::journal::updates::{Append, Bound, Head};
 use crate::command::{CommandError, CommandId, ConfigManager, UpdateFailed};
 use settings::error::ConfigError;
@@ -91,7 +92,10 @@ impl ConfigManager {
         // answered only as the journal reads, below. Its zone takes no update in the query path,
         // so its queue is empty and the wait returns at once.
         {
-            let applying = self.hold_applying()?;
+            let applying = self.hold_for(Purpose::Write)?;
+            // A change of signed zones that is not at its end has a row that waits, which refuses a
+            // freeze below and keeps that refusal under the key. So its gate comes first.
+            applying.locked().nothing_open()?;
             // A zone that owes the result of a change of records tries it first, and is in the
             // way where it stays owed, so the refusal is kept under no key.
             self.signing_refusal(zone)?;
@@ -105,7 +109,8 @@ impl ConfigManager {
         hooks::between_locks(self);
         // Every owed result is tried again with the lock, as for every generation, a result that
         // the zone came to owe between the two locks included.
-        let mut tried = self.hold_applying_tried()?;
+        let mut tried = self.hold_for_tried(Purpose::Write)?;
+        tried.locked().nothing_open()?;
         self.signing_refusal(zone)?;
         self.owed_refusal(zone)?;
         let answer = tried.locked().refused_at_once(zone).and_then(|revision| {
@@ -323,7 +328,13 @@ impl ConfigManager {
             ));
         }
         let revision = if self.changes_past_base(zone, revision)? {
-            self.checkpoint_locked(tried.generation(), zone, now, Some(revision), Asked::Freeze)?;
+            self.checkpoint_locked(
+                tried.generation()?,
+                zone,
+                now,
+                Some(revision),
+                Asked::Freeze,
+            )?;
             self.verified_current()?
                 .ok_or_else(|| refused(self, zone, "no revision runs after the checkpoint"))?
         } else {

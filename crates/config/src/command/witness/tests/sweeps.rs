@@ -75,7 +75,7 @@ fn timed_with(records: &str, server: &str) -> (tempfile::TempDir, ConfigManager,
 }
 
 /// A zone clock that reads `wall`, in a directory of its own.
-fn clock_at(wall: u64) -> (tempfile::TempDir, SharedClock) {
+pub(super) fn clock_at(wall: u64) -> (tempfile::TempDir, SharedClock) {
     clock_with(wall, tadoru_core::Clock::Synchronized)
 }
 

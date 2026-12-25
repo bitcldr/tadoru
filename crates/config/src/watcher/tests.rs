@@ -4,6 +4,9 @@ use super::*;
 use crate::roots::{Decided, Roots, Source};
 use tadoru_core::{CommandState, Revision};
 
+/// A pass while a change of signed zones is not at its end.
+mod open_change;
+
 /// The files of one pass, each left for its own command.
 mod pass;
 

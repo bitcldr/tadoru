@@ -306,7 +306,7 @@ fn a_triggered_checkpoint_of_a_frozen_zone_is_refused() {
     let mut tried = manager.hold_applying_tried().unwrap();
     let error = manager
         .checkpoint_locked(
-            tried.generation(),
+            tried.generation().unwrap(),
             &example_test(),
             400,
             current.map(Revision::value),

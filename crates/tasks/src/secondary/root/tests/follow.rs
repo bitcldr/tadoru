@@ -828,6 +828,49 @@ async fn a_copy_of_the_start_is_in_force_or_set_aside() {
     assert_eq!(rooted.in_force(), Ok(10));
 }
 
+/// A copy of the start that does not build, while a change of signed zones holds its set aside: the
+/// file stays, and the next try asks for the whole zone, although the source has the same serial. So
+/// after the end of the change a load puts the root in force. Break: the refused set aside taken as
+/// done, after which each check finds the serial equal and installs nothing.
+#[cfg(debug_assertions)]
+#[tokio::test(start_paused = true)]
+async fn a_copy_that_a_change_of_signed_zones_keeps_is_loaded_again() {
+    let (source, rooted) = in_force_at_10().await;
+    let rooted = rooted
+        .restarted(|hooks| hooks.fail_index.store(true, Ordering::SeqCst))
+        .await;
+    // The task runs from the next await on, so the change is open before the first index job.
+    let open = config::CommandId::new("signs").unwrap();
+    config::open_change_for_tests(&rooted.manager, &open, true);
+    rooted
+        .until("the join of the index job", |rooted| {
+            rooted.shared.hooks.index_joins.load(Ordering::SeqCst) == 1
+        })
+        .await;
+    let copy = zone_store::secondary_copies::path(&rooted.shared.state_root, &id("root"));
+    assert!(copy.exists(), "nothing moved");
+    assert!(!copy.with_extension("zone.damaged").exists());
+    assert!(rooted.in_force().is_err());
+    // The try that follows the index job loads the whole zone, and its load waits too.
+    rooted.tries_end(1).await;
+    config::open_change_for_tests(&rooted.manager, &open, false);
+    // The RETRY of the SOA.
+    tokio::time::advance(Duration::from_secs(900)).await;
+    rooted
+        .until("the root in force", |rooted| rooted.in_force() == Ok(10))
+        .await;
+    assert!(
+        rooted
+            .writes()
+            .iter()
+            .any(|write| installed(write, Path::Try, Origin::Book)),
+        "{:?}",
+        rooted.writes()
+    );
+    assert!(source.asked().contains(&("tcp", RecordType::AXFR)));
+    assert!(!copy.with_extension("zone.damaged").exists());
+}
+
 /// A revision that changes the sources installs nothing, and starts a try at once from the new
 /// source, a check at the equal serial, which installs nothing either. Breaks: an install at each
 /// new generation; an install of the copy of the book after each check.

@@ -771,6 +771,83 @@ fn each_command_of_apply_all_tries_again() {
     assert_eq!(owing.settled_at(), Some(WALL));
 }
 
+/// A change of signed zones that opens between two commands of a pass stops the second before its
+/// try: the ledger is not called for what the zone owes, no row is written, and the command is
+/// deferred. A pass and a command that start in any state of the change try nothing, and the pass
+/// decides nothing. The
+/// control: once the change is gone, the next pass tries again and settles. Breaks: the try before
+/// the gate in `generation`; the try with the lock in a state that bars no other writer.
+#[test]
+fn a_pass_tries_nothing_under_a_change_of_signed_zones() {
+    use crate::command::applying::owner::State;
+    use crate::command::applying::owner::tests::{STATES, hold, open_command, waits};
+    let owing = owing(false);
+    let note = |name: &str, path: &str| {
+        crate::command::tests::command(
+            name,
+            crate::Payload::CreateFile {
+                path: std::path::PathBuf::from(path),
+                content: "x\n".into(),
+            },
+        )
+    };
+    LEDGER_FAILS.with(|fails| fails.set(2));
+    crate::command::hooks::TURN_BEFORE.with(|turn| {
+        *turn.borrow_mut() = Some((
+            1,
+            Box::new(|locked| locked.owner().put(&open_command(), Some(State::Deciding))),
+        ));
+    });
+    let (outcomes, ()) = owing
+        .manager
+        .apply_all(
+            |_| Ok((vec![note("n1", "notes/a.md"), note("n2", "notes/b.md")], ())),
+            130,
+        )
+        .unwrap();
+    LEDGER_FAILS.with(|fails| fails.set(0));
+    assert!(
+        matches!(
+            outcomes.as_slice(),
+            [
+                crate::command::CommandOutcome::Applied(_),
+                crate::command::CommandOutcome::Deferred(second)
+            ] if second.as_str() == "n2"
+        ),
+        "{outcomes:?}"
+    );
+    let second = tadoru_core::CommandId::new("n2").unwrap();
+    assert!(owing.manager.control.get(&second).unwrap().is_none());
+    for (state, _) in STATES {
+        hold(&owing.manager, Some(state));
+        LEDGER_CALLS.with(|calls| calls.set(0));
+        let refused = owing
+            .manager
+            .apply_all(
+                |_| -> Result<(Vec<crate::command::Command>, ()), crate::CommandError> {
+                    panic!("a pass decided while the change was open")
+                },
+                130,
+            )
+            .unwrap_err();
+        assert!(waits(&refused), "{state:?}: {refused:?}");
+        let refused = owing
+            .manager
+            .submit(note("n3", "notes/c.md"), UnixSeconds::new(130))
+            .unwrap_err();
+        assert!(waits(&refused), "{state:?}: {refused:?}");
+        assert_eq!(LEDGER_CALLS.with(std::cell::Cell::get), 0, "{state:?}");
+    }
+    assert!(owing.owed());
+    assert_eq!(owing.settled_at(), None);
+    hold(&owing.manager, None);
+    owing
+        .manager
+        .apply_all(|_| Ok((Vec::new(), ())), 130)
+        .unwrap();
+    assert_eq!(owing.settled_at(), Some(WALL));
+}
+
 /// The try of a generation names the manager whose lock it was made under, and a generation of
 /// another manager does not take it, in every build.
 #[test]
@@ -780,7 +857,7 @@ fn a_try_of_one_manager_runs_no_generation_of_another() {
     let (_two, second, _) = crate::command::journal::updates::tests::serving();
     let mut tried = first.hold_applying_tried().unwrap();
     let _ = second.apply_locked(
-        tried.generation(),
+        tried.generation().unwrap(),
         crate::command::tests::command("note", crate::command::journal::updates::tests::note()),
         tadoru_core::Again::Never,
         130,

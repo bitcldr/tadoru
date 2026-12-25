@@ -17,6 +17,7 @@ use tadoru_core::UnixSeconds;
 use super::hooks;
 use super::prune_rounds::{Batch, HoldPhase, Marked, PruneFailure};
 use crate::command::ConfigManager;
+use crate::command::applying::Purpose;
 
 /// A point of the batch where a test looks at the lock, or panics. A build without the hooks of
 /// the prunes names each point and runs nothing at it.
@@ -46,7 +47,7 @@ impl ConfigManager {
         timer: &dyn Fn() -> Instant,
         done: &mut Option<Batch>,
     ) {
-        let Ok(applying) = self.hold_applying() else {
+        let Ok(applying) = self.hold_for(Purpose::Ledger) else {
             return;
         };
         let frame = *self

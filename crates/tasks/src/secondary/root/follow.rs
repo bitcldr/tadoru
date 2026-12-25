@@ -200,6 +200,9 @@ pub(in crate::secondary) struct Indexed {
     generation: RootGeneration,
     held: HeldRoot,
     built: Option<Result<RootIndex, RootShapeError>>,
+    /// The copy of the start that does not build stays in the book, because a change of signed
+    /// zones is not at its end.
+    kept: bool,
 }
 
 /// What the task follows of the local root `zone`: its sources, the bounds of `[zones]`, and the
@@ -499,19 +502,30 @@ impl Task {
             if shared.hooks.lose_index.load(std::sync::atomic::Ordering::SeqCst) {
                 panic!("an index job of the local root panics, as a test asks");
             }
+            let mut kept = false;
             if matches!(built, Some(Err(_))) && held.start().is_some() {
                 let (aside, serial, taken) = (id.clone(), held.serial(), held.generation());
                 let moved = on_manager(&shared, move |manager, _| {
                     manager.zones().set_aside_root(&aside, serial, taken)
                 })
                 .await;
-                tracing::warn!(
-                    target: TARGET,
-                    zone = %id,
-                    %serial,
-                    ?moved,
-                    "the copy of the local root that the start read does not build, so it is set aside"
-                );
+                kept = matches!(moved, Ok(Ok(config::RootAside::NotSettled)));
+                if kept {
+                    tracing::warn!(
+                        target: TARGET,
+                        zone = %id,
+                        serial = serial.value(),
+                        "the copy of the local root that the start read does not build. Nothing moved, because a change of signed zones has not settled, so the next try asks for the whole zone"
+                    );
+                } else {
+                    tracing::warn!(
+                        target: TARGET,
+                        zone = %id,
+                        %serial,
+                        ?moved,
+                        "the copy of the local root that the start read does not build, so it is set aside"
+                    );
+                }
             }
             Job::RootIndexed(Box::new(Indexed {
                 id,
@@ -519,6 +533,7 @@ impl Task {
                 generation,
                 held,
                 built,
+                kept,
             }))
         });
         self.flights.insert(handle.id(), Flight::RootIndex);
@@ -543,6 +558,7 @@ impl Task {
             generation,
             held,
             built,
+            kept,
         } = indexed;
         let index = match built {
             Some(Ok(index)) => index,
@@ -556,9 +572,11 @@ impl Task {
                     .filter(|followed| followed.kind == Kind::Root)
                 {
                     followed.again = true;
-                    // A build that stopped leaves the copy of the book standing, out of force,
-                    // so the next try is full, and its join puts the copy in force.
-                    if built.is_none() {
+                    // A build that stopped, and a set aside that a change of signed zones
+                    // deferred, leave the copy of the book standing, out of force. So the next try
+                    // is full, and its join puts the copy in force. A check at the same serial
+                    // would keep the copy and install nothing.
+                    if built.is_none() || kept {
                         followed.marked = None;
                     }
                 }

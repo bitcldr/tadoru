@@ -19,7 +19,7 @@ use super::hooks;
 #[cfg(test)]
 use super::hooks::updates::FILES_ALONE;
 use crate::command::ZonesHandle;
-use crate::command::applying::Applying;
+use crate::command::applying::{Applying, Purpose};
 use crate::command::secondaries::Journalless;
 use crate::command::zone_files::{checkpoint, room};
 use crate::command::{Command, CommandError, ConfigManager, Payload, Run, summarize, witness};
@@ -1040,7 +1040,7 @@ impl ConfigManager {
         wanted: &dyn Fn() -> bool,
         serial_now: &dyn Fn() -> i64,
     ) -> Result<UpdateDone, UpdateFailed> {
-        let applying = self.hold_applying().map_err(CommandError::from)?;
+        let applying = self.hold_for(Purpose::Write).map_err(CommandError::from)?;
         // A zone that owes the result of a change of records tries it first, right after the
         // lock and before `wanted`, any read and any row, and takes no change of its journal
         // where it stays owed.
@@ -2653,7 +2653,10 @@ impl ZonesHandle<'_> {
         unserved: settings::Unserved,
         publish: impl FnOnce(Snapshot) -> Result<(), E>,
     ) -> Result<Replayed, E> {
-        let applying = self.manager.hold_applying().map_err(CommandError::from)?;
+        let applying = self
+            .manager
+            .hold_for(Purpose::Recovery)
+            .map_err(CommandError::from)?;
         // The zones that no step below writes for, known before the first one.
         let barred = self.manager.barred_of(&unserved.zones);
         for (id, reason) in &barred {

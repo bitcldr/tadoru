@@ -20,6 +20,7 @@ use zone_store::secondary_copies::Checked;
 use super::{
     CheckDone, CheckRefused, Committed, CopyLoad, CopyLoaded, Ended, HeldCopy, LoadRefused,
 };
+use crate::command::applying::Purpose;
 use crate::command::journal::book::ChannelTurn;
 use crate::command::{Locked, ZonesHandle};
 use settings::live::Snapshot;
@@ -177,7 +178,7 @@ impl ZonesHandle<'_> {
         id: &ZoneId,
         asked: Option<&settings::zones::EncryptedPrimaries>,
     ) -> Option<SecondaryBook> {
-        let applying = self.manager.hold_applying().ok()?;
+        let applying = self.manager.hold_for(Purpose::Read).ok()?;
         let locked = applying.locked();
         let published = self.manager.live.as_ref()?.snapshot();
         let (apex, generation) = locked.zone_book().generation_of(&published, id)?;

@@ -408,6 +408,14 @@ impl From<&CommandError> for Problem {
                     state.label()
                 ),
             ),
+            // An earlier change of signed zones is on its way to its end, and the change wrote
+            // nothing. A 409, because the same change can go through once that one ended.
+            CommandError::NotSettled { .. } => Self::new(
+                StatusCode::CONFLICT,
+                "not-settled",
+                "An earlier change has not settled",
+                error.to_string(),
+            ),
             CommandError::NotARevision { .. } => Self::new(
                 StatusCode::CONFLICT,
                 "not-a-revision",

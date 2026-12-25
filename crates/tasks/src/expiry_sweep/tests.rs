@@ -241,6 +241,42 @@ fn the_waits_after_failures_double_to_an_hour_and_a_removal_clears_them() {
     assert_eq!(schedule.next_wake(), Some(base + REFUSED));
 }
 
+/// A sweep that waits for a change of signed zones is no failure: the next try comes after a
+/// minute each time, the count of the failures before it stays, and the report names no reason.
+/// Break: such a sweep taken as a failure.
+#[test]
+fn a_deferred_sweep_waits_a_minute_and_counts_no_failure() {
+    let base = Instant::now();
+    let mut schedule = Schedule::default();
+    let zone = id("example-test");
+    let read = read_of(
+        running(T),
+        base,
+        vec![zone_at("example-test", Some(T - 1), None)],
+    );
+    schedule.refresh(&read, Trigger::Start, base);
+    let wakes = |schedule: &Schedule, minutes: u64| {
+        assert_eq!(
+            schedule.next_wake(),
+            Some(base + Duration::from_secs(minutes * 60))
+        );
+    };
+    schedule.record(&zone, &failed(), base);
+    schedule.record(&zone, &failed(), base);
+    wakes(&schedule, 2);
+    for _ in 0..20 {
+        let deferred = ExpiryOutcome::Deferred {
+            reason: String::from("a test"),
+        };
+        schedule.record(&zone, &deferred, base);
+        wakes(&schedule, 1);
+        let report = schedule.report(tadoru_core::ExpiryTask::Running, base);
+        assert_eq!(report.zones["example-test"].blocked, None);
+    }
+    schedule.record(&zone, &failed(), base);
+    wakes(&schedule, 4);
+}
+
 /// A due zone gives way to waiting updates, looks at the queue again after a second, and gives way
 /// no longer 10 minutes after it first did, whatever the publishes between. With no update waiting
 /// it does not give way.

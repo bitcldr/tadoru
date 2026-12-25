@@ -8,6 +8,7 @@
 use super::hooks;
 use super::prune_rounds::{Batch, PruneFailure};
 use crate::command::ConfigManager;
+use crate::command::applying::Purpose;
 use crate::command::journal::record_submit::{RECORD_LIMITS, RecordChangeAnswer};
 use tadoru_core::UnixSeconds;
 
@@ -39,7 +40,7 @@ impl ConfigManager {
         _timer: &dyn Fn() -> std::time::Instant,
         done: &mut Option<Batch>,
     ) {
-        let Ok(applying) = self.hold_applying() else {
+        let Ok(applying) = self.hold_for(Purpose::Ledger) else {
             return;
         };
         let now = clock();

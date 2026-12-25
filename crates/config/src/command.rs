@@ -23,6 +23,7 @@ use sha2::Digest;
 use state::{ControlStore, Recorded, StoreError};
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 
+use crate::command::applying::Purpose;
 use crate::generation::{ConfigGeneration, FileSet, Generations, KEEP, Ownership, Scope};
 use crate::projected::{Projection, Record};
 use crate::roots::Roots;
@@ -161,6 +162,10 @@ pub enum CommandOutcome {
     /// newest attempt of the id was refused, and the caller asked for no new attempt or its bound
     /// is reached.
     RefusedBefore(CommandId, String),
+    /// Not judged: a change of signed zones, of an earlier command of the pass or of this one, is
+    /// not at its end. The ledger holds no answer of this pass, so it is no outcome for a list that
+    /// the pass owes and no refusal of a deletion, and the next pass judges the file again.
+    Deferred(CommandId),
 }
 
 /// What a command did.
@@ -340,6 +345,15 @@ pub enum CommandError {
     /// gets an answer of its own.
     #[error("the server is stopping, and takes no change")]
     Stopping,
+
+    /// An earlier change, `command`, changes signed zones and is not at its end, so no other
+    /// change starts. Nothing was recorded or written for this one, so the same change with the
+    /// same identifier goes through once the earlier one ended.
+    #[error(
+        "the change {command} of signed zones has not settled, so this change waits and nothing \
+         was recorded. Send it again"
+    )]
+    NotSettled { command: CommandId },
 }
 
 impl CommandError {
@@ -368,18 +382,29 @@ impl CommandError {
             | Self::Unfinished { .. }
             | Self::NotARevision { .. }
             | Self::Storage(_)
+            | Self::NotSettled { .. }
             | Self::Stopping => settings::error::Logged::new(self.to_string()),
         }
     }
 }
 
-/// The applier is closed ([`ConfigManager::close`]). Each writer turns it into its own refusal.
+/// Why the gate of the applier let a writer in for nothing. Each writer turns it into its own
+/// refusal.
 #[derive(Debug)]
-struct Closed;
+enum Shut {
+    /// The applier is closed ([`ConfigManager::close`]).
+    Stopping,
+    /// The generation of `command` changes signed zones and is not at its end
+    /// ([`applying::owner::Owner`]).
+    NotSettled { command: CommandId },
+}
 
-impl From<Closed> for CommandError {
-    fn from(_: Closed) -> Self {
-        CommandError::Stopping
+impl From<Shut> for CommandError {
+    fn from(shut: Shut) -> Self {
+        match shut {
+            Shut::Stopping => Self::Stopping,
+            Shut::NotSettled { command } => Self::NotSettled { command },
+        }
     }
 }
 
@@ -474,18 +499,20 @@ pub(in crate::command) use applying::Locked;
 pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
 pub use withheld::{WithheldRows, withheld_summary};
 // The hooks that the tests of this crate name at the path of the applier.
+#[cfg(test)]
+pub(crate) use applying::owner::tests::disk;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::older_build_for_tests;
 #[cfg(test)]
 pub(crate) use hooks::{
     AFTER_COMMAND, BEFORE_COMMAND, CRASH_BEFORE, CrashBefore, FAIL_NEXT_PROJECTION,
-    FAIL_RECORD_COMMANDS,
+    FAIL_RECORD_COMMANDS, open_change_before,
 };
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
     admit_any_count_for_tests, crash_next_stage_for_tests, hold_applier_for_tests,
-    hold_witness_for_tests, limit_files_for_tests, note_due_for_tests, publish_view_for_tests,
-    set_checkpoint_limits_for_tests, uncheck_hand_edits_for_tests,
+    hold_witness_for_tests, limit_files_for_tests, note_due_for_tests, open_change_for_tests,
+    publish_view_for_tests, set_checkpoint_limits_for_tests, uncheck_hand_edits_for_tests,
 };
 use ids::adopt_id;
 pub(crate) use ids::summarize;
@@ -1239,7 +1266,8 @@ impl ConfigManager {
         // A payload that makes no revision is refused by its name first, whatever the base and the
         // ledger say, so neither a stale base nor a repeat answers for it.
         refuse_no_revision(&command.payload, &self.roots)?;
-        let mut tried = self.hold_applying_tried()?;
+        let mut tried = self.hold_for_tried(Purpose::Command)?;
+        tried.clear(&command.id, again)?;
         if let Some(recorded) = self.control.answer_of(&command.id, again)? {
             return Err(repeat_answer(recorded));
         }
@@ -1251,7 +1279,7 @@ impl ConfigManager {
         if if_changed && let Some(applied) = self.already_running(&command)? {
             return Err(CommandError::AlreadyApplied(applied));
         }
-        self.apply_locked(tried.generation(), command, again, now)
+        self.apply_locked(tried.generation()?, command, again, now)
     }
 
     /// Refuse a request with `problem`, where revision `base` still runs, without applying anything.
@@ -1259,6 +1287,8 @@ impl ConfigManager {
     /// not there. Under the lock of the applier, in this order:
     ///
     /// - A repeat of an id that the ledger holds gets its first answer.
+    /// - While a change of signed zones is not at its end, nothing is recorded
+    ///   ([`CommandError::NotSettled`]).
     /// - Where another revision than `base` runs, nothing is recorded ([`CommandError::Moved`]),
     ///   and the route checks again.
     /// - Where `against`, the revision that the request names in `If-Match`, is not the one that
@@ -1289,12 +1319,15 @@ impl ConfigManager {
             refuse_no_revision(&command.payload, &self.roots)?;
             self.refuse_any_sync(&command.payload)?;
         }
-        let _applying = self.hold_applying()?;
+        let applying = self.hold_for(Purpose::Command)?;
         if let Some(command) = keyed
             && let Some(recorded) = self.control.newest_attempt(&command.id)?
         {
             return Err(repeat_answer(recorded));
         }
+        // The refusal of a new key is a row at its end, so it waits as a change does, and so does a
+        // refusal without a key: the revision that it was judged on can still go.
+        applying.locked().nothing_open()?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         if current != Some(base) {
             return Err(CommandError::Moved { base });
@@ -1384,7 +1417,20 @@ impl ConfigManager {
     {
         // The try of every owed result comes with the lock, before `decide` reads anything, and
         // each command after the first tries again.
-        let mut tried = self.hold_applying_tried()?;
+        let mut tried = self.hold_for_tried(Purpose::Command)?;
+        // While a change of signed zones is not at its end, the pass judges no file.
+        if let Err(shut) = tried.locked().nothing_open() {
+            if let Shut::NotSettled { command } = &shut
+                && tried.locked().owner().first_said(command)
+            {
+                tracing::info!(
+                    %command,
+                    "a change of signed zones has not settled, so no edit of the configuration \
+                     root is taken until it does"
+                );
+            }
+            return Err(shut.into());
+        }
 
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             // Nothing is running, so there is nothing to compare against.
@@ -1401,7 +1447,7 @@ impl ConfigManager {
         let mut owed = self.owed_lists_of(&commands);
         let mut outcomes = Vec::new();
         for (at, command) in commands.into_iter().enumerate() {
-            hooks::before_command(at);
+            hooks::before_command(at, tried.locked());
             let carried = Carried {
                 files: Some(&files),
                 at,
@@ -1416,31 +1462,35 @@ impl ConfigManager {
             // A refusal names the row that holds it: a new attempt of the id has a name of its own,
             // and a refusal that the ledger answered names its newest attempt.
             let mut named = None;
-            outcomes.push(
-                match self.apply_named(tried.generation(), command, again, carried, now, &mut named)
-                {
-                    Ok(applied) => CommandOutcome::Applied(applied),
-                    Err(CommandError::AlreadyApplied(_)) => CommandOutcome::Unchanged(id),
-                    Err(CommandError::AlreadyFailed {
-                        id: recorded,
+            // The gate again for each command, before the try: an earlier one of this pass can have
+            // opened a change of signed zones that is not at its end.
+            let applied = match tried.generation() {
+                Ok(tried) => self.apply_named(tried, command, again, carried, now, &mut named),
+                Err(shut) => Err(shut.into()),
+            };
+            let deferred = matches!(applied, Err(CommandError::NotSettled { .. }));
+            outcomes.push(match applied {
+                Ok(applied) => CommandOutcome::Applied(applied),
+                Err(CommandError::NotSettled { .. }) => CommandOutcome::Deferred(id),
+                Err(CommandError::AlreadyApplied(_)) => CommandOutcome::Unchanged(id),
+                Err(CommandError::AlreadyFailed {
+                    id: recorded,
+                    problem,
+                }) => {
+                    let reason = CommandError::AlreadyFailed {
+                        id: recorded.clone(),
                         problem,
-                    }) => {
-                        let reason = CommandError::AlreadyFailed {
-                            id: recorded.clone(),
-                            problem,
-                        }
-                        .to_string();
-                        CommandOutcome::RefusedBefore(recorded, reason)
                     }
-                    Err(error) => CommandOutcome::Refused(
-                        named.unwrap_or(id),
-                        error.to_string(),
-                        error.logged(),
-                    ),
-                },
-            );
+                    .to_string();
+                    CommandOutcome::RefusedBefore(recorded, reason)
+                }
+                Err(error) => {
+                    CommandOutcome::Refused(named.unwrap_or(id), error.to_string(), error.logged())
+                }
+            });
             hooks::after_command(at);
-            if let (Some(owed), Some(lists)) = (owed.as_mut(), lists) {
+            // A command that waits has no outcome, so its lists stay owed.
+            if !deferred && let (Some(owed), Some(lists)) = (owed.as_mut(), lists) {
                 self.settle_owed_lists(owed, lists);
             }
         }
@@ -1453,7 +1503,7 @@ impl ConfigManager {
     /// finish writing. It takes the lock, because a projection and a command
     /// must not run at once.
     pub(crate) fn reproject(&self) -> Result<Projected, CommandError> {
-        let _applying = self.hold_applying()?;
+        let _applying = self.hold_for(Purpose::Write)?;
 
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             return Ok(Projected::default());
@@ -1500,7 +1550,7 @@ impl ConfigManager {
         if wanted.is_empty() {
             return Ok(projected);
         }
-        let _applying = self.hold_applying()?;
+        let _applying = self.hold_for(Purpose::Write)?;
 
         let Some(revision) = self.generations.current().map_err(CommandError::Invalid)? else {
             return Ok(projected);
@@ -1595,7 +1645,9 @@ impl ConfigManager {
     /// What keeps the adoption once-only is the test of the pointer, under the lock of the
     /// applier with the read of the number, and not the name.
     pub fn adopt(&self, now: UnixSeconds) -> Result<Option<Revision>, CommandError> {
-        let mut tried = self.hold_applying_tried()?;
+        let mut tried = self.hold_for_tried(Purpose::Command)?;
+        // The pointer before the gate of a change of signed zones: where a revision runs there is
+        // nothing to adopt, so a start with such a change goes on.
         if self
             .generations
             .current()
@@ -1604,6 +1656,7 @@ impl ConfigManager {
         {
             return Ok(None);
         }
+        tried.locked().nothing_open()?;
         let next = self.control.next_revision()?;
         // The set goes before the command reads its own, so an adoption holds one set of up to
         // `MAX_TOTAL_BYTES` and not two.
@@ -1623,7 +1676,7 @@ impl ConfigManager {
         // No repeat is an answer here. The name holds a number past every row, so a row of that
         // name is one that somebody wrote by hand, and its answer would say that a revision runs
         // where none does, or replay a refusal.
-        self.apply_locked(tried.generation(), command, Again::Never, now.value())
+        self.apply_locked(tried.generation()?, command, Again::Never, now.value())
             .map(|applied| Some(applied.revision))
     }
 
@@ -1694,8 +1747,9 @@ impl ConfigManager {
     /// ```
     pub fn submit(&self, command: Command, now: UnixSeconds) -> Result<Applied, CommandError> {
         // Held for the whole command, which is what makes the ordering true.
-        let mut tried = self.hold_applying_tried()?;
-        self.apply_locked(tried.generation(), command, Again::Never, now.value())
+        let mut tried = self.hold_for_tried(Purpose::Command)?;
+        tried.clear(&command.id, Again::Never)?;
+        self.apply_locked(tried.generation()?, command, Again::Never, now.value())
     }
 
     /// Apply this command unless what it would write is already running.
@@ -1734,11 +1788,12 @@ impl ConfigManager {
     ) -> Result<Applied, CommandError> {
         // A payload that makes no revision is no change of files that a revision can hold already.
         refuse_no_revision(&command.payload, &self.roots)?;
-        let mut tried = self.hold_applying_tried()?;
+        let mut tried = self.hold_for_tried(Purpose::Command)?;
+        tried.clear(&command.id, again)?;
         if let Some(applied) = self.already_running(&command)? {
             return Err(CommandError::AlreadyApplied(applied));
         }
-        self.apply_locked(tried.generation(), command, again, now)
+        self.apply_locked(tried.generation()?, command, again, now)
     }
 
     /// Check `command` as a save of it checks it, and keep nothing: the dry run.
@@ -1809,7 +1864,7 @@ impl ConfigManager {
                 "a dry run checks a change of the files, and this change is not one",
             )));
         }
-        let applying = self.hold_applying()?;
+        let applying = self.hold_for(Purpose::Read)?;
         if if_changed && let Some(applied) = self.already_running(command)? {
             return Ok(CheckedChange::Unchanged {
                 revision: applied.revision,
@@ -1898,7 +1953,7 @@ impl ConfigManager {
             true => Again::Never,
             false => Again::Always,
         };
-        let applying = self.hold_applying()?;
+        let applying = self.hold_for(Purpose::Read)?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let nothing = Granting {
             revision: current,
@@ -5203,7 +5258,7 @@ impl ConfigManager {
     /// in a journal, the append was its commit, and it finishes `activated` with its places. Where
     /// no journal holds it, it is discarded.
     pub fn recover(&self, now: UnixSeconds) -> Result<Recovered, CommandError> {
-        let applying = self.hold_applying()?;
+        let applying = self.hold_for(Purpose::Recovery)?;
 
         let mut recovered = Recovered::default();
         let unfinished = self.control.unfinished()?;
@@ -6359,7 +6414,7 @@ mod hooks {
     pub(super) fn after_the_gate(_: &super::downgrade::Built) {}
 
     #[inline(always)]
-    pub(super) fn before_command(_: usize) {}
+    pub(super) fn before_command(_: usize, _: super::applying::Locked<'_>) {}
 
     #[inline(always)]
     pub(super) fn after_command(_: usize) {}

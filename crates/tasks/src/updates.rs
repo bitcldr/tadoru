@@ -265,6 +265,17 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
                 extended: None,
             }
         }
+        // The update wrote nothing, and the client sends it again. Each update of that time would
+        // otherwise be a warning about nothing that went wrong.
+        Err(waits @ UpdateFailed::Command(config::CommandError::NotSettled { .. })) => {
+            let rcode = waits.rcode();
+            tracing::debug!(target: TARGET, %zone, command = %id, %rcode, reason = %waits, "an update came while a change of signed zones has not settled");
+            UpdateAnswer {
+                rcode,
+                result: UpdateResult::Failed,
+                extended: None,
+            }
+        }
         Err(failed) => {
             let rcode = failed.rcode();
             tracing::warn!(target: TARGET, %zone, command = %id, %rcode, reason = %failed, "an update failed");
@@ -817,6 +828,34 @@ mod tests {
             codes,
             [None, Some(replied(Rcode::SERVFAIL, UpdateResult::Failed))]
         );
+    }
+
+    /// An update while a change of signed zones is not at its end gets SERVFAIL and counts as
+    /// failed. Its line is at debug, so a client that sends it again and again fills no log.
+    /// Break: the line of a failed update.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn an_update_that_waits_for_a_change_of_signed_zones_logs_at_debug() {
+        let (_dir, manager, live) = served(None);
+        let open = config::CommandId::new("signs").unwrap();
+        config::open_change_for_tests(&manager, &open, true);
+        for (level, lines) in [(tracing::Level::INFO, 0), (tracing::Level::DEBUG, 1)] {
+            let kept = crate::aname::testing::Kept::default();
+            let _log = tracing::subscriber::set_default(kept.subscriber(level));
+            let (sent, _answer) = request(update(&[], &[("w", &address(1))]));
+            assert_eq!(
+                apply(&manager, sent, crate::unix_time()),
+                Some(replied(Rcode::SERVFAIL, UpdateResult::Failed))
+            );
+            let text = kept.text();
+            assert_eq!(
+                text.matches("an update came while").count(),
+                lines,
+                "{text}"
+            );
+            assert!(!text.contains("an update failed"), "{text}");
+        }
+        assert!(!holds(&live, "w"));
     }
 
     /// The timer of the checkpoints gives way to the updates in the queue of the query path, a

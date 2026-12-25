@@ -27,6 +27,7 @@ use zone::RecordTimesChange;
 
 use super::ConfigManager;
 use crate::command::ZonesHandle;
+use crate::command::applying::Purpose;
 use crate::command::journal::book::times::ToDrain;
 
 /// The rows that one change writes: those it sets with their time, and those it deletes.
@@ -542,7 +543,7 @@ impl ZonesHandle<'_> {
                  again empty, so no record shows a time until it changes"
             );
         }
-        let Ok(applying) = self.manager.hold_applying() else {
+        let Ok(applying) = self.manager.hold_for(Purpose::Memory) else {
             return;
         };
         let TimesStart { store, zones, .. } = start;

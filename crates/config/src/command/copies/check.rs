@@ -15,10 +15,11 @@ use super::{
     Committed, LoadRefused, STOP_EXPIRED, STOP_SETTINGS_UNREAD, answering_at, expire_of,
     seconds_until, served_zone, serving_under_lock, set_refused, with_served_values,
 };
-use crate::command::ZonesHandle;
+use crate::command::applying::Purpose;
 use crate::command::journal::updates::Writing;
 use crate::command::witness::copies::{CopyJudged, CopyRow};
 use crate::command::witness::lists::PublishedAs;
+use crate::command::{Shut, ZonesHandle};
 
 /// What a check that worked did ([`ZonesHandle::checked`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +47,15 @@ pub enum CheckRefused {
     /// The copy of an expired zone did not pass the serve gate again.
     #[error("the copy does not serve again: {0}")]
     Refused(LoadRefused),
+}
+
+impl From<Shut> for CheckRefused {
+    fn from(shut: Shut) -> Self {
+        match shut {
+            Shut::Stopping => Self::Stopping,
+            Shut::NotSettled { .. } => Self::Refused(shut.into()),
+        }
+    }
 }
 
 /// What [`ZonesHandle::expire_copy`] did.
@@ -120,8 +130,8 @@ impl ZonesHandle<'_> {
             .map(zone::Zone::digest);
         hooks::before_lock(manager);
         let applying = manager
-            .hold_applying()
-            .map_err(|_| CheckRefused::Stopping)?;
+            .hold_for(Purpose::Write)
+            .map_err(CheckRefused::from)?;
         let locked = applying.locked();
         if let Some((ask, _)) = ask {
             ask.refusal().map_err(CheckRefused::Refused)?;
@@ -258,7 +268,7 @@ impl ZonesHandle<'_> {
     /// is stopped for another reason, such as a stop of the serial witness, keeps that reason.
     pub fn expire_copy(self, id: &ZoneId, deadline: SystemTime) -> CopyExpired {
         let manager = self.manager;
-        let Ok(applying) = manager.hold_applying() else {
+        let Ok(applying) = manager.hold_for(Purpose::Stop) else {
             return CopyExpired::NotHeld;
         };
         let locked = applying.locked();

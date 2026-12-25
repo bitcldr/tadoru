@@ -195,10 +195,10 @@ fn a_stage_that_does_not_sync_submits_nothing() {
 /// stage goes, and nothing changes. Break: submit with no base (`submit` in place of `submit_on`).
 #[test]
 fn a_revision_after_the_check_moves_the_pair() {
-    let task = Task::new();
-    let b = task.p12("b.p12", "p256-other.p12");
-    let manager = Arc::clone(&task.manager);
-    task.files.faults.after_step(Step::Rename, move || {
+    let manager = Arc::new(std::sync::OnceLock::<Arc<config::ConfigManager>>::new());
+    let of = Arc::clone(&manager);
+    // After the write of the stage, which holds the lock of the applier.
+    let save = move || {
         let beside = config::Command {
             id: config::CommandId::new("beside").unwrap(),
             origin: tadoru_core::ChangeOrigin::Filesystem,
@@ -209,10 +209,13 @@ fn a_revision_after_the_check_moves_the_pair() {
                 value: String::from("4"),
             },
         };
-        manager
+        (of.get().unwrap())
             .submit(beside, tadoru_core::UnixSeconds::new(160))
             .unwrap();
-    });
+    };
+    let task = hooked(Some(Arc::new(save)), None);
+    manager.set(Arc::clone(&task.manager)).ok().unwrap();
+    let b = task.p12("b.p12", "p256-other.p12");
     let answer = task.pair(&b, "other");
     assert!(
         matches!(
@@ -264,6 +267,155 @@ fn a_kept_stage_stops_a_second_pair_and_a_write_alone() {
     assert!(matches!(written, Err(Failure::Pending(_))), "{written:?}");
     assert_eq!(task.stage_names(), names);
     assert_eq!(task.password().as_deref(), Some("secret"));
+}
+
+/// A pair and a write alone wait while a change of signed zones is not at its end: the pair is
+/// refused as any change of the configuration, the write is `Pending` with the words of the change,
+/// and no name of a stage, no password and no revision changes. After that end the pair lands.
+/// Break: any refusal of the applier taken as a stop.
+#[cfg(debug_assertions)]
+#[test]
+fn a_change_of_signed_zones_holds_the_password() {
+    let task = Task::new();
+    let b = task.p12("b.p12", "p256-other.p12");
+    let before = task.current();
+    let open = config::CommandId::new("signs").unwrap();
+    config::open_change_for_tests(&task.manager, &open, true);
+    let pair = task.pair(&b, "other");
+    assert!(
+        matches!(
+            pair,
+            Err(Pkcs12Failed::Command(
+                config::CommandError::NotSettled { .. }
+            ))
+        ),
+        "{pair:?}"
+    );
+    let written = task.runtime.block_on(
+        task.secrets
+            .write(NodeSecret::TlsPkcs12Password, Secret::new("other")),
+    );
+    let Err(Failure::Pending(words)) = written else {
+        panic!("the write did not wait: {written:?}");
+    };
+    assert!(words.contains("change signs of signed zones"), "{words}");
+    assert_eq!(task.stage_names(), Vec::<String>::new());
+    assert_eq!(task.password().as_deref(), Some("secret"));
+    assert_eq!(task.current(), before);
+    config::open_change_for_tests(&task.manager, &open, false);
+    task.pair(&b, "other").unwrap();
+    assert_eq!(task.password().as_deref(), Some("other"));
+}
+
+/// A change of signed zones that opens after the pair judged its file and before the write of the
+/// stage: the pair is refused, no name of a stage is on the disk, and the password stays. After the
+/// end of the change the pair lands. Break: write the stage with no gate.
+#[cfg(debug_assertions)]
+#[test]
+fn a_change_that_opens_before_the_stage_leaves_no_stage() {
+    let open = config::CommandId::new("signs").unwrap();
+    let manager = Arc::new(std::sync::OnceLock::<Arc<config::ConfigManager>>::new());
+    let (of, name) = (Arc::clone(&manager), open.clone());
+    let once = std::sync::atomic::AtomicBool::new(false);
+    let task = Task::with(Duration::from_secs(30), |_, inner| {
+        inner.pair_hooks.before_stage = Some(Arc::new(move || {
+            if !once.swap(true, std::sync::atomic::Ordering::SeqCst) {
+                config::open_change_for_tests(of.get().unwrap(), &name, true);
+            }
+        }));
+    });
+    manager.set(Arc::clone(&task.manager)).ok().unwrap();
+    let b = task.p12("b.p12", "p256-other.p12");
+    let before = task.current();
+    let pair = task.pair(&b, "other");
+    assert!(
+        matches!(
+            pair,
+            Err(Pkcs12Failed::Command(
+                config::CommandError::NotSettled { .. }
+            ))
+        ),
+        "{pair:?}"
+    );
+    assert_eq!(task.stage_names(), Vec::<String>::new());
+    assert_eq!(task.password().as_deref(), Some("secret"));
+    assert_eq!(task.current(), before);
+    config::open_change_for_tests(&task.manager, &open, false);
+    task.pair(&b, "other").unwrap();
+    assert_eq!(task.password().as_deref(), Some("other"));
+}
+
+/// The change opens at the same point, and then the server stops: the pair is refused, and no name
+/// of a stage, no password and no revision changes. Break: a closed applier writes the stage with
+/// no look at the change.
+#[cfg(debug_assertions)]
+#[test]
+fn a_stop_under_an_open_change_leaves_no_stage() {
+    let manager = Arc::new(std::sync::OnceLock::<Arc<config::ConfigManager>>::new());
+    let of = Arc::clone(&manager);
+    let task = Task::with(Duration::from_secs(30), |_, inner| {
+        inner.pair_hooks.before_stage = Some(Arc::new(move || {
+            let manager = of.get().unwrap();
+            let open = config::CommandId::new("signs").unwrap();
+            config::open_change_for_tests(manager, &open, true);
+            manager.close();
+        }));
+    });
+    manager.set(Arc::clone(&task.manager)).ok().unwrap();
+    let b = task.p12("b.p12", "p256-other.p12");
+    let before = task.current();
+    let pair = task.pair(&b, "other");
+    assert!(
+        matches!(
+            pair,
+            Err(Pkcs12Failed::Command(
+                config::CommandError::NotSettled { .. }
+            ))
+        ),
+        "{pair:?}"
+    );
+    assert_eq!(task.stage_names(), Vec::<String>::new());
+    assert_eq!(task.password().as_deref(), Some("secret"));
+    assert_eq!(task.current(), before);
+}
+
+/// Another writer holds the applier from before the write of the stage until past the deadline of
+/// the pair: the pair is `Busy`, and no name of a stage, no password and no revision changes. Break:
+/// no look at the deadline under the lock.
+#[test]
+fn a_pair_that_gets_the_lock_past_its_deadline_writes_nothing() {
+    const WAIT: Duration = Duration::from_secs(5);
+    let manager = Arc::new(std::sync::OnceLock::<(Arc<config::ConfigManager>, Instant)>::new());
+    let of = Arc::clone(&manager);
+    let (ended, end) = std::sync::mpsc::channel();
+    let task = Task::with(Duration::from_secs(30), |_, inner| {
+        inner.pair_hooks.before_stage = Some(Arc::new(move || {
+            let (manager, until) = of.get().unwrap().clone();
+            let (holds, held) = std::sync::mpsc::channel();
+            let ended = ended.clone();
+            std::thread::spawn(move || {
+                let pass = config::command::Transactions::of(&manager).stage(|| {
+                    holds.send(()).unwrap();
+                    std::thread::sleep(until.saturating_duration_since(Instant::now()));
+                });
+                ended.send(pass.is_ok()).unwrap();
+            });
+            held.recv().unwrap();
+        }));
+    });
+    let b = task.p12("b.p12", "p256-other.p12");
+    let before = task.current();
+    let until = Instant::now() + WAIT + Duration::from_millis(500);
+    manager
+        .set((Arc::clone(&task.manager), until))
+        .ok()
+        .unwrap();
+    let pair = task.pair_with(&b, "other", None, WAIT);
+    assert!(matches!(pair, Err(Pkcs12Failed::Busy)), "{pair:?}");
+    assert!(end.recv().unwrap(), "the other writer held the lock");
+    assert_eq!(task.stage_names(), Vec::<String>::new());
+    assert_eq!(task.password().as_deref(), Some("secret"));
+    assert_eq!(task.current(), before);
 }
 
 /// A backup that holds the share of `prune.lock` for the whole wait makes the pair refuse as busy,
@@ -357,6 +509,7 @@ fn hooked(
         inner.pair_hooks = super::Hooks {
             after_stage,
             after_submit,
+            ..super::Hooks::default()
         };
     })
 }

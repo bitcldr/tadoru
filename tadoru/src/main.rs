@@ -1621,15 +1621,20 @@ fn reconcile_files(manager: &Arc<config::ConfigManager>) {
         // root holds. The server still starts: refusing to answer over this
         // turns a recoverable problem into an outage, and the message says what
         // an operator has to put right.
-        Ok(done) => {
-            if let Some(why) = done.unjudged {
-                tracing::error!(
-                    %why,
-                    "the configuration files were not judged at startup, so no \
-                     edit made while this server was stopped became a revision"
-                );
-            }
-        }
+        Ok(done) => match done.unjudged {
+            // Nothing went wrong with a file, and nobody has to act on one.
+            Some(why @ config::watcher::Unjudged::NotSettled(_)) => tracing::info!(
+                %why,
+                "the configuration files were not judged at startup, and a later pass takes each \
+                 edit made while this server was stopped"
+            ),
+            Some(why) => tracing::error!(
+                %why,
+                "the configuration files were not judged at startup, so no \
+                 edit made while this server was stopped became a revision"
+            ),
+            None => {}
+        },
         Err(error) => {
             // The summary, which quotes no value of a file.
             tracing::error!(

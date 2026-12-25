@@ -15,7 +15,7 @@ use zone_store::zone_clock::{Reading, Reliance, Sample, SharedClock, ZoneClock};
 /// The word of `blocked` in `expiry` of a zone for `outcome`, or `None` where nothing blocks it.
 fn reason(outcome: &ExpiryOutcome) -> Option<&'static str> {
     match outcome {
-        ExpiryOutcome::Nothing => None,
+        ExpiryOutcome::Nothing | ExpiryOutcome::Deferred { reason: _ } => None,
         ExpiryOutcome::Removed {
             removed: _,
             from: _,

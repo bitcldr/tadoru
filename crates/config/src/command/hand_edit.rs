@@ -13,6 +13,7 @@ use super::stopped::remake::Work;
 use super::stub_trace::{made_again, stub_with_journal};
 use super::zone_files::freeze::Held;
 use super::{CommandError, ConfigManager, Payload};
+use crate::command::applying::Purpose;
 use crate::command::journal::updates::ReadFor;
 use crate::generation::{ConfigGeneration, FileSet};
 use settings::error::ConfigError;
@@ -180,7 +181,7 @@ impl ConfigManager {
         payload: &Payload,
         base: Revision,
     ) -> Result<(), CommandError> {
-        let applying = self.hold_applying()?;
+        let applying = self.hold_for(Purpose::Read)?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         if current != Some(base) {
             return Err(CommandError::Moved { base });

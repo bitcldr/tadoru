@@ -474,6 +474,40 @@ mod tests {
         );
     }
 
+    /// While a change of signed zones is not at its end, a repeat of a checkpoint that landed
+    /// answers as before, with the same revision, and a new key is the 409 of the change and
+    /// leaves no row. After that end the new key lands. Break: the gate before the stored answer.
+    #[cfg(debug_assertions)]
+    #[tokio::test]
+    async fn a_keyed_checkpoint_keeps_its_answer_under_a_change_of_signed_zones() {
+        let (_dir, state, manager) = four_zones_state(Role::Operator);
+        let router = crate::testing::router(state, crate::Door::Socket);
+        update(&manager, "u1", 5);
+        let send = |key: &'static str| {
+            let request = post_with("dynamic-zone", &[("idempotency-key", key)], "");
+            call(&router, request)
+        };
+        let (status, _, body) = send("k1").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let revision = json(&body)["revision"].as_u64().unwrap();
+        update(&manager, "u2", 6);
+        let rows = || manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
+        let before = rows();
+        let open = config::CommandId::new("signs").unwrap();
+        config::open_change_for_tests(&manager, &open, true);
+        let (status, _, body) = send("k1").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json(&body)["revision"], revision, "{body}");
+        let (status, _, body) = send("k2").await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(body.contains("signs"), "{body}");
+        assert_eq!(rows(), before);
+        config::open_change_for_tests(&manager, &open, false);
+        let (status, _, body) = send("k2").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(json(&body)["revision"], revision + 1, "{body}");
+    }
+
     /// A request of the socket with the kernel's word for uid 998, and no credential.
     fn local(zone: &str) -> Request<Body> {
         let mut request = post(zone, None);

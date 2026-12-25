@@ -165,6 +165,37 @@ fn an_unsettled_repeat_goes_on_to_the_applier() {
     assert!(super::settled(Some(applied)).is_some());
 }
 
+/// A change while a change of signed zones is not at its end is a 409 of its own type that names the
+/// open change. It leaves no row, so the same request under the same key goes through after that
+/// end. Break: the refusal mapped to another type, or a row kept for it.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_change_waits_for_a_change_of_signed_zones() {
+    let (_dir, router, manager) = served();
+    let request = || {
+        signed()
+            .method("PATCH")
+            .uri("/api/node")
+            .header("content-type", "application/json")
+            .header("idempotency-key", "waits")
+            .body(Body::from(r#"{"udp_workers": 4}"#))
+            .unwrap()
+    };
+    let open = config::CommandId::new("signs").unwrap();
+    config::open_change_for_tests(&manager, &open, true);
+    let before = manager.generations().current().unwrap();
+    let (status, body) = call(&router, request()).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(problem["type"], "/problems/not-settled");
+    let detail = problem["detail"].as_str().unwrap();
+    assert!(detail.contains("change signs of signed zones"), "{detail}");
+    config::open_change_for_tests(&manager, &open, false);
+    assert_eq!(manager.generations().current().unwrap(), before);
+    let (status, body) = call(&router, request()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
 /// A session in a later `Cookie` header is a credential that arrives, so it wins over the
 /// kernel's word on the socket: a viewer's session there changes nothing, though the first
 /// `Cookie` header holds another cookie alone. Review found the first header read alone, and

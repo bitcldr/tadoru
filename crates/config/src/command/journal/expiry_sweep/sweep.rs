@@ -14,7 +14,8 @@ use super::super::updates::{Bound, Head, Writing};
 use super::write;
 use super::{ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepRecorded};
 use crate::command::ZonesHandle;
-use crate::command::{Command, ConfigManager, Payload};
+use crate::command::applying::Purpose;
+use crate::command::{Command, ConfigManager, Payload, Shut};
 use zone_store::zone_clock::{Blocked, Limit, SharedClock};
 
 #[cfg(test)]
@@ -67,9 +68,14 @@ impl ZonesHandle<'_> {
         clock: &SharedClock,
         now: UnixSeconds,
     ) -> ExpiryOutcome {
-        let applying = match self.manager.hold_applying() {
+        let applying = match self.manager.hold_for(Purpose::Write) {
             Ok(applying) => applying,
-            Err(closed) => {
+            Err(shut @ Shut::NotSettled { .. }) => {
+                return ExpiryOutcome::Deferred {
+                    reason: crate::command::CommandError::from(shut).to_string(),
+                };
+            }
+            Err(closed @ Shut::Stopping) => {
                 return ExpiryOutcome::Failed {
                     reason: crate::command::CommandError::from(closed).to_string(),
                     recorded: SweepRecorded::Nothing,

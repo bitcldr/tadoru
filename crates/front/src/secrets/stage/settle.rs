@@ -308,7 +308,8 @@ impl Settling<'_> {
     ///
     /// # Errors
     ///
-    /// Where the applier is closed. Nothing was read or written then.
+    /// Where the applier is closed, and [`config::CommandError::NotSettled`] while a change of
+    /// signed zones bars every other writer. The stage was not acted on then, and it stays.
     pub(crate) fn settle(
         &self,
         manager: &config::ConfigManager,

@@ -14,6 +14,7 @@ use tadoru_core::{ChangeOrigin, CommandId, CommandState, UnixSeconds};
 
 use super::updates::{UpdateDone, UpdateFailed};
 use crate::command::ZonesHandle;
+use crate::command::applying::Purpose;
 use crate::command::{Command, Payload};
 use settings::cross_file::DNS01_LIFETIME;
 use settings::live::Snapshot;
@@ -448,7 +449,7 @@ impl ZonesHandle<'_> {
             action: AcmeAction::Add,
             digest: digest_of(zone, &owner, value),
         };
-        let _applying = match self.manager.hold_applying() {
+        let _applying = match self.manager.hold_for(Purpose::Read) {
             Ok(applying) => applying,
             Err(closed) => {
                 let error = crate::command::CommandError::from(closed);

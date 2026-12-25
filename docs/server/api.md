@@ -76,6 +76,10 @@ includes a body this server cannot read: one that is not JSON, one whose JSON a 
 cannot use, a missing content type, and a `PUT` body that is not text. A failure about a
 file also names the setting and the line.
 
+A change of the configuration can answer `409` with `not-settled`: an earlier change of signed
+zones has not settled, and `detail` names its command. Nothing was recorded, so send the same
+change again, with the same `Idempotency-Key`.
+
 A body past the limit of its route is a problem document too, `body-too-large`, which the
 guard gives before any handler. The limit is 16 MiB for the import of a zone and smaller for
 every other route. One answer is the framework's own, with a bare status and no problem

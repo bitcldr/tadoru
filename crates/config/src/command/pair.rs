@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use tadoru_core::{CommandId, CommandState, Revision};
 
+use crate::command::applying::Purpose;
 use crate::command::{Against, CommandError, ConfigManager};
 
 /// The settle of a transaction of a secret, on one manager.
@@ -105,8 +106,9 @@ impl<'a> Transactions<'a> {
     ///
     /// # Errors
     ///
-    /// [`CommandError::Stopping`] where the applier is closed, before any read and with no call of
-    /// `act`.
+    /// Before any read and with no call of `act`: [`CommandError::Stopping`] where the applier is
+    /// closed, and [`CommandError::NotSettled`] while a change of signed zones bars every other
+    /// writer.
     pub fn settle<T>(
         &self,
         command: Option<&CommandId>,
@@ -114,7 +116,7 @@ impl<'a> Transactions<'a> {
         held: Option<&state::prune_lock::PruneLock>,
         act: impl FnOnce(&mut Facts) -> T,
     ) -> Result<T, CommandError> {
-        let _applying = self.manager.hold_applying()?;
+        let _applying = self.manager.hold_for(Purpose::Write)?;
         let mut facts = facts_of(self.manager, command, against);
         let pointer = facts.pointer.clone();
         let done = act(&mut facts);
@@ -124,6 +126,22 @@ impl<'a> Transactions<'a> {
             self.manager.prune_chain(revision);
         }
         Ok(done)
+    }
+
+    /// Run `write`, the write of a stage of a secret, under the lock of the applier, so no change
+    /// of signed zones can start between the gate and the write. The lock covers the syncs of
+    /// `write`, as it covers those of the save that follows and of each DNS UPDATE, so a slow disk
+    /// holds the other writers here no longer than there. The wait for the lock has no bound, so
+    /// `write` looks at the deadline of its caller itself. A closed applier runs `write` with no
+    /// lock where no change is open: a stage that a stop leaves is settled by the next start.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::NotSettled`] while a change of signed zones bars every other writer, with no
+    /// call of `write`, also where the applier is closed.
+    pub fn stage<T>(&self, write: impl FnOnce() -> T) -> Result<T, CommandError> {
+        let _applying = self.manager.hold_for_stage()?;
+        Ok(write())
     }
 }
 

@@ -467,3 +467,51 @@ async fn an_unread_pace_reports_paced_with_no_refusal() {
         "{text}"
     );
 }
+
+/// A change of signed zones that opens between the plan and the submit of a round: the sync fails
+/// and is not of unknown outcome, so it spends no name of the window, and its zone waits for the
+/// first retry. No submit comes before that minute, and the pace is not fenced: another catalog
+/// zone syncs once the change ends, before the retry. Then the retry applies. Break: an error of
+/// unknown outcome in the round.
+#[cfg(debug_assertions)]
+#[tokio::test(start_paused = true)]
+async fn a_round_waits_for_a_change_of_signed_zones() {
+    let server = syncing(
+        &[
+            (X, catalog_meta(X, nowhere(), MAX)),
+            (Y, catalog_meta(Y, nowhere(), MAX)),
+        ],
+        true,
+    );
+    server.settle().await;
+    let open = config::CommandId::new("signs").unwrap();
+    let name = open.clone();
+    *server.hooks().between.lock().unwrap() = Some(Box::new(move |manager| {
+        config::open_change_for_tests(manager, &name, true);
+    }));
+    let submits = server.submits();
+    server.load(X, 1, &named("w", 2));
+    server
+        .until("the failed sync", Duration::from_secs(30), |server| {
+            server
+                .report(X)
+                .is_some_and(|report| report.last_sync.is_some())
+        })
+        .await;
+    let failed = tokio::time::Instant::now();
+    let outcome = |server: &Synced| {
+        let report = server.report(X).expect("a report");
+        report.last_sync.map(|last| last.outcome)
+    };
+    assert_eq!(outcome(&server), Some(zone::catalog::SyncOutcome::Failed));
+    tokio::time::advance(Duration::from_secs(50)).await;
+    server.settle().await;
+    assert_eq!(server.submits(), submits + 1, "no try before the retry");
+    config::open_change_for_tests(&server.running.manager, &open, false);
+    server.load(Y, 1, &named("y", 1));
+    synced(&server, 1).await;
+    assert!(tokio::time::Instant::now() < failed + Duration::from_secs(58));
+    synced(&server, 2).await;
+    assert_eq!(outcome(&server), Some(zone::catalog::SyncOutcome::Applied));
+    assert_eq!(server.members().len(), 3);
+}
