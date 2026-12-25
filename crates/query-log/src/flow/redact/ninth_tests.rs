@@ -705,12 +705,10 @@ fn a_cut_while_a_ninth_purge_of_clients_waits_for_its_seal_goes_on_after_a_start
             job: at_image.id,
             request: 0,
         };
-        until_done_within(
-            &cut,
-            ticket,
-            Duration::from_secs(1) + MARGIN,
-            &format!("{said}: the end of the job"),
-        );
+        // The last second of the hour goes first: the wait gives each second of the clock a half
+        // second of real time, and the job cannot end before it.
+        cut.step(Duration::from_secs(1));
+        until_done_within(&cut, ticket, MARGIN, &format!("{said}: the end of the job"));
         let (questions, devices, estimated) = ordinary_seal(&cut, hour)
             .unwrap_or_else(|| panic!("{said}: no ordinary seal of the hour"));
         assert_eq!(questions, kept_rows.len() as u64, "{said}: the questions");

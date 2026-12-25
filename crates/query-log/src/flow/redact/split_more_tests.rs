@@ -50,8 +50,9 @@ pub(super) fn put_job(run: &Run, job: &crate::frame::Job) {
 
 /// R-1. Each crash image from the roll of the reserve to its write into the job, then a start: no number
 /// of a segment is on two files, the open segment of the start is past each reserved number, and
-/// the job ends with each row once. Break: the job names the reserve before the roll, and the turn
-/// that writes the parts does not check it.
+/// the job ends with each row once. An image that a start cannot tell from one before it runs no
+/// start. Break: the job names the reserve before the roll, and the turn that writes the parts does
+/// not check it.
 #[test]
 fn a_cut_in_the_reserve_leaves_no_number_twice() {
     let run = started(&gaps_and_rows());
@@ -66,6 +67,7 @@ fn a_cut_in_the_reserve_leaves_no_number_twice() {
     until_done(&run, ticket);
     let from = from.load(Ordering::Acquire);
     let mut images = 0;
+    let mut seen = BTreeSet::new();
     let mut past_record = false;
     run.recorder.each_image(from, &mut |image| {
         if past_record {
@@ -80,6 +82,9 @@ fn a_cut_in_the_reserve_leaves_no_number_twice() {
             past_record = true;
         }
         images += 1;
+        if !seen.insert(image.as_a_start_reads()) {
+            return;
+        }
         let mut cut = Run::new();
         image.write_to(cut.root.path()).unwrap();
         attach_again(&mut cut);

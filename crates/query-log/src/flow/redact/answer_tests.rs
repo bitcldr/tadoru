@@ -362,8 +362,16 @@ fn cut_around_the_seal(column: Column, purge: bool) {
         );
     }
     let (mut images, mut seen) = (0, std::collections::BTreeSet::new());
+    let mut starts = std::collections::BTreeSet::new();
     run.recorder.each_image(from, &mut |image| {
         if image.cut > to || !seen.insert(key(image)) {
+            return;
+        }
+        // An image that a start cannot tell from one before it runs no start. The image that lost
+        // no op of its cut runs one all the same, so each `.new` stands once with all its bytes,
+        // which the walk for the values reads if the job leaves it.
+        let lost = image.describe().contains("; ");
+        if !starts.insert(image.as_a_start_reads()) && lost {
             return;
         }
         images += 1;

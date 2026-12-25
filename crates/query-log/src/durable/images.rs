@@ -212,9 +212,9 @@ impl Image {
     }
 
     /// What a start of the log can tell of this image: each path, its bytes, and its inode, so each
-    /// name of one file. No start reads a `.new` of a segment: it takes the name and the blocks of
-    /// the file, then deletes it, leaves it to a backup, or cuts it to nothing before a write. So a
-    /// `.new` counts by its blocks alone.
+    /// name of one file. No start and no job after it reads a `.new` of the store: it takes the name
+    /// and the blocks of the file, then deletes it, leaves it, or cuts it to nothing before a write.
+    /// So a `.new` counts by its blocks alone.
     pub(crate) fn as_a_start_reads(&self) -> Vec<(String, Entry, Option<Id>)> {
         let page = usize::try_from(SECTOR).unwrap();
         self.tree
@@ -222,7 +222,7 @@ impl Image {
             .map(|(path, entry)| {
                 let entry = match entry {
                     Entry::File(bytes)
-                        if path.starts_with("telemetry/log/") && path.ends_with(".seg.new") =>
+                        if path.starts_with("telemetry/") && path.ends_with(".new") =>
                     {
                         Entry::File(vec![0; bytes.len().div_ceil(page)])
                     }
