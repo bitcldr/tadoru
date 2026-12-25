@@ -178,6 +178,21 @@ const ADDITIVE: &[(&str, &str, usize, &str)] = &[
         "the re-export of `state_file::testing` as `state::testing`, the fixtures of the state file \
          for the tests of other crates, which no path of production calls",
     ),
+    (
+        "crates/zone/src/lib.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`fixtures`, the data that the tests of this crate and of other crates build a zone with, \
+         in a release build too. It only calls the public parts of a zone, and no path of \
+         production calls it",
+    ),
+    (
+        "crates/zone/src/sign.rs",
+        "any(test, feature = \"test-support\")",
+        1,
+        "`sign::chain_of`, the NSEC chain of a zone for `fixtures`, which no path of production \
+         calls",
+    ),
 ];
 
 #[test]

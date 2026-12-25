@@ -1,8 +1,13 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+use std::mem::size_of;
 use std::sync::Arc;
 
-use dns_proto::{IpNet, Name, Record};
+use dns_proto::{
+    Algorithm, Class, Dnskey, DnskeyFlags, IpNet, Name, RData, Record, RecordType, Ttl, heap_block,
+};
+
+use super::{map, records, sum};
 
 use crate::{
     NamePattern, Overrides, TransferRule, TransferRules, UpdatePolicy, UpdateRule, UpdateTypes,
@@ -404,4 +409,48 @@ fn times_stored_after_removals_hold_no_room() {
     assert_eq!(zone.times.capacity(), 0);
     zone.keep_times(kept);
     assert!(zone.times.capacity() >= 1);
+}
+
+/// The index of a signed zone is two heap blocks of its own, beside the records of the overlay.
+///
+/// Break: leave the index out of the sum of the overlay.
+#[test]
+fn the_index_of_a_signed_zone_counts() {
+    let owners: Vec<String> = (0..50)
+        .map(|at| format!("{}{at:02}", "n".repeat(60)))
+        .collect();
+    let body: String = owners
+        .iter()
+        .map(|owner| format!("{owner} IN A 192.0.2.1\n"))
+        .collect();
+    let source = zone(&body);
+    let soa = source
+        .holds()
+        .find(|record| record.record_type() == RecordType::SOA)
+        .unwrap()
+        .clone();
+    let key = Dnskey::new(
+        DnskeyFlags::new(257),
+        Dnskey::PROTOCOL,
+        Algorithm::ECDSAP256SHA256,
+        vec![1; 64],
+    );
+    let ttl = Ttl::new(3_600).unwrap();
+    let apex = source.apex().clone();
+    let mut overlay = vec![Record::new(apex, Class::IN, ttl, RData::Dnskey(key))];
+    overlay.extend(crate::fixtures::signed_chain(&source, 1, 2));
+    let signed = source.with_signed(soa, overlay).unwrap();
+    let held = signed.signed().unwrap();
+    // Each key of the fifty names has more than 60 octets, and each has its offset.
+    let index = held.index_heap_bound();
+    assert!(index >= owners.len() * (60 + 4), "{index}");
+    let rest = sum([
+        heap_block(16 + size_of::<crate::Signed>()),
+        held.soa.heap_bound(),
+        held.fields.mname.heap_bound(),
+        held.fields.rname.heap_bound(),
+        map(&held.owners, records),
+        records(&held.apex_any),
+    ]);
+    assert_eq!(super::signed(held), rest + index);
 }

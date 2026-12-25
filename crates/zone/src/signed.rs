@@ -10,6 +10,8 @@
 //! difference, [`Zone::digest`], an answer at the apex and NOTIFY read the served form. For a zone
 //! with no overlay the two are the same.
 
+mod proof;
+
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -21,7 +23,9 @@ use dns_proto::{
 use crate::digest::wire_form;
 use crate::sign::nsec3;
 use crate::signed_file::Denial;
-use crate::{Found, MAX_SET_RECORDS, Origin, Zone, key_of, record_key};
+use crate::{MAX_SET_RECORDS, Origin, Zone, key_of, record_key};
+use proof::Chain;
+pub use proof::{DenialProof, ProofError, Proven};
 
 /// The octets of a transfer message that a record of the overlay leaves free: for the header, the
 /// question, the OPT record and the TSIG record of that message. A longer record would fit no
@@ -48,6 +52,8 @@ pub struct Signed {
     /// The answer to ANY at the apex: the source records there with the served SOA, the DNSKEY
     /// records and the NSEC3PARAM record.
     pub(crate) apex_any: Vec<Record<'static>>,
+    /// The owners of the NSEC records, in canonical order. A proof searches it.
+    chain: Chain,
 }
 
 impl Signed {
@@ -59,6 +65,7 @@ impl Signed {
             fields: self.fields.clone(),
             owners: HashMap::new(),
             apex_any: Vec::new(),
+            chain: Chain::default(),
         }
     }
 
@@ -171,6 +178,8 @@ pub enum SignedError {
     OtherDenial,
     #[error("a signed form has NSEC records or NSEC3 records, and this one has both")]
     TwoChains,
+    #[error("a signed form holds a chain of denial, and this one holds none")]
+    NoChain,
     #[error("the NSEC or NSEC3 chain breaks at {name}")]
     Chain { name: Name<'static> },
     #[error("the NSEC or NSEC3 record of {name} does not name the types that the zone has there")]
@@ -349,7 +358,7 @@ impl Zone {
     /// Signer's Name is the apex, its Labels field counts the labels of its owner, and its
     /// Signature field is not empty.
     ///
-    /// The chain is one whole chain of NSEC records or of NSEC3 records, or there is none. A whole
+    /// The chain is one whole chain of NSEC records or of NSEC3 records. A whole
     /// chain has one signed record for each name with a record and for each delegation, and with
     /// NSEC3 for each empty non-terminal too. Each record names the next of these names in canonical
     /// order, or the next of their hashes, and the types that the zone has at the name. Beside NSEC3
@@ -437,7 +446,7 @@ impl Zone {
             set.shrink_to_fit();
         }
         owners.shrink_to_fit();
-        self.check_chain(&owners, denial)?;
+        let chain = self.check_chain(&owners, denial)?;
         let made = owners
             .get(&apex_key)
             .into_iter()
@@ -460,6 +469,7 @@ impl Zone {
             fields,
             owners,
             apex_any,
+            chain,
         }));
         Ok(self)
     }
@@ -540,12 +550,15 @@ impl Zone {
 
     /// Refuse the chain of `overlay` where it is not one whole chain of this source, in the form
     /// `denial`.
-    fn check_chain(&self, overlay: &Owners, denial: Option<Denial>) -> Result<(), SignedError> {
-        match chain_kind(overlay.values().flatten(), denial)? {
-            Some(Denial::Nsec) => self.check_nsec(overlay)?,
-            Some(Denial::Nsec3) => self.check_nsec3(overlay)?,
-            None => {}
-        }
+    fn check_chain(&self, overlay: &Owners, denial: Option<Denial>) -> Result<Chain, SignedError> {
+        let chain = match chain_kind(overlay.values().flatten(), denial)? {
+            Some(Denial::Nsec) => Some(self.check_nsec(overlay)?),
+            Some(Denial::Nsec3) => {
+                self.check_nsec3(overlay)?;
+                Some(Chain::default())
+            }
+            None => None,
+        };
         // Each record of the chain stands where it has to, so any other signature of one is stray.
         for held in overlay.values() {
             let stands = |rtype| held.iter().any(|record| record.record_type() == rtype);
@@ -557,7 +570,7 @@ impl Zone {
                 }
             }
         }
-        Ok(())
+        chain.ok_or(SignedError::NoChain)
     }
 
     /// Refuse NSEC3 records that are not one whole chain. The hashes come from the source and not
@@ -611,12 +624,13 @@ impl Zone {
     ///
     /// The walk starts at the apex and each step goes ahead, so it ends. Where it visits as many
     /// names as need a record, it visits each of them, and each record names the direct successor.
-    fn check_nsec(&self, overlay: &Owners) -> Result<(), SignedError> {
+    fn check_nsec(&self, overlay: &Owners) -> Result<Chain, SignedError> {
         if let Some(name) = self.empty_wildcard() {
             return Err(SignedError::EmptyWildcard { name });
         }
         let mut at = &self.apex;
         let mut steps = 0;
+        let mut chain = Chain::default();
         loop {
             let name = || at.clone();
             let key = key_of(at);
@@ -636,10 +650,12 @@ impl Zone {
                 return Err(SignedError::ChainTypes { name: name() });
             }
             steps += 1;
+            chain.push(&key);
             let next = &nsec.next_domain_name;
             let last = *next == self.apex;
             if last && steps == self.names.len() + self.cuts.len() {
-                return Ok(());
+                chain.shrink_to_fit();
+                return Ok(chain);
             }
             if last || next.canonical_cmp(at) != Ordering::Greater {
                 return Err(SignedError::Chain { name: name() });
@@ -711,35 +727,6 @@ impl Zone {
             self.denial_ttl(),
             RData::Soa(self.served_soa().clone()),
         )
-    }
-
-    /// The answer of the overlay to `rtype` at `name`, whose key is `key`, where `name` is the
-    /// apex of a signed zone and the overlay has its own answer. `None` leaves the question to the source.
-    #[cold]
-    pub(crate) fn served_apex<'z>(
-        &'z self,
-        name: &Name<'_>,
-        key: &[u8],
-        rtype: RecordType,
-    ) -> Option<Found<'z>> {
-        let signed = self.signed.as_deref()?;
-        if *name != self.apex {
-            return None;
-        }
-        let records = match rtype {
-            RecordType::SOA => std::slice::from_ref(&signed.soa),
-            RecordType::ANY => &signed.apex_any,
-            RecordType::DNSKEY | RecordType::NSEC3PARAM => {
-                let types = signed
-                    .at(key)
-                    .chunk_by(|one, other| one.record_type() == other.record_type());
-                let mut of =
-                    types.filter(|set| set.iter().any(|record| record.record_type() == rtype));
-                of.next().unwrap_or_default()
-            }
-            _ => return None,
-        };
-        (!records.is_empty()).then_some(Found::Data(records))
     }
 
     /// Every record that the zone serves: those of [`Zone::holds`], with the served SOA in the

@@ -390,28 +390,6 @@ fn alter(records: &mut [Record<'static>], owner: &str, change: impl FnOnce(&mut 
     change(found.unwrap());
 }
 
-/// A version from before the chain: the next run makes one, and the run after it changes nothing.
-#[test]
-fn a_version_with_no_chain_gets_one_and_then_stays() {
-    let keys = [TestKey::csk(1)];
-    let source = read(5, &cuts());
-    let signed = first(&source, &keys, 5);
-    let mut records = overlay(&signed);
-    records.retain(|record| {
-        record.record_type() != RecordType::NSEC && !covers(record, RecordType::NSEC)
-    });
-    let soa = signed.soa_record().unwrap().clone();
-    let old = Arc::new(Zone::clone(&source).with_signed(soa, records).unwrap());
-    let version = changed(next(&source, &old, &keys, NOW))
-        .finish(Serial::new(6), &keys, &FREE)
-        .unwrap();
-    // The apex, `ns` and three cuts, and the SOA.
-    assert_eq!(version.work().signatures, 5 + 1);
-    let served = Arc::new(version.into_zone());
-    let version = same(next(&source, &served, &keys, NOW));
-    assert_eq!(version.work().signatures, 0);
-}
-
 #[test]
 fn the_gate_takes_one_whole_chain_that_fits_the_source_and_no_other() {
     let keys = [TestKey::csk(1)];
@@ -567,8 +545,7 @@ fn the_gate_takes_one_whole_chain_that_fits_the_source_and_no_other() {
     );
 }
 
-/// The signer makes no such chain, so it is written by hand: the gate says no by itself. With no
-/// chain the same source passes, because its answers need no NSEC yet.
+/// The signer makes no such chain, so it is written by hand: the gate says no by itself.
 #[test]
 fn the_gate_refuses_a_chain_over_an_empty_wildcard() {
     let keys = [TestKey::csk(1)];
@@ -601,5 +578,5 @@ fn the_gate_refuses_a_chain_over_an_empty_wildcard() {
     records.retain(|record| {
         record.record_type() != RecordType::NSEC && !covers(record, RecordType::NSEC)
     });
-    attach(records).unwrap();
+    assert_eq!(attach(records).unwrap_err(), SignedError::NoChain);
 }

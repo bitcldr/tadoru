@@ -887,7 +887,7 @@ fn the_gate_holds_the_parameters_the_lifetime_and_the_case() {
             "{refused:?}"
         );
     }
-    assert_eq!(chainless(RecordType::DNSKEY), Ok(()));
+    assert_eq!(chainless(RecordType::DNSKEY), Err(SignedError::NoChain));
 
     // An owner that is no hash, another lifetime, and a capital letter.
     let edit = |of: &dyn Fn(&Record<'static>) -> bool, change: &dyn Fn(&mut Record<'static>)| {

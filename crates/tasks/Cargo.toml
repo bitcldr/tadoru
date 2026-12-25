@@ -69,6 +69,8 @@ config = { workspace = true, features = ["test-support"] }
 state = { workspace = true, features = ["test-support"] }
 # The signed root of `resolver::testing`, for the tests of the anchor task.
 resolver = { workspace = true, features = ["test-signing"] }
+# The chain of a signed zone that the tests of NOTIFY build.
+zone = { workspace = true, features = ["test-support"] }
 # The rows and the health that the API shows, which the tests of the expiry sweep hold its report
 # to, and their JSON.
 api.workspace = true

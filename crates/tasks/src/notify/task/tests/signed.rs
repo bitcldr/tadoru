@@ -32,7 +32,9 @@ fn a_signed_zone_notifies_its_served_serial() {
         Ttl::new(3_600).unwrap(),
         RData::Dnskey(key),
     );
-    let zone = zone.with_signed(record.clone(), vec![key]).unwrap();
+    let mut overlay = vec![key];
+    overlay.extend(zone::fixtures::signed_chain(&zone, 1, 2));
+    let zone = zone.with_signed(record.clone(), overlay).unwrap();
     assert_eq!(zone.soa().serial, Serial::new(5));
     let snapshot = snapshot(1, settings::Server::default(), vec![zone]);
 

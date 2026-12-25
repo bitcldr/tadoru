@@ -41,8 +41,11 @@ mod differences;
 mod digest;
 mod document;
 mod edit;
+mod encloser;
 mod expire;
 mod export;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures;
 mod footprint;
 pub mod journal;
 mod learned_stub;
@@ -114,7 +117,7 @@ pub use refreshed::Refreshed;
 pub use replay::ReplayError;
 pub use reserve::RecordReserve;
 pub use serial::SerialScheme;
-pub use signed::{Signed, SignedError};
+pub use signed::{DenialProof, ProofError, Proven, Signed, SignedError};
 pub use stub::{
     MAX_STUB_ADDRESSES, MAX_STUB_SERVERS, StubError, StubServer, StubServers, StubWarning,
 };
@@ -3146,7 +3149,7 @@ impl Zone {
         }
 
         if self.signed.is_some()
-            && let Some(found) = self.served_apex(name, key, rtype)
+            && let Some(found) = self.served_generated(name, key, rtype)
         {
             return found;
         }
@@ -3269,25 +3272,8 @@ impl Zone {
     fn wildcard_source(&self, name: &Name<'_>) -> WildcardSource<'_> {
         let mut buffer = [0u8; KEY];
         let full = key_in(name, &mut buffer);
-        // One label up from `name`. A caller reaches here only once `name` itself is missing
-        // from `names`, and the apex is always there, so `name` holds strictly more labels than
-        // the apex and this is never the root.
-        let mut ancestor = strip_label(full);
-        let closest = loop {
-            let Some(candidate) = ancestor else {
-                // Unreachable: a descendant's key ends in the apex's own key, byte for byte, and
-                // the apex is always in `names`. `None` rather than a panic, because a query path
-                // that can panic is a query path a bug can stop.
-                return WildcardSource::None;
-            };
-            // The owner of a cut exists, though the zone holds no data there.
-            if self.names.contains_key(candidate)
-                || self.empty.contains(candidate)
-                || (!self.cuts.is_empty() && self.cuts.contains_key(candidate))
-            {
-                break candidate;
-            }
-            ancestor = strip_label(candidate);
+        let Some(closest) = self.encloser(full) else {
+            return WildcardSource::None;
         };
 
         let mut wildcard_key = Vec::with_capacity(2 + closest.len());
@@ -3348,6 +3334,14 @@ impl Zone {
             WildcardSource::Empty => return Found::NoData,
             WildcardSource::None => return Found::Missing,
         };
+
+        // The record of the chain is in the overlay, and it is there beside a CNAME too.
+        if rtype == RecordType::NSEC
+            && self.signed.is_some()
+            && let Some(found) = self.made_nsec(&held.name, name)
+        {
+            return found;
+        }
 
         let owner = name.clone().into_owned();
         if rtype == RecordType::ANY {

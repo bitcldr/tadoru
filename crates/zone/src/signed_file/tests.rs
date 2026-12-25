@@ -10,6 +10,7 @@ use super::{
     OtherSource, PREFIX, Policy, SignedFile, SignedFileError, VersionId, checksum,
 };
 use crate::digest::{Hasher, wire_form};
+use crate::fixtures::signed_chain;
 use crate::journal::JournalId;
 use crate::{ContentDigest, Owners, SignedError, Zone, ZoneId};
 
@@ -101,7 +102,8 @@ fn rrsig(owner: &str, covered: RecordType, mark: u8) -> Record<'static> {
     signature_of(owner, covered, fields)
 }
 
-fn overlay(mark: u8) -> Vec<Record<'static>> {
+/// The DNSKEY set and the signatures over the sets of the source.
+fn sets(mark: u8) -> Vec<Record<'static>> {
     vec![
         dnskey(),
         rrsig("example.test", RecordType::SOA, mark),
@@ -110,6 +112,13 @@ fn overlay(mark: u8) -> Vec<Record<'static>> {
         rrsig("Mixed.example.test", RecordType::TXT, mark),
         rrsig("sub.example.test", RecordType::DS, 1),
     ]
+}
+
+/// [`sets`] with the chain of the source.
+fn overlay(mark: u8) -> Vec<Record<'static>> {
+    let mut records = sets(mark);
+    records.extend(signed_chain(&source(), key().key_tag(), 1));
+    records
 }
 
 fn soa(zone: &Zone, serial: u32) -> Record<'static> {
@@ -157,6 +166,13 @@ fn file_of(zone: &Zone, made: &Made) -> Vec<u8> {
     file
 }
 
+/// The version of `zone` with no form of a chain, so the header can name each form.
+fn of_any_kind(zone: &Zone) -> Encoded {
+    let mut encoded = Encoded::of(zone).unwrap();
+    encoded.denial = None;
+    encoded
+}
+
 fn read(file: &[u8]) -> Result<SignedFile, SignedFileError> {
     SignedFile::read_from(&apex(), file.len() as u64, &mut &file[..])
 }
@@ -180,6 +196,11 @@ fn resummed(mut file: Vec<u8>) -> Vec<u8> {
 
 /// A file with a right header and a right digest over `forms`, in the order that they have.
 fn crafted(forms: Vec<Vec<u8>>) -> Vec<u8> {
+    crafted_as(forms, &made())
+}
+
+/// [`crafted`] with the header of `made`.
+fn crafted_as(forms: Vec<Vec<u8>>, made: &Made) -> Vec<u8> {
     let mut hasher = Hasher::new(forms.len() as u64);
     for form in &forms {
         hasher.form(form);
@@ -196,7 +217,7 @@ fn crafted(forms: Vec<Vec<u8>>) -> Vec<u8> {
         forms,
     };
     let mut file = Vec::new();
-    encoded.write_to(&made(), &mut file).unwrap();
+    encoded.write_to(made, &mut file).unwrap();
     file
 }
 
@@ -315,10 +336,12 @@ fn a_written_file_reads_back_with_its_header() {
                     change: change.clone(),
                 };
                 let mut file = Vec::new();
-                let encoded = Encoded::of(&zone).unwrap();
+                let encoded = of_any_kind(&zone);
                 let written = encoded.write_to(&made, &mut file).unwrap();
-                let back = read(&file).unwrap();
-                assert_eq!(*back.header(), written);
+                // The reader of the whole file holds the header to the chain of the body.
+                if denial == Denial::Nsec {
+                    assert_eq!(*read(&file).unwrap().header(), written);
+                }
                 assert_eq!(*written.made(), made);
                 assert_eq!(written.version(), encoded.version());
                 assert_eq!(written.version().digest, zone.digest());
@@ -355,7 +378,8 @@ fn the_header_of_form_1_has_these_octets() {
             command: [0x77; 16],
         },
     };
-    let file = file_of(&zone, &made);
+    let mut file = Vec::new();
+    of_any_kind(&zone).write_to(&made, &mut file).unwrap();
     let body = file.len() - header_of(&file);
     let mut header = Vec::new();
     header.extend_from_slice(b"TDRSIGN\0\x00\x01\x00\x00");
@@ -736,7 +760,7 @@ fn chained() -> Zone {
         ("sub.example.test", &[T::NS, T::DS]),
         ("www.example.test", &[T::A]),
     ];
-    let mut records = overlay(7);
+    let mut records = sets(7);
     for (at, (owner, types)) in names.iter().enumerate() {
         let nsec = Nsec {
             next_domain_name: name(names[(at + 1) % names.len()].0),
@@ -851,6 +875,32 @@ fn an_empty_signature_and_a_capital_in_the_chain_are_refused_in_a_file_and_by_th
     }
 }
 
+/// A file of a build before the chain reads, and goes onto no source.
+///
+/// Break: let the gate pass an overlay with no record of a chain where a header names its form.
+#[test]
+fn a_file_with_no_chain_reads_and_gives_no_zone() {
+    let forms = changed_from(&chained(), |records| {
+        records.retain(|record| {
+            let covers_nsec = matches!(&record.rdata,
+                RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::NSEC);
+            record.record_type() != RecordType::NSEC && !covers_nsec
+        });
+    });
+    for denial in [Denial::Nsec, Denial::Nsec3] {
+        let mut made = made();
+        made.policy.denial = denial;
+        let file = read(&crafted_as(forms.clone(), &made)).unwrap();
+        assert_eq!(file.header().made().policy.denial, denial);
+        let error = file.onto(source()).unwrap_err();
+        assert_eq!(
+            error,
+            OtherSource::Refused(SignedError::NoChain),
+            "{denial:?}"
+        );
+    }
+}
+
 /// The writer makes no such file, so the test takes the form of the chain away from it.
 #[test]
 fn a_file_that_names_another_chain_than_it_has_is_not_written_and_not_read() {
@@ -872,9 +922,6 @@ fn a_file_that_names_another_chain_than_it_has_is_not_written_and_not_read() {
     let records = chained().signed().unwrap().records().cloned().collect();
     let gate = source().with_signed_by(soa(&source(), N), records, Denial::Nsec3);
     assert_eq!(gate.unwrap_err(), SignedError::OtherDenial);
-    // A version with no chain names either.
-    let plain = file_of(&signed(), &other);
-    assert!(read(&plain).unwrap().onto(source()).is_ok());
 }
 
 /// Each record is right on its own, and so is the digest over the body.
@@ -1039,6 +1086,7 @@ fn a_random_signed_zone_comes_back_through_its_file() {
                 records.push(signature_of(owner, *rtype, fields));
             }
         }
+        records.extend(signed_chain(&zone, key().key_tag(), 4));
         let served = soa(&zone, draw.below(u64::from(u32::MAX)) as u32);
         let signed = zone.clone().with_signed(served, records).unwrap();
         let file = file_of(&signed, &made());

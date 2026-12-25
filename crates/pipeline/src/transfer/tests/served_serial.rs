@@ -66,8 +66,9 @@ fn signed(zone: zone::Zone, served: u32) -> zone::Zone {
         Ttl::new(300).expect("a ttl"),
         RData::Rrsig(signature),
     );
-    zone.with_signed(soa, vec![key, record])
-        .expect("a signed zone")
+    let mut overlay = vec![key, record];
+    overlay.extend(zone::fixtures::signed_chain(&zone, 1, 2));
+    zone.with_signed(soa, overlay).expect("a signed zone")
 }
 
 fn version(served: u32) -> zone::Zone {
@@ -331,14 +332,13 @@ fn a_dnskey_of_the_size_limit_at_the_longest_apex_goes_into_a_transfer_message()
         .holds()
         .find(|record| record.record_type() == RecordType::SOA);
     let soa = soa.expect("a SOA").clone();
-    assert!(
-        zone.clone()
-            .with_signed(soa.clone(), vec![key(limit - key(0).wire_len() + 1)])
-            .is_err()
-    );
-    let signed = zone
-        .with_signed(soa, vec![longest.clone()])
-        .expect("a signed zone");
+    let chain = zone::fixtures::signed_chain(&zone, 1, 2);
+    let with = |record| {
+        let overlay = [vec![record], chain.clone()].concat();
+        zone.clone().with_signed(soa.clone(), overlay)
+    };
+    assert!(with(key(limit - key(0).wire_len() + 1)).is_err());
+    let signed = with(longest.clone()).expect("a signed zone");
     let dnskey = signed
         .transfer_order()
         .filter(|record| record.record_type() == RecordType::DNSKEY);

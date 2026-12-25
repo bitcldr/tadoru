@@ -60,10 +60,12 @@ fn version(source: u32, served: u32) -> Zone {
         vec![2; 64],
     );
     let record = |ttl, rdata| Record::new(apex(), Class::IN, Ttl::new(ttl).unwrap(), rdata);
-    let overlay = vec![
+    let tag = key.key_tag();
+    let mut overlay = vec![
         record(3_600, RData::Dnskey(key)),
         record(300, RData::Rrsig(signature)),
     ];
+    overlay.extend(zone::fixtures::signed_chain(&zone, tag, 2));
     zone.with_signed(soa, overlay).unwrap()
 }
 

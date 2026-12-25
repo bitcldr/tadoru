@@ -956,6 +956,19 @@ impl Version {
     }
 }
 
+/// The NSEC records of `source`, in canonical order, for the fixtures of a signed form
+/// ([`crate::fixtures::signed_chain`]).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn chain_of(source: &Zone) -> Vec<Record<'static>> {
+    let free = Limit {
+        signatures: usize::MAX,
+        octets: usize::MAX,
+        stop: &|| false,
+    };
+    let chain = nsec::chain(source, &free).unwrap_or_default();
+    chain.into_iter().map(|(_, record)| record).collect()
+}
+
 /// Refuse a source that a signer leaves alone, by what it is and what it holds, and one that can
 /// have no chain of `denial`. It needs no key, so a caller can ask it before it makes one.
 /// [`Draft::of`] asks the same. For NSEC3 it hashes each name.

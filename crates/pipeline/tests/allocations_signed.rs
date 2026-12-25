@@ -40,7 +40,9 @@ fn a_lookup_at_the_apex_of_a_signed_zone_allocates_nothing() {
         Ttl::new(3_600).expect("a ttl"),
         RData::Dnskey(key),
     );
-    let zone = zone.with_signed(soa, vec![key]).expect("a signed zone");
+    let mut overlay = vec![key];
+    overlay.extend(zone::fixtures::signed_chain(&zone, 1, 2));
+    let zone = zone.with_signed(soa, overlay).expect("a signed zone");
     let name = Name::from_text("ExAmPlE.TeSt").expect("a name");
 
     let _profiler = dhat::Profiler::builder().testing().build();

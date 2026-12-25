@@ -122,6 +122,7 @@ fn signed(signed: &crate::Signed) -> usize {
         signed.fields.rname.heap_bound(),
         map(&signed.owners, records),
         records(&signed.apex_any),
+        signed.index_heap_bound(),
     ])
 }
 

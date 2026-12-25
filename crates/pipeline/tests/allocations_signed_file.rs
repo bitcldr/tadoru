@@ -70,6 +70,7 @@ fn signed(hosts: u32, octets: usize) -> Zone {
             RData::Rrsig(signature),
         ));
     }
+    overlay.extend(zone::fixtures::signed_chain(&zone, key.key_tag(), 2));
     zone.with_signed(soa, overlay).expect("a signed zone")
 }
 

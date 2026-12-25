@@ -24,7 +24,9 @@ fn version() -> Encoded {
         vec![1; 64],
     );
     let ttl = Ttl::new(3_600).expect("a ttl");
-    let overlay = vec![Record::new(apex, Class::IN, ttl, RData::Dnskey(key))];
+    let tag = key.key_tag();
+    let mut overlay = vec![Record::new(apex, Class::IN, ttl, RData::Dnskey(key))];
+    overlay.extend(zone::fixtures::signed_chain(&zone, tag, 2));
     Encoded::of(&zone.with_signed(soa, overlay).expect("a signed zone")).expect("a version")
 }
 

@@ -9,6 +9,7 @@ use dns_proto::{
 
 use super::{MAX_SIGNED_RECORD, SignedError};
 use crate::digest::wire_form;
+use crate::fixtures::signed_chain;
 use crate::journal::{Noted, Transaction};
 use crate::{
     Budget, Change, Found, Notes, Publish, Published, RecordComment, Refreshed, Served, Zone,
@@ -111,15 +112,22 @@ fn rrsig(owner: &str, covered: RecordType, tag: u8) -> Record<'static> {
     signature(owner, covered, tag, &fields(owner, covered))
 }
 
-/// The overlay of the tests, whose signatures carry `tag`.
+/// The overlay of the tests, whose signatures over the sets of the source carry `tag`.
 fn overlay(tag: u8) -> Vec<Record<'static>> {
-    vec![
+    overlay_of(&source(), tag)
+}
+
+/// [`overlay`] with the chain of `zone`, which comes after the other records.
+fn overlay_of(zone: &Zone, tag: u8) -> Vec<Record<'static>> {
+    let mut records = vec![
         dnskey(1),
         rrsig("example.test", RecordType::SOA, tag),
         rrsig("example.test", RecordType::DNSKEY, 1),
         rrsig("ns.example.test", RecordType::A, tag),
         rrsig("sub.example.test", RecordType::DS, 1),
-    ]
+    ];
+    records.extend(signed_chain(zone, 1, 1));
+    records
 }
 
 /// The SOA record of `zone` with `serial`.
@@ -138,7 +146,8 @@ fn soa(zone: &Zone, serial: u32) -> Record<'static> {
 
 fn sign(zone: Zone, serial: u32, tag: u8) -> Zone {
     let soa = soa(&zone, serial);
-    zone.with_signed(soa, overlay(tag)).unwrap()
+    let records = overlay_of(&zone, tag);
+    zone.with_signed(soa, records).unwrap()
 }
 
 fn serial(record: &Record<'_>) -> u32 {
@@ -210,7 +219,7 @@ fn each_served_place_reads_the_served_form_and_the_source_stays() {
     let negative = zone.negative_soa();
     assert_eq!((serial(&negative), negative.ttl.seconds()), (N, 300));
     let short = read_at(S, 60, 300, &body("192.0.2.80"));
-    let mut records = overlay(1);
+    let mut records = overlay_of(&short, 1);
     let mut fitting = fields("example.test", RecordType::SOA);
     (fitting.ttl, fitting.original_ttl) = (60, 60);
     records[1] = signature("example.test", RecordType::SOA, 1, &fitting);
@@ -387,13 +396,19 @@ fn a_signed_form_holds_a_dnskey_set_of_one_lifetime() {
     }
     let mut second = dnskey(2);
     second.ttl = dnskey(1).ttl;
-    assert!(with(vec![dnskey(1), second]).is_ok());
+    let mut two = vec![dnskey(1), second];
+    two.extend(signed_chain(&source(), 1, 1));
+    assert!(with(two).is_ok());
 }
 
 #[test]
 fn each_field_of_a_signature_fits_its_owner_and_the_set_that_it_covers() {
     let zone = || read(&format!("{}*.w IN A 192.0.2.90\n", body("192.0.2.80")));
-    let with = |record| zone().with_signed(soa(&zone(), N), vec![dnskey(1), record]);
+    let with = |record| {
+        let mut records = vec![dnskey(1), record];
+        records.extend(signed_chain(&zone(), 1, 1));
+        zone().with_signed(soa(&zone(), N), records)
+    };
     for (owner, covered) in [
         ("example.test", RecordType::SOA),
         ("example.test", RecordType::NS),
@@ -475,7 +490,9 @@ fn a_record_of_the_size_limit_is_taken_and_one_octet_over_is_refused() {
         };
         let record = key(length - key(0).wire_len());
         assert_eq!(record.wire_len(), length);
-        source().with_signed(soa(&source(), N), vec![record])
+        let mut records = vec![record];
+        records.extend(signed_chain(&source(), 1, 1));
+        source().with_signed(soa(&source(), N), records)
     };
     assert!(of_length(MAX_SIGNED_RECORD).is_ok());
     assert!(matches!(
@@ -564,16 +581,16 @@ fn a_difference_and_a_journal_publish_of_a_signed_zone_compare_every_owner() {
     // list of the publish starts empty at its bound.
     let padded = |serial, www| {
         let hosts: String = (0..60)
-            .map(|host| format!("h{host:02} IN A 192.0.2.{}\n", 100 + host))
+            .map(|host| format!("h{host:02} IN TXT \"{}\"\n", "x".repeat(250)))
             .collect();
         read_at(serial, 3_600, 300, &format!("{}{hosts}", body(www)))
     };
     let source = || padded(S, "192.0.2.80");
     let changed = |serial| padded(serial, "192.0.2.81");
     let renewed = || {
-        let mut records = overlay(2);
-        records.push(rrsig("www.example.test", RecordType::A, 2));
         let source = changed(S + 1);
+        let mut records = overlay_of(&source, 2);
+        records.push(rrsig("www.example.test", RecordType::A, 2));
         let soa = soa(&source, N + 1);
         source.with_signed(soa, records).unwrap()
     };
@@ -584,7 +601,8 @@ fn a_difference_and_a_journal_publish_of_a_signed_zone_compare_every_owner() {
         ("first signed", read(&body("192.0.2.80")), {
             let source = read_at(S + 1, 3_600, 300, &body("192.0.2.81"));
             let soa = soa(&source, N + 1);
-            source.with_signed(soa, overlay(2)).unwrap()
+            let records = overlay_of(&source, 2);
+            source.with_signed(soa, records).unwrap()
         }),
         ("signing ended", sign(source(), N, 1), changed(N + 1)),
     ] {
