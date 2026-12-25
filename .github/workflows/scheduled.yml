@@ -421,6 +421,9 @@ jobs:
           - crate: cert-files
             targets: >-
               pkcs12_read pkcs12_inside
+          - crate: signer
+            targets: >-
+              key_file pkcs8_import
           - crate: api
             targets: >-
               settings_body dns_client_reply secret_body client_header
@@ -635,7 +638,7 @@ jobs:
         crates/http3-quic:frame_read crates/http3-quic:head_read
         crates/core:presented_parse crates/blocklist-sources:redirect_beside
         crates/front:feed_page crates/core:tsig_stream crates/api:pkcs12_body
-        crates/dns-proto:signed_data
+        crates/dns-proto:signed_data crates/signer:key_file crates/signer:pkcs8_import
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

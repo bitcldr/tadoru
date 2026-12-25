@@ -4,14 +4,25 @@
 //! [`SigningKey::from_pkcs8`]. It signs octets that the caller wrote (RFC 4034 section 3.1.8.1),
 //! and gives the DNSKEY and DS data of its public part.
 //!
-//! No private octet leaves this crate. [`Pkcs8`] has no `Debug` and no public read, and no error
-//! carries anything of a key. The crate reads and writes no file, and logs nothing.
+//! A [`KeyFile`] is the set of keys of one zone with the text that a file holds. An [`Import`] is a
+//! key that a person brings.
+//!
+//! No method and no error of this crate gives a private octet. [`Pkcs8`] has no `Debug` and no
+//! public read. The keys leave the crate by [`KeyFile::write_to`] alone, into a file that the
+//! caller made. The crate opens, names, renames and syncs no file, and logs nothing.
 
+mod base64;
 mod crypto;
 mod error;
+mod import;
+mod input;
 mod key;
+mod key_file;
+mod key_text;
 mod pkcs8;
 
-pub use error::{DsError, KeyError, SignError};
+pub use error::{DsError, ImportError, KeyError, KeyFileError, KeySetError, SignError, WriteError};
+pub use import::Import;
 pub use key::{KeyRole, NewKeyAlgorithm, SigningAlgorithm, SigningKey};
+pub use key_file::{KeyFile, KeyFileId, KeyFileVerdict, KeyMode, RolloverState, StoredKey};
 pub use pkcs8::Pkcs8;

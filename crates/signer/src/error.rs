@@ -1,4 +1,7 @@
-//! What can fail with a key. No variant carries an octet, a length or a text that came from a key.
+//! What can fail with a key. No variant carries an octet, a length, a place or a text that came
+//! from a key or from an input that can hold one.
+
+use std::io;
 
 /// Why there is no key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -44,4 +47,76 @@ pub enum DsError {
     /// The public part has no wire form. No key of this crate gives this.
     #[error("the public key has no wire form")]
     NotWritten,
+}
+
+/// Why a list of keys is not the set of a zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum KeySetError {
+    #[error("the revision of a key file is 1 to 2^63 - 1")]
+    Revision,
+    #[error("a zone has 1 to 8 keys")]
+    Count,
+    #[error("each key of a zone has the algorithm of the zone")]
+    Algorithm,
+    #[error("a key has a role that the key mode of the zone does not have")]
+    Role,
+    /// A role needs one active key and takes at most one other. Only a ZSK is outgoing.
+    #[error("the states of the keys do not fit together")]
+    State,
+    #[error("two keys of a zone are the same key")]
+    SameKey,
+}
+
+/// Why a key file gives no key. [`KeyFileVerdict::of`](crate::KeyFileVerdict::of) says which of these prove
+/// damage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum KeyFileError {
+    #[error("the key file was not read: {0}")]
+    Unread(io::ErrorKind),
+    #[error("the key file has a version that this build does not read")]
+    Version,
+    #[error("the key file is longer than 64 KiB")]
+    TooLarge,
+    #[error("the key file does not have the form that this server writes")]
+    NotTheForm,
+    /// Of another zone, or with another spelling of the apex, or damaged there.
+    #[error("the key file does not name the apex of this zone in its canonical form")]
+    OtherApex,
+    #[error("the key file holds no set of keys: {0}")]
+    Set(#[from] KeySetError),
+    /// This does not prove that the file is damaged, see [`KeyError::NotLoaded`].
+    #[error("a key of the key file gives no key: {0}")]
+    Key(KeyError),
+    #[error("a key of the key file does not have the key tag that stands beside it")]
+    Tag,
+}
+
+/// Why an input gives no key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ImportError {
+    #[error("the key was not read: {0}")]
+    Unread(io::ErrorKind),
+    #[error("a key has at most 4096 octets, and its file at most 8 KiB")]
+    TooLarge,
+    #[error("the input is not one PKCS #8 key in PEM or DER")]
+    NotAKey,
+    #[error("the key is encrypted, and only a key with no encryption is taken")]
+    Encrypted,
+    #[error("the PEM block is not a PRIVATE KEY, the form of PKCS #8 with no encryption")]
+    OtherForm,
+    #[error("something follows the first key, and only one is taken")]
+    MoreThanOne,
+    /// Also for a good key of another algorithm.
+    #[error("the input gives no key of this algorithm: {0}")]
+    Key(KeyError),
+}
+
+/// Why a key file was not written.
+#[derive(Debug, thiserror::Error)]
+pub enum WriteError {
+    #[error("the key file is written only to an empty regular file of mode 0600")]
+    NotANewFile,
+    /// The file can hold a part of the text.
+    #[error("the key file was not written")]
+    Failed(#[from] io::Error),
 }

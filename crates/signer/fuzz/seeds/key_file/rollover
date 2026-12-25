@@ -1,0 +1,18 @@
+version = 1
+revision = 7
+apex = "example.org."
+algorithm = "ed25519"
+mode = "csk"
+keys = 2
+
+[[key]]
+tag = 34218
+role = "csk"
+state = "active"
+private = "MC4CAQAwBQYDK2VwBCIEIAAAAAHn5+fn5+fn5+fn5+fn5+fn5+fn5+fn5+fn5+fn"
+
+[[key]]
+tag = 17835
+role = "csk"
+state = "incoming"
+private = "MC4CAQAwBQYDK2VwBCIEIAAAAALn5+fn5+fn5+fn5+fn5+fn5+fn5+fn5+fn5+fn"

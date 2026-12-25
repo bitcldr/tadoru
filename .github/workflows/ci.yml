@@ -718,6 +718,9 @@ jobs:
           - crate: cert-files
             targets: >-
               pkcs12_read pkcs12_inside
+          - crate: signer
+            targets: >-
+              key_file pkcs8_import
           - crate: api
             targets: >-
               settings_body dns_client_reply secret_body client_header

@@ -1,0 +1,24 @@
+version = 1
+revision = 7
+apex = "example.org."
+algorithm = "ed25519"
+mode = "ksk-zsk"
+keys = 3
+
+[[key]]
+tag = 34218
+role = "ksk"
+state = "active"
+private = "MC4CAQAwBQYDK2VwBCIEIAAAAAHn5+fn5+fn5+fn5+fn5+fn5+fn5+fn5+fn5+fn"
+
+[[key]]
+tag = 17834
+role = "zsk"
+state = "active"
+private = "MC4CAQAwBQYDK2VwBCIEIAAAAALn5+fn5+fn5+fn5+fn5+fn5+fn5+fn5+fn5+fn"
+
+[[key]]
+tag = 62731
+role = "zsk"
+state = "outgoing"
+private = "MC4CAQAwBQYDK2VwBCIEIAAAAAPn5+fn5+fn5+fn5+fn5+fn5+fn5+fn5+fn5+fn"

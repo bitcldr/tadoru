@@ -1,0 +1,12 @@
+version = 1
+revision = 1
+apex = "example.org."
+algorithm = "ecdsap256sha256"
+mode = "csk"
+keys = 1
+
+[[key]]
+tag = 55648
+role = "csk"
+state = "active"
+private = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgGU6SnQ/Ou+xC5RumuIUIuJZteXT2z0O/ok1s38Et6mShRANCAAQaiMiGFdQ3+7i/nhlCoZKfKFYnBq5sK9OZ57G/ttHp51uStKpCkXrhxhtwHvA1w/574wCcuv5aL3ExbJAtzw0A"

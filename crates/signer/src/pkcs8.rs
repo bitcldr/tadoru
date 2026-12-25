@@ -23,6 +23,10 @@ use zeroize::Zeroizing;
 pub struct Pkcs8(Zeroizing<Vec<u8>>);
 
 impl Pkcs8 {
+    /// The longest key that a key file or an import takes. An RSA key of 4096 bits has about 2400
+    /// octets, and the rest is room for attributes.
+    pub(crate) const MAX_OCTETS: usize = 4096;
+
     /// Takes the octets as they are. [`SigningKey::from_pkcs8`](crate::SigningKey::from_pkcs8)
     /// judges them.
     ///

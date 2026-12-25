@@ -1,11 +1,17 @@
 //! What the tests and the benchmark share: the RSA test keys of `fixtures/keys.txt`, the keys and
 //! the signed octets of the RFC examples, and a check of a signature that uses ring and no code of
-//! the crate.
+//! the crate. Also the key files that the tests of it start from.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used)]
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use dns_proto::Name;
 use ring::signature::{self, UnparsedPublicKey, VerificationAlgorithm};
-use signer::{KeyError, KeyRole, Pkcs8, SigningAlgorithm, SigningKey};
+use signer::{
+    Import, KeyError, KeyFile, KeyMode, KeyRole, KeySetError, Pkcs8, RolloverState,
+    SigningAlgorithm, SigningKey, StoredKey,
+};
 use zeroize::Zeroizing;
 
 const FIXTURE: &str = include_str!("../fixtures/keys.txt");
@@ -134,4 +140,95 @@ pub fn base64(text: &str) -> Vec<u8> {
         }
     }
     out
+}
+
+/// A key of an import of `file`, in DER or PEM.
+pub fn stored(
+    algorithm: SigningAlgorithm,
+    role: KeyRole,
+    state: RolloverState,
+    file: &[u8],
+) -> StoredKey {
+    let import = Import::read_from(&mut &file[..]).unwrap();
+    import.key(algorithm, role, state).unwrap()
+}
+
+/// The PKCS #8 file of the P-256 key of RFC 6605.
+pub fn p256() -> Vec<u8> {
+    p256_pkcs8(&base64(RFC_6605_PRIVATE), &base64(RFC_6605_PUBLIC))
+}
+
+/// The PKCS #8 file of an Ed25519 key, one for each number.
+pub fn ed25519(number: u32) -> Vec<u8> {
+    let mut private = [0xE7; 32];
+    private[..4].copy_from_slice(&number.to_be_bytes());
+    ed25519_pkcs8(&private)
+}
+
+/// `file` in PEM, with a line for each 64 characters.
+pub fn pem(label: &str, file: &[u8]) -> String {
+    let body: Vec<String> = STANDARD
+        .encode(file)
+        .as_bytes()
+        .chunks(64)
+        .map(|line| String::from_utf8(line.to_vec()).unwrap())
+        .collect();
+    let body = body.join("\n");
+    format!("-----BEGIN {label}-----\n{body}\n-----END {label}-----\n")
+}
+
+pub fn apex(text: &str) -> Name<'static> {
+    Name::from_text(text).unwrap()
+}
+
+/// What `write_to` writes, read back from the disk.
+pub fn text(keys: &KeyFile) -> String {
+    // `NamedTempFile` has the mode 0600.
+    let file = tempfile::NamedTempFile::new().unwrap();
+    keys.write_to(file.as_file()).unwrap();
+    std::fs::read_to_string(file.path()).unwrap()
+}
+
+/// The file of `example.org.` with the Ed25519 keys 1 to `keys.len()`.
+pub fn ed25519_file(
+    mode: KeyMode,
+    keys: &[(KeyRole, RolloverState)],
+) -> Result<KeyFile, KeySetError> {
+    let list = (1..)
+        .zip(keys)
+        .map(|(number, (role, state))| {
+            stored(SigningAlgorithm::Ed25519, *role, *state, &ed25519(number))
+        })
+        .collect();
+    KeyFile::new(
+        7,
+        &apex("example.org."),
+        SigningAlgorithm::Ed25519,
+        mode,
+        list,
+    )
+}
+
+pub fn to_base64(octets: &[u8]) -> String {
+    STANDARD.encode(octets)
+}
+
+/// The Ed25519 key 1 as a PKCS #8 file of `octets` octets, 600 or more, filled with one attribute
+/// (RFC 5958 section 2) of the object identifier 1.2.3.4, whose value is an OCTET STRING.
+pub fn padded_ed25519(octets: usize) -> Vec<u8> {
+    let element = |tag: u8, body: &[u8]| {
+        let mut element = vec![tag, 0x82];
+        element.extend(u16::try_from(body.len()).unwrap().to_be_bytes());
+        element.extend_from_slice(body);
+        element
+    };
+    let key = ed25519(1);
+    // Five elements with a head of four octets, and the object identifier.
+    let room = octets - (key.len() - 2) - 5 * 4 - 5;
+    let values = element(0x31, &element(0x04, &vec![0; room]));
+    let attribute = element(0x30, &[&hex("06032a0304")[..], &values].concat());
+    let body = [&key[2..], &element(0xA0, &attribute)].concat();
+    let file = element(0x30, &body);
+    assert_eq!(file.len(), octets);
+    file
 }

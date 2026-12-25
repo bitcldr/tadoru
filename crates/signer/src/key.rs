@@ -93,7 +93,8 @@ impl SigningKey {
     ///
     /// An RSA key has two primes, exactly 2048, 3072 or 4096 bits, and an odd exponent from 65537
     /// to 2^33 - 1. A P-256 key is version 1 of PKCS #8 with the public key inside. An Ed25519 key
-    /// is version 1 or 2.
+    /// is version 1 or 2, and version 2 can have the tag of older versions of ring. The attributes
+    /// of a file are not read, so nobody judges them, and they stay in the stored form.
     pub fn from_pkcs8(
         algorithm: SigningAlgorithm,
         role: KeyRole,
