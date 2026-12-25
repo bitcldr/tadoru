@@ -1,5 +1,5 @@
-//! The directory of a zone under the state root, held open, and the reads and the writes of a
-//! secondary in it.
+//! The directory of a zone under the state root, held open, and the reads and the writes of the
+//! files in it, for the copy of a secondary and for the signed version of a zone.
 //!
 //! The state root opens by its path, as the server opens it. Each step below it opens relative to
 //! the directory above it with `O_NOFOLLOW`: `zones`, then the directory of the zone. So a link at
@@ -10,11 +10,14 @@
 //! A read looks at the file first, with no link followed, and refuses anything but a regular file
 //! unopened: a link, a named pipe, a socket or a device. It then opens with `O_NONBLOCK` too, so a
 //! pipe swapped in after the look answers at once rather than wait for a writer, and its descriptor
-//! must be the regular file of the look. A temporary file opens with `O_CREAT | O_EXCL` and
-//! `O_NOFOLLOW`, so it never writes through a link that stands at its name.
+//! must be the regular file of the look. A caller can ask that the open of a file crosses no mount
+//! ([`Mounts::Never`]). A temporary file opens with `O_CREAT | O_EXCL` and `O_NOFOLLOW`, so it
+//! never writes through a link that stands at its name.
 //!
-//! The primitives here know no file of a secondary: [`super`] names the files and their order.
+//! The primitives here know no file of a store: [`crate::secondary_copies`] and
+//! [`crate::signed_zones`] name the files and their order.
 
+use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::os::fd::{AsFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -27,14 +30,14 @@ use zone::ZoneId;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
 
-/// Why a file of a secondary, or a directory on the way to it, was not read or written. Each names
+/// Why a file of a zone, or a directory on the way to it, was not read or written. Each names
 /// its path, and its words are what an operator reads.
 #[derive(Debug, thiserror::Error)]
 pub enum PlaceError {
     /// A symbolic link where the file belongs.
     #[error(
-        "{0} is a symbolic link, which is not followed: the files of a secondary are files that \
-         this server writes in their place"
+        "{0} is a symbolic link, which is not followed: the files of a zone under the state root are \
+         files that this server writes in their place"
     )]
     Link(PathBuf),
     /// Something that is not a regular file where the file belongs.
@@ -43,7 +46,7 @@ pub enum PlaceError {
     )]
     NotRegular(PathBuf),
     /// A directory where the file belongs.
-    #[error("{0} is a directory, where a file of a secondary belongs")]
+    #[error("{0} is a directory, where a file of a zone belongs")]
     Directory(PathBuf),
     /// A symbolic link where `zones` or the directory of a zone belongs.
     #[error(
@@ -53,21 +56,27 @@ pub enum PlaceError {
     /// Something that is not a directory where a directory belongs.
     #[error("{0} is not a directory")]
     NotDirectory(PathBuf),
-    /// A mount point where the directory of a zone belongs, which a change of the files of a
-    /// secondary never crosses: the files beneath it can be those of another node.
+    /// A mount point where the directory of a zone or one of its files belongs, which a change of
+    /// the files of a zone never crosses: the files beneath it can be those of another node.
     #[error(
-        "{0} is a mount point, and a change of the files of a secondary crosses no mount: the \
-         files beneath it can be those of another node"
+        "{0} is a mount point, and a change of the files of a zone crosses no mount: the files \
+         beneath it can be those of another node"
     )]
     MountPoint(PathBuf),
-    /// A system with no `openat2`, or one whose filter of system calls refuses it, where a file of
-    /// a secondary must go, and the open of its directory needs `openat2` to cross no mount.
+    /// A system with no `openat2`, or one whose filter of system calls refuses it, where the open
+    /// needs `openat2` to cross no mount.
     #[error(
         "{0} is not opened, because the system has no openat2 (Linux 5.6 or later), or a filter of \
-         system calls refuses it, and a file of a secondary there must go, which needs openat2 to \
-         cross no mount, so nothing there changed"
+         system calls refuses it, and a change of the files of a zone there needs openat2 to cross \
+         no mount, so nothing there changed"
     )]
     NoBeneath(PathBuf),
+    /// A file system or a system with no rename that keeps a taken name, where one must be kept.
+    #[error(
+        "{0} is not written, because the system or the file system has no rename that keeps a \
+         name that is taken (RENAME_NOREPLACE), so nothing there changed"
+    )]
+    NoExclusiveRename(PathBuf),
     /// The file was replaced between the look and the open, or grew while it was read.
     #[error("{0} changed while it was read: it was replaced, or it grew")]
     Changed(PathBuf),
@@ -128,6 +137,77 @@ const FILE_MODE: Mode = Mode::RUSR
 /// The mode of a directory that this module makes: the mode of every directory of the crate, as
 /// flags, because the width of a raw mode differs by platform.
 const DIRECTORY_MODE: Mode = Mode::RWXU.union(Mode::RGRP).union(Mode::XGRP);
+
+/// Whether the open of a file can cross a mount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Mounts {
+    /// A mount at the name of the file is followed, as for the files of a secondary.
+    Cross,
+    /// A mount at the name of the file is [`PlaceError::MountPoint`], and a system with no
+    /// `openat2` is [`PlaceError::NoBeneath`].
+    Never,
+}
+
+/// The device and the inode of an open file, which name it while it is held.
+pub(crate) type FileId = (u64, u64);
+
+/// The body of a file is decoded next, for a test that counts them.
+pub(crate) fn body_read() {
+    hooks::body();
+}
+
+/// The state root, `zones` and the directory of one zone, each held open.
+#[derive(Debug)]
+pub(crate) struct Chain {
+    root: Directory,
+    zones: Directory,
+    pub(crate) zone: Directory,
+}
+
+impl Chain {
+    /// Sync the directory of the zone, then `zones`, then the state root: a rename in the zone
+    /// is durable only once each name on the way to it is.
+    pub(crate) fn sync(&self) -> Result<(), PlaceError> {
+        self.zone.sync()?;
+        self.zones.sync()?;
+        self.root.sync()
+    }
+}
+
+/// The chain of the zone `id`, or `None` where its directory, `zones` or the state root is not
+/// there. The directory of the zone opens as [`Directory::beneath`] opens it.
+pub(crate) fn chain(state_root: &Path, id: &ZoneId) -> Result<Option<Chain>, PlaceError> {
+    let Some(root) = root(state_root)? else {
+        return Ok(None);
+    };
+    let Some(zones) = root.below(crate::zones::DIR)? else {
+        return Ok(None);
+    };
+    let Some(zone) = zones.beneath(id.as_str())? else {
+        return Ok(None);
+    };
+    Ok(Some(Chain { root, zones, zone }))
+}
+
+/// The chain of the zone `id`, with `zones` and the directory of the zone made where they are
+/// missing, each with a sync of the directory that holds it. The state root must be there.
+pub(crate) fn chain_made(state_root: &Path, id: &ZoneId) -> Result<Chain, PlaceError> {
+    let root = root(state_root)?.ok_or_else(|| io(state_root.to_path_buf(), Errno::NOENT))?;
+    let zones = root.made_below(crate::zones::DIR)?;
+    let name = id.as_str();
+    zones.make(name)?;
+    let zone = zones
+        .beneath(name)?
+        .ok_or_else(|| PlaceError::Changed(zones.path_of(name)))?;
+    Ok(Chain { root, zones, zone })
+}
+
+/// Whether an open beneath the state root works here: a system with no `openat2` gives
+/// [`PlaceError::NoBeneath`].
+pub(crate) fn can_open_beneath(state_root: &Path) -> Result<(), PlaceError> {
+    let root = root(state_root)?.ok_or_else(|| io(state_root.to_path_buf(), Errno::NOENT))?;
+    root.beneath(".").map(drop)
+}
 
 /// A directory under the state root, held open, with its path for the words of an error.
 #[derive(Debug)]
@@ -368,6 +448,21 @@ impl Directory {
         self.kind(name) == Some(FileType::Directory)
     }
 
+    /// What `name` is in this directory, with no link followed, or `None` where nothing stands
+    /// there. A look that fails for another reason is an error: it does not say that nothing is
+    /// there.
+    pub(crate) fn look(&self, name: &str) -> Result<Option<FileType>, PlaceError> {
+        let looked = match hooks::look(name) {
+            Some(errno) => Err(errno),
+            None => rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW),
+        };
+        match looked {
+            Ok(stat) => Ok(Some(FileType::from_raw_mode(stat.st_mode))),
+            Err(Errno::NOENT) => Ok(None),
+            Err(errno) => Err(io(self.path_of(name), errno)),
+        }
+    }
+
     /// What `name` is in this directory, with no link followed, where a look can say.
     fn kind(&self, name: &str) -> Option<FileType> {
         rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW)
@@ -379,7 +474,7 @@ impl Directory {
     /// stands at its name.
     pub(super) fn read(&self, name: &str, limit: u64) -> Result<Option<Vec<u8>>, PlaceError> {
         let path = self.path_of(name);
-        let Some((held, stat)) = self.open_regular(name)? else {
+        let Some((held, stat)) = self.open_regular(name, Mounts::Cross)? else {
             return Ok(None);
         };
         let length = u64::try_from(stat.st_size).unwrap_or(u64::MAX);
@@ -422,7 +517,7 @@ impl Directory {
     /// with no link followed and the file that it opened the file that it looked at.
     pub(super) fn read_prefix(&self, name: &str, most: u64) -> Result<Option<Vec<u8>>, PlaceError> {
         let path = self.path_of(name);
-        let Some((held, _)) = self.open_regular(name)? else {
+        let Some((held, _)) = self.open_regular(name, Mounts::Cross)? else {
             return Ok(None);
         };
         hooks::opened();
@@ -440,6 +535,7 @@ impl Directory {
     fn open_regular(
         &self,
         name: &str,
+        mounts: Mounts,
     ) -> Result<Option<(rustix::fd::OwnedFd, rustix::fs::Stat)>, PlaceError> {
         let path = self.path_of(name);
         // The look first, so that nothing but a regular file is opened at all.
@@ -455,8 +551,21 @@ impl Directory {
             _ => return Err(PlaceError::NotRegular(path)),
         }
         hooks::looked();
-        let held = match rustix::fs::openat(&self.held, name, READ, Mode::empty()) {
+        let opened = match mounts {
+            Mounts::Cross => rustix::fs::openat(&self.held, name, READ, Mode::empty()),
+            Mounts::Never => match hooks::beneath(name) {
+                Some(errno) => Err(errno),
+                None => open_file_beneath(&self.held, name),
+            },
+        };
+        let held = match opened {
             Ok(held) => held,
+            Err(Errno::XDEV) if mounts == Mounts::Never => {
+                return Err(PlaceError::MountPoint(path));
+            }
+            Err(Errno::NOSYS | Errno::PERM) if mounts == Mounts::Never => {
+                return Err(PlaceError::NoBeneath(path));
+            }
             // Gone between the look and the open.
             Err(Errno::NOENT) => return Err(PlaceError::Changed(path)),
             // A link gives `ELOOP` on Linux, and a socket gives `ENXIO`: a second look says what
@@ -479,22 +588,77 @@ impl Directory {
         Ok(Some((held, stat)))
     }
 
+    /// The regular file `name`, opened with no mount crossed, with its length and what names it,
+    /// or `None` where nothing stands at its name.
+    pub(crate) fn open(&self, name: &str) -> Result<Option<(File, u64, FileId)>, PlaceError> {
+        let Some((held, stat)) = self.open_regular(name, Mounts::Never)? else {
+            return Ok(None);
+        };
+        hooks::opened();
+        let length = u64::try_from(stat.st_size).unwrap_or(u64::MAX);
+        Ok(Some((File::from(held), length, id(&stat))))
+    }
+
+    /// What names the regular file `name`, by its metadata alone, so it needs no right to read
+    /// the file. A mount at the name is refused, as [`Directory::open`] refuses it.
+    pub(crate) fn named(&self, name: &str) -> Result<FileId, PlaceError> {
+        let path = self.path_of(name);
+        let opened = match hooks::beneath(name) {
+            Some(errno) => Err(errno),
+            None => metadata_beneath(&self.held, name),
+        };
+        let stat = match opened {
+            Ok(stat) => stat,
+            Err(Errno::XDEV) => return Err(PlaceError::MountPoint(path)),
+            Err(Errno::NOSYS | Errno::PERM) => return Err(PlaceError::NoBeneath(path)),
+            Err(errno) => return Err(io(path, errno)),
+        };
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+            return Err(PlaceError::Changed(path));
+        }
+        hooks::opened();
+        Ok(id(&stat))
+    }
+
+    /// Whether `name` still stands for the file that `file` names.
+    pub(crate) fn still(&self, name: &str, file: FileId) -> bool {
+        rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW)
+            .is_ok_and(|stat| id(&stat) == file)
+    }
+
     /// Write `bytes` into the new file `temporary` of this directory and sync it. A failure deletes
     /// what it made.
     pub(super) fn write_temporary(&self, temporary: &str, bytes: &[u8]) -> Result<(), PlaceError> {
+        self.write_temporary_by(temporary, |file| file.write_all(bytes))
+    }
+
+    /// Make the new file `temporary` of this directory, let `write` fill it, and sync it. A failure
+    /// deletes what it made.
+    pub(crate) fn write_temporary_by<T>(
+        &self,
+        temporary: &str,
+        write: impl FnOnce(&mut File) -> std::io::Result<T>,
+    ) -> Result<T, PlaceError> {
         let path = self.path_of(temporary);
         let held = rustix::fs::openat(&self.held, temporary, TEMPORARY, FILE_MODE)
             .map_err(|errno| io(path.clone(), errno))?;
-        let mut file = std::fs::File::from(held);
+        let mut file = File::from(held);
         let written = hooks::write(&path)
-            .and_then(|()| file.write_all(bytes))
-            .and_then(|()| file.sync_all());
-        if let Err(source) = written {
-            drop(file);
-            self.remove(temporary).ok();
-            return Err(PlaceError::Io { path, source });
+            .and_then(|()| write(&mut file))
+            .and_then(|written| {
+                hooks::file_sync(&path)?;
+                file.sync_all()?;
+                hooks::synced(&path);
+                Ok(written)
+            });
+        match written {
+            Ok(written) => Ok(written),
+            Err(source) => {
+                drop(file);
+                self.remove(temporary).ok();
+                Err(PlaceError::Io { path, source })
+            }
         }
-        Ok(())
     }
 
     /// Write `bytes` at `offset` of the temporary file `temporary` of this directory, which stands,
@@ -544,6 +708,45 @@ impl Directory {
         rustix::fs::renameat(&self.held, from, &self.held, to).map_err(|errno| io(path, errno))
     }
 
+    /// Give the file or the directory `from` the name `to`, where nothing is: `false` where the
+    /// name is taken, and then nothing changed. There is no other way tried, so a system without
+    /// such a rename gives [`PlaceError::NoExclusiveRename`].
+    pub(crate) fn rename_new(&self, from: &str, to: &str) -> Result<bool, PlaceError> {
+        let path = self.path_of(to);
+        hooks::rename(&path).map_err(|source| PlaceError::Io {
+            path: path.clone(),
+            source,
+        })?;
+        let renamed = match hooks::exclusive() {
+            Some(errno) => Err(errno),
+            None => rustix::fs::renameat_with(
+                &self.held,
+                from,
+                &self.held,
+                to,
+                rustix::fs::RenameFlags::NOREPLACE,
+            ),
+        };
+        match renamed {
+            Ok(()) => Ok(true),
+            Err(Errno::EXIST) => Ok(false),
+            // Two of these are one number on Linux and two on macOS.
+            Err(errno)
+                if [
+                    Errno::INVAL,
+                    Errno::NOSYS,
+                    Errno::NOTSUP,
+                    Errno::OPNOTSUPP,
+                    Errno::PERM,
+                ]
+                .contains(&errno) =>
+            {
+                Err(PlaceError::NoExclusiveRename(path))
+            }
+            Err(errno) => Err(io(path, errno)),
+        }
+    }
+
     /// Delete the file `name` from this directory, with no sync. Whether it was there. A directory
     /// at its name is [`PlaceError::Directory`], and stays.
     pub(super) fn remove(&self, name: &str) -> Result<bool, PlaceError> {
@@ -563,7 +766,9 @@ impl Directory {
             path: self.path.clone(),
             source,
         })?;
-        rustix::fs::fsync(&self.held).map_err(|errno| io(self.path.clone(), errno))
+        rustix::fs::fsync(&self.held).map_err(|errno| io(self.path.clone(), errno))?;
+        hooks::synced(&self.path);
+        Ok(())
     }
 
     /// The names that this directory holds, of any kind, but `.` and `..`, and but a name that is
@@ -612,6 +817,55 @@ fn open_beneath(above: &OwnedFd, name: &str) -> Result<OwnedFd, Errno> {
     Ok(directory)
 }
 
+/// Open the regular file `name` of `above` for reading, with no link followed and no mount
+/// crossed, with the errors of [`open_beneath`].
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn open_file_beneath(above: &OwnedFd, name: &str) -> Result<OwnedFd, Errno> {
+    rustix::fs::openat2(
+        above,
+        name,
+        READ,
+        Mode::empty(),
+        rustix::fs::ResolveFlags::NO_XDEV | rustix::fs::ResolveFlags::NO_SYMLINKS,
+    )
+}
+
+/// Open the regular file `name` of `above` for reading, with no link followed, and give `EXDEV`
+/// where it is on another device than `above`.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn open_file_beneath(above: &OwnedFd, name: &str) -> Result<OwnedFd, Errno> {
+    let file = rustix::fs::openat(above, name, READ, Mode::empty())?;
+    if rustix::fs::fstat(&file)?.st_dev != rustix::fs::fstat(above)?.st_dev {
+        return Err(Errno::XDEV);
+    }
+    Ok(file)
+}
+
+/// The metadata of `name` in `above`, with no link followed and no mount crossed, with the errors
+/// of [`open_beneath`]. The file is not opened for reading.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn metadata_beneath(above: &OwnedFd, name: &str) -> Result<rustix::fs::Stat, Errno> {
+    let held = rustix::fs::openat2(
+        above,
+        name,
+        OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+        rustix::fs::ResolveFlags::NO_XDEV | rustix::fs::ResolveFlags::NO_SYMLINKS,
+    )?;
+    rustix::fs::fstat(&held)
+}
+
+/// The metadata of `name` in `above`, with no link followed, and `EXDEV` where it is on another
+/// device than `above`.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn metadata_beneath(above: &OwnedFd, name: &str) -> Result<rustix::fs::Stat, Errno> {
+    let stat = rustix::fs::statat(above, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    if stat.st_dev != rustix::fs::fstat(above)?.st_dev {
+        return Err(Errno::XDEV);
+    }
+    Ok(stat)
+}
+
 /// The device and the inode, which name one file while it is held.
 // The types of `st_dev` and `st_ino` differ between the backends of rustix.
 #[allow(clippy::unnecessary_cast)]
@@ -657,6 +911,27 @@ mod hooks {
     pub(super) fn sync(_: &Path) -> std::io::Result<()> {
         Ok(())
     }
+
+    #[inline(always)]
+    pub(super) fn synced(_: &Path) {}
+
+    #[inline(always)]
+    pub(super) fn file_sync(_: &Path) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn look(_: &str) -> Option<rustix::io::Errno> {
+        None
+    }
+
+    #[inline(always)]
+    pub(super) fn exclusive() -> Option<rustix::io::Errno> {
+        None
+    }
+
+    #[inline(always)]
+    pub(crate) fn body() {}
 }
 
 /// [`zone_to_write`] for a write with no fallback, in the tests of this module.
@@ -682,6 +957,12 @@ pub(super) mod hooks {
         /// file and its read.
         pub(in super::super) static OPENED: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
             const { std::cell::RefCell::new(None) };
+        /// What a test of this thread does after each sync of a file or a directory.
+        pub(crate) static SYNCED: std::cell::RefCell<Option<Synced>> =
+            const { std::cell::RefCell::new(None) };
+        /// The directory whose next sync fails on this thread.
+        pub(crate) static FAIL_SYNC_OF: std::cell::RefCell<Option<std::path::PathBuf>> =
+            const { std::cell::RefCell::new(None) };
         /// The step that fails next on this thread.
         pub(in super::super) static FAIL: std::cell::RefCell<Option<Fail>> =
             const { std::cell::RefCell::new(None) };
@@ -689,7 +970,19 @@ pub(super) mod hooks {
         /// `openat2` gives `ENOSYS`, for the name that it names.
         pub(in super::super) static BENEATH: std::cell::RefCell<Option<(String, rustix::io::Errno)>> =
             const { std::cell::RefCell::new(None) };
+        /// The errno that the next look of this thread gives, for the name that it names.
+        pub(in super::super) static LOOK: std::cell::RefCell<Option<(String, rustix::io::Errno)>> =
+            const { std::cell::RefCell::new(None) };
+        /// The errno that the next rename of this thread that keeps a taken name gives.
+        pub(in super::super) static EXCLUSIVE: std::cell::RefCell<Option<rustix::io::Errno>> =
+            const { std::cell::RefCell::new(None) };
+        /// How many bodies of a file of this thread were decoded.
+        pub(in super::super) static BODIES: std::cell::Cell<usize> =
+            const { std::cell::Cell::new(0) };
     }
+
+    /// What a test does with each path that was synced.
+    pub(crate) type Synced = Box<dyn FnMut(&Path)>;
 
     /// [`super::zone_to_write`] for a write with no fallback, in the tests of this module.
     pub(in super::super) fn made_zone(
@@ -697,6 +990,27 @@ pub(super) mod hooks {
         id: &ZoneId,
     ) -> Result<Directory, PlaceError> {
         super::zone_to_write(state_root, id, None)
+    }
+
+    /// The errno that a test gave the next look at `name`, taken.
+    pub(super) fn look(name: &str) -> Option<rustix::io::Errno> {
+        LOOK.with(|next| {
+            let mut next = next.borrow_mut();
+            next.take_if(|(at, _)| at == name).map(|(_, errno)| errno)
+        })
+    }
+
+    pub(super) fn exclusive() -> Option<rustix::io::Errno> {
+        EXCLUSIVE.with(|next| next.borrow_mut().take())
+    }
+
+    pub(crate) fn body() {
+        BODIES.with(|count| count.set(count.get() + 1));
+    }
+
+    /// The sync of a temporary file comes next.
+    pub(super) fn file_sync(_: &Path) -> std::io::Result<()> {
+        failing(Fail::FileSync)
     }
 
     /// The errno that a test gave the next open beneath of `name`, taken.
@@ -720,6 +1034,7 @@ pub(super) mod hooks {
         Write,
         Rename,
         Sync,
+        FileSync,
     }
 
     fn failing(step: Fail) -> std::io::Result<()> {
@@ -759,8 +1074,24 @@ pub(super) mod hooks {
         failing(Fail::Rename)
     }
 
-    /// The sync of the directory `_path` comes next.
-    pub(super) fn sync(_path: &Path) -> std::io::Result<()> {
-        failing(Fail::Sync)
+    /// The sync of the directory `path` comes next.
+    pub(super) fn sync(path: &Path) -> std::io::Result<()> {
+        let named = FAIL_SYNC_OF.with(|next| {
+            let mut next = next.borrow_mut();
+            next.as_deref() == Some(path) && next.take().is_some()
+        });
+        match named {
+            true => Err(std::io::Error::other("Sync failed in a test")),
+            false => failing(Fail::Sync),
+        }
+    }
+
+    /// The file or the directory `path` was synced.
+    pub(super) fn synced(path: &Path) {
+        SYNCED.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().as_mut() {
+                hook(path);
+            }
+        });
     }
 }

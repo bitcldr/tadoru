@@ -75,10 +75,11 @@ impl Zone {
                 .iter()
                 .map(move |target| aname_form(owner, target))
         });
-        let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
-        hash_part(&mut hasher, &records);
-        hash_part(&mut hasher, &sorted(anames));
-        ContentDigest(*hasher.finalize().as_bytes())
+        let mut hasher = Hasher::new(records.len() as u64);
+        for form in &records {
+            hasher.form(form);
+        }
+        hasher.finish(&sorted(anames))
     }
 }
 
@@ -89,10 +90,12 @@ impl crate::copy::RootRecords {
     /// is empty. So a root with no record of a signer gives the digest of a zone of the same
     /// records. This is the digest that the serial witness keeps, not the ZONEMD digest.
     pub fn digest(&self) -> ContentDigest {
-        let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
-        hash_part(&mut hasher, &sorted(self.received().map(wire_form)));
-        hash_part(&mut hasher, &[]);
-        ContentDigest(*hasher.finalize().as_bytes())
+        let records = sorted(self.received().map(wire_form));
+        let mut hasher = Hasher::new(records.len() as u64);
+        for form in &records {
+            hasher.form(form);
+        }
+        hasher.finish(&[])
     }
 }
 
@@ -102,12 +105,29 @@ fn sorted(forms: impl Iterator<Item = Vec<u8>>) -> Vec<Vec<u8>> {
     forms
 }
 
-/// Hash the count of `forms`, then each form after its length.
-fn hash_part(hasher: &mut blake3::Hasher, forms: &[Vec<u8>]) {
-    hasher.update(&(forms.len() as u64).to_be_bytes());
-    for form in forms {
-        hasher.update(&(form.len() as u64).to_be_bytes());
-        hasher.update(form);
+/// The digest of one content, fed with one form at a time, in their sorted order: the count of the
+/// records, each record form after its length, then the ANAME forms.
+pub(crate) struct Hasher(blake3::Hasher);
+
+impl Hasher {
+    pub(crate) fn new(records: u64) -> Self {
+        let mut hasher = blake3::Hasher::new_derive_key(CONTEXT);
+        hasher.update(&records.to_be_bytes());
+        Self(hasher)
+    }
+
+    /// The next form, after its length.
+    pub(crate) fn form(&mut self, form: &[u8]) {
+        self.0.update(&(form.len() as u64).to_be_bytes());
+        self.0.update(form);
+    }
+
+    pub(crate) fn finish(mut self, anames: &[Vec<u8>]) -> ContentDigest {
+        self.0.update(&(anames.len() as u64).to_be_bytes());
+        for form in anames {
+            self.form(form);
+        }
+        ContentDigest(*self.0.finalize().as_bytes())
     }
 }
 

@@ -63,6 +63,7 @@ mod serial;
 pub mod served;
 pub mod sign;
 mod signed;
+pub mod signed_file;
 mod stopped;
 mod stub;
 mod stub_learn;

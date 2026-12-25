@@ -13,7 +13,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use dns_proto::{Class, MAX_MESSAGE_LEN, Name, RData, Record, RecordType, Soa, Ttl};
+use dns_proto::{Class, MAX_MESSAGE_LEN, Name, RData, Record, RecordType, Rrsig, Soa, Ttl};
 
 use crate::digest::wire_form;
 use crate::{Found, MAX_SET_RECORDS, Origin, Zone, key_of, record_key};
@@ -59,7 +59,7 @@ impl Signed {
     }
 
     /// The records of the overlay, without the served SOA.
-    fn records(&self) -> impl Iterator<Item = &Record<'static>> + Clone {
+    pub(crate) fn records(&self) -> impl Iterator<Item = &Record<'static>> + Clone {
         self.owners.values().flatten()
     }
 }
@@ -137,6 +137,67 @@ pub enum SignedError {
     },
 }
 
+/// The TTL of the DNSKEY set at `apex` in `records`, which hold one.
+pub(crate) fn keys_ttl(records: &[Record<'static>], apex: &Name<'_>) -> Result<Ttl, SignedError> {
+    records
+        .iter()
+        .find(|record| record.record_type() == RecordType::DNSKEY && record.name == *apex)
+        .map(|record| record.ttl)
+        .ok_or(SignedError::NoKeys)
+}
+
+/// The TTL and the Original TTL of an RRSIG record are `set_ttl`, the TTL of the set that it
+/// covers.
+pub(crate) fn check_set_ttl(
+    record: &Record<'_>,
+    signature: &Rrsig<'_>,
+    set_ttl: Ttl,
+) -> Result<(), SignedError> {
+    if record.ttl == set_ttl && signature.original_ttl() == set_ttl.seconds() {
+        return Ok(());
+    }
+    let (name, rtype) = (record.name.clone().into_owned(), record.record_type());
+    Err(SignedError::Ttl { name, rtype })
+}
+
+/// What one record of an overlay must be, whatever the source holds: a DNSKEY record of the set
+/// at `apex`, whose TTL is `keys_ttl`, or an RRSIG record whose signer is `apex` and that counts
+/// the labels of its owner. Each is of class IN and short enough for a transfer. The signature of
+/// an RRSIG record is returned, for the checks against the set that it covers.
+pub(crate) fn check_overlay_record<'r>(
+    record: &'r Record<'static>,
+    apex: &Name<'_>,
+    keys_ttl: Ttl,
+) -> Result<Option<&'r Rrsig<'static>>, SignedError> {
+    let (name, rtype) = (record.name.clone(), record.record_type());
+    let signature = match &record.rdata {
+        RData::Rrsig(signature) => Some(signature),
+        RData::Dnskey(_) => None,
+        _ => return Err(SignedError::Type { name, rtype }),
+    };
+    if record.class != Class::IN {
+        return Err(SignedError::Class { name, rtype });
+    }
+    if record.wire_len() > MAX_SIGNED_RECORD {
+        return Err(SignedError::TooLong { name, rtype });
+    }
+    let Some(signature) = signature else {
+        return match (record.name == *apex, record.ttl == keys_ttl) {
+            (false, _) => Err(SignedError::Owner { name, rtype }),
+            (true, false) => Err(SignedError::Ttl { name, rtype }),
+            (true, true) => Ok(None),
+        };
+    };
+    let covered = signature.type_covered();
+    if *signature.signer_name() != *apex {
+        return Err(SignedError::Signer { name, covered });
+    }
+    if usize::from(signature.labels()) != record.name.rrsig_label_count() {
+        return Err(SignedError::Labels { name, covered });
+    }
+    Ok(Some(signature))
+}
+
 impl Zone {
     /// This zone with a signed form: `soa` as the served SOA, and `records`, the DNSKEY records of
     /// the apex and the RRSIG records. It takes the place of a signed form that the zone has.
@@ -200,11 +261,7 @@ impl Zone {
         if wire_form(&soa) != wire_form(&expected) {
             return Err(SignedError::Soa);
         }
-        let keys_ttl = records
-            .iter()
-            .find(|record| record.record_type() == RecordType::DNSKEY && record.name == self.apex)
-            .map(|record| record.ttl)
-            .ok_or(SignedError::NoKeys)?;
+        let keys_ttl = keys_ttl(&records, &self.apex)?;
         let mut seen = HashSet::with_capacity(records.len());
         let mut owners: HashMap<Vec<u8>, Vec<Record<'static>>> = HashMap::new();
         for record in records {
@@ -281,26 +338,11 @@ impl Zone {
         apex_key: &[u8],
         keys_ttl: Ttl,
     ) -> Result<(), SignedError> {
+        let Some(signature) = check_overlay_record(record, &self.apex, keys_ttl)? else {
+            return Ok(());
+        };
         let (name, rtype) = (record.name.clone(), record.record_type());
-        let signature = match &record.rdata {
-            RData::Rrsig(signature) => Some(signature),
-            RData::Dnskey(_) => None,
-            _ => return Err(SignedError::Type { name, rtype }),
-        };
-        if record.class != Class::IN {
-            return Err(SignedError::Class { name, rtype });
-        }
-        if record.wire_len() > MAX_SIGNED_RECORD {
-            return Err(SignedError::TooLong { name, rtype });
-        }
         let key = key_of(&record.name);
-        let Some(signature) = signature else {
-            return match (key == apex_key, record.ttl == keys_ttl) {
-                (false, _) => Err(SignedError::Owner { name, rtype }),
-                (true, false) => Err(SignedError::Ttl { name, rtype }),
-                (true, true) => Ok(()),
-            };
-        };
         let covered = signature.type_covered();
         // The NS set of a delegation and its glue get no signature, also where the delegation
         // names itself as its server.
@@ -314,16 +356,7 @@ impl Zone {
         let Some(set_ttl) = set_ttl else {
             return Err(SignedError::Covered { name, covered });
         };
-        if record.ttl != set_ttl || signature.original_ttl() != set_ttl.seconds() {
-            return Err(SignedError::Ttl { name, rtype });
-        }
-        if *signature.signer_name() != self.apex {
-            return Err(SignedError::Signer { name, covered });
-        }
-        if usize::from(signature.labels()) != record.name.rrsig_label_count() {
-            return Err(SignedError::Labels { name, covered });
-        }
-        Ok(())
+        check_set_ttl(record, signature, set_ttl)
     }
 
     /// The signed form, or `None` for a zone that is not signed. A stopped zone keeps one that

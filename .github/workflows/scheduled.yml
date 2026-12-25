@@ -407,7 +407,7 @@ jobs:
             targets: >-
               zone_read zone_update journal_read zone_rewrite stub_learn replay_fold zone_edit
               edit_line zone_expire record_expiry zone_differences record_line record_import
-              copy_apply catalog_read root_records zonemd_verify
+              copy_apply catalog_read root_records zonemd_verify signed_file
           - crate: resolver
             targets: >-
               step_read signature_check plan_denial local_root_reply transfer_in
@@ -639,6 +639,7 @@ jobs:
         crates/core:presented_parse crates/blocklist-sources:redirect_beside
         crates/front:feed_page crates/core:tsig_stream crates/api:pkcs12_body
         crates/dns-proto:signed_data crates/signer:key_file crates/signer:pkcs8_import
+        crates/zone:signed_file
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

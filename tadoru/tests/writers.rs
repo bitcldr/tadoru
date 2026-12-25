@@ -19,8 +19,9 @@
 //!
 //! - it is in a file outside `crates/config/` and `crates/zone-store/`, and it names a part of the
 //!   journal that `JOURNAL_READS` does not list;
-//! - it names a write of `stub.zone`, of `aging.clock`, of `secondary.zone` or of
-//!   `secondary.checked` in a file that no entry of `WRITES` lets;
+//! - it names a write of `stub.zone`, of `aging.clock`, of `secondary.zone`, of
+//!   `secondary.checked`, of `signed.zone` or of `signed.next` in a file that no entry of `WRITES`
+//!   lets;
 //! - it names a module of the crate alone, a glob, the crate alone, or the crate under another name
 //!   (`zone_store as`), because each lets a later line name a write that the scan cannot see;
 //! - it names a module of the crate that no rule covers;
@@ -351,6 +352,41 @@ const WRITES: &[Write] = &[
                 "a fixture: a clock for the tests of a restore",
             ),
         ],
+    ),
+    (
+        "signed_zones",
+        "prepare",
+        &[], // no crate outside the owners until the signing engine calls it
+    ),
+    (
+        "signed_zones",
+        "settle",
+        &[], // no crate outside the owners until the signing engine calls it
+    ),
+    (
+        "signed_zones",
+        "discard_next",
+        &[], // no crate outside the owners until the signing engine calls it
+    ),
+    (
+        "signed_zones",
+        "set_aside",
+        &[], // no crate outside the owners until the signing engine calls it
+    ),
+    (
+        "signed_zones",
+        "set_aside_foreign",
+        &[], // no crate outside the owners until the signing engine calls it
+    ),
+    (
+        "signed_zones",
+        "remove",
+        &[], // no crate outside the owners until the signing engine calls it
+    ),
+    (
+        "signed_zones",
+        "remove_strays",
+        &[], // no crate outside the owners until the signing engine calls it
     ),
 ];
 
@@ -746,7 +782,13 @@ fn publics(code: &str) -> Vec<(&'static str, Vec<String>)> {
 
 /// The module names of `zone-store` that `config` once held as aliases, and that no path of it
 /// may start with now.
-const MODULES: [&str; 4] = ["journal", "zone_clock", "learned_stubs", "secondary_copies"];
+const MODULES: [&str; 5] = [
+    "journal",
+    "zone_clock",
+    "learned_stubs",
+    "secondary_copies",
+    "signed_zones",
+];
 
 /// Whether the group that holds the token at `at` has `crate`, `super` or `self` as its root, or has
 /// no root, as a block or `use {..}` does. A group of another root, as `zone::{journal::Header}`,
@@ -905,7 +947,8 @@ fn faults(shown: &str, source: &str, used: &mut BTreeSet<(usize, usize)>) -> Vec
                 if module == "journal"
                     || module == "learned_stubs"
                     || module == "zone_clock"
-                    || module == "secondary_copies" =>
+                    || module == "secondary_copies"
+                    || module == "signed_zones" =>
             {
                 let named = writes_named(&path);
                 if named.is_empty() && module == "journal" {
@@ -1101,7 +1144,7 @@ fn only_the_listed_crates_take_zone_store() {
 #[test]
 fn a_source_that_breaks_the_rule_fails() {
     let place = "crates/state/src/thing.rs";
-    let fixtures: [(&str, &str, &str); 30] = [
+    let fixtures: [(&str, &str, &str); 31] = [
         (
             "a write of the journal",
             "fn f() { zone_store::journal::Journal::create(); }",
@@ -1247,6 +1290,11 @@ fn a_source_that_breaks_the_rule_fails() {
             "a deletion of the temporary files of a copy in a group",
             "use zone_store::secondary_copies::{read, remove_strays};",
             "names the write `remove_strays`",
+        ),
+        (
+            "a settle of a signed version",
+            "fn f() { zone_store::signed_zones::settle(a, b, c, d); }",
+            "names the write `settle`",
         ),
     ];
     for (what, source, why) in fixtures {

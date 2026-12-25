@@ -37,11 +37,10 @@ use file_io::file_error::FileError;
 use zone::ZoneId;
 use zone::copy::{Copy, CopyHeader, CopyMark, CopyOver, CopyReadError, RootRecords};
 
+use crate::place;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod hooks;
-mod place;
-
-pub use place::PlaceError;
+pub use crate::place::PlaceError;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

@@ -144,3 +144,10 @@ path = "fuzz_targets/zonemd_verify.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "signed_file"
+path = "fuzz_targets/signed_file.rs"
+test = false
+doc = false
+bench = false
