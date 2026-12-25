@@ -47,6 +47,9 @@ blocklist.workspace = true
 # generation is checked. A master file that does not read is a refused revision rather than a
 # zone the query path has to defend against.
 zone.workspace = true
+# The private keys of a signed zone, sealed: the seam `KeyFiles` hands their file to the crate that
+# writes it.
+signer.workspace = true
 # For the apex name of a zone, which `zone.toml` carries as text.
 dns-proto.workspace = true
 state.workspace = true

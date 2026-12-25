@@ -30,6 +30,8 @@ pipeline.workspace = true
 resolver.workspace = true
 # The zones of a revision, whose name servers the DNS-01 wait reads.
 zone.workspace = true
+# The key file of a signed zone, sealed: this crate writes it and proves it by its identity.
+signer.workspace = true
 # Every transport that the listeners bind and serve.
 server.workspace = true
 # The responder of HTTP-01 that the listeners bind, the order task that the renewal spawns, and the

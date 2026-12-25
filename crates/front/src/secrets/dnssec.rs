@@ -1,0 +1,603 @@
+//! The key files of the signed zones, `secrets/dnssec/<zone-id>/` under the state root: the
+//! [`KeyFiles`] of the command applier.
+//!
+//! The calls run on the thread of the applier, and send nothing to the secret task. That task
+//! waits for the applier in a change of `tls_pkcs12_password`, so an ask to it from here can wait
+//! with no end. For the same reason nothing here takes `prune.lock`.
+//!
+//! Each step opens relative to the descriptor of the directory above it, with no link followed, and
+//! judges the descriptor that it opened. No octet of a key is here: `signer` reads and writes the
+//! content on a descriptor. The syncs are those of [`File`], which flush the cache of the device on
+//! macOS too.
+
+use std::fs::File;
+use std::io::{self, Seek as _};
+use std::os::fd::OwnedFd;
+use std::os::unix::fs::MetadataExt as _;
+use std::sync::Arc;
+
+use config::command::{KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand, RetiredName};
+use dns_proto::Name;
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags, Stat};
+use rustix::io::Errno;
+use signer::{KeyFile, KeyFileError, KeyFileId, KeyFileVerdict};
+use tadoru_core::SecretFault;
+use zone::ZoneId;
+
+use super::files::{Cause, Failed, Files, READ_FLAGS, Step, judge_kept, service};
+
+const KEYS: &str = "keys.toml";
+const NEXT: &str = "keys.toml.next";
+
+/// The most names that a list reads. The retired files of a zone stay with no end.
+const MOST_NAMES: usize = 20_000;
+
+/// The codes of a file system that has no rename with [`RenameFlags::NOREPLACE`], as NFS, some FUSE
+/// file systems and older ZFS.
+const NO_EXCLUSIVE_RENAME: [Errno; 4] =
+    [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP];
+
+/// The key files of the state root that this process locked. It holds the lock, so no other process
+/// takes the state root while this can write.
+pub struct DnssecFiles {
+    files: Files,
+    _owner: Arc<state::owner::Owner>,
+}
+
+impl DnssecFiles {
+    /// The key files of the state root of `owner`, whatever its path names later.
+    pub fn of(owner: Arc<state::owner::Owner>) -> Result<Self, Failed> {
+        let path = owner.path().parent().unwrap_or(owner.path());
+        let root = File::open(path).map_err(|error| Failed::io(Step::OpenRoot, &error))?;
+        let found = root
+            .metadata()
+            .map_err(|error| Failed::io(Step::OpenRoot, &error))?;
+        if (found.dev(), found.ino()) != owner.root() {
+            return Err(Failed {
+                step: Step::RootMoved,
+                cause: Cause::System(None),
+            });
+        }
+        Ok(Self {
+            files: Files::at(OwnedFd::from(root)),
+            _owner: owner,
+        })
+    }
+
+    /// The work of one step between its two points of a test.
+    fn step<T>(&self, step: Step, work: impl FnOnce() -> io::Result<T>) -> Result<T, Failed> {
+        self.files.before(step)?;
+        let done = work().map_err(|error| Failed::io(step, &error))?;
+        self.files.after(step)?;
+        Ok(done)
+    }
+
+    /// The state root, `secrets/`, `secrets/dnssec/`, and the directory of `zone` where one is
+    /// given, up to the first one that is missing. With `create`, a missing one is made.
+    fn walk(&self, zone: Option<&ZoneId>, create: bool) -> Result<Walk, KeyFileFault> {
+        let mut above = self.files.open_root()?;
+        let mut opened = Vec::with_capacity(4);
+        let names = ["secrets", "dnssec"];
+        for name in names.into_iter().chain(zone.map(ZoneId::as_str)) {
+            let below = self.files.directory(&above, name, create)?;
+            opened.push(File::from(above));
+            match below {
+                Some(below) => above = below,
+                None => return Ok(Walk(opened)),
+            }
+        }
+        opened.push(File::from(above));
+        let walk = Walk(opened);
+        if let (Some(id), [_, _, dnssec, directory]) = (zone, walk.0.as_slice()) {
+            self.spelled(dnssec, id.as_str(), directory)?;
+        }
+        Ok(walk)
+    }
+
+    /// Refuse a `directory` that a file system with no regard to case found under another spelling
+    /// than `name`: a list of `above` leaves it out, so its files would have no owner. It reads the
+    /// names one by one up to `name`, so a directory of many names stops no zone.
+    fn spelled(&self, above: &File, name: &str, directory: &File) -> Result<(), KeyFileFault> {
+        let other = name.to_ascii_uppercase();
+        let Some(found) = self.look(above, &other)?.filter(|_| other != name) else {
+            return Ok(());
+        };
+        let metadata = directory
+            .metadata()
+            .map_err(|error| Failed::io(Step::LookKeys, &error))?;
+        if identity(&found) != (metadata.dev(), metadata.ino()) {
+            return Ok(());
+        }
+        let stored = self.step(Step::ListKeys, || {
+            for entry in rustix::fs::Dir::read_from(above)? {
+                if entry?.file_name().to_bytes() == name.as_bytes() {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })?;
+        match stored {
+            true => Ok(()),
+            false => Err(KeyFileFault::Spelling),
+        }
+    }
+
+    /// What is at `name`, with no open and no link followed.
+    fn look(&self, directory: &File, name: &str) -> Result<Option<Stat>, KeyFileFault> {
+        self.files.before(Step::LookKeys)?;
+        match rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(found) => Ok(Some(found)),
+            Err(Errno::NOENT) => Ok(None),
+            Err(errno) => Err(Failed::io(Step::LookKeys, &errno.into()).into()),
+        }
+    }
+
+    /// Sync the lowest directory of `walk`: that of the zone, or the one whose sync proves that the
+    /// next one is missing.
+    fn sync_lowest(&self, walk: &Walk) -> Result<(), Failed> {
+        match walk.steps().next_back() {
+            Some((directory, step)) => self.step(step, || directory.sync_all()),
+            None => Ok(()),
+        }
+    }
+
+    /// Open the file `name`. Its kind and the count of its names are known before the open, because
+    /// the open of a device can wait or act. The descriptor must be the file that was looked at, and is judged too.
+    fn open(&self, zone: &File, name: &str) -> Result<Option<File>, KeyFileFault> {
+        let Some(looked) = self.look(zone, name)? else {
+            return Ok(None);
+        };
+        match FileType::from_raw_mode(looked.st_mode) {
+            FileType::RegularFile if looked.st_nlink == 1 => {}
+            FileType::RegularFile => return Err(KeyFileFault::Linked),
+            FileType::Symlink => return Err(KeyFileFault::Refused(SecretFault::Link)),
+            _ => return Err(KeyFileFault::Refused(SecretFault::NotAFile)),
+        }
+        let failed = |error| Failed::io(Step::Read, &error);
+        self.files.before(Step::Read)?;
+        let file = rustix::fs::openat(zone, name, READ_FLAGS, Mode::empty())
+            .map(File::from)
+            .map_err(|errno| failed(errno.into()))?;
+        let found = file.metadata().map_err(failed)?;
+        if identity(&looked) != (found.dev(), found.ino()) {
+            return Err(failed(io::ErrorKind::NotFound.into()).into());
+        }
+        judge_kept(found.is_file(), found.uid(), found.mode(), service())
+            .map_err(KeyFileFault::Refused)?;
+        match found.nlink() {
+            1 => Ok(Some(file)),
+            _ => Err(KeyFileFault::Linked),
+        }
+    }
+
+    /// Open the file `name` and read its identity.
+    fn identify(&self, zone: &File, name: &str) -> Result<Option<Kept>, KeyFileFault> {
+        let Some(mut file) = self.open(zone, name)? else {
+            return Ok(None);
+        };
+        let identity = KeyFileId::read_from(&mut file)?;
+        Ok(Some(Kept { file, identity }))
+    }
+
+    /// The identity of the file `name` of `zone`.
+    fn identity(&self, zone: &ZoneId, name: &str) -> Result<Option<KeyFileId>, KeyFileFault> {
+        let walk = self.walk(Some(zone), false)?;
+        let kept = match walk.zone() {
+            Some(directory) => self.identify(directory, name)?,
+            None => None,
+        };
+        Ok(kept.map(|kept| kept.identity))
+    }
+
+    /// Rename `from`, which is `file`, to `to`. Without `replace`, it never goes over a file: where
+    /// the file system has no such rename, a look finds the name free, and the exclusion of each
+    /// other writer keeps it free for the plain rename. The error of a rename can lie, so a look
+    /// after each one says whether `file` moved. The inner `Err` says that nothing moved, and the
+    /// outer error that a look at the name failed.
+    fn rename(
+        &self,
+        step: Step,
+        zone: &File,
+        (from, to): (&str, &str),
+        replace: bool,
+        file: &File,
+    ) -> Result<Result<(), Failed>, KeyFileFault> {
+        let flags = match replace {
+            true => RenameFlags::empty(),
+            false => RenameFlags::NOREPLACE,
+        };
+        let renamed = self.step(step, || {
+            Ok(rustix::fs::renameat_with(zone, from, zone, to, flags)?)
+        });
+        let Err(mut failed) = renamed else {
+            return Ok(Ok(()));
+        };
+        let mut found = self.look(zone, to)?;
+        let no_exclusive = !replace && is(failed, &NO_EXCLUSIVE_RENAME);
+        if no_exclusive && found.is_none() {
+            let plain = self.step(Step::RenameKeys, || {
+                Ok(rustix::fs::renameat(zone, from, zone, to)?)
+            });
+            match plain {
+                Ok(()) => return Ok(Ok(())),
+                Err(error) => failed = error,
+            }
+            found = self.look(zone, to)?;
+        }
+        let source = file
+            .metadata()
+            .map_err(|error| Failed::io(Step::LookKeys, &error))?;
+        Ok(match found {
+            Some(found) if identity(&found) == (source.dev(), source.ino()) => Ok(()),
+            Some(_) if no_exclusive => Err(Failed::io(step, &Errno::EXIST.into())),
+            _ => Err(failed),
+        })
+    }
+
+    /// The names in `directory` that `take` takes. It refuses more than [`MOST_NAMES`].
+    fn list<T>(
+        &self,
+        directory: &File,
+        take: impl Fn(&str) -> Option<T>,
+    ) -> Result<Vec<T>, KeyFileFault> {
+        let listed = self.step(Step::ListKeys, || {
+            let mut taken = Vec::new();
+            // The two dots are not counted.
+            for (at, entry) in rustix::fs::Dir::read_from(directory)?.enumerate() {
+                if at >= MOST_NAMES + 2 {
+                    return Ok(None);
+                }
+                taken.extend(entry?.file_name().to_str().ok().and_then(&take));
+            }
+            Ok(Some(taken))
+        })?;
+        listed.ok_or(KeyFileFault::TooManyNames)
+    }
+
+    /// Write `new` to `next`, which this process made, and sync it and the directories of `walk`,
+    /// also those that an earlier call made.
+    fn fill(&self, walk: &Walk, next: &File, new: &KeyFile) -> Result<(), Failed> {
+        self.step(Step::Write, || {
+            // The umask can only narrow it.
+            rustix::fs::fchmod(next, Mode::from_raw_mode(0o600))?;
+            new.write_to(next).map_err(|error| match error {
+                signer::WriteError::Failed(error) => error,
+                error => io::Error::other(error),
+            })
+        })?;
+        self.step(Step::SyncFile, || next.sync_all())?;
+        walk.steps()
+            .rev()
+            .try_for_each(|(directory, step)| self.step(step, || directory.sync_all()))
+    }
+
+    fn try_commit(
+        &self,
+        zone: &ZoneId,
+        from: Option<KeyFileId>,
+        to: KeyFileId,
+    ) -> Result<KeyCommit, KeyFileFault> {
+        const OTHER: KeyCommit = KeyCommit::NotWritten(KeyFileFault::Other);
+        let walk = self.walk(Some(zone), false)?;
+        let Some(directory) = walk.zone() else {
+            return Ok(OTHER);
+        };
+        let current = self.identify(directory, KEYS)?;
+        let file = match current {
+            Some(current) if current.identity == to => current.file,
+            current if current.as_ref().map(|current| current.identity) != from => {
+                return Ok(OTHER);
+            }
+            _ => {
+                let next = self.identify(directory, NEXT)?;
+                let Some(next) = next.filter(|next| next.identity == to) else {
+                    return Ok(OTHER);
+                };
+                let names = (NEXT, KEYS);
+                let renamed = self.rename(
+                    Step::CommitKeys,
+                    directory,
+                    names,
+                    from.is_some(),
+                    &next.file,
+                )?;
+                match renamed {
+                    Ok(()) => next.file,
+                    Err(failed) if is(failed, &[Errno::EXIST]) => return Ok(OTHER),
+                    Err(failed) => return Ok(KeyCommit::NotWritten(failed.into())),
+                }
+            }
+        };
+        self.step(Step::SyncKeys, || file.sync_all())?;
+        self.sync_lowest(&walk)?;
+        Ok(KeyCommit::Written)
+    }
+
+    fn try_retire(
+        &self,
+        zone: &ZoneId,
+        identity: KeyFileId,
+        name: &RetiredName,
+    ) -> Result<KeyRetirement, KeyFileFault> {
+        const TAKEN: KeyRetirement = KeyRetirement::NotRetired(KeyFileFault::NameTaken);
+        let walk = self.walk(Some(zone), false)?;
+        let Some(directory) = walk.zone() else {
+            self.sync_lowest(&walk)?;
+            return Ok(KeyRetirement::Missing);
+        };
+        let current = match self.identify(directory, KEYS) {
+            Err(fault) if is_of_the_file(fault) => return Ok(KeyRetirement::NotRetired(fault)),
+            current => current?,
+        };
+        let retired = match current {
+            Some(current) if current.identity != identity => {
+                return Ok(KeyRetirement::NotRetired(KeyFileFault::Other));
+            }
+            Some(current) => {
+                if self.look(directory, name.as_str())?.is_some() {
+                    return Ok(TAKEN);
+                }
+                let names = (KEYS, name.as_str());
+                match self.rename(Step::RetireKeys, directory, names, false, &current.file)? {
+                    Ok(()) => Some(current),
+                    Err(failed) if is(failed, &[Errno::EXIST]) => return Ok(TAKEN),
+                    Err(failed) => return Ok(KeyRetirement::NotRetired(failed.into())),
+                }
+            }
+            None => match self.identify(directory, name.as_str()) {
+                // It can be the retired file, so the fault is told and not a taken name.
+                Err(
+                    fault @ (KeyFileFault::Linked
+                    | KeyFileFault::Refused(
+                        SecretFault::WrongMode | SecretFault::WrongOwner,
+                    )),
+                ) => return Ok(KeyRetirement::NotRetired(fault)),
+                Err(fault) if is_of_the_file(fault) => return Ok(TAKEN),
+                Ok(Some(retired)) if retired.identity != identity => return Ok(TAKEN),
+                retired => retired?,
+            },
+        };
+        // The file too: a person can have put it there with no sync.
+        if let Some(retired) = &retired {
+            self.step(Step::SyncKeys, || retired.file.sync_all())?;
+        }
+        // Also for a missing file: without it, a power cut can bring a removed file back.
+        self.sync_lowest(&walk)?;
+        Ok(match retired {
+            Some(_) => KeyRetirement::Done,
+            None => KeyRetirement::Missing,
+        })
+    }
+}
+
+impl KeyFiles for DnssecFiles {
+    fn read(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<Option<KeyFile>, KeyFileFault> {
+        let walk = self.walk(Some(zone), false)?;
+        let file = match walk.zone() {
+            Some(directory) => self.open(directory, KEYS)?,
+            None => None,
+        };
+        file.map(|mut file| KeyFile::read_from(apex, &mut file).map_err(KeyFileFault::Content))
+            .transpose()
+    }
+
+    fn current(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
+        self.identity(zone, KEYS)
+    }
+
+    fn next(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
+        self.identity(zone, NEXT)
+    }
+
+    fn prepare(
+        &self,
+        zone: &ZoneId,
+        apex: &Name<'_>,
+        from: Option<KeyFileId>,
+        new: &KeyFile,
+    ) -> Result<KeyFileId, KeyFileFault> {
+        if new.apex() != apex {
+            return Err(KeyFileError::OtherApex.into());
+        }
+        let walk = self.walk(Some(zone), true)?;
+        // The walk made each directory, so a missing one went again since.
+        let directory = walk.zone().ok_or(KeyFileFault::Other)?;
+        let current = self.identify(directory, KEYS)?;
+        if current.map(|current| current.identity) != from {
+            return Err(KeyFileFault::Other);
+        }
+        let made = self.step(Step::Create, || {
+            let flags =
+                OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let mode = Mode::from_raw_mode(0o600);
+            Ok(File::from(rustix::fs::openat(
+                directory, NEXT, flags, mode,
+            )?))
+        });
+        // After an error here the file can be that of another change, so it stays.
+        let next = made.map_err(|failed| match is(failed, &[Errno::EXIST]) {
+            true => KeyFileFault::NextThere,
+            false => failed.into(),
+        })?;
+        if let Err(failed) = self.fill(&walk, &next, new) {
+            // Best effort: a file that stays decides nothing, and the start removes it.
+            let _ = self.step(Step::CleanUp, || {
+                Ok(rustix::fs::unlinkat(directory, NEXT, AtFlags::empty())?)
+            });
+            return Err(failed.into());
+        }
+        Ok(new.identity())
+    }
+
+    fn commit(&self, zone: &ZoneId, from: Option<KeyFileId>, to: KeyFileId) -> KeyCommit {
+        self.try_commit(zone, from, to)
+            .unwrap_or_else(KeyCommit::Unknown)
+    }
+
+    fn confirm(
+        &self,
+        zone: &ZoneId,
+        from: Option<KeyFileId>,
+        to: KeyFileId,
+    ) -> Result<KeyStand, KeyFileFault> {
+        let walk = self.walk(Some(zone), false)?;
+        let current = match walk.zone() {
+            Some(directory) => self.identify(directory, KEYS)?,
+            None => None,
+        };
+        let stand = match current {
+            Some(current) if current.identity == to => {
+                self.step(Step::SyncKeys, || current.file.sync_all())?;
+                KeyStand::To
+            }
+            current if current.as_ref().map(|current| current.identity) == from => KeyStand::From,
+            _ => KeyStand::Other,
+        };
+        self.sync_lowest(&walk)?;
+        Ok(stand)
+    }
+
+    fn next_revision(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<u64, KeyFileFault> {
+        let walk = self.walk(Some(zone), false)?;
+        let Some(directory) = walk.zone() else {
+            return Ok(1);
+        };
+        let current = match self.open(directory, KEYS)? {
+            Some(mut file) => KeyFile::revision_of(apex, &mut file)?,
+            None => 0,
+        };
+        let revision = |name: &str| RetiredName::new(name)?.revision();
+        let retired = self.list(directory, revision)?;
+        match retired.into_iter().fold(current, u64::max) {
+            KeyFile::MAX_REVISION.. => Err(KeyFileFault::LastRevision),
+            highest => Ok(highest + 1),
+        }
+    }
+
+    fn retired_name(
+        &self,
+        zone: &ZoneId,
+        apex: &Name<'_>,
+        identity: KeyFileId,
+    ) -> Result<RetiredName, KeyFileFault> {
+        let walk = self.walk(Some(zone), false)?;
+        let directory = walk.zone().ok_or(KeyFileFault::Other)?;
+        let current = self.identify(directory, KEYS)?;
+        let mut current = current
+            .filter(|current| current.identity == identity)
+            .ok_or(KeyFileFault::Other)?;
+        self.step(Step::Read, || current.file.rewind())?;
+        let revision = match KeyFile::revision_of(apex, &mut current.file) {
+            Ok(revision) => Some(revision),
+            Err(error) => match KeyFileFault::from(error) {
+                fault if fault.verdict() == KeyFileVerdict::Damaged => None,
+                fault => return Err(fault),
+            },
+        };
+        for n in 1..=RetiredName::MAX {
+            let name = RetiredName::of(revision, n).ok_or(KeyFileFault::LastRevision)?;
+            if self.look(directory, name.as_str())?.is_none() {
+                return Ok(name);
+            }
+        }
+        Err(KeyFileFault::TooManyNames)
+    }
+
+    fn retire(&self, zone: &ZoneId, identity: KeyFileId, name: &RetiredName) -> KeyRetirement {
+        self.try_retire(zone, identity, name)
+            .unwrap_or_else(KeyRetirement::Unknown)
+    }
+
+    fn discard(&self, zone: &ZoneId) -> Result<bool, KeyFileFault> {
+        let walk = self.walk(Some(zone), false)?;
+        let removed = match walk.zone() {
+            Some(directory) => self.step(Step::DiscardKeys, || {
+                match rustix::fs::unlinkat(directory, NEXT, AtFlags::empty()) {
+                    Ok(()) => Ok(true),
+                    Err(Errno::NOENT) => Ok(false),
+                    Err(errno) => Err(errno.into()),
+                }
+            })?,
+            None => false,
+        };
+        // Also where nothing was there: an earlier call can have removed it with no sync.
+        self.sync_lowest(&walk)?;
+        Ok(removed)
+    }
+
+    fn zones(&self) -> Result<Vec<ZoneId>, KeyFileFault> {
+        let walk = self.walk(None, false)?;
+        let mut zones = match walk.0.as_slice() {
+            [_, _, dnssec] => self.list(dnssec, |name| ZoneId::new(name).ok())?,
+            _ => Vec::new(),
+        };
+        zones.sort();
+        Ok(zones)
+    }
+}
+
+/// The directories of a call, from the state root down. The last one is that of the zone where all
+/// four are there.
+struct Walk(Vec<File>);
+
+impl Walk {
+    fn zone(&self) -> Option<&File> {
+        self.0.get(3)
+    }
+
+    /// Each directory with the step of its sync.
+    fn steps(&self) -> impl DoubleEndedIterator<Item = (&File, Step)> {
+        let steps = [
+            Step::SyncRoot,
+            Step::SyncSecrets,
+            Step::SyncDnssec,
+            Step::SyncZone,
+        ];
+        self.0.iter().zip(steps)
+    }
+}
+
+/// A file that was read, and its identity.
+struct Kept {
+    file: File,
+    identity: KeyFileId,
+}
+
+/// Whether a step failed with one of `codes`.
+fn is(failed: Failed, codes: &[Errno]) -> bool {
+    (codes.iter()).any(|code| failed.cause == Cause::System(Some(code.raw_os_error())))
+}
+
+/// The device and the inode of a look.
+// The widths differ between systems, so the casts are not needless everywhere.
+#[allow(clippy::unnecessary_cast)]
+fn identity(found: &Stat) -> (u64, u64) {
+    (found.st_dev as u64, found.st_ino as u64)
+}
+
+/// Whether a fault of [`DnssecFiles::identify`] comes from what is at the name, so the same call
+/// gives it again until a person acts: a file that is refused, or one that is too long for an
+/// identity. A step that failed says nothing of the file.
+fn is_of_the_file(fault: KeyFileFault) -> bool {
+    match fault {
+        KeyFileFault::Refused(_) | KeyFileFault::Linked => true,
+        KeyFileFault::Content(error) => !matches!(error, KeyFileError::Unread(_)),
+        _ => false,
+    }
+}
+
+impl From<Failed> for KeyFileFault {
+    fn from(failed: Failed) -> Self {
+        match failed.cause {
+            Cause::System(code) => Self::Step {
+                step: failed.step.words(),
+                code,
+            },
+            Cause::Judged(fault) => Self::Refused(fault),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests;

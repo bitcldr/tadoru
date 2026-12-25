@@ -498,7 +498,10 @@ pub use prune::prune_rounds::{
     RoundsEnd,
 };
 pub use prune::record_prune::WINDOW_BATCH;
-pub use seams::{Check, Committed, MachineRefusal, Preflight, SettingRefusal, UpdatesWaiting};
+pub use seams::{
+    Check, Committed, KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand, MachineRefusal,
+    Preflight, RetiredName, SettingRefusal, UpdatesWaiting,
+};
 pub use set_names::check_set_names;
 use settings::live::ZonesCommitted;
 pub use stopped::cut::{Cut, CutDecision};

@@ -1,6 +1,7 @@
 //! The files of `secrets/node/` under the state root: the checks, the read, the order of a write
 //! and of a clear, and the removal of a write that stopped. The walk to a directory under
-//! `secrets/` and the order of a write serve the key file of TSIG in `secrets/tsig/` too.
+//! `secrets/` and the order of a write serve the key file of TSIG in `secrets/tsig/` too, and the
+//! open of a directory and the checks serve the key files of the zones in `secrets/dnssec/`.
 //!
 //! Synchronous, and the one code that touches the directory, so the secret task calls it on a
 //! blocking thread and `tadoru secret set` with the server stopped calls it as it is. Either way
@@ -56,6 +57,8 @@ pub enum Step {
     SyncTsig,
     SyncSecrets,
     SyncRoot,
+    SyncDnssec,
+    SyncZone,
     CleanUp,
     /// The read of the key file of TSIG, a point where a test makes it fail.
     Read,
@@ -72,10 +75,22 @@ pub enum Step {
     Pointer,
     /// The PKCS #12 file in force changed at its path after the try of the value.
     FileMoved,
+    /// The path of the state root names another directory than the one that this process locked.
+    RootMoved,
+    /// The renames of the key file of a zone, the plain rename where the exclusive one is missing,
+    /// the look at a name, the sync of a file in place, the removal of the next one, and the list
+    /// of a directory of the keys.
+    CommitKeys,
+    RetireKeys,
+    RenameKeys,
+    LookKeys,
+    SyncKeys,
+    DiscardKeys,
+    ListKeys,
 }
 
 impl Step {
-    fn words(self) -> &'static str {
+    pub(super) fn words(self) -> &'static str {
         match self {
             Self::OpenRoot => "the state root did not open",
             Self::OpenDirectory => "a directory of the secrets did not open",
@@ -91,6 +106,16 @@ impl Step {
             Self::SyncTsig => "secrets/tsig did not sync",
             Self::SyncSecrets => "secrets did not sync",
             Self::SyncRoot => "the state root did not sync",
+            Self::SyncDnssec => "secrets/dnssec did not sync",
+            Self::SyncZone => "the directory of the keys of the zone did not sync",
+            Self::RootMoved => "the state root is not the directory that this process locked",
+            Self::CommitKeys => "the next key file could not be renamed to keys.toml",
+            Self::RetireKeys => "keys.toml could not be renamed to its retired name",
+            Self::RenameKeys => "a key file could not be renamed",
+            Self::LookKeys => "the name of a key file could not be looked at",
+            Self::SyncKeys => "a key file did not sync in its place",
+            Self::DiscardKeys => "the next key file could not be removed",
+            Self::ListKeys => "a directory of the keys could not be listed",
             Self::CleanUp => "the temporary file could not be removed after a failure",
             Self::Read => "the file could not be read",
             Self::Promote => "the staged password could not be renamed over the password",
@@ -134,7 +159,7 @@ impl Failed {
         }
     }
 
-    fn io(step: Step, error: &std::io::Error) -> Self {
+    pub(super) fn io(step: Step, error: &std::io::Error) -> Self {
         Self {
             step,
             cause: Cause::System(error.raw_os_error()),
@@ -444,14 +469,7 @@ impl Files {
     /// judged on its descriptor before the next step. With `create`, a missing one is made with
     /// mode 0700. No directory has its mode changed or is removed here.
     pub(super) fn walk(&self, leaf: Leaf, create: bool) -> Result<Found, Failed> {
-        self.before(Step::OpenRoot)?;
-        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
-        let root = match &self.root {
-            Root::Path(path) => rustix::fs::open(path, flags, Mode::empty()),
-            // A descriptor of its own, of the same directory, so the walk owns what it holds.
-            Root::Opened(root) => rustix::fs::openat(root.as_ref(), ".", flags, Mode::empty()),
-        }
-        .map_err(|errno| Failed::system(Step::OpenRoot, errno))?;
+        let root = self.open_root()?;
         let Some(secrets) = self.directory(&root, "secrets", create)? else {
             return Ok(Found::Missing);
         };
@@ -466,7 +484,18 @@ impl Files {
         }))
     }
 
-    fn directory(
+    /// The state root, in a descriptor of its own.
+    pub(super) fn open_root(&self) -> Result<OwnedFd, Failed> {
+        self.before(Step::OpenRoot)?;
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+        match &self.root {
+            Root::Path(path) => rustix::fs::open(path, flags, Mode::empty()),
+            Root::Opened(root) => rustix::fs::openat(root.as_ref(), ".", flags, Mode::empty()),
+        }
+        .map_err(|errno| Failed::system(Step::OpenRoot, errno))
+    }
+
+    pub(super) fn directory(
         &self,
         above: &OwnedFd,
         name: &str,
@@ -836,6 +865,22 @@ pub(crate) fn judge_file(
     size: u64,
     service: u32,
 ) -> Result<(), SecretFault> {
+    judge_kept(regular, owner, mode, service)?;
+    match size {
+        0 => Err(SecretFault::Empty),
+        size if size > NodeSecret::LARGEST as u64 => Err(SecretFault::TooLarge),
+        _ => Ok(()),
+    }
+}
+
+/// The rule of each file that only the server reads and writes: a regular file, of the user that
+/// runs the server, of mode 0600.
+pub(super) fn judge_kept(
+    regular: bool,
+    owner: u32,
+    mode: u32,
+    service: u32,
+) -> Result<(), SecretFault> {
     if !regular {
         return Err(SecretFault::NotAFile);
     }
@@ -845,11 +890,7 @@ pub(crate) fn judge_file(
     if mode & 0o7777 != FILE_MODE {
         return Err(SecretFault::WrongMode);
     }
-    match size {
-        0 => Err(SecretFault::Empty),
-        size if size > NodeSecret::LARGEST as u64 => Err(SecretFault::TooLarge),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
 #[cfg(test)]

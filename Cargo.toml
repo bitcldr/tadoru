@@ -241,6 +241,7 @@ state = { path = "crates/state" }
 sqlite-base = { path = "crates/sqlite-base" }
 query-log = { path = "crates/query-log" }
 server = { path = "crates/server" }
+signer = { path = "crates/signer" }
 api = { path = "crates/api" }
 console-files = { path = "crates/console-files" }
 http3-quic = { path = "crates/http3-quic" }

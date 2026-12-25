@@ -222,12 +222,14 @@ impl KeyFile {
     pub const MAX_KEYS: usize = 8;
     /// The longest file.
     pub const MAX_OCTETS: usize = 64 * 1024;
+    /// The last revision, the largest integer of TOML.
+    pub const MAX_REVISION: u64 = i64::MAX as u64;
 
     /// Checks `keys` as the whole set of the zone `apex`.
     ///
     /// Each key has `algorithm` and a role of `mode`. Each role has one active key and at most one
     /// other. No two keys have one public key. Two keys can share a key tag, so a tag names no key.
-    /// `revision` is 1 to 2^63 - 1, the largest integer of TOML.
+    /// `revision` is 1 to [`Self::MAX_REVISION`].
     pub fn new(
         revision: u64,
         apex: &Name<'_>,
@@ -235,7 +237,7 @@ impl KeyFile {
         mode: KeyMode,
         keys: Vec<StoredKey>,
     ) -> Result<Self, KeySetError> {
-        if !(1..=i64::MAX as u64).contains(&revision) {
+        if !(1..=Self::MAX_REVISION).contains(&revision) {
             return Err(KeySetError::Revision);
         }
         judge(mode, keys.iter().map(|key| (key.key.role(), key.state)))?;
@@ -293,6 +295,15 @@ impl KeyFile {
             true => Ok(file),
             false => Err(KeyFileError::NotTheForm),
         }
+    }
+
+    /// The revision in the file of the zone `apex` that `from` gives, for the name of a retired file.
+    ///
+    /// It reads the head alone, so it works where a key does not load, and also for a file that is
+    /// damaged after its apex.
+    pub fn revision_of(apex: &Name<'_>, from: &mut dyn io::Read) -> Result<u64, KeyFileError> {
+        let octets = input::read(from, Self::MAX_OCTETS).map_err(KeyFileError::Unread)?;
+        key_text::revision_of(key_text::version(&octets)?, apex)
     }
 
     /// Writes the whole text to `file`, which has the identity [`Self::identity`] then. It does not

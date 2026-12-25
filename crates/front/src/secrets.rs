@@ -13,6 +13,7 @@
 //! Nothing here keeps a value out of a core dump: a value that is held is in the memory of the
 //! process. The drop of [`Secret`] wipes a value that the process lets go.
 
+mod dnssec;
 mod files;
 mod hold;
 mod holds;
@@ -29,6 +30,7 @@ use tadoru_core::{
 };
 use tokio::sync::{mpsc, oneshot};
 
+pub use dnssec::DnssecFiles;
 pub use files::Files;
 use files::Opened;
 

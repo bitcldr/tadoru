@@ -134,6 +134,14 @@ pub(crate) fn version(text: &[u8]) -> Result<&[u8], KeyFileError> {
     }
 }
 
+/// Reads the revision from what follows the first line, and nothing after the apex.
+pub(crate) fn revision_of(text: &[u8], apex: &Name<'_>) -> Result<u64, KeyFileError> {
+    match Lines(text).revision_of(apex)? {
+        revision if (1..=KeyFile::MAX_REVISION).contains(&revision) => Ok(revision),
+        _ => Err(KeySetError::Revision.into()),
+    }
+}
+
 /// Reads what follows the first line. The keys are not decoded.
 pub(crate) fn read<'a>(
     text: &'a [u8],
@@ -141,11 +149,7 @@ pub(crate) fn read<'a>(
 ) -> Result<(Head, Vec<Entry<'a>>), KeyFileError> {
     let mut lines = Lines(text);
     let form = KeyFileError::NotTheForm;
-    let revision = lines.number("revision").ok_or(form)?;
-    // Compared as text, so nothing of a line that can hold anything is copied.
-    if lines.string("apex").ok_or(form)? != apex_text(apex).as_bytes() {
-        return Err(KeyFileError::OtherApex);
-    }
+    let revision = lines.revision_of(apex)?;
     let head = Head {
         revision,
         algorithm: lines.word("algorithm", &ALGORITHMS).ok_or(form)?,
@@ -181,6 +185,16 @@ impl<'a> Lines<'a> {
         self.line()?
             .strip_prefix(name.as_bytes())?
             .strip_prefix(b" = ")
+    }
+
+    /// The revision of a file of the zone `apex`.
+    fn revision_of(&mut self, apex: &Name<'_>) -> Result<u64, KeyFileError> {
+        let revision = self.number("revision").ok_or(KeyFileError::NotTheForm)?;
+        // Compared as text, so nothing of a line that can hold anything is copied.
+        match self.string("apex").ok_or(KeyFileError::NotTheForm)? == apex_text(apex).as_bytes() {
+            true => Ok(revision),
+            false => Err(KeyFileError::OtherApex),
+        }
     }
 
     fn string(&mut self, name: &str) -> Option<&'a [u8]> {

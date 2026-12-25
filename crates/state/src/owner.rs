@@ -118,8 +118,9 @@ impl Owner {
         })
     }
 
-    /// The device and the inode of the state root that this holds, whatever its path names now.
-    pub(crate) fn root(&self) -> (u64, u64) {
+    /// The device and the inode of the state root that this holds, whatever its path names now. A
+    /// caller that opens the root itself compares them with those of its descriptor.
+    pub fn root(&self) -> (u64, u64) {
         self.root
     }
 

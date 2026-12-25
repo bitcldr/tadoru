@@ -490,6 +490,38 @@ fn the_identity_is_the_digest_of_the_whole_file() {
     assert_ne!(KeyFileId::read_from(&mut other.as_bytes()), Ok(expected));
 }
 
+/// The name of a retired file needs the revision where the keys do not load. Break: read the keys.
+#[test]
+fn a_revision_needs_no_key() {
+    let revision = |text: &str| KeyFile::revision_of(&apex("example.org."), &mut text.as_bytes());
+    let expected = read(GOLDEN).unwrap().revision();
+    let end = GOLDEN.find("algorithm").unwrap();
+    for text in [
+        GOLDEN,
+        &GOLDEN[..end],
+        &with(GOLDEN, "private = \"", "private = \"!"),
+    ] {
+        assert_eq!(revision(text), Ok(expected));
+    }
+    for (text, error) in [
+        (
+            with(GOLDEN, "example.org.", "example.com."),
+            KeyFileError::OtherApex,
+        ),
+        (
+            with(GOLDEN, "version = 1", "version = 2"),
+            KeyFileError::Version,
+        ),
+        (GOLDEN[..end - 1].to_owned(), KeyFileError::NotTheForm),
+        (
+            with(GOLDEN, &format!("revision = {expected}"), "revision = 0"),
+            KeyFileError::Set(KeySetError::Revision),
+        ),
+    ] {
+        assert_eq!(revision(&text), Err(error), "{text}");
+    }
+}
+
 /// Break: the identity is the revision.
 #[test]
 fn two_files_with_one_revision_have_two_identities() {
