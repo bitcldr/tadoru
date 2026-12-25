@@ -969,6 +969,38 @@ pub(crate) fn chain_of(source: &Zone) -> Vec<Record<'static>> {
     chain.into_iter().map(|(_, record)| record).collect()
 }
 
+/// The NSEC3 records of `source` in the order of their hashes, with the NSEC3PARAM record, for the
+/// fixtures of a signed form ([`crate::fixtures::signed_nsec3_chain`]).
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn nsec3_chain_of(source: &Zone) -> Vec<Record<'static>> {
+    let free = Limit {
+        signatures: usize::MAX,
+        octets: usize::MAX,
+        stop: &|| false,
+    };
+    let chain = nsec3::chain(source, &free).unwrap_or_default();
+    chain.into_iter().map(|(_, record)| record).collect()
+}
+
+/// The NSEC3 records of `source` by `salt` and `iterations`, for the examples of an RFC.
+#[cfg(test)]
+pub(crate) fn nsec3_chain_by(
+    source: &Zone,
+    salt: &'static [u8],
+    iterations: u16,
+) -> Vec<Record<'static>> {
+    let free = Limit {
+        signatures: usize::MAX,
+        octets: usize::MAX,
+        stop: &|| false,
+    };
+    let chain = nsec3::chain_by_parameters(source, salt, iterations, &free).unwrap_or_default();
+    chain.into_iter().map(|(_, record)| record).collect()
+}
+
+#[cfg(test)]
+pub(crate) use nsec3::hash_of as nsec3_hash_of;
+
 /// Refuse a source that a signer leaves alone, by what it is and what it holds, and one that can
 /// have no chain of `denial`. It needs no key, so a caller can ask it before it makes one.
 /// [`Draft::of`] asks the same. For NSEC3 it hashes each name.

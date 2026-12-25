@@ -189,9 +189,9 @@ const ADDITIVE: &[(&str, &str, usize, &str)] = &[
     (
         "crates/zone/src/sign.rs",
         "any(test, feature = \"test-support\")",
-        1,
-        "`sign::chain_of`, the NSEC chain of a zone for `fixtures`, which no path of production \
-         calls",
+        2,
+        "`sign::chain_of` and `sign::nsec3_chain_of`, the chain of a zone for `fixtures`, which no \
+         path of production calls",
     ),
 ];
 

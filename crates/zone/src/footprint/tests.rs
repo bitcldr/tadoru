@@ -411,7 +411,7 @@ fn times_stored_after_removals_hold_no_room() {
     assert!(zone.times.capacity() >= 1);
 }
 
-/// The index of a signed zone is two heap blocks of its own, beside the records of the overlay.
+/// The index of a signed zone has heap blocks of its own, beside the records of the overlay.
 ///
 /// Break: leave the index out of the sum of the overlay.
 #[test]
@@ -437,20 +437,33 @@ fn the_index_of_a_signed_zone_counts() {
     );
     let ttl = Ttl::new(3_600).unwrap();
     let apex = source.apex().clone();
-    let mut overlay = vec![Record::new(apex, Class::IN, ttl, RData::Dnskey(key))];
-    overlay.extend(crate::fixtures::signed_chain(&source, 1, 2));
-    let signed = source.with_signed(soa, overlay).unwrap();
-    let held = signed.signed().unwrap();
-    // Each key of the fifty names has more than 60 octets, and each has its offset.
-    let index = held.index_heap_bound();
-    assert!(index >= owners.len() * (60 + 4), "{index}");
-    let rest = sum([
-        heap_block(16 + size_of::<crate::Signed>()),
-        held.soa.heap_bound(),
-        held.fields.mname.heap_bound(),
-        held.fields.rname.heap_bound(),
-        map(&held.owners, records),
-        records(&held.apex_any),
-    ]);
-    assert_eq!(super::signed(held), rest + index);
+    let dnskey = Record::new(apex, Class::IN, ttl, RData::Dnskey(key));
+    // Each key of the fifty names has more than 60 octets and each has its offset, and each hash
+    // has 20 octets.
+    for (chain, least) in [
+        (
+            crate::fixtures::signed_chain(&source, 1, 2),
+            owners.len() * (60 + 4),
+        ),
+        (
+            crate::fixtures::signed_nsec3_chain(&source, 1, 2),
+            owners.len() * 20,
+        ),
+    ] {
+        let mut overlay = vec![dnskey.clone()];
+        overlay.extend(chain);
+        let signed = source.clone().with_signed(soa.clone(), overlay).unwrap();
+        let held = signed.signed().unwrap();
+        let index = held.index_heap_bound();
+        assert!(index >= least, "{index}");
+        let rest = sum([
+            heap_block(16 + size_of::<crate::Signed>()),
+            held.soa.heap_bound(),
+            held.fields.mname.heap_bound(),
+            held.fields.rname.heap_bound(),
+            map(&held.owners, records),
+            records(&held.apex_any),
+        ]);
+        assert_eq!(super::signed(held), rest + index);
+    }
 }

@@ -24,7 +24,7 @@ use crate::digest::wire_form;
 use crate::sign::nsec3;
 use crate::signed_file::Denial;
 use crate::{MAX_SET_RECORDS, Origin, Zone, key_of, record_key};
-use proof::Chain;
+use proof::{Chain, Hashes, Names};
 pub use proof::{DenialProof, ProofError, Proven};
 
 /// The octets of a transfer message that a record of the overlay leaves free: for the header, the
@@ -52,7 +52,7 @@ pub struct Signed {
     /// The answer to ANY at the apex: the source records there with the served SOA, the DNSKEY
     /// records and the NSEC3PARAM record.
     pub(crate) apex_any: Vec<Record<'static>>,
-    /// The owners of the NSEC records, in canonical order. A proof searches it.
+    /// The chain in its order. A proof searches it.
     chain: Chain,
 }
 
@@ -553,10 +553,7 @@ impl Zone {
     fn check_chain(&self, overlay: &Owners, denial: Option<Denial>) -> Result<Chain, SignedError> {
         let chain = match chain_kind(overlay.values().flatten(), denial)? {
             Some(Denial::Nsec) => Some(self.check_nsec(overlay)?),
-            Some(Denial::Nsec3) => {
-                self.check_nsec3(overlay)?;
-                Some(Chain::default())
-            }
+            Some(Denial::Nsec3) => Some(self.check_nsec3(overlay)?),
             None => None,
         };
         // Each record of the chain stands where it has to, so any other signature of one is stray.
@@ -575,7 +572,7 @@ impl Zone {
 
     /// Refuse NSEC3 records that are not one whole chain. The hashes come from the source and not
     /// from the records, so the next hash of a record has to be the direct successor.
-    fn check_nsec3(&self, overlay: &Owners) -> Result<(), SignedError> {
+    fn check_nsec3(&self, overlay: &Owners) -> Result<Chain, SignedError> {
         let at = |key: &[u8]| overlay.get(key).map(Vec::as_slice).unwrap_or_default();
         let signs =
             |held: &[Record<'_>], rtype| held.iter().any(|record| covered(record) == Some(rtype));
@@ -609,7 +606,13 @@ impl Zone {
         let records = overlay.values().flatten();
         let count = records.filter(|record| record.record_type() == rtype);
         if count.count() == hashed.len() {
-            return Ok(());
+            let (salt, iterations) = nsec3::PARAMETERS;
+            let list = hashed.iter().map(|hashed| hashed.hash).collect();
+            return Ok(Chain::Nsec3(Hashes {
+                salt: salt.to_vec(),
+                iterations,
+                list,
+            }));
         }
         let more = overlay.values().flatten().find(|record| {
             let known = |hash| hashed.binary_search_by_key(&hash, |hashed| hashed.hash);
@@ -630,7 +633,7 @@ impl Zone {
         }
         let mut at = &self.apex;
         let mut steps = 0;
-        let mut chain = Chain::default();
+        let mut chain = Names::default();
         loop {
             let name = || at.clone();
             let key = key_of(at);
@@ -655,7 +658,7 @@ impl Zone {
             let last = *next == self.apex;
             if last && steps == self.names.len() + self.cuts.len() {
                 chain.shrink_to_fit();
-                return Ok(chain);
+                return Ok(Chain::Nsec(chain));
             }
             if last || next.canonical_cmp(at) != Ordering::Greater {
                 return Err(SignedError::Chain { name: name() });

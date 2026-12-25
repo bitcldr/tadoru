@@ -1,19 +1,59 @@
-//! The records of denial that go with an answer of a signed zone (RFC 4035 section 3.1.3), the
-//! signatures of a set, and the answer to a question for the type NSEC.
+//! The records of denial that go with an answer of a signed zone (RFC 4035 section 3.1.3, RFC 5155
+//! section 7.2), the signatures of a set, and the answer to a question for the type NSEC.
 //!
 //! The gate of a signed form, [`Zone::with_signed`], holds the chain whole. So a record that a proof
 //! needs is always there, and a proof that cannot find one fails closed.
 
+mod nsec3;
+
 use std::cmp::Ordering;
 
-use dns_proto::{Name, RData, Record, RecordType, heap_block};
+use dns_proto::{HashedName, Name, RData, Record, RecordType, heap_block};
+
+pub(super) use nsec3::Hashes;
 
 use super::Signed;
 use crate::{Found, KEY, Zone, key_in};
 
-/// The owners of the chain by their keys, in canonical order. The first one is the apex.
+/// The index of the chain that a proof searches. Each form is in the order of its chain.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Chain {
+    Nsec(Names),
+    Nsec3(Hashes),
+}
+
+impl Default for Chain {
+    fn default() -> Self {
+        Self::Nsec(Names::default())
+    }
+}
+
+impl Chain {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Nsec(names) => names.len() == 0,
+            Self::Nsec3(hashes) => hashes.list.is_empty(),
+        }
+    }
+
+    /// The heap blocks of the index, for the footprint of the zone.
+    fn heap_bound(&self) -> usize {
+        match self {
+            Self::Nsec(names) => {
+                let starts = names.starts.capacity() * std::mem::size_of::<u32>();
+                heap_block(names.keys.capacity()) + heap_block(starts)
+            }
+            Self::Nsec3(hashes) => {
+                let list = hashes.list.capacity() * std::mem::size_of::<HashedName>();
+                heap_block(list) + heap_block(hashes.salt.capacity())
+            }
+        }
+    }
+}
+
+/// The owners of an NSEC chain by their keys, in canonical order. The first one is the apex.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct Chain {
+pub(super) struct Names {
     /// The keys, one after the other.
     keys: Vec<u8>,
     /// Where each key starts in `keys`. A set holds a million records at most, and a key has 254
@@ -21,7 +61,7 @@ pub(super) struct Chain {
     starts: Vec<u32>,
 }
 
-impl Chain {
+impl Names {
     /// Take the key of the next owner in canonical order.
     pub(super) fn push(&mut self, key: &[u8]) {
         self.starts
@@ -32,12 +72,6 @@ impl Chain {
     pub(super) fn shrink_to_fit(&mut self) {
         self.keys.shrink_to_fit();
         self.starts.shrink_to_fit();
-    }
-
-    /// The two heap blocks of the index, for the footprint of the zone.
-    fn heap_bound(&self) -> usize {
-        let starts = self.starts.capacity() * std::mem::size_of::<u32>();
-        heap_block(self.keys.capacity()) + heap_block(starts)
     }
 
     fn len(&self) -> usize {
@@ -105,6 +139,8 @@ pub enum ProofError {
     Outside,
     #[error("the chain of denial holds no record for this answer")]
     Gap,
+    #[error("a name that does not exist has the NSEC3 hash of a name of the zone")]
+    HashMet,
 }
 
 impl Signed {
@@ -145,17 +181,17 @@ impl Signed {
     /// The record of the chain whose span holds `name`, which is in the zone and has none of its
     /// own: that of the last owner before it. The last record of the chain holds every name after
     /// its owner.
-    fn covering(&self, name: &Name<'_>) -> Option<Proven<'_>> {
-        let (mut low, mut high) = (0, self.chain.len());
+    fn covering(&self, names: &Names, name: &Name<'_>) -> Option<Proven<'_>> {
+        let (mut low, mut high) = (0, names.len());
         while low < high {
             let middle = low + (high - low) / 2;
-            let owner = self.set_at(self.chain.key(middle), RecordType::NSEC);
+            let owner = self.set_at(names.key(middle), RecordType::NSEC);
             match owner.first()?.name.canonical_cmp(name) {
                 Ordering::Greater => high = middle,
                 _ => low = middle + 1,
             }
         }
-        self.matching(self.chain.key(low.checked_sub(1)?))
+        self.matching(names.key(low.checked_sub(1)?))
     }
 }
 
@@ -183,11 +219,15 @@ impl Zone {
         let signed = self
             .signed
             .as_deref()
-            .filter(|signed| signed.chain.len() != 0)
+            .filter(|signed| !signed.chain.is_empty())
             .ok_or(ProofError::NotSigned)?;
         if !name.is_subdomain_of(&self.apex) {
             return Err(ProofError::Outside);
         }
+        let names = match &signed.chain {
+            Chain::Nsec(names) => names,
+            Chain::Nsec3(hashes) => return self.nsec3_proof(signed, hashes, name, found),
+        };
         let mut buffer = [0u8; KEY];
         let key = key_in(name, &mut buffer);
         let encloser = || self.encloser(key).ok_or(ProofError::Gap);
@@ -197,7 +237,7 @@ impl Zone {
             // A zone with an ANAME takes no signature.
             Found::Flattened { .. } => return Err(ProofError::Gap),
             Found::Made(_) | Found::MadeAlias(_) => {
-                proof.add(signed.covering(name))?;
+                proof.add(signed.covering(names, name))?;
                 let (wildcard, _) = wildcard_at(encloser()?);
                 let held = self.names.get(&wildcard).ok_or(ProofError::Gap)?;
                 proof.wildcard = Some(&held.name);
@@ -206,7 +246,7 @@ impl Zone {
                 if self.names.contains_key(key) || self.cuts.contains_key(key) {
                     proof.add(signed.matching(key))?;
                 } else if self.empty.contains(key) {
-                    proof.add(signed.covering(name))?;
+                    proof.add(signed.covering(names, name))?;
                 } else {
                     let (wildcard, owner) = wildcard_at(encloser()?);
                     if self.names.contains_key(&wildcard) {
@@ -215,15 +255,15 @@ impl Zone {
                         // An empty wildcard has no record (RFC 4592 section 2.2.2), and no zone
                         // with one takes NSEC.
                         let owner = owner.ok_or(ProofError::Gap)?;
-                        proof.add(signed.covering(&owner))?;
+                        proof.add(signed.covering(names, &owner))?;
                     }
-                    proof.add(signed.covering(name))?;
+                    proof.add(signed.covering(names, name))?;
                 }
             }
             Found::Missing => {
-                proof.add(signed.covering(name))?;
+                proof.add(signed.covering(names, name))?;
                 let (_, wildcard) = wildcard_at(encloser()?);
-                proof.add(signed.covering(&wildcard.ok_or(ProofError::Gap)?))?;
+                proof.add(signed.covering(names, &wildcard.ok_or(ProofError::Gap)?))?;
             }
             // Where the delegation has a DS set, that set is data and it is signed. Where it has
             // none, its NSEC record says so (RFC 4035 section 3.1.4).

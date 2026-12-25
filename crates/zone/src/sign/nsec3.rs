@@ -32,10 +32,18 @@ const HASHING: Hashing<fn(&Name<'_>) -> HashedName> = Hashing {
     hash: hash_of,
 };
 
+/// The salt and the iterations of the one way in which this server hashes.
+pub(crate) const PARAMETERS: (&[u8], u16) = (HASHING.salt, HASHING.iterations);
+
 /// The hash of `name` in a zone that this server signs.
 pub(crate) fn hash_of(name: &Name<'_>) -> HashedName {
+    hash_by(name, HASHING.salt, HASHING.iterations)
+}
+
+/// The hash of `name` by `salt` and `iterations`.
+pub(crate) fn hash_by(name: &Name<'_>, salt: &[u8], iterations: u16) -> HashedName {
     let sha1 = |octets: &[u8]| Ok::<_, Infallible>(Sha1::digest(octets).into());
-    let Ok(hash) = Nsec3::hash(name, HASHING.salt, HASHING.iterations, sha1);
+    let Ok(hash) = Nsec3::hash(name, salt, iterations, sha1);
     hash
 }
 
@@ -145,6 +153,23 @@ pub(super) fn chain(
     limit: &Limit<'_>,
 ) -> Result<Vec<(Vec<u8>, Record<'static>)>, DraftError> {
     chain_by(source, &HASHING, limit)
+}
+
+/// [`chain`] by another salt and other iterations.
+#[cfg(test)]
+pub(super) fn chain_by_parameters(
+    source: &Zone,
+    salt: &'static [u8],
+    iterations: u16,
+    limit: &Limit<'_>,
+) -> Result<Vec<(Vec<u8>, Record<'static>)>, DraftError> {
+    let hash = |name: &Name<'_>| hash_by(name, salt, iterations);
+    let hashing = Hashing {
+        iterations,
+        salt,
+        hash,
+    };
+    chain_by(source, &hashing, limit)
 }
 
 fn chain_by<F: Fn(&Name<'_>) -> HashedName>(

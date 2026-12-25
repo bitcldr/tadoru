@@ -7,7 +7,7 @@ use dns_proto::{
     Algorithm, Class, Dnskey, DnskeyFlags, Name, RData, Record, RecordType, Rrsig, Ttl,
 };
 
-use super::ProofError;
+use super::{Chain, ProofError};
 use crate::fixtures::signed_chain;
 use crate::signed::SignedError;
 use crate::{Found, Zone, ZoneId};
@@ -36,7 +36,7 @@ fn read(body: &str) -> Zone {
 
 /// A name with each kind of answer: a wildcard of a set and of a CNAME, an empty non-terminal, a
 /// CNAME, a DNAME, a delegation with a DS set and one without.
-fn source() -> Zone {
+pub(super) fn source() -> Zone {
     read(&format!(
         "*.w IN TXT \"w\"\nx.w IN TXT \"x\"\na.ent IN TXT \"a\"\nalias IN CNAME ns\n\
          *.al IN CNAME ns\nd IN DNAME other.test.\nsub IN NS ns.sub\nsub IN DS 1 13 2 {DIGEST}\n\
@@ -45,7 +45,7 @@ fn source() -> Zone {
 }
 
 /// The overlay of `source` with no record of the chain: a DNSKEY set and two signatures.
-fn unchained(source: &Zone) -> Vec<Record<'static>> {
+pub(super) fn unchained(source: &Zone) -> Vec<Record<'static>> {
     let apex = source.apex().clone();
     let ttl = Ttl::new(300).unwrap();
     let key = Dnskey::new(
@@ -75,7 +75,7 @@ fn unchained(source: &Zone) -> Vec<Record<'static>> {
     ]
 }
 
-fn soa(source: &Zone) -> Record<'static> {
+pub(super) fn soa(source: &Zone) -> Record<'static> {
     source
         .holds()
         .find(|record| record.record_type() == RecordType::SOA)
@@ -277,14 +277,11 @@ fn the_index_has_the_canonical_order_of_the_names() {
         "\\200.z.example",
     ];
     let held = zone.signed().unwrap();
-    let owners: Vec<Name<'static>> = (0..held.chain.len())
-        .map(|at| {
-            held.matching(held.chain.key(at))
-                .unwrap()
-                .record
-                .name
-                .clone()
-        })
+    let Chain::Nsec(names) = &held.chain else {
+        panic!("no chain of names");
+    };
+    let owners: Vec<Name<'static>> = (0..names.starts.len())
+        .map(|at| held.matching(names.key(at)).unwrap().record.name.clone())
         .collect();
     assert_eq!(owners, order.map(name));
     // Each name that is not in the zone, with the owner before it in that order.
@@ -298,7 +295,7 @@ fn the_index_has_the_canonical_order_of_the_names() {
         ("\\201.z.example", "\\200.z.example"),
         ("zz.example", "\\200.z.example"),
     ] {
-        let got = held.covering(&name(asked)).unwrap();
+        let got = held.covering(names, &name(asked)).unwrap();
         assert_eq!(got.record.name, name(before), "{asked}");
     }
     // A question in another case than the zone has.
