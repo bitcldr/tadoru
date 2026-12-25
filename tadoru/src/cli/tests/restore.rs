@@ -7,6 +7,7 @@ use crate::cli::archive::backup;
 use crate::cli::archive::backup_reporting;
 #[cfg(debug_assertions)]
 use crate::cli::config_command::rollback;
+use crate::cli::restore_lines::deletions;
 #[cfg(debug_assertions)]
 use crate::cli::restore_usable::LEDGER_READ_FAILS;
 use crate::cli::restore_usable::usable_staged;

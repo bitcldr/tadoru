@@ -9,7 +9,8 @@ use zone_store::secondary_copies::{CHECKED, COPY, DAMAGED};
 
 use super::*;
 use crate::cli::archive::backup;
-use crate::cli::restore::{deletion_lines, restore, restore_reporting};
+use crate::cli::restore::{restore, restore_reporting};
+use crate::cli::restore_lines::deletion_lines;
 
 /// The zones whose directories hold the files of a copy here.
 const ZONES: [&str; 2] = ["home-arpa", "lab-test"];

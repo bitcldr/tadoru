@@ -8,7 +8,8 @@ use state::backup::{PENDING_LISTS, PENDING_LISTS_NEW};
 use super::*;
 use crate::cli::archive::backup;
 use crate::cli::config_command::recovered_pending;
-use crate::cli::restore::{deletion_lines, restore, restore_reporting};
+use crate::cli::restore::{restore, restore_reporting};
+use crate::cli::restore_lines::deletion_lines;
 
 /// A list in Latin-1, which is not UTF-8.
 const LATIN: &[u8] = b"caf\xe9.example\n";

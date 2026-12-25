@@ -6,7 +6,8 @@ use std::rc::Rc;
 
 use state::root_watch::RootWatch;
 
-use super::restore::{MARK_STAYS, Run};
+use super::restore::Run;
+use super::restore_lines::MARK_STAYS;
 use super::restore_takeover::TAKEOVER_STAYS;
 use super::watched::{Command, Watched};
 use super::{Path, PathBuf, Roots};

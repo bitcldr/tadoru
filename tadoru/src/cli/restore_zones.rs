@@ -168,7 +168,7 @@ pub(super) fn frozen_preview(
         Err(unread) => {
             return say(
                 report,
-                &super::restore::refused_with_yes(&unread_refusal(&unread, unread.way_out())),
+                &super::restore_lines::refused_with_yes(&unread_refusal(&unread, unread.way_out())),
             );
         }
     };
@@ -241,7 +241,10 @@ pub(super) fn frozen_preview(
         return Ok(());
     }
     for frozen in lines.iter().filter(|frozen| frozen.refuses) {
-        say(report, &super::restore::refused_with_yes(&frozen.line))?;
+        say(
+            report,
+            &super::restore_lines::refused_with_yes(&frozen.line),
+        )?;
     }
     for (zone, serial) in &serials {
         let refuses = lines
@@ -408,7 +411,7 @@ pub(super) fn zone_deletes(state_root: &Path) -> Result<Vec<std::path::PathBuf>,
 
 /// What the run that only finishes a publication of this restore deletes and keeps of the zones.
 pub(super) fn resumed_lines(state_root: &Path) -> Result<Vec<String>, String> {
-    let mut lines = super::restore::deletions(&zone_deletes(state_root)?, &[]);
+    let mut lines = super::restore_lines::deletions(&zone_deletes(state_root)?, &[]);
     lines.extend(kept_signed_lines(state_root));
     Ok(lines)
 }
@@ -494,7 +497,7 @@ pub(super) fn stubs_preview(
     for line in stub_lines(stubs, run) {
         refuses |= line.refuses;
         let line = match line.refuses {
-            true => super::restore::refused_with_yes(&line.line),
+            true => super::restore_lines::refused_with_yes(&line.line),
             false => line.line,
         };
         writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))?;

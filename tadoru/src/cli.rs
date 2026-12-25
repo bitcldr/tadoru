@@ -49,6 +49,8 @@ mod dig;
 mod health;
 mod regex_test;
 mod restore;
+mod restore_claim;
+mod restore_lines;
 mod restore_pkcs12;
 mod restore_query_log;
 mod restore_takeover;

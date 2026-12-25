@@ -442,7 +442,8 @@ fn a_witness_that_comes_back_with_the_mark_is_planned_said_and_done_so() {
         assert_eq!(file, &root.join(state::STATE_FILE), "{lost}");
         assert!(problem.contains(words), "{lost}: {problem}");
         let staged = state::backup::stage(&archive, "0.1.0", None).unwrap();
-        let lines = crate::cli::restore::deletion_lines(&staged, root, Some(&planned)).unwrap();
+        let lines =
+            crate::cli::restore_lines::deletion_lines(&staged, root, Some(&planned)).unwrap();
         assert_eq!(
             lines.last().unwrap(),
             &format!(

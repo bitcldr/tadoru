@@ -571,7 +571,7 @@ fn legacy(
         false => said(
             report,
             None,
-            std::iter::once(super::restore::refusal_with_yes(&refusal).as_str()),
+            std::iter::once(super::restore_lines::refusal_with_yes(&refusal).as_str()),
         )
         .map(|()| Keep::Legacy),
     }

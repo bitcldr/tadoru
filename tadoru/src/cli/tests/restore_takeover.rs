@@ -286,12 +286,12 @@ fn a_refusal_under_the_mark_of_another_archive_says_that_its_mark_stays() {
     let staged_b = state::backup::stage(&b, "0.1.0", None).unwrap();
     let staged_a = state::backup::stage(&a, "0.1.0", None).unwrap();
     assert_eq!(
-        crate::cli::restore::mark_stays(&pinned, Some(&staged_b)),
+        crate::cli::restore_lines::mark_stays(&pinned, Some(&staged_b)),
         super::super::restore_takeover::TAKEOVER_STAYS
     );
     assert_eq!(
-        crate::cli::restore::mark_stays(&pinned, Some(&staged_a)),
-        crate::cli::restore::MARK_STAYS
+        crate::cli::restore_lines::mark_stays(&pinned, Some(&staged_a)),
+        crate::cli::restore_lines::MARK_STAYS
     );
     drop(dir);
 }
@@ -637,7 +637,7 @@ fn a_refusal_of_the_setup_under_the_mark_of_another_archive_says_its_mark_stays(
     let refused = ran.unwrap_err();
     assert!(
         refused.ends_with(super::super::restore_takeover::TAKEOVER_STAYS)
-            && !refused.contains(crate::cli::restore::MARK_STAYS),
+            && !refused.contains(crate::cli::restore_lines::MARK_STAYS),
         "{refused}"
     );
     assert_eq!(mark_bytes(&roots), of_a);

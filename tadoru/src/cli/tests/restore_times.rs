@@ -10,7 +10,8 @@ use state::{Switch, Timed, TimesFound, TimesHead, TimesPoint, TimesStart, TimesW
 
 use super::*;
 use crate::cli::archive::backup;
-use crate::cli::restore::{deletion_lines, restore, restore_reporting};
+use crate::cli::restore::{restore, restore_reporting};
+use crate::cli::restore_lines::deletion_lines;
 
 /// The name that the state file of the node goes aside to, where a restore publishes its build.
 const REPLACED: &str = "state.sqlite.replaced";

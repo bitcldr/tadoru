@@ -253,11 +253,11 @@ fn every_refusal_under_a_mark_names_only_an_open_way() {
         lines[0]
     );
     // Under a mark, the refusals of the run end as they did, with "Nothing was replaced".
-    let run = crate::cli::restore::unread_refusal_under(&damaged, Run::Takeover);
+    let run = crate::cli::restore_lines::unread_refusal_under(&damaged, Run::Takeover);
     assert!(!run.contains("Start the server once"), "{run}");
     assert_eq!(
-        crate::cli::restore::unread_refusal_under(&damaged, Run::First),
-        crate::cli::restore::unread_refusal(&damaged)
+        crate::cli::restore_lines::unread_refusal_under(&damaged, Run::First),
+        crate::cli::restore_lines::unread_refusal(&damaged)
     );
 }
 
@@ -286,7 +286,7 @@ fn one_function_writes_each_refusal_of_a_preview() {
     found.sort();
     let listed = [
         "restore.rs: \"with --yes, the restore removes {}, a staging folder that a restore which \\",
-        "restore.rs: format!(\"{REFUSES}with --yes, {words}\")",
+        "restore_lines.rs: format!(\"{REFUSES}with --yes, {words}\")",
         "restore_pkcs12.rs: .map(|line| format!(\"with --yes, {line}\"))",
     ];
     assert_eq!(found, listed, "{found:#?}");

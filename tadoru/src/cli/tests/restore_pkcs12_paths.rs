@@ -656,7 +656,7 @@ fn each_call_of_the_setup_check_refuses_before_any_change() {
         let refused = ran.unwrap_err();
         let end = match call {
             0 => "Nothing was changed.",
-            1 => crate::cli::restore::ROOTS_STAY,
+            1 => crate::cli::restore_lines::ROOTS_STAY,
             _ => "Nothing was replaced.",
         };
         assert!(
@@ -718,7 +718,7 @@ fn the_setup_is_checked_again_before_a_publication_of_the_same_selection() {
     let refused = ran.unwrap_err();
     assert!(
         refused.starts_with("this restore is refused: the state root")
-            && refused.ends_with(crate::cli::restore::MARK_STAYS)
+            && refused.ends_with(crate::cli::restore_lines::MARK_STAYS)
             && !refused.contains("Nothing was replaced"),
         "{refused}"
     );
@@ -758,7 +758,7 @@ fn a_refusal_of_the_setup_before_the_mark_of_a_run_again_says_the_mark_stays() {
     let refused = ran.unwrap_err();
     assert!(
         refused.starts_with("this restore is refused: the state root")
-            && refused.ends_with(crate::cli::restore::MARK_STAYS),
+            && refused.ends_with(crate::cli::restore_lines::MARK_STAYS),
         "{refused}"
     );
     assert_eq!(std::fs::read(&mark).unwrap(), before);
@@ -1459,7 +1459,7 @@ fn a_run_again_after_the_mark_is_checked_again() {
     let refused = ran.unwrap_err();
     assert!(
         refused.starts_with("this restore is refused:")
-            && refused.contains(crate::cli::restore::MARK_STAYS)
+            && refused.contains(crate::cli::restore_lines::MARK_STAYS)
             && !refused.contains("Restore without --passphrase-file"),
         "{refused}"
     );

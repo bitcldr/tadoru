@@ -10,9 +10,9 @@ use std::rc::Rc;
 
 use super::*;
 use crate::cli::archive::{STAGE_CHECK_OFF, backup};
-use crate::cli::restore::ROOTS_STAY;
 use crate::cli::restore::hooks::{BEFORE_THE_PRUNE_LOCK, set as set_hook};
 use crate::cli::restore::restore_checking;
+use crate::cli::restore_lines::ROOTS_STAY;
 use crate::cli::restore_pkcs12::Pkcs12Password;
 use crate::cli::secret::set;
 use front::certificates::testing::{fixture, placed};

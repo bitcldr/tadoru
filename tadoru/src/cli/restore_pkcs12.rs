@@ -1202,7 +1202,7 @@ fn ways_on(checked: &Pkcs12Checked<'_>, password: &str, file: &str) -> String {
     ));
     if marked {
         ways.push(' ');
-        ways.push_str(super::restore::mark_stays(
+        ways.push_str(super::restore_lines::mark_stays(
             checked.pinned,
             Some(checked.staged),
         ));
@@ -1299,7 +1299,7 @@ fn repair_stop_said(checked: &Pkcs12Checked<'_>, found: &Found) -> String {
     let marked = match state::backup::unfinished(checked.pinned.path()) {
         true => format!(
             " {}",
-            super::restore::mark_stays(checked.pinned, Some(checked.staged))
+            super::restore_lines::mark_stays(checked.pinned, Some(checked.staged))
         ),
         false => String::new(),
     };
@@ -1413,7 +1413,7 @@ pub(super) fn checked_early(
             .into_iter()
             .map(|line| format!("with --yes, {line}"))
             .collect(),
-        Err(stop) => vec![super::restore::refusal_with_yes(&stop)],
+        Err(stop) => vec![super::restore_lines::refusal_with_yes(&stop)],
     };
     for line in lines {
         writeln!(report, "{line}").map_err(|error| format!("the preview failed: {error}"))?;

@@ -349,7 +349,7 @@ pub(super) fn preview(
     {
         preview
             .lines
-            .push(super::restore::refused_with_yes(&refusal.replacen(
+            .push(super::restore_lines::refused_with_yes(&refusal.replacen(
                 ". Nothing was replaced",
                 "",
                 1,
@@ -397,7 +397,7 @@ pub(super) fn preview(
             preview.lines = lines;
             preview
                 .lines
-                .push(super::restore::refusal_with_yes(&refusal));
+                .push(super::restore_lines::refusal_with_yes(&refusal));
             return Ok(preview);
         }
     };
@@ -421,7 +421,7 @@ pub(super) fn preview(
             preview.refused.extend(zone);
             preview
                 .lines
-                .push(super::restore::refused_with_yes(&refusal));
+                .push(super::restore_lines::refused_with_yes(&refusal));
         }
         // Every refusal stops the judgment of the frozen journals, one with no zone too.
         preview.ledger = DryLedger::Refused;
@@ -459,7 +459,9 @@ pub(super) fn preview(
             true => super::restore_takeover::frozen_under_a_mark(&refusal, here.as_ref()),
             false => refusal.line_for(here.as_ref()),
         };
-        preview.lines.push(super::restore::refused_with_yes(&line));
+        preview
+            .lines
+            .push(super::restore_lines::refused_with_yes(&line));
     }
     Ok(preview)
 }
@@ -536,7 +538,7 @@ pub(super) fn preflight(
     .map_err(|error| {
         format!(
             "{}. Nothing was replaced",
-            super::restore::unread_refusal_under(&error, run)
+            super::restore_lines::unread_refusal_under(&error, run)
         )
     })?;
     let absent = matches!(here, state::WitnessHere::Absent);
@@ -584,7 +586,7 @@ pub(super) fn preflight(
         state::state_file::restore_build(state_root, state_root, &sources).map_err(|error| {
             format!(
                 "{}. Nothing was replaced",
-                super::restore::unread_refusal_under(&error, run)
+                super::restore_lines::unread_refusal_under(&error, run)
             )
         })?;
     ledger.advance_record_change_era().map_err(|error| {
