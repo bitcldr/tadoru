@@ -428,6 +428,9 @@ pub(crate) mod hooks;
 mod ids;
 mod journal;
 mod judge;
+#[cfg(all(test, unix))]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod late_save_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod list_digests;
@@ -450,6 +453,7 @@ mod skipped_names;
 mod stopped;
 mod stub_restore;
 mod stub_trace;
+mod taken;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod telemetry_place;
@@ -1549,7 +1553,13 @@ impl ConfigManager {
                     continue;
                 }
             };
-            write_in_root(root, path, &contents)?;
+            // Only where nothing is: a file that arrived since the look is somebody's, and the next
+            // pass takes it.
+            if !crate::walk::create_below(root, path, &contents, crate::CONFIG_FILE_MODE)
+                .map_err(in_root)?
+            {
+                continue;
+            }
             if let Some(written) = &mut written {
                 written.set(path, &contents);
             }
@@ -5525,6 +5535,9 @@ impl ConfigManager {
             // generation each of them wrote. Found by review.
             self.prune(revision);
 
+            // Before the projection and the first pass, because neither sees a hidden name.
+            self.settle_taken(&generation);
+
             // A thaw that the generation commits goes into the journal before anything reads the
             // journal, the watcher pass and the replay included. The thaws went in before the scan
             // and the rows of the changes of records, above. They are tried again here all the
@@ -6217,12 +6230,22 @@ impl ConfigManager {
                 continue;
             };
             let written = read_recorded(&source, entry)
-                .and_then(|contents| write_in_root(root, &path, &contents));
+                .and_then(|contents| self.write_back(&path, &contents, Some(&bytes)));
             match written {
-                Ok(()) => tracing::info!(
-                    file = %path.display(),
-                    "wrote the serial of a bumped thaw or a moved serial over the edit that it took"
-                ),
+                Ok(taken) => {
+                    tracing::info!(
+                        file = %path.display(),
+                        "wrote the serial of a bumped thaw or a moved serial over the edit that \
+                         it took"
+                    );
+                    if let Some(error) = taken.unkept {
+                        tracing::error!(
+                            file = %path.display(),
+                            %error,
+                            "a save that this write took away has no copy"
+                        );
+                    }
+                }
                 Err(error) => tracing::error!(
                     file = %path.display(),
                     %error,
@@ -6367,9 +6390,11 @@ pub struct Projected {
     /// save overwritten by the projection that follows. This race loses data; what it does not have
     /// to lose is the text, so it is kept and the log says where.
     ///
-    /// One window stays open: a save that lands between the read below and the
-    /// rename is neither seen nor kept. Nothing outside the filesystem closes
-    /// it, and `tadoru config edit` is the path that takes the lock.
+    /// A save that lands after the look and before the write counts too: the write and the removal
+    /// keep the file that they really took away ([`ConfigManager::write_back`]). Two windows stay
+    /// open. An editor that opened the file before can write into it after the server let it go. And
+    /// a disk that cannot exchange two names loses a save between the last look and the rename.
+    /// `tadoru config edit` is the path that takes the lock.
     pub rescued: Vec<(PathBuf, PathBuf)>,
     /// Files of the generation that are not what its manifest records, with the summary of why,
     /// which nothing was written for ([`read_recorded`]). The summary is what a log line shows.
@@ -6740,9 +6765,25 @@ impl ConfigManager {
                 }
             };
 
-            if edited {
-                let bytes = existing.as_deref().unwrap_or_default();
-                let kept = self.rescue(&entry.path, bytes)?;
+            let kept = match edited {
+                true => Some(self.rescue(&entry.path, existing.as_deref().unwrap_or_default())?),
+                false => None,
+            };
+
+            // Through held directories, so a directory swapped for a link between the read above
+            // and this write takes nothing out of the config root. The mode it already has,
+            // narrowed to 0640, the mode of a config file, rather than 0640 outright. A file
+            // somebody made 0600 stays 0600: a rewrite keeps a narrower mode, and writing 0640
+            // over one widens it. Found by review.
+            let late = match self.write_back(&entry.path, &contents, existing.as_deref()) {
+                Ok(late) => late,
+                Err(error) => {
+                    taken::copied_for_nothing(&entry.path, kept);
+                    return Err(error);
+                }
+            };
+            // Said once the write happened, or the line names a write that failed.
+            if let Some(kept) = kept {
                 tracing::warn!(
                     file = %entry.path.display(),
                     copy = %kept.display(),
@@ -6751,25 +6792,25 @@ impl ConfigManager {
                 );
                 projected.rescued.push((entry.path.clone(), kept));
             }
-
-            // Through held directories, so a directory swapped for a link between the read above
-            // and this write takes nothing out of the config root. The mode it already has,
-            // narrowed to 0640, the mode of a config file, rather than 0640 outright. A file
-            // somebody made 0600 stays 0600: a rewrite keeps a narrower mode, and writing 0640
-            // over one widens it. Found by review.
-            write_in_root(root, &entry.path, &contents)?;
+            for copy in late.copies {
+                projected.rescued.push((entry.path.clone(), copy));
+            }
 
             // Recorded as each file lands, not once at the end. A projection
             // that stops half way has written half the files, and the record
             // has to say which half, or the next start cannot tell them from
             // somebody's edits.
+            // Also where the save that it took has no copy: without its entry, a deletion of the
+            // file by hand reads as a write that this server did not finish.
+            let mut recorded = Ok(());
             if recording {
                 written.set(&entry.path, &contents);
-                written.write(state)?;
+                recorded = written.write(state);
             }
             if !recording {
                 rebuilt.set(&entry.path, &contents);
             }
+            taken::ended(late.unkept, recorded)?;
             projected.written.push(entry.path.clone());
         }
 
@@ -6809,12 +6850,23 @@ impl ConfigManager {
             // Removing it takes its text with it, so an edit goes the same way
             // an overwritten one does. Found by review: deleting never kept a
             // copy, so a save racing a delete vanished.
+            let mut kept = None;
             if carried.owns(&path) || !written.matches(&path, Some(&contents)) {
                 if carried.overwrite_of(&path, overwrite, recording) == Overwrite::NotEdits {
                     projected.left.push(path);
                     continue;
                 }
-                let kept = self.rescue(&path, &contents)?;
+                kept = Some(self.rescue(&path, &contents)?);
+            }
+
+            let late = match self.take_away(&path, &contents) {
+                Ok(late) => late,
+                Err(error) => {
+                    taken::copied_for_nothing(&path, kept);
+                    return Err(error);
+                }
+            };
+            if let Some(kept) = kept {
                 tracing::warn!(
                     file = %path.display(),
                     copy = %kept.display(),
@@ -6823,12 +6875,15 @@ impl ConfigManager {
                 );
                 projected.rescued.push((path.clone(), kept));
             }
-
-            crate::walk::remove_below(root, &path).map_err(in_root)?;
+            for copy in late.copies {
+                projected.rescued.push((path.clone(), copy));
+            }
+            let mut recorded = Ok(());
             if recording {
                 written.remove(&path);
-                written.write(state)?;
+                recorded = written.write(state);
             }
+            taken::ended(late.unkept, recorded)?;
             projected.removed.push(path);
         }
 
@@ -6921,6 +6976,18 @@ fn keep_copy(
     contents: &[u8],
     copies: usize,
 ) -> Result<PathBuf, ConfigError> {
+    keep_copy_or(state, path, contents, copies, STAYS)
+}
+
+/// [`keep_copy`], where a refusal says with `then` what follows for the text.
+fn keep_copy_or(
+    state: &std::path::Path,
+    path: &std::path::Path,
+    contents: &[u8],
+    copies: usize,
+    then: &str,
+) -> Result<PathBuf, ConfigError> {
+    let in_state = |refused| in_state(refused, then);
     let held = crate::walk::Directory::root(state).map_err(in_state)?;
     let kept_in = held
         .open_or_make(std::ffi::OsStr::new(RESCUED))
@@ -6939,7 +7006,7 @@ fn keep_copy(
             kept_in.path(),
             "copies of overwritten edits",
             format!(
-                "holds {copies} copies of {flat} already, {STAYS}. Move the old copies away first"
+                "holds {copies} copies of {flat} already, {then}. Move the old copies away first"
             ),
         ));
     };
@@ -6957,25 +7024,25 @@ const STAYS: &str = "so no copy of the edit can be kept. The edit stays in its f
                      written. Fix this, and send that change again";
 
 /// What a copy of an edit says about a step of the state root that it will not use. Every reason
-/// says what follows: the edit stays in its file, and the next pass takes it for a new change.
-fn in_state(refused: crate::walk::Refused) -> ConfigError {
+/// says what follows, `then`: for an edit that was looked at, [`STAYS`].
+fn in_state(refused: crate::walk::Refused, then: &str) -> ConfigError {
     use crate::walk::Refused;
     const SETTING: &str = "copies of overwritten edits";
     match refused {
         Refused::Link(path) => ConfigError::invalid(
             &path,
             SETTING,
-            format!("is a symbolic link, and a copy is kept in the state root itself, {STAYS}"),
+            format!("is a symbolic link, and a copy is kept in the state root itself, {then}"),
         ),
         Refused::NotDirectory(path) => {
-            ConfigError::invalid(&path, SETTING, format!("is not a directory, {STAYS}"))
+            ConfigError::invalid(&path, SETTING, format!("is not a directory, {then}"))
         }
         Refused::Missing(path) => {
-            ConfigError::invalid(&path, SETTING, format!("is not there, {STAYS}"))
+            ConfigError::invalid(&path, SETTING, format!("is not there, {then}"))
         }
         other => {
             let said = other.into_config(SETTING);
-            ConfigError::invalid(&said.file, SETTING, format!("{}, {STAYS}", said.problem))
+            ConfigError::invalid(&said.file, SETTING, format!("{}, {then}", said.problem))
         }
     }
 }
@@ -6995,16 +7062,6 @@ fn read_in_root(
         Err(crate::walk::Refused::Missing(_)) => Ok(None),
         Err(refused) => Err(in_root(refused)),
     }
-}
-
-/// Write `contents` to `relative` in the config root through held directories, with 0640, the mode
-/// of a config file, narrowed to the mode the file already has.
-fn write_in_root(
-    root: &std::path::Path,
-    relative: &std::path::Path,
-    contents: &[u8],
-) -> Result<(), ConfigError> {
-    crate::walk::write_below(root, relative, contents, crate::CONFIG_FILE_MODE).map_err(in_root)
 }
 
 /// What a projection says about a step of the config root that it will not read or write.

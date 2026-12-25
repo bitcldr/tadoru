@@ -225,7 +225,9 @@ fn unread(refused: &Refused) -> Unread {
         Refused::NotRegular(_) | Refused::NotDirectory(_) => Unread::NotRegular,
         Refused::TooLarge { .. } => Unread::TooLarge,
         Refused::Missing(_) => Unread::Gone,
-        Refused::Changed(_) | Refused::NotInside(_) | Refused::Io(..) => Unread::Unreadable,
+        Refused::Changed(_) | Refused::NotInside(_) | Refused::Io(..) | Refused::Unkept { .. } => {
+            Unread::Unreadable
+        }
     }
 }
 

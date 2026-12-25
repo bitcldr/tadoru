@@ -1114,6 +1114,62 @@ fn a_start_with_no_record_writes_the_bump_alone() {
     }
 }
 
+/// The same start, with a save that comes in the last moment before the write. The bumped text
+/// lands, and the save is in `overwritten`. Where it can have no copy, the log says that the text
+/// was written and names the hidden file of the save. Break: take a save with no copy for a write
+/// that failed.
+#[test]
+fn a_start_with_no_record_keeps_a_save_right_before_its_write() {
+    for copied in [true, false] {
+        let (dir, manager, _live, frozen) = frozen_serving();
+        let (_edit, bumped) = bump_edit(&dir, frozen);
+        thaw_crashing(manager, crate::command::CrashBefore::Projection);
+        let state = dir.path().join("state");
+        std::fs::remove_file(state.join("projected.toml")).unwrap();
+        if !copied {
+            std::os::unix::fs::symlink(state.join("nowhere"), state.join("overwritten")).unwrap();
+        }
+        let saved = std::rc::Rc::new(std::cell::Cell::new(false));
+        let fired = std::rc::Rc::clone(&saved);
+        let hooked = crate::walk::hook(move |path, at| {
+            if at == crate::walk::Point::Renaming
+                && path.ends_with("config/zones/example-test/records.zone")
+                && !fired.replace(true)
+            {
+                std::fs::write(path, "; saved late\n").unwrap();
+            }
+        });
+        let said = crate::testing::informed(|| {
+            let _ = restarted(&dir);
+        });
+        drop(hooked);
+        assert!(saved.get(), "the hook never ran");
+        assert_eq!(std::fs::read_to_string(root_records(&dir)).unwrap(), bumped);
+        assert!(said.contains("wrote the serial of a bumped thaw"), "{said}");
+        assert!(!said.contains("could not write the serial"), "{said}");
+        assert_eq!(
+            said.contains("a save that this write took away has no copy"),
+            !copied,
+            "{said}"
+        );
+        assert_eq!(rescued(&dir), usize::from(copied));
+        let zone = dir.path().join("config/zones/example-test");
+        let left: Vec<_> = std::fs::read_dir(zone)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.file_name()
+                    .is_some_and(|name| crate::walk::name_behind(name).is_some())
+            })
+            .collect();
+        assert_eq!(left.len(), usize::from(!copied), "{left:?}");
+        for path in left {
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "; saved late\n");
+            assert!(said.contains(&path.display().to_string()), "{said}");
+        }
+    }
+}
+
 /// A crash before the record of a bumped thaw writes nothing: the start finds the zone frozen
 /// and the edit in the config root, and a thaw with the bump then takes it.
 #[test]

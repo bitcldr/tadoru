@@ -128,6 +128,7 @@ fn look_refused(refused: crate::walk::Refused) -> String {
         | Refused::NotRegular(path)
         | Refused::TooLarge { path, .. }
         | Refused::Changed(path)
+        | Refused::Unkept { path, .. }
         | Refused::NotInside(path) => format!("{} cannot be looked at", path.display()),
     }
 }

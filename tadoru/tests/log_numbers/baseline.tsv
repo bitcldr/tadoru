@@ -75,8 +75,8 @@ crates/blocklist-sources/src/store.rs	?state	1
 crates/config/src/command.rs	%command	15
 crates/config/src/command.rs	%copy	2
 crates/config/src/command.rs	%deletion	1
-crates/config/src/command.rs	%error	12
-crates/config/src/command.rs	%file	7
+crates/config/src/command.rs	%error	13
+crates/config/src/command.rs	%file	8
 crates/config/src/command.rs	%problem	2
 crates/config/src/command.rs	%reason	2
 crates/config/src/command.rs	%zone	2
@@ -179,6 +179,9 @@ crates/config/src/command/row_changes.rs	%error	2
 crates/config/src/command/stopped/remake.rs	%zone	3
 crates/config/src/command/stopped/statement.rs	%command	2
 crates/config/src/command/stopped/statement.rs	%zone	2
+crates/config/src/command/taken.rs	%copy	3
+crates/config/src/command/taken.rs	%error	3
+crates/config/src/command/taken.rs	%file	4
 crates/config/src/command/witness.rs	%apex	2
 crates/config/src/command/witness.rs	%command	4
 crates/config/src/command/witness.rs	%intent	3
@@ -236,8 +239,9 @@ crates/config/src/generation/marks.rs	?first	1
 crates/config/src/lib.rs	%path	1
 crates/config/src/lib.rs	format!from	1
 crates/config/src/lib.rs	format!to	1
-crates/config/src/walk.rs	%directory	1
-crates/config/src/walk.rs	%error	1
+crates/config/src/walk.rs	%directory	2
+crates/config/src/walk.rs	%error	2
+crates/config/src/walk.rs	%file	1
 crates/config/src/watcher.rs	%command	3
 crates/config/src/watcher.rs	%directory	1
 crates/config/src/watcher.rs	%error	4

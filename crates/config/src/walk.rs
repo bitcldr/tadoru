@@ -55,9 +55,28 @@ pub(crate) enum Refused {
     NotInside(PathBuf),
     /// Any other failure of the filesystem.
     Io(PathBuf, std::io::Error),
+    /// A write or a removal met a save that the caller did not know, and no copy of it was kept.
+    /// Nothing deleted it: it is at `left`, for the reason `why`. `done` says that the write or
+    /// the removal itself happened all the same.
+    Unkept {
+        path: PathBuf,
+        left: PathBuf,
+        done: bool,
+        why: Box<ConfigError>,
+    },
 }
 
 impl Refused {
+    /// The same refusal, where a save that has no copy says with `done` whether the write or the
+    /// removal happened.
+    #[cfg(unix)]
+    fn after(mut self, happened: bool) -> Self {
+        if let Self::Unkept { done, .. } = &mut self {
+            *done = happened;
+        }
+        self
+    }
+
     /// The error of this crate, with `setting` as what a refusal of the content is about.
     pub(crate) fn into_config(self, setting: &str) -> ConfigError {
         match self {
@@ -82,6 +101,19 @@ impl Refused {
                 "is not a path of plain names inside the directory it is read from",
             ),
             Self::Io(path, error) => ConfigError::unreadable(&path, &error),
+            Self::Unkept {
+                path, left, why, ..
+            } => ConfigError::invalid(
+                &path,
+                setting,
+                format!(
+                    "was saved in the moment before the server wrote or removed it, and no copy \
+                     of that save can be kept: {}, {}. The save is at {}",
+                    why.file.display(),
+                    why.problem,
+                    left.display()
+                ),
+            ),
         }
     }
 }
@@ -115,8 +147,20 @@ pub(crate) enum Point {
     File,
     /// After a directory was read, before [`Directory::still_named`] looks at its name.
     Listed,
-    /// After the temporary file of a write is flushed, before it is renamed over its name.
+    /// After the temporary file of a write is flushed, before it takes the place of its name.
     Renaming,
+    /// After a write found nothing at its name, before its file takes the name.
+    Placing,
+    /// On a disk that cannot exchange two names, after the last look at the name and before the
+    /// rename over it.
+    Overwriting,
+    /// Before a removal takes the file away from its name.
+    Taking,
+    /// After the caller judged the bytes of the file that was taken, before that file goes.
+    Judged,
+    /// After the file that was taken was read for the last time, before its name is looked at once
+    /// more and it goes.
+    Deleting,
     /// After a new file is linked under its name, before anything looks at it or flushes the
     /// directory.
     Linked,
@@ -127,10 +171,13 @@ pub(crate) enum Point {
 #[cfg(test)]
 mod hooks;
 #[cfg(test)]
-pub(crate) use hooks::{Hooked, fail_next_sync, fail_sync_after, hook};
+pub(crate) use hooks::{
+    Hooked, fail_next_sync, fail_sync_after, hook, without_exchange, without_links,
+};
 
 /// A build that is no test of this crate has the fallbacks of the hooks of the walk, which give
-/// what the walk does alone: no change at a point of a step, and no sync that fails.
+/// what the walk does alone: no change at a point of a step, no sync that fails, every step that the
+/// disk offers, and one line for each process about a disk that lacks one.
 #[cfg(not(test))]
 mod hooks {
     use std::path::Path;
@@ -144,7 +191,32 @@ mod hooks {
     }
 
     #[inline(always)]
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(super) fn no_exchange() -> bool {
+        false
+    }
+
+    #[inline(always)]
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(super) fn no_links() -> bool {
+        false
+    }
+
+    /// Whether nothing said yet, in this process, that the disk cannot exchange two names.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    pub(super) fn first_without_exchange() -> bool {
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        super::first(&SAID)
+    }
+
+    #[inline(always)]
     pub(super) fn reached(_: &Path, _: Point) {}
+}
+
+/// Whether nothing asked this of `said` before.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn first(said: &std::sync::atomic::AtomicBool) -> bool {
+    !said.swap(true, std::sync::atomic::Ordering::Relaxed)
 }
 
 /// The steps of `relative`, each a plain name. `.` is skipped. Anything else, or no step at all,
@@ -226,6 +298,62 @@ pub(crate) fn read_bounded(
     Ok(contents)
 }
 
+/// What a caller does with the bytes that a write or a removal takes away from a name, before they
+/// go. It keeps a copy of a text that it does not know yet, and answers why where it cannot. Then
+/// nothing deletes the file, and the refusal says where it is ([`Refused::Unkept`]).
+pub(crate) type Keep<'k> = dyn FnMut(&[u8]) -> Result<(), ConfigError> + 'k;
+
+/// How often a write looks again where another writer changed the name or the file in between.
+#[cfg(unix)]
+const TRIES: usize = 8;
+
+/// The most bytes of the name of a file that a hidden name beside it repeats, so that a long name
+/// still has one.
+const REPEATED: usize = 180;
+
+/// How each hidden name of [`hidden_beside`] ends.
+const OURS: &str = ".tadoru.tmp";
+
+/// The hidden name beside `name` for the next text of a write, or for the file that a write or a
+/// removal took: `.NAME.PID.RANDOM.tadoru.tmp`. The walk of the config root skips it, and
+/// [`name_behind`] reads the name back out of it. The word `tadoru` is there because a start
+/// deletes such a file, so no other program may use the form.
+pub(crate) fn hidden_beside(name: &std::ffi::OsStr) -> OsString {
+    let text = name.to_string_lossy();
+    let mut end = text.len().min(REPEATED);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    OsString::from(format!(
+        ".{}.{}.{:016x}{OURS}",
+        &text[..end],
+        std::process::id(),
+        rand::random::<u64>()
+    ))
+}
+
+/// The name of the file that `hidden` stands beside, where it has the form of [`hidden_beside`]. A
+/// name that was cut there comes back cut ([`may_be_cut`]).
+pub(crate) fn name_behind(hidden: &std::ffi::OsStr) -> Option<&str> {
+    let rest = hidden.to_str()?.strip_prefix('.')?.strip_suffix(OURS)?;
+    let (rest, random) = rest.rsplit_once('.')?;
+    let (name, process) = rest.rsplit_once('.')?;
+    let form = random.len() == 16
+        && random
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        && !process.is_empty()
+        && process.bytes().all(|byte| byte.is_ascii_digit())
+        && !name.is_empty();
+    form.then_some(name)
+}
+
+/// Whether `name`, which [`name_behind`] gave, can be the start of a longer name. The cut falls on
+/// the start of a character, so up to three bytes before [`REPEATED`].
+pub(crate) fn may_be_cut(name: &str) -> bool {
+    name.len() + 3 >= REPEATED
+}
+
 /// The directories from a root down to the parent of one file, each opened relative to the one
 /// before it, with the names between them, so a write can look at every step again once it is
 /// done.
@@ -272,24 +400,56 @@ impl Chain {
 /// narrowed to the mode of a regular file already there, so a file somebody made `0600` stays
 /// `0600`. Each directory on the way is looked at again after the write, so a write into a
 /// directory moved away in the middle is refused rather than reported done.
+///
+/// `keep` gets the bytes of the file that the write really took away from the name, at most
+/// `limit` of them, before that file goes.
 pub(crate) fn write_below(
     root: &Path,
     relative: &Path,
     contents: &[u8],
     mode: u32,
+    limit: u64,
+    keep: &mut Keep<'_>,
 ) -> Result<(), Refused> {
     let chain = Chain::made(root, relative)?;
     let parent = chain
         .parent()
         .ok_or_else(|| Refused::NotInside(root.join(relative)))?;
-    parent.replace_file(&chain.last, contents, mode)?;
-    chain.still_held()
+    let written = parent.replace_file(&chain.last, contents, mode, limit, keep);
+    match (written, chain.still_held()) {
+        (Ok(()), held) => held,
+        (Err(refused), Ok(())) => Err(refused),
+        (Err(refused), Err(_)) => Err(refused.after(false)),
+    }
 }
 
-/// Remove the file at `relative` under `root`. A link there is removed, not what it points at.
-pub(crate) fn remove_below(root: &Path, relative: &Path) -> Result<(), Refused> {
+/// Write `contents` to `relative` under `root` as [`write_below`] does, and only where nothing is
+/// at the name. `false` is a name that something holds by now, which stays as it is.
+pub(crate) fn create_below(
+    root: &Path,
+    relative: &Path,
+    contents: &[u8],
+    mode: u32,
+) -> Result<bool, Refused> {
+    let chain = Chain::made(root, relative)?;
+    let parent = chain
+        .parent()
+        .ok_or_else(|| Refused::NotInside(root.join(relative)))?;
+    let made = parent.create_new(&chain.last, contents, mode)?;
+    chain.still_held()?;
+    Ok(made)
+}
+
+/// Remove the file at `relative` under `root`. `keep` gets the bytes of the file that really stood
+/// there, at most `limit` of them, before that file goes.
+pub(crate) fn remove_below(
+    root: &Path,
+    relative: &Path,
+    limit: u64,
+    keep: &mut Keep<'_>,
+) -> Result<(), Refused> {
     let (directory, name) = parent_of(root, relative)?;
-    directory.remove(&name)
+    directory.remove_file(&name, limit, keep)
 }
 
 #[cfg(unix)]
@@ -307,10 +467,11 @@ mod os {
     use std::os::unix::ffi::OsStrExt as _;
     use std::path::{Path, PathBuf};
 
-    use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+    use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags};
     use rustix::io::Errno;
+    use settings::error::ConfigError;
 
-    use super::{Kind, Point, Refused, hooks};
+    use super::{Keep, Kind, Point, Refused, TRIES, hidden_beside, hooks};
 
     const DIRECTORY: OFlags = OFlags::RDONLY
         .union(OFlags::DIRECTORY)
@@ -409,6 +570,23 @@ mod os {
             Ok(FileType::RegularFile) | Err(_) => io(path, errno),
             Ok(_) => Refused::NotRegular(path.to_path_buf()),
         }
+    }
+
+    /// Whether a disk or a kernel says with `errno` that it does not offer the step at all.
+    fn not_offered(errno: Errno) -> bool {
+        errno == Errno::INVAL
+            || errno == Errno::NOSYS
+            || errno == Errno::NOTSUP
+            || errno == Errno::OPNOTSUPP
+    }
+
+    /// What the temporary name of a write holds once its text is at the name.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Put {
+        /// Nothing: no file was taken, or the write looked at the one that it took.
+        Alone,
+        /// The file that stood at the name.
+        Took,
     }
 
     /// One directory held open, and the path that names it in a message.
@@ -564,16 +742,21 @@ mod os {
         /// the rename, and must name the temporary that was written, or the write is refused. The
         /// mode is `mode`, narrowed to that of a regular file already there.
         ///
+        /// The temporary and the file at the name change places in one step, so the file that the
+        /// write took is there to read under the temporary name, whenever somebody saved it. `keep`
+        /// gets its bytes, and only then does it go ([`Directory::let_go`]).
+        ///
         /// The look after the rename finds a temporary that somebody replaced, and it cannot undo
-        /// the rename: what they put there is published, and the file before it is gone. It does
-        /// not try. A writer who can replace the temporary in this directory can write the file
-        /// itself, so a restore would protect nothing, and the refusal says the write was not this
-        /// one.
+        /// the rename: what they put there is published. It does not try. A writer who can replace
+        /// the temporary in this directory can write the file itself, so a restore would protect
+        /// nothing, and the refusal says the write was not this one.
         pub(crate) fn replace_file(
             &self,
             name: &OsStr,
             contents: &[u8],
             mode: u32,
+            limit: u64,
+            keep: &mut Keep<'_>,
         ) -> Result<(), Refused> {
             let shown = self.shown.join(name);
             let mode = match rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW) {
@@ -582,42 +765,324 @@ mod os {
                 }
                 _ => mode,
             };
-            let temporary = format!(
-                ".{}.{}.{:016x}.tmp",
-                name.to_string_lossy(),
-                std::process::id(),
-                rand::random::<u64>()
-            );
             hooks::reached(&shown, Point::File);
+            let (temporary, fresh) = self.written_beside(name, contents, mode)?;
+            hooks::reached(&shown, Point::Renaming);
+            let let_go = match self.put(&temporary, name, limit, keep) {
+                // The temporary name holds the text of this write still, or nothing.
+                Err(refused) => {
+                    let _ = rustix::fs::unlinkat(&self.held, &temporary, AtFlags::empty());
+                    return Err(refused);
+                }
+                Ok(Put::Alone) => Ok(()),
+                Ok(Put::Took) => self.let_go(&temporary, name, limit, keep),
+            };
+            let published = self.published(name, &fresh);
+            // Past the rename the file holds the bytes, so a flush that fails warns, as
+            // `file_io::atomic::write_bytes` does.
+            flush(&self.held, &self.shown);
+            match let_go {
+                Ok(()) => published,
+                Err(refused) => Err(refused.after(published.is_ok())),
+            }
+        }
+
+        /// Write `contents` to `name` in this directory, and only where nothing is there. `false`
+        /// is a name that something holds by now, which stays as it is, within what the disk offers
+        /// ([`Directory::place_new`]). A disk that takes no hard link gets the file too.
+        pub(crate) fn create_new(
+            &self,
+            name: &OsStr,
+            contents: &[u8],
+            mode: u32,
+        ) -> Result<bool, Refused> {
+            let shown = self.shown.join(name);
+            hooks::reached(&shown, Point::File);
+            let (temporary, fresh) = self.written_beside(name, contents, mode)?;
+            hooks::reached(&shown, Point::Placing);
+            if let Err(errno) = self.place_new(&temporary, name) {
+                let _ = rustix::fs::unlinkat(&self.held, &temporary, AtFlags::empty());
+                return match errno {
+                    Errno::EXIST => Ok(false),
+                    errno => Err(io(&shown, errno)),
+                };
+            }
+            self.published(name, &fresh)?;
+            flush(&self.held, &self.shown);
+            Ok(true)
+        }
+
+        /// A new file with `contents` under a hidden name beside `name`, flushed, with that name.
+        fn written_beside(
+            &self,
+            name: &OsStr,
+            contents: &[u8],
+            mode: u32,
+        ) -> Result<(OsString, std::fs::File), Refused> {
+            let shown = self.shown.join(name);
+            let temporary = hidden_beside(name);
             let fresh = rustix::fs::openat(
                 &self.held,
-                temporary.as_str(),
+                &temporary,
                 OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
                 raw_mode(mode),
             )
             .map_err(|errno| io(&shown, errno))?;
             let mut fresh = std::fs::File::from(fresh);
-            let written = fresh
-                .write_all(contents)
-                .and_then(|()| fresh.sync_all())
-                .map_err(|error| Refused::Io(shown.clone(), error))
-                .and_then(|()| {
-                    hooks::reached(&shown, Point::Renaming);
-                    rustix::fs::renameat(&self.held, temporary.as_str(), &self.held, name)
-                        .map_err(|errno| io(&shown, errno))
+            if let Err(error) = fresh.write_all(contents).and_then(|()| fresh.sync_all()) {
+                let _ = rustix::fs::unlinkat(&self.held, &temporary, AtFlags::empty());
+                return Err(Refused::Io(shown, error));
+            }
+            Ok((temporary, fresh))
+        }
+
+        /// `name` names the file `wrote`, or the write is refused.
+        fn published(&self, name: &OsStr, wrote: &std::fs::File) -> Result<(), Refused> {
+            let there = rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW);
+            match (there, rustix::fs::fstat(wrote)) {
+                (Ok(there), Ok(wrote)) if id(&there) == id(&wrote) => Ok(()),
+                _ => Err(Refused::Changed(self.shown.join(name))),
+            }
+        }
+
+        /// Put the file `temporary` at `name`, and say what the temporary name holds after it.
+        fn put(
+            &self,
+            temporary: &OsStr,
+            name: &OsStr,
+            limit: u64,
+            keep: &mut Keep<'_>,
+        ) -> Result<Put, Refused> {
+            let shown = self.shown.join(name);
+            for _ in 0..TRIES {
+                match self.exchange(temporary, name) {
+                    Ok(()) => return Ok(Put::Took),
+                    // Nothing is at the name. A file that arrives now is not written over: it is
+                    // there for the next exchange.
+                    Err(Errno::NOENT) => {
+                        hooks::reached(&shown, Point::Placing);
+                        match self.place_new(temporary, name) {
+                            Ok(()) => return Ok(Put::Alone),
+                            Err(Errno::EXIST) => {}
+                            Err(errno) => return Err(io(&shown, errno)),
+                        }
+                    }
+                    Err(errno) if not_offered(errno) => {
+                        return self
+                            .put_after_a_look(temporary, name, limit, keep)
+                            .map(|()| Put::Alone);
+                    }
+                    Err(errno) => return Err(io(&shown, errno)),
+                }
+            }
+            Err(Refused::Changed(shown))
+        }
+
+        /// Let two names of this directory change places, in one step.
+        fn exchange(&self, one: &OsStr, other: &OsStr) -> Result<(), Errno> {
+            if hooks::no_exchange() {
+                return Err(Errno::OPNOTSUPP);
+            }
+            rustix::fs::renameat_with(&self.held, one, &self.held, other, RenameFlags::EXCHANGE)
+        }
+
+        /// Give the file `from` the name `to`, where nothing is: a name that is taken is `EXIST`. By a
+        /// hard link, then by a rename that refuses a taken name, so nothing is written over. A disk
+        /// that offers neither gets a last look and the plain rename, which is all that it has. A
+        /// file that arrives between those two is lost there.
+        fn place_new(&self, from: &OsStr, to: &OsStr) -> Result<(), Errno> {
+            let linked = match hooks::no_links() {
+                true => Err(Errno::PERM),
+                false => rustix::fs::linkat(&self.held, from, &self.held, to, AtFlags::empty()),
+            };
+            match linked {
+                // The file has its name. A hidden name that stays is for the next start.
+                Ok(()) => {
+                    let _ = rustix::fs::unlinkat(&self.held, from, AtFlags::empty());
+                    return Ok(());
+                }
+                Err(errno) if errno == Errno::PERM || not_offered(errno) => {}
+                Err(errno) => return Err(errno),
+            }
+            let renamed = match hooks::no_exchange() {
+                true => Err(Errno::OPNOTSUPP),
+                false => rustix::fs::renameat_with(
+                    &self.held,
+                    from,
+                    &self.held,
+                    to,
+                    RenameFlags::NOREPLACE,
+                ),
+            };
+            match renamed {
+                Err(errno) if not_offered(errno) => {}
+                done => return done,
+            }
+            self.say_what_the_disk_can_lose();
+            match rustix::fs::statat(&self.held, to, AtFlags::SYMLINK_NOFOLLOW) {
+                Ok(_) => Err(Errno::EXIST),
+                Err(Errno::NOENT) => rustix::fs::renameat(&self.held, from, &self.held, to),
+                Err(errno) => Err(errno),
+            }
+        }
+
+        /// Say once that a disk with no step for two names can lose a save.
+        fn say_what_the_disk_can_lose(&self) {
+            if hooks::first_without_exchange() {
+                tracing::warn!(
+                    directory = %self.shown.display(),
+                    "the disk of the configuration cannot exchange two files in one step, so a \
+                     save in the very moment that the server writes the same file can be lost"
+                );
+            }
+        }
+
+        /// Rename `temporary` over `name` on a disk that cannot exchange two names, right after a
+        /// look that found nothing new there. A save between that look and the rename is lost: such
+        /// a disk has no step that takes a file away and keeps it. A refusal instead stops every
+        /// change of the configuration there.
+        fn put_after_a_look(
+            &self,
+            temporary: &OsStr,
+            name: &OsStr,
+            limit: u64,
+            keep: &mut Keep<'_>,
+        ) -> Result<(), Refused> {
+            self.say_what_the_disk_can_lose();
+            let shown = self.shown.join(name);
+            let mut known: Option<Vec<u8>> = None;
+            for _ in 0..TRIES {
+                let there = match self.read_file(name, limit) {
+                    Ok(there) => there,
+                    Err(Refused::Missing(_)) => {
+                        hooks::reached(&shown, Point::Placing);
+                        match self.place_new(temporary, name) {
+                            Ok(()) => return Ok(()),
+                            Err(Errno::EXIST) => continue,
+                            Err(errno) => return Err(io(&shown, errno)),
+                        }
+                    }
+                    Err(refused) => return Err(refused),
+                };
+                // The copy of a new text took its time, so the name is looked at once more.
+                if known.as_ref() == Some(&there) {
+                    hooks::reached(&shown, Point::Overwriting);
+                    return rustix::fs::renameat(&self.held, temporary, &self.held, name)
+                        .map_err(|errno| io(&shown, errno));
+                }
+                keep(&there).map_err(|why| Refused::Unkept {
+                    path: shown.clone(),
+                    left: shown.clone(),
+                    done: false,
+                    why: Box::new(why),
+                })?;
+                known = Some(there);
+            }
+            Err(Refused::Changed(shown))
+        }
+
+        /// Delete the file `taken`, which a write or a removal took away from `name`, once `keep`
+        /// had its bytes. Where they cannot be kept, or `taken` is no regular file, it stays under
+        /// its hidden name, and the refusal says where.
+        ///
+        /// An editor that opened the file before can still write into it, and one can put another
+        /// file at the hidden name. So the file is read again by its name after `keep`, and it goes
+        /// only where it holds the bytes that `keep` had and the name still names it. Its times say less: the clock of a
+        /// filesystem can stand still for some milliseconds, and a program can set the time of the
+        /// last write back. What comes after the last read into the file, or after the last look at
+        /// the name, is lost. No call closes that.
+        fn let_go(
+            &self,
+            taken: &OsStr,
+            name: &OsStr,
+            limit: u64,
+            keep: &mut Keep<'_>,
+        ) -> Result<(), Refused> {
+            let shown = self.shown.join(name);
+            let left = self.shown.join(taken);
+            let unkept = |why: ConfigError| Refused::Unkept {
+                path: shown.clone(),
+                left: left.clone(),
+                done: true,
+                why: Box::new(why),
+            };
+            let mut known: Option<Vec<u8>> = None;
+            for _ in 0..TRIES {
+                let read = self.open_file(taken).and_then(|file| {
+                    let opened = rustix::fs::fstat(&file).map_err(|errno| io(&left, errno))?;
+                    Ok((super::read_bounded(file, &left, limit)?, id(&opened)))
                 });
-            if let Err(refused) = written {
-                let _ = rustix::fs::unlinkat(&self.held, temporary.as_str(), AtFlags::empty());
-                return Err(refused);
+                let (bytes, opened) = match read {
+                    Ok(read) => read,
+                    // Somebody took the hidden file away, so nothing is left to delete.
+                    Err(Refused::Missing(_)) if known.is_some() => return Ok(()),
+                    Err(refused) => return Err(unkept(refused.into_config("configuration"))),
+                };
+                if known.as_ref() == Some(&bytes) {
+                    hooks::reached(&shown, Point::Deleting);
+                    let named = rustix::fs::statat(&self.held, taken, AtFlags::SYMLINK_NOFOLLOW);
+                    if !named.is_ok_and(|named| id(&named) == opened) {
+                        continue;
+                    }
+                    if let Err(errno) = rustix::fs::unlinkat(&self.held, taken, AtFlags::empty()) {
+                        tracing::warn!(
+                            file = %left.display(),
+                            error = %std::io::Error::from(errno),
+                            "could not delete a file whose text is kept. The next start deletes it"
+                        );
+                    }
+                    return Ok(());
+                }
+                keep(&bytes).map_err(unkept)?;
+                hooks::reached(&shown, Point::Judged);
+                known = Some(bytes);
             }
-            let published = rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW);
-            let wrote = rustix::fs::fstat(&fresh);
-            match (published, wrote) {
-                (Ok(published), Ok(wrote)) if id(&published) == id(&wrote) => {}
-                _ => return Err(Refused::Changed(shown)),
+            Err(unkept(
+                Refused::Changed(left.clone()).into_config("configuration"),
+            ))
+        }
+
+        /// Take the file `name` away from this directory, give its bytes to `keep`, and delete it.
+        /// It moves to a hidden name first, in one step, so a save right before that step is the
+        /// file that `keep` gets.
+        pub(crate) fn remove_file(
+            &self,
+            name: &OsStr,
+            limit: u64,
+            keep: &mut Keep<'_>,
+        ) -> Result<(), Refused> {
+            let shown = self.shown.join(name);
+            let taken = hidden_beside(name);
+            hooks::reached(&shown, Point::Taking);
+            match rustix::fs::renameat_with(
+                &self.held,
+                name,
+                &self.held,
+                &taken,
+                RenameFlags::NOREPLACE,
+            ) {
+                Err(errno) if not_offered(errno) => {
+                    rustix::fs::renameat(&self.held, name, &self.held, &taken)
+                }
+                done => done,
             }
-            // Past the rename the file holds the bytes, so a flush that fails warns, as
-            // `file_io::atomic::write_bytes` does.
+            .map_err(|errno| io(&shown, errno))?;
+            let let_go = self.let_go(&taken, name, limit, keep);
+            flush(&self.held, &self.shown);
+            let_go
+        }
+
+        /// Give the bytes of the file `taken` to `keep` and delete it. It is what a stop left of a
+        /// write or a removal of `name`. Where the bytes cannot be kept, it stays under the name
+        /// that it has, for the next start.
+        pub(crate) fn settle_file(
+            &self,
+            taken: &OsStr,
+            name: &OsStr,
+            limit: u64,
+            keep: &mut Keep<'_>,
+        ) -> Result<(), Refused> {
+            self.let_go(taken, name, limit, keep)?;
             flush(&self.held, &self.shown);
             Ok(())
         }
@@ -704,14 +1169,6 @@ mod os {
             Ok(None)
         }
 
-        /// Remove `name` from this directory. A link there is removed, not what it points at.
-        pub(crate) fn remove(&self, name: &OsStr) -> Result<(), Refused> {
-            let shown = self.shown.join(name);
-            hooks::reached(&shown, Point::File);
-            rustix::fs::unlinkat(&self.held, name, AtFlags::empty())
-                .map_err(|errno| io(&shown, errno))
-        }
-
         /// Make `target` a hard link to `name` in this directory, without following a link at
         /// `name`, and only where the link names `file`: the name is looked up again by the link,
         /// so a file swapped in since `file` opened is unlinked again and refused.
@@ -768,7 +1225,7 @@ mod fallback {
     use std::ffi::{OsStr, OsString};
     use std::path::{Path, PathBuf};
 
-    use super::{Kind, Point, Refused, hooks};
+    use super::{Keep, Kind, Point, Refused, hooks};
 
     fn io(path: &Path, error: std::io::Error) -> Refused {
         match error.kind() {
@@ -882,14 +1339,63 @@ mod fallback {
             name: &OsStr,
             contents: &[u8],
             mode: u32,
+            limit: u64,
+            keep: &mut Keep<'_>,
         ) -> Result<(), Refused> {
             let path = self.shown.join(name);
             hooks::reached(&path, Point::File);
+            self.keep_first(name, limit, keep)?;
             crate::atomic::write_bytes(&path, contents, mode)
                 .map_err(|error| Refused::Io(path, std::io::Error::other(error.problem)))
         }
 
-        pub(crate) fn remove(&self, name: &OsStr) -> Result<(), Refused> {
+        /// Give `keep` what is at `name`. Without a descriptor nothing takes a file away in one
+        /// step, so this looks right before the write or the removal.
+        fn keep_first(&self, name: &OsStr, limit: u64, keep: &mut Keep<'_>) -> Result<(), Refused> {
+            let path = self.shown.join(name);
+            match self.read_file(name, limit) {
+                Ok(there) => keep(&there).map_err(|why| Refused::Unkept {
+                    path: path.clone(),
+                    left: path,
+                    done: false,
+                    why: Box::new(why),
+                }),
+                Err(Refused::Missing(_)) => Ok(()),
+                Err(refused) => Err(refused),
+            }
+        }
+
+        pub(crate) fn remove_file(
+            &self,
+            name: &OsStr,
+            limit: u64,
+            keep: &mut Keep<'_>,
+        ) -> Result<(), Refused> {
+            self.keep_first(name, limit, keep)?;
+            self.remove(name)
+        }
+
+        pub(crate) fn settle_file(
+            &self,
+            taken: &OsStr,
+            _name: &OsStr,
+            limit: u64,
+            keep: &mut Keep<'_>,
+        ) -> Result<(), Refused> {
+            self.remove_file(taken, limit, keep)
+        }
+
+        pub(crate) fn create_new(
+            &self,
+            name: &OsStr,
+            contents: &[u8],
+            mode: u32,
+        ) -> Result<bool, Refused> {
+            self.create_file([name.to_os_string()], contents, mode)
+                .map(|made| made.is_some())
+        }
+
+        fn remove(&self, name: &OsStr) -> Result<(), Refused> {
             let path = self.shown.join(name);
             hooks::reached(&path, Point::File);
             std::fs::remove_file(&path).map_err(|error| io(&path, error))
@@ -978,6 +1484,14 @@ mod tests {
 
     use super::{Directory, Point, Refused, hook, parent_of, read_below};
     use super::{remove_below, write_below};
+
+    /// More bytes than a file of these tests holds.
+    const MOST: u64 = 1024;
+
+    /// A caller that knows every text, so nothing is copied.
+    fn known(_: &[u8]) -> Result<(), settings::error::ConfigError> {
+        Ok(())
+    }
 
     /// A root with `zones/home/records.zone`, and beside it a directory outside the root that holds
     /// a file of the same name with other bytes.
@@ -1168,7 +1682,14 @@ mod tests {
                     }
                 })
             };
-            let done = write_below(&root, Path::new("zones/home/records.zone"), b"new\n", 0o640);
+            let done = write_below(
+                &root,
+                Path::new("zones/home/records.zone"),
+                b"new\n",
+                0o640,
+                MOST,
+                &mut known,
+            );
             match (linked, done) {
                 (true, Err(Refused::Link(path))) | (false, Err(Refused::Changed(path))) => {
                     assert_eq!(path, at);
@@ -1204,7 +1725,14 @@ mod tests {
                 }
             })
         };
-        match write_below(&root, Path::new("zones/home/records.zone"), b"new\n", 0o640) {
+        match write_below(
+            &root,
+            Path::new("zones/home/records.zone"),
+            b"new\n",
+            0o640,
+            MOST,
+            &mut known,
+        ) {
             Err(Refused::Changed(path)) => assert_eq!(path, home.join("records.zone")),
             other => panic!("a replaced temporary was published as the write: {other:?}"),
         }
@@ -1224,7 +1752,15 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
         if let Some(mark) = std::env::var_os("TADORU_WALK_MODE_MARK") {
             let (_dir, root, _) = tree();
-            write_below(&root, Path::new("zones/lab/zone.toml"), b"x\n", 0o640).unwrap();
+            write_below(
+                &root,
+                Path::new("zones/lab/zone.toml"),
+                b"x\n",
+                0o640,
+                MOST,
+                &mut known,
+            )
+            .unwrap();
             let made = std::fs::metadata(root.join("zones/lab")).unwrap();
             assert_eq!(made.permissions().mode() & 0o777, 0o750);
             std::fs::write(mark, "ran\n").unwrap();
@@ -1245,7 +1781,8 @@ mod tests {
     }
 
     /// A write makes the directories it needs with `0750` and keeps a file mode narrower than the
-    /// one asked for, and a removal of a link removes the link and not its target.
+    /// one asked for. A link at the name of a removal is moved to a hidden name and deleted by
+    /// nobody, and its target stays.
     #[test]
     fn a_write_makes_its_directories_keeps_a_narrow_mode_and_a_removal_keeps_link_targets() {
         let (_dir, root, outside) = tree();
@@ -1254,6 +1791,8 @@ mod tests {
             Path::new("zones/lab/zone.toml"),
             b"name = \"lab\"\n",
             0o640,
+            MOST,
+            &mut known,
         )
         .unwrap();
         assert_eq!(
@@ -1270,6 +1809,8 @@ mod tests {
             Path::new("zones/home/records.zone"),
             b"again\n",
             0o640,
+            MOST,
+            &mut known,
         )
         .unwrap();
         let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
@@ -1277,7 +1818,16 @@ mod tests {
 
         let link = root.join("zones/home/linked.zone");
         symlink(outside.join("records.zone"), &link).unwrap();
-        remove_below(&root, Path::new("zones/home/linked.zone")).unwrap();
+        match remove_below(&root, Path::new("zones/home/linked.zone"), MOST, &mut known) {
+            Err(Refused::Unkept { path, left, .. }) => {
+                assert_eq!(path, link);
+                assert_eq!(
+                    std::fs::read_link(left).unwrap(),
+                    outside.join("records.zone")
+                );
+            }
+            other => panic!("{other:?}"),
+        }
         assert!(
             std::fs::symlink_metadata(&link).is_err(),
             "the link is still there"

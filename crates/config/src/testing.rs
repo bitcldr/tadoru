@@ -13,9 +13,21 @@ pub(crate) fn logged(run: impl FnOnce()) -> String {
     read()
 }
 
+/// What `run` logs at the level of an information and above.
+#[cfg(unix)]
+pub(crate) fn informed(run: impl FnOnce()) -> String {
+    let (dispatch, read) = capture_from(tracing::Level::INFO);
+    tracing::dispatcher::with_default(&dispatch, run);
+    read()
+}
+
 /// A dispatcher that keeps what is logged at the level of a warning and above, for a test that
 /// logs from more than one thread, and a reader of what it kept so far.
 pub(crate) fn capture() -> (tracing::Dispatch, impl Fn() -> String) {
+    capture_from(tracing::Level::WARN)
+}
+
+fn capture_from(level: tracing::Level) -> (tracing::Dispatch, impl Fn() -> String) {
     use std::sync::{Arc, Mutex};
 
     /// Somewhere to keep what was logged, so the test can read it.
@@ -57,7 +69,7 @@ pub(crate) fn capture() -> (tracing::Dispatch, impl Fn() -> String) {
     let kept = Kept::default();
     let subscriber = tracing_subscriber::fmt()
         .with_writer(kept.clone())
-        .with_max_level(tracing::Level::WARN)
+        .with_max_level(level)
         .finish();
     let read = move || {
         String::from_utf8_lossy(
