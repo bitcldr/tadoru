@@ -128,6 +128,16 @@ fn a_catalog_of_two_members_holds_its_records() {
     assert_eq!(read_back(&built(&[]).unwrap()), []);
 }
 
+/// Each build says that its records are those of a catalog zone, and the values of a `zone.toml` do not
+/// take that away. Breaks: the build leaves the mark out. The values replace it.
+#[test]
+fn a_build_is_marked_as_a_catalog_zone() {
+    let zone = build(id(), apex(), &[], Serial::new(7), TIMERS).unwrap();
+    assert!(zone.overrides().is_catalog());
+    let given = zone.with_overrides(crate::Overrides::default());
+    assert!(given.overrides().is_catalog());
+}
+
 /// The expire is the larger of 28 days and the refresh plus the retry: 28 days below it, at it,
 /// and the sum above it, and the sum of two large timers saturates rather than wraps.
 /// Break: take the smaller of the two, or add with a wrap.

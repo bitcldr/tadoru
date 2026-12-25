@@ -46,6 +46,8 @@ mod hooks {
 pub const STOP_HELD: &str = "signing-held";
 /// The first word of the reason of a name that was served signed and has no signed zone now.
 pub const STOP_UNSIGNED: &str = "signed-before";
+/// The first word of the reason of a primary while nothing says which names were served signed.
+pub const STOP_LOST: &str = "signing-lost";
 /// The first word of the reason of a name with a step of its signing that did not end, and with no
 /// signed zone now.
 pub const STOP_OWED: &str = "signing-owed";
@@ -85,14 +87,23 @@ fn says_of(signed: bool, cause: Option<Cause>) -> Option<&'static str> {
 const UNKNOWN: &str = "can be one that was served signed, because nothing that this server reads \
                        says which name it has";
 
+/// What a refusal says after "which" of a primary while nothing says which names were served signed.
+const LOST: &str = "can be one that was served signed, because the facts of the signing are lost";
+
 /// The name of a zone and its signing policy, or `None` for a zone that is not signed.
 type Named = (Name<'static>, Option<zone::SigningPolicy>);
 
 /// Why a `zone.toml` says no name.
-struct Unread {
+pub(super) struct Unread {
     problem: String,
     /// The file was not read, and not one that was read and is damaged. The next read can work.
     failed: bool,
+}
+
+impl std::fmt::Display for Unread {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.problem)
+    }
 }
 
 /// What the generations say of a zone ([`ConfigManager::last_said`]).
@@ -119,6 +130,9 @@ impl Said {
 pub(in crate::command) struct Protected {
     /// Each name by its apex in lowercased wire form.
     names: BTreeMap<Vec<u8>, Cause>,
+    /// Why this process cannot know each name, after the store lost them: then each primary can be
+    /// the zone of one. It is in no store, so each start works it out again.
+    open: Option<Arc<str>>,
 }
 
 /// What stands at a name that the guard judges.
@@ -133,17 +147,23 @@ pub(in crate::command) enum Candidate<'z> {
 }
 
 impl Candidate<'_> {
-    /// Whether the candidate is a primary with a signing policy. Its type stops it until its signed
-    /// form is there. The kind counts too, so a policy on any other kind protects nothing.
-    fn is_signed(self) -> bool {
+    /// Whether the candidate is a primary, the one kind that this server signs.
+    fn is_primary(self) -> bool {
         match self {
             Self::Zone(zone) => {
                 zone.origin() == Origin::Operator
-                    && zone.overrides().signing().is_some()
                     && zone.overrides().notifiers().is_none()
+                    && !zone.overrides().is_catalog()
             }
             Self::Copy | Self::Nothing => false,
         }
+    }
+
+    /// Whether the candidate is a primary with a signing policy. Its type stops it until its signed
+    /// form is there. The kind counts too, so a policy on any other kind protects nothing.
+    fn is_signed(self) -> bool {
+        matches!(self, Self::Zone(zone) if zone.overrides().signing().is_some())
+            && self.is_primary()
     }
 }
 
@@ -160,11 +180,28 @@ impl Protected {
         let names = owed.chain(served).chain(held);
         Self {
             names: names.map(|(apex, cause)| (apex.clone(), cause)).collect(),
+            open: None,
         }
     }
 
+    /// These names, while `open` says why other names can be missing.
+    pub(in crate::command) fn with_open(self, open: Option<Arc<str>>) -> Self {
+        Self { open, ..self }
+    }
+
+    /// Why names can be missing here, or `None`.
+    pub(in crate::command) fn open(&self) -> Option<Arc<str>> {
+        self.open.clone()
+    }
+
     pub(in crate::command) fn is_empty(&self) -> bool {
-        self.names.is_empty()
+        self.names.is_empty() && self.open.is_none()
+    }
+
+    /// What a refusal says after "which" of the primary `name`, whose policy `signed` says is there,
+    /// or `None` for a zone whose journal and commands this build can write.
+    fn bars(&self, name: &Name<'_>, signed: bool) -> Option<&'static str> {
+        says_of(signed, self.cause(name)).or(self.open.as_ref().map(|_| LOST))
     }
 
     /// Whether the guard can hold any zone. Where it cannot, no name is protected and no
@@ -187,6 +224,17 @@ impl Protected {
         name: &Name<'_>,
         candidate: Candidate<'_>,
     ) -> Option<String> {
+        self.stop_of_name(name, candidate).or_else(|| {
+            let open = self.open.as_ref().filter(|_| candidate.is_primary())?;
+            Some(format!(
+                "{STOP_LOST}: the facts of the signing are lost, so nothing says whether {name} was \
+                 served signed, and no primary zone gives an answer. {open}"
+            ))
+        })
+    }
+
+    /// [`Protected::stop`] for a name that the store protects.
+    fn stop_of_name(&self, name: &Name<'_>, candidate: Candidate<'_>) -> Option<String> {
         let cause = self.cause(name)?;
         let what = match cause {
             Cause::Held => {
@@ -359,7 +407,8 @@ impl ConfigManager {
         }
         let said = self.last_said(id);
         let reason = match said.named {
-            Ok((name, policy)) => says_of(policy.is_some(), protected.cause(&name))
+            Ok((name, policy)) => protected
+                .bars(&name, policy.is_some())
                 .map(|says| barred(id, Some(&name), says)),
             Err(problem) => Some(format!("{} ({problem})", barred(id, None, UNKNOWN))),
         };
@@ -407,8 +456,11 @@ impl ConfigManager {
         signed: bool,
     ) -> Option<String> {
         // A zone with a policy asks nothing of the store.
-        let cause = (!signed).then(|| self.protected().cause(name)).flatten();
-        says_of(signed, cause).map(|says| barred(id, Some(name), says))
+        let says = match signed {
+            true => says_of(true, None),
+            false => self.protected().bars(name, false),
+        };
+        says.map(|says| barred(id, Some(name), says))
     }
 
     /// Each zone of `zones` that the replay of a start leaves as it is, with why: the bar of
@@ -424,7 +476,10 @@ impl ConfigManager {
             .filter(|zone| zone.origin() == Origin::Operator)
             .filter_map(|zone| {
                 let signed = zone.overrides().signing().is_some();
-                let says = says_of(signed, protected.cause(zone.apex()))?;
+                let says = match Candidate::Zone(zone).is_primary() {
+                    true => protected.bars(zone.apex(), signed),
+                    false => says_of(signed, protected.cause(zone.apex())),
+                }?;
                 Some((
                     zone.id().clone(),
                     barred(zone.id(), Some(zone.apex()), says),
@@ -527,6 +582,21 @@ impl ConfigManager {
     /// `digest`.
     fn meta_in(&self, revision: Revision, meta: &Path, digest: [u8; 32]) -> Result<Named, Unread> {
         hooks::parent_read();
+        let text = self.meta_text(revision, meta, digest)?;
+        settings::zones::signing_in(&text, &self.generations.directory(revision).join(meta))
+            .map_err(|error| Unread {
+                problem: error.to_string(),
+                failed: false,
+            })
+    }
+
+    /// The text of the file `meta` in the directory of `revision`, where its octets have `digest`.
+    pub(super) fn meta_text(
+        &self,
+        revision: Revision,
+        meta: &Path,
+        digest: [u8; 32],
+    ) -> Result<String, Unread> {
         let directory = self.generations.directory(revision);
         let bytes = crate::walk::read_below(&directory, meta, settings::max_bytes_of(meta))
             .map_err(|refused| Unread {
@@ -543,9 +613,7 @@ impl ConfigManager {
                 directory.join(meta).display()
             )));
         }
-        let text = String::from_utf8(bytes).map_err(|error| damaged(error.to_string()))?;
-        settings::zones::signing_in(&text, &directory.join(meta))
-            .map_err(|error| damaged(error.to_string()))
+        String::from_utf8(bytes).map_err(|error| damaged(error.to_string()))
     }
 
     /// The name and the policy of the zone `id` that this process serves, or `None` where it serves
@@ -773,7 +841,7 @@ fn same_meta(parent: &ConfigGeneration, files: &FileSet, meta: &Path) -> bool {
 }
 
 /// Each `zone.toml` of `paths` with the id of its zone.
-fn metas<'p>(
+pub(super) fn metas<'p>(
     paths: impl Iterator<Item = &'p PathBuf>,
 ) -> impl Iterator<Item = (&'p PathBuf, ZoneId)> {
     paths.filter_map(|path| {

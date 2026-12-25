@@ -80,8 +80,9 @@ pub use signing::{
     EndedDecision, Frames, FramesOf, HoldCause, HoldWord, MAX_ALL_FRAMES, MAX_DECISIONS,
     MAX_EVIDENCE, MAX_FRAMES, MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SIGNED_ROWS, MAX_TARGETS,
     MAX_WAITS, MAX_ZONE_ID, NewDecision, NewHold, NewRow, Permission, RestoreId, RestoreSigning,
-    RestoredSigning, ServedSigned, Settled, SignedFact, SigningBasis, SigningDecision, SigningHold,
-    SigningRows, SigningTarget, SigningWait, StoredTarget, TargetRow, TargetState, WaitKind,
+    RestoredSigning, ServedSigned, Settled, SignedFact, SignedServe, SigningBasis, SigningDecision,
+    SigningHold, SigningRows, SigningTarget, SigningWait, StoredTarget, TargetRow, TargetState,
+    WaitKind,
 };
 pub(crate) use start::schema_stands;
 pub use start::{WitnessFound, WitnessLook, WitnessStart};

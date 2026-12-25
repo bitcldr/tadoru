@@ -47,6 +47,7 @@ pub(super) mod writer;
 use crate::command::WitnessHandle;
 use crate::command::copies::STOP_WITNESS_BEHIND;
 use crate::command::signing::guard::{Candidate, Protected};
+use crate::command::signing::lost::OpenedBy;
 pub use command::{
     OpenedWitness, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
     witness_list,
@@ -186,6 +187,12 @@ pub enum WitnessStartError {
          witness, and no row of the witness changed: {0}"
     )]
     Prune(state::StoreError),
+    /// The store lost which zones this server signed, and the holds in their place did not land.
+    #[error(
+        "the serial witness lost which zones this server served signed, and the start could not \
+         hold them: {0}. Nothing is served. Fix the cause and start again"
+    )]
+    Signing(state::StoreError),
 }
 
 /// What the start of the witness found and did, for the log of the binary and for a test.
@@ -479,7 +486,9 @@ impl Held {
             .map(|row| (row.apex.clone(), row))
             .collect();
         self.rekey_pending = rows.rekey_pending.into_iter().collect();
-        self.signing = Arc::new(Protected::of(&rows.signing));
+        // What this start could not read stays so for the life of the process.
+        let open = self.signing.open();
+        self.signing = Arc::new(Protected::of(&rows.signing).with_open(open));
         self.publish_serials();
         Ok(())
     }
@@ -592,6 +601,15 @@ impl WitnessHandle<'_> {
         opened: &mut state::state_file::OpenedState,
         now: UnixSeconds,
     ) -> Result<WitnessStarted, WitnessStartError> {
+        self.opened_by(OpenedBy::Server { knows_keys: false }, opened, now)
+    }
+
+    fn opened_by(
+        self,
+        opened_by: OpenedBy,
+        opened: &mut state::state_file::OpenedState,
+        now: UnixSeconds,
+    ) -> Result<WitnessStarted, WitnessStartError> {
         let path = self.manager.roots.state.path.join(state::STATE_FILE);
         let start =
             opened
@@ -600,7 +618,7 @@ impl WitnessHandle<'_> {
                     path: path.clone(),
                     error,
                 })?;
-        self.started(start, path, now.value())
+        self.started(start, path, now.value(), opened_by)
     }
 
     /// [`WitnessHandle::open_started`] for a test, whose process has not run the step of the state
@@ -637,7 +655,7 @@ impl WitnessHandle<'_> {
                 path: path.clone(),
                 error,
             })?;
-        self.open_started(&mut opened, now)
+        self.opened_by(OpenedBy::Server { knows_keys: true }, &mut opened, now)
     }
 
     /// [`WitnessHandle::open_started`] for the process of a restore, after its merge: it opens the
@@ -663,7 +681,7 @@ impl WitnessHandle<'_> {
             path: path.clone(),
             error,
         })?;
-        self.started(start, path, now.value())
+        self.started(start, path, now.value(), OpenedBy::Restore)
     }
 
     fn started(
@@ -671,6 +689,7 @@ impl WitnessHandle<'_> {
         start: state::WitnessStart,
         path: std::path::PathBuf,
         now: i64,
+        opened_by: OpenedBy,
     ) -> Result<WitnessStarted, WitnessStartError> {
         let mut settled = Vec::new();
         let settling = state::settle_witness_commands_into(
@@ -711,6 +730,20 @@ impl WitnessHandle<'_> {
                     .quarantine
             }
         };
+        let mut signing = start.rows.signing;
+        let open = self.manager.hold_lost_facts(
+            &start.store,
+            &signing,
+            opened_by,
+            UnixSeconds::new(now),
+        )?;
+        if signing.lost.is_some() {
+            signing = start
+                .store
+                .read_all()
+                .map_err(WitnessStartError::Signing)?
+                .signing;
+        }
         let lost = start
             .store
             .file()
@@ -779,7 +812,7 @@ impl WitnessHandle<'_> {
             waits_published: false,
             waits: BTreeMap::new(),
             spent: BTreeMap::new(),
-            signing: Arc::new(Protected::of(&start.rows.signing)),
+            signing: Arc::new(Protected::of(&signing).with_open(open)),
             serials: Arc::clone(&self.manager.witness_serials),
             hooks: hooks::seed(),
         };

@@ -78,6 +78,14 @@ impl KeyFiles for Files {
         self.identity(&slot_of(self.root.path(), zone))
     }
 
+    fn apex(&self, zone: &ZoneId) -> Result<Option<Name<'static>>, KeyFileFault> {
+        self.call("apex", zone)?;
+        match File::open(slot_of(self.root.path(), zone)) {
+            Ok(mut file) => Ok(Some(KeyFile::apex_of(&mut file)?)),
+            Err(_) => Ok(None),
+        }
+    }
+
     fn next(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
         self.identity(&self.next_of(zone))
     }

@@ -388,6 +388,28 @@ fn a_copy_at_a_name_that_was_served_signed_answers_nothing() {
     stopped();
 }
 
+/// A copy goes on to answer while a key file does not say its apex, because this server signs a
+/// primary alone. The primary beside it answers nothing. Break: the stop counts each kind.
+#[test]
+fn a_copy_answers_while_the_signed_names_are_not_known() {
+    use crate::command::signing::lost::tests::{Keys, lose};
+    let (dir, manager, _live) = secondary();
+    load(&manager, copy_of(5, ""), NOW + 200).unwrap();
+    drop(manager);
+    lose(&dir);
+    let keys = Keys::default().damaged("old");
+    let (manager, live) = opened_with(&dir, NOW + 300, |manager| keys.given(manager));
+    replay(&manager, &live, true).unwrap();
+    assert_eq!(stop_in(&live, "copy-test"), Some(None));
+    let reason = stop_in(&live, "example-test").flatten().unwrap();
+    assert!(reason.contains("signing-lost"), "{reason}");
+    let loaded = load(&manager, copy_of(6, ""), NOW + 400);
+    assert!(
+        matches!(loaded, Ok(CopyLoaded::Served { .. })),
+        "{loaded:?}"
+    );
+}
+
 /// The control of the denials: the first copy of a zone with no row loads. The row starts its
 /// history at the serial of the copy, with its digest and the expire of the copy, the files hold
 /// the copy and its check, the set serves it, and the book holds it.

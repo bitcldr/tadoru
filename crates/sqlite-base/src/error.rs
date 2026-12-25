@@ -315,6 +315,10 @@ pub enum StoreError {
     #[error("the {what} is not the one that this change of the signing was made for")]
     SigningStale { what: &'static str },
 
+    /// A signed version of a zone that the rows of the store do not allow. It writes nothing.
+    #[error("the signed version{} is not served: {problem}", at_apex(.apex))]
+    SignedServeRefused { apex: String, problem: String },
+
     /// A write of a witness row that an open decision of the signing owes. No other write moves
     /// that row, so the target can always settle.
     #[error(

@@ -26,7 +26,7 @@ use std::collections::HashMap;
 use dns_proto::{Class, Name, RData, Record, Serial, Soa, Ttl, TxtData};
 
 use super::{COO, GROUP, GroupValue, Label, MAX_GROUPS, VERSION, ZONES};
-use crate::{MAX_ZONES, Zone, ZoneError, ZoneId, canonical_order};
+use crate::{MAX_ZONES, Overrides, Zone, ZoneError, ZoneId, canonical_order};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -397,7 +397,11 @@ fn build_by(
         taken.insert(node, zone);
     }
     records.sort_by(canonical_order);
-    Ok((Zone::compile(id, apex, records, Vec::new())?, salted))
+    let zone = Zone::compile(id, apex, records, Vec::new())?;
+    Ok((
+        zone.with_overrides(Overrides::default().of_catalog()),
+        salted,
+    ))
 }
 
 /// A record of a catalog zone: class IN, lifetime 0.

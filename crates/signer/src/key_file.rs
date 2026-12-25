@@ -306,6 +306,16 @@ impl KeyFile {
         key_text::revision_of(key_text::version(&octets)?, apex)
     }
 
+    /// The apex of the file that `from` gives, for a caller that knows no zone of it.
+    ///
+    /// It reads up to the end of the line of the apex and no further. So a file that is damaged
+    /// after it, or that does not read after it, still says whose keys it holds.
+    pub fn apex_of(from: &mut dyn io::Read) -> Result<Name<'static>, KeyFileError> {
+        let octets = input::read_lines(from, key_text::APEX_LINES, key_text::APEX_OCTETS)
+            .map_err(KeyFileError::Unread)?;
+        key_text::apex_of(key_text::version(&octets)?)
+    }
+
     /// Writes the whole text to `file`, which has the identity [`Self::identity`] then. It does not
     /// sync. This is the one way of a private octet out of this crate.
     ///

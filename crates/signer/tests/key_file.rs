@@ -522,6 +522,88 @@ fn a_revision_needs_no_key() {
     }
 }
 
+/// No read comes after the line of the apex, so a reader that fails right after it gives the apex, and
+/// one that fails right before the end of that line gives its fault. Break: read the whole file.
+#[test]
+fn an_apex_needs_no_read_after_its_line() {
+    struct Fails<'a>(&'a [u8]);
+    impl std::io::Read for Fails<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            if self.0.is_empty() {
+                return Err(std::io::ErrorKind::TimedOut.into());
+            }
+            self.0.read(into)
+        }
+    }
+    let end = GOLDEN.find("algorithm").unwrap();
+    let read = |end: usize| KeyFile::apex_of(&mut Fails(&GOLDEN.as_bytes()[..end]));
+    assert_eq!(read(end), Ok(apex("example.org.")));
+    let failed = KeyFileError::Unread(std::io::ErrorKind::TimedOut);
+    assert_eq!(read(end - 1), Err(failed));
+}
+
+/// The apex comes from the head alone, in the one spelling that a file has, and so does its revision.
+/// Breaks: read the keys. Take another spelling of the revision.
+/// Take another spelling of the apex. Leave an escape in the name.
+#[test]
+fn an_apex_needs_no_zone_and_no_key() {
+    let read = |text: &str| KeyFile::apex_of(&mut text.as_bytes());
+    let end = GOLDEN.find("algorithm").unwrap();
+    for text in [
+        GOLDEN,
+        &GOLDEN[..end],
+        &with(GOLDEN, "private = \"", "private = \"!"),
+    ] {
+        assert_eq!(read(text), Ok(apex("example.org.")));
+    }
+    for name in [
+        "*.example.org.",
+        r#"a\.b\\c\"d.example."#,
+        r"\000\255\032.example.",
+        ".",
+    ] {
+        let name = apex(name);
+        let key = stored(ED25519, Csk, Active, &ed25519(1));
+        let file = KeyFile::new(1, &name, ED25519, KeyMode::Csk, vec![key]).unwrap();
+        assert_eq!(read(&text(&file)), Ok(name));
+    }
+    let form = KeyFileError::NotTheForm;
+    for (other, error) in [
+        ("example.ORG.", form),
+        ("example.org", form),
+        (r"\\101xample.org.", form),
+        ("exam..ple.", form),
+        ("", form),
+    ] {
+        assert_eq!(
+            read(&with(GOLDEN, "example.org.", other)),
+            Err(error),
+            "{other}"
+        );
+    }
+    let revision = |text: &str| {
+        let line = GOLDEN.lines().nth(1).unwrap();
+        read(&with(GOLDEN, line, &format!("revision = {text}")))
+    };
+    for text in ["1", "9223372036854775807"] {
+        assert_eq!(revision(text), Ok(apex("example.org.")), "{text}");
+    }
+    let range = KeyFileError::Set(KeySetError::Revision);
+    for (text, error) in [
+        ("+1", form),
+        ("01", form),
+        (" 1", form),
+        ("0", range),
+        ("9223372036854775808", range),
+        ("99999999999999999999", form),
+    ] {
+        assert_eq!(revision(text), Err(error), "{text}");
+    }
+    let later = with(GOLDEN, "version = 1", "version = 2");
+    assert_eq!(read(&later), Err(KeyFileError::Version));
+    assert_eq!(read(&GOLDEN[..end - 1]), Err(form));
+}
+
 /// Break: the identity is the revision.
 #[test]
 fn two_files_with_one_revision_have_two_identities() {

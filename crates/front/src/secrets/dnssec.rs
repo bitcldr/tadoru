@@ -12,7 +12,7 @@
 
 use std::fs::File;
 use std::io::{self, Seek as _};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt as _;
 use std::sync::Arc;
 
@@ -24,13 +24,17 @@ use signer::{KeyFile, KeyFileError, KeyFileId, KeyFileVerdict};
 use tadoru_core::SecretFault;
 use zone::ZoneId;
 
-use super::files::{Cause, Failed, Files, READ_FLAGS, Step, judge_kept, service};
+use super::files::{Cause, Failed, Files, READ_FLAGS, Step, judge, judge_kept, service};
 
 const KEYS: &str = "keys.toml";
 const NEXT: &str = "keys.toml.next";
 
+const SECRETS: &str = "secrets";
+const DNSSEC: &str = "dnssec";
+const WRONG_MODE: KeyFileFault = KeyFileFault::Refused(SecretFault::DirectoryWrongMode);
+
 /// The most names that a list reads. The retired files of a zone stay with no end.
-const MOST_NAMES: usize = 20_000;
+const MOST_NAMES: usize = KeyFileFault::MOST_NAMES;
 
 /// The codes of a file system that has no rename with [`RenameFlags::NOREPLACE`], as NFS, some FUSE
 /// file systems and older ZFS.
@@ -64,6 +68,13 @@ impl DnssecFiles {
         })
     }
 
+    /// [`DnssecFiles::of`] for a caller that opens the files only where a step needs them.
+    pub fn opener(
+        owner: Arc<state::owner::Owner>,
+    ) -> impl Fn() -> Result<Box<dyn KeyFiles>, KeyFileFault> + Send + Sync + 'static {
+        move || Ok(Box::new(Self::of(Arc::clone(&owner))?))
+    }
+
     /// The work of one step between its two points of a test.
     fn step<T>(&self, step: Step, work: impl FnOnce() -> io::Result<T>) -> Result<T, Failed> {
         self.files.before(step)?;
@@ -75,11 +86,30 @@ impl DnssecFiles {
     /// The state root, `secrets/`, `secrets/dnssec/`, and the directory of `zone` where one is
     /// given, up to the first one that is missing. With `create`, a missing one is made.
     fn walk(&self, zone: Option<&ZoneId>, create: bool) -> Result<Walk, KeyFileFault> {
+        self.walk_by(zone, |above, name, _| {
+            Ok(self.files.directory(above, name, create)?)
+        })
+    }
+
+    /// [`DnssecFiles::walk`] for the question whether a key file can be there at all. It ends at the
+    /// first name that can have none below it.
+    fn walk_to_keys(&self, zone: Option<&ZoneId>) -> Result<Walk, KeyFileFault> {
+        self.walk_by(zone, |above, name, is_top| {
+            self.directory_of_keys(above, name, is_top)
+        })
+    }
+
+    fn walk_by(
+        &self,
+        zone: Option<&ZoneId>,
+        directory: impl Fn(&OwnedFd, &str, bool) -> Result<Option<OwnedFd>, KeyFileFault>,
+    ) -> Result<Walk, KeyFileFault> {
         let mut above = self.files.open_root()?;
         let mut opened = Vec::with_capacity(4);
-        let names = ["secrets", "dnssec"];
+        let names = [SECRETS, DNSSEC];
         for name in names.into_iter().chain(zone.map(ZoneId::as_str)) {
-            let below = self.files.directory(&above, name, create)?;
+            // The first name is that of `secrets/`. A zone can have the same name as its id.
+            let below = directory(&above, name, opened.is_empty())?;
             opened.push(File::from(above));
             match below {
                 Some(below) => above = below,
@@ -92,6 +122,36 @@ impl DnssecFiles {
             self.spelled(dnssec, id.as_str(), directory)?;
         }
         Ok(walk)
+    }
+
+    /// The directory `name` of a look for key files, or `None` where no key file can be below that
+    /// name: nothing or a regular file is there, or it is the top `secrets/` (`is_top`), its mode is
+    /// wrong, and nothing in it is named `dnssec`. Each step asks the same `above` or the descriptor
+    /// that it judged, so another entry that takes the name between two steps is a fault and never
+    /// such an answer.
+    fn directory_of_keys(
+        &self,
+        above: &OwnedFd,
+        name: &str,
+        is_top: bool,
+    ) -> Result<Option<OwnedFd>, KeyFileFault> {
+        let Some(looked) = self.look(above, name)? else {
+            return Ok(None);
+        };
+        if FileType::from_raw_mode(looked.st_mode) == FileType::RegularFile {
+            return Ok(None);
+        }
+        let opened = self.files.open_directory(above, name, false)?;
+        let Some((directory, found)) =
+            opened.filter(|(_, found)| identity(&looked) == (found.dev(), found.ino()))
+        else {
+            let gone = io::Error::from(io::ErrorKind::NotFound);
+            return Err(Failed::io(Step::OpenDirectory, &gone).into());
+        };
+        match judge(&found).map_err(KeyFileFault::from) {
+            Err(WRONG_MODE) if is_top && self.look(&directory, DNSSEC)?.is_none() => Ok(None),
+            judged => judged.map(|()| Some(directory)),
+        }
     }
 
     /// Refuse a `directory` that a file system with no regard to case found under another spelling
@@ -123,7 +183,7 @@ impl DnssecFiles {
     }
 
     /// What is at `name`, with no open and no link followed.
-    fn look(&self, directory: &File, name: &str) -> Result<Option<Stat>, KeyFileFault> {
+    fn look(&self, directory: impl AsFd, name: &str) -> Result<Option<Stat>, KeyFileFault> {
         self.files.before(Step::LookKeys)?;
         match rustix::fs::statat(directory, name, AtFlags::SYMLINK_NOFOLLOW) {
             Ok(found) => Ok(Some(found)),
@@ -390,6 +450,16 @@ impl KeyFiles for DnssecFiles {
         self.identity(zone, KEYS)
     }
 
+    fn apex(&self, zone: &ZoneId) -> Result<Option<Name<'static>>, KeyFileFault> {
+        let walk = self.walk_to_keys(Some(zone))?;
+        let file = match walk.zone() {
+            Some(directory) => self.open(directory, KEYS)?,
+            None => None,
+        };
+        file.map(|mut file| KeyFile::apex_of(&mut file).map_err(KeyFileFault::Content))
+            .transpose()
+    }
+
     fn next(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
         self.identity(zone, NEXT)
     }
@@ -533,7 +603,7 @@ impl KeyFiles for DnssecFiles {
     }
 
     fn zones(&self) -> Result<Vec<ZoneId>, KeyFileFault> {
-        let walk = self.walk(None, false)?;
+        let walk = self.walk_to_keys(None)?;
         let mut zones = match walk.0.as_slice() {
             [_, _, dnssec] => self.list(dnssec, |name| ZoneId::new(name).ok())?,
             _ => Vec::new(),

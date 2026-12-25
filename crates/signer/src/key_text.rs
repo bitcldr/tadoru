@@ -26,6 +26,10 @@ const KEY_ROOM: usize = 80;
 /// The longest apex in the file: 255 octets, of which each one takes `\\` and three digits.
 const APEX_MAX: usize = 255 * 5;
 
+/// The lines up to the apex, and room for them.
+pub(crate) const APEX_LINES: usize = 3;
+pub(crate) const APEX_OCTETS: usize = HEAD_ROOM + APEX_MAX;
+
 /// Each legal set fits in the file.
 const _: () = assert!(
     HEAD_ROOM + APEX_MAX + KeyFile::MAX_KEYS * (KEY_ROOM + base64::MAX_TEXT) <= KeyFile::MAX_OCTETS
@@ -90,6 +94,10 @@ fn apex_text(apex: &Name<'_>) -> String {
     text
 }
 
+fn revision_text(revision: u64) -> String {
+    revision.to_string()
+}
+
 /// The whole file, in one buffer that is wiped and never grows.
 pub(crate) fn write(head: &Head, apex: &Name<'_>, keys: &[StoredKey]) -> Zeroizing<Vec<u8>> {
     let room: usize = keys
@@ -99,7 +107,7 @@ pub(crate) fn write(head: &Head, apex: &Name<'_>, keys: &[StoredKey]) -> Zeroizi
     let mut out = Zeroizing::new(Vec::with_capacity(HEAD_ROOM + APEX_MAX + room));
     let head = format!(
         "version = 1\nrevision = {}\napex = \"{}\"\nalgorithm = \"{}\"\nmode = \"{}\"\nkeys = {}\n",
-        head.revision,
+        revision_text(head.revision),
         apex_text(apex),
         word(&ALGORITHMS, &head.algorithm),
         word(&MODES, &head.mode),
@@ -136,9 +144,44 @@ pub(crate) fn version(text: &[u8]) -> Result<&[u8], KeyFileError> {
 
 /// Reads the revision from what follows the first line, and nothing after the apex.
 pub(crate) fn revision_of(text: &[u8], apex: &Name<'_>) -> Result<u64, KeyFileError> {
-    match Lines(text).revision_of(apex)? {
-        revision if (1..=KeyFile::MAX_REVISION).contains(&revision) => Ok(revision),
-        _ => Err(KeySetError::Revision.into()),
+    Lines(text).revision_of(apex)
+}
+
+/// The revision that `written` says, in the one spelling that [`write`] gives and in its range.
+fn canonical(revision: u64, written: &[u8]) -> Result<u64, KeyFileError> {
+    if !(1..=KeyFile::MAX_REVISION).contains(&revision) {
+        return Err(KeySetError::Revision.into());
+    }
+    match revision_text(revision).as_bytes() == written {
+        true => Ok(revision),
+        false => Err(KeyFileError::NotTheForm),
+    }
+}
+
+/// Reads the apex from what follows the first line, and nothing after it. The text of the apex must be
+/// the one that [`write`] gives, so an apex has one spelling here too.
+pub(crate) fn apex_of(text: &[u8]) -> Result<Name<'static>, KeyFileError> {
+    let form = KeyFileError::NotTheForm;
+    let mut lines = Lines(text);
+    let (revision, revision_text) = lines.revision()?;
+    let written = lines.string("apex").ok_or(form)?;
+    if written.len() > APEX_MAX {
+        return Err(form);
+    }
+    let mut name = String::with_capacity(written.len());
+    let mut octets = written.iter().copied();
+    while let Some(octet) = octets.next() {
+        let octet = match octet {
+            b'\\' => octets.next().ok_or(form)?,
+            octet => octet,
+        };
+        name.push(char::from(octet));
+    }
+    let apex = Name::from_text(&name).ok_or(form)?;
+    canonical(revision, revision_text)?;
+    match apex_text(&apex).as_bytes() == written {
+        true => Ok(apex),
+        false => Err(form),
     }
 }
 
@@ -189,12 +232,20 @@ impl<'a> Lines<'a> {
 
     /// The revision of a file of the zone `apex`.
     fn revision_of(&mut self, apex: &Name<'_>) -> Result<u64, KeyFileError> {
-        let revision = self.number("revision").ok_or(KeyFileError::NotTheForm)?;
+        let (revision, written) = self.revision()?;
         // Compared as text, so nothing of a line that can hold anything is copied.
         match self.string("apex").ok_or(KeyFileError::NotTheForm)? == apex_text(apex).as_bytes() {
-            true => Ok(revision),
+            true => canonical(revision, written),
             false => Err(KeyFileError::OtherApex),
         }
+    }
+
+    /// The number of the line of the revision, with its text, which is not checked yet.
+    fn revision(&mut self) -> Result<(u64, &'a [u8]), KeyFileError> {
+        let form = KeyFileError::NotTheForm;
+        let written = self.field("revision").ok_or(form)?;
+        let text = std::str::from_utf8(written).map_err(|_| form)?;
+        Ok((text.parse().map_err(|_| form)?, written))
     }
 
     fn string(&mut self, name: &str) -> Option<&'a [u8]> {

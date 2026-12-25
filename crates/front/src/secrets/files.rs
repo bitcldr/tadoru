@@ -108,7 +108,7 @@ impl Step {
             Self::SyncRoot => "the state root did not sync",
             Self::SyncDnssec => "secrets/dnssec did not sync",
             Self::SyncZone => "the directory of the keys of the zone did not sync",
-            Self::RootMoved => "the state root is not the directory that this process locked",
+            Self::RootMoved => config::command::KeyFileFault::ROOT_MOVED,
             Self::CommitKeys => "the next key file could not be renamed to keys.toml",
             Self::RetireKeys => "keys.toml could not be renamed to its retired name",
             Self::RenameKeys => "a key file could not be renamed",
@@ -501,6 +501,24 @@ impl Files {
         name: &str,
         create: bool,
     ) -> Result<Option<OwnedFd>, Failed> {
+        let Some((directory, metadata)) = self.open_directory(above, name, create)? else {
+            return Ok(None);
+        };
+        // A directory is judged on the descriptor that was opened, whoever made it, and never
+        // changed. One that a umask narrowed, or that another process put at the
+        // name after the mkdir, is refused with its word and left as it is.
+        judge(&metadata)?;
+        Ok(Some(directory))
+    }
+
+    /// Open the directory `name` with no link followed, and give what its descriptor says. The
+    /// caller judges it.
+    pub(super) fn open_directory(
+        &self,
+        above: &OwnedFd,
+        name: &str,
+        create: bool,
+    ) -> Result<Option<(OwnedFd, std::fs::Metadata)>, Failed> {
         let open = || {
             self.before(Step::OpenDirectory)?;
             rustix::fs::openat(
@@ -532,15 +550,11 @@ impl Files {
             }) if code == Errno::NOENT.raw_os_error() => return Ok(None),
             Err(failed) => return Err(failed),
         };
-        // A directory is judged on the descriptor that was opened, whoever made it, and never
-        // changed. One that a umask narrowed, or that another process put at the
-        // name after the mkdir, is refused with its word and left as it is.
         let directory = File::from(descriptor);
         let metadata = directory
             .metadata()
             .map_err(|error| Failed::io(Step::OpenDirectory, &error))?;
-        judge(&metadata)?;
-        Ok(Some(OwnedFd::from(directory)))
+        Ok(Some((OwnedFd::from(directory), metadata)))
     }
 
     /// Make a directory with mode 0700. One that another process made first is taken as found, and
@@ -838,7 +852,7 @@ pub(super) fn service() -> u32 {
 }
 
 /// The rule of a directory, on its metadata, as a failure of the walk.
-fn judge(metadata: &std::fs::Metadata) -> Result<(), Failed> {
+pub(super) fn judge(metadata: &std::fs::Metadata) -> Result<(), Failed> {
     judge_directory(metadata.uid(), metadata.mode(), service()).map_err(|fault| Failed {
         step: Step::OpenDirectory,
         cause: Cause::Judged(fault),

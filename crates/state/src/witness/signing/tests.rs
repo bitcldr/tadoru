@@ -10,6 +10,7 @@ mod cuts;
 mod decide;
 mod model;
 mod restore;
+mod serve;
 
 const EXPIRE: u32 = 604_800;
 const AT: UnixSeconds = UnixSeconds::new(NOW);

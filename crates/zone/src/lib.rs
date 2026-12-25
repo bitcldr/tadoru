@@ -1544,6 +1544,8 @@ pub struct Overrides {
     update_forward: Option<UpdateForward>,
     /// What a primary asks of its signature.
     signing: Option<Arc<SigningPolicy>>,
+    /// Whether the zone is a catalog zone, whose records this server builds.
+    is_catalog: bool,
 }
 
 impl Overrides {
@@ -3019,12 +3021,6 @@ impl Zone {
     /// The zone turned on or off ([`Zone::enabled`]). An update and a replay keep it.
     pub fn with_enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
-        self
-    }
-
-    /// This zone with the values of its `zone.toml` that win over `[zones]`.
-    pub fn with_overrides(mut self, overrides: Overrides) -> Self {
-        self.overrides = overrides;
         self
     }
 

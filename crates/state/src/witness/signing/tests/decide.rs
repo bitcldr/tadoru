@@ -1124,7 +1124,7 @@ fn a_decision_of_an_older_restore_never_runs_and_its_receipt_goes() {
 }
 
 /// Fill the table `witness` by hand to `rows` rows.
-fn filled(dir: &tempfile::TempDir, rows: usize) {
+pub(super) fn filled(dir: &tempfile::TempDir, rows: usize) {
     by_hand(dir)
         .execute(
             "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)

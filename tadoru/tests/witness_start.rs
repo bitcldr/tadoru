@@ -61,6 +61,117 @@ fn a_deleted_witness_stops_every_zone_and_a_kept_one_serves() {
     assert!(serials_stand(&witness), "the start made the witness again");
 }
 
+/// The start of the binary gives the key files of the state root to the rule after lost facts of the
+/// signing. With no key file, each zone answers. With the head of one, its apex is held.
+/// Break: `main.rs` hands no key files in, so no zone answers after a loss.
+#[test]
+fn a_start_after_lost_facts_reads_the_key_files() {
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+    let dir = a_zone_at(7);
+    let state = dir.path().join("state");
+    let (server, _) = started(dir.path(), 1);
+    stop(server);
+    let lose = || {
+        let changed = rusqlite::Connection::open(state.join("state.sqlite"))
+            .and_then(|file| file.execute("UPDATE store SET signing_lost = 7 WHERE one = 1", []))
+            .expect("the mark is written");
+        assert_eq!(changed, 1);
+    };
+    lose();
+    let (server, listen) = started(dir.path(), 2);
+    assert_eq!(soa(&listen), (0, Some(7)), "{}", logged(dir.path(), 2));
+    stop(server);
+
+    lose();
+    let keys = state.join("secrets/dnssec/any-zone");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&keys)
+        .expect("the directory of the keys");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(keys.join("keys.toml"))
+        .expect("the key file");
+    std::io::Write::write_all(
+        &mut file,
+        b"version = 1\nrevision = 1\napex = \"lab.test.\"\n",
+    )
+    .expect("its head");
+    let (server, listen) = started(dir.path(), 3);
+    assert_eq!(soa(&listen).0, 2, "SERVFAIL: {}", logged(dir.path(), 3));
+    stop(server);
+    let log = logged(dir.path(), 3);
+    assert!(log.contains("the start holds each name"), "{log}");
+}
+
+/// After a loss of the facts of the signing, a start of the binary answers where nothing below
+/// `secrets/` can be a key file, and answers nothing where one can be.
+/// Breaks: a stray file, or the mode of a `secrets/` with no key, stops every zone. The mode of a
+/// `secrets/` with a key stops none.
+#[cfg(debug_assertions)]
+#[test]
+fn a_start_after_lost_facts_stops_only_for_what_can_be_a_key_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let mode = |path: &std::path::Path, mode| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).expect("the mode");
+    };
+    type Make = fn(&std::path::Path, &dyn Fn(&std::path::Path, u32));
+    let cases: [(&str, bool, Make); 5] = [
+        ("a stray file", true, |dnssec, _| {
+            std::fs::create_dir(dnssec).expect("the directory of the keys");
+            std::fs::write(dnssec.join("notes"), b"").expect("a stray file");
+        }),
+        ("a wrong mode with no keys", true, |dnssec, mode| {
+            mode(dnssec.parent().expect("secrets/"), 0o755);
+        }),
+        ("a wrong mode with keys", false, |dnssec, mode| {
+            std::fs::create_dir(dnssec).expect("the directory of the keys");
+            mode(dnssec, 0o700);
+            mode(dnssec.parent().expect("secrets/"), 0o755);
+        }),
+        ("a link", false, |dnssec, _| {
+            std::fs::create_dir(dnssec).expect("the directory of the keys");
+            std::os::unix::fs::symlink("elsewhere", dnssec.join("notes")).expect("a link");
+        }),
+        ("a key file of a wrong mode", false, |dnssec, mode| {
+            std::fs::create_dir_all(dnssec.join("notes")).expect("the directory of the zone");
+            mode(&dnssec.join("notes"), 0o700);
+            std::fs::write(dnssec.join("notes/keys.toml"), b"").expect("the key file");
+            mode(&dnssec.join("notes/keys.toml"), 0o644);
+        }),
+    ];
+    for (case, answers, make) in cases {
+        let dir = a_zone_at(7);
+        let state = dir.path().join("state");
+        let (server, _) = started(dir.path(), 1);
+        stop(server);
+        rusqlite::Connection::open(state.join("state.sqlite"))
+            .and_then(|file| file.execute("UPDATE store SET signing_lost = 7 WHERE one = 1", []))
+            .expect("the mark is written");
+        let secrets = state.join("secrets");
+        if !secrets.exists() {
+            std::fs::create_dir(&secrets).expect("secrets/");
+        }
+        mode(&secrets, 0o700);
+        make(&secrets.join("dnssec"), &mode);
+        if secrets.join("dnssec").exists() {
+            mode(&secrets.join("dnssec"), 0o700);
+        }
+        let (server, listen) = started(dir.path(), 2);
+        let expected = match answers {
+            true => (0, Some(7)),
+            false => (2, None),
+        };
+        assert_eq!(soa(&listen), expected, "{case}: {}", logged(dir.path(), 2));
+        stop(server);
+        let named = logged(dir.path(), 2).contains("does not say which zone was signed");
+        assert_eq!(named, !answers, "{case}");
+    }
+}
+
 /// A start after the whole state file is gone, with its side files, beside the
 /// `generations/current` of an earlier start. The ledger went with the file, so the step makes a
 /// new file with the marks of a loss, `witness_since` in the ledger and a lost history in the

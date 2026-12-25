@@ -9,8 +9,8 @@ use super::read::{self, frame_octets};
 use super::{
     BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, Frames, FramesOf,
     MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES, MAX_RETIRED_NAME, MAX_SIGNED_ROWS,
-    MAX_TARGETS, MAX_ZONE_ID, NewDecision, Permission, SignedFact, SigningBasis, SigningDecision,
-    SigningTarget, StoredTarget, TargetRow, TargetState, cut,
+    MAX_TARGETS, MAX_ZONE_ID, NewDecision, NewRow, Permission, SignedFact, SigningBasis,
+    SigningDecision, SigningTarget, StoredTarget, TargetRow, TargetState, cut,
 };
 use crate::error::StoreError;
 use crate::witness::{
@@ -346,7 +346,7 @@ impl SerialWitness {
 }
 
 /// A write of one zone is short. One of several is a write of the zones of a whole set.
-fn length_of(zones: usize) -> Length {
+pub(super) fn length_of(zones: usize) -> Length {
     match zones {
         0 | 1 => Length::Short,
         _ => Length::Long,
@@ -362,7 +362,7 @@ fn refusal(command: &CommandId, apex: &[u8], problem: &str) -> StoreError {
 }
 
 /// The active revision is not the one of the phase that a write needs.
-const REVISION: StoreError = StoreError::SigningStale {
+pub(super) const REVISION: StoreError = StoreError::SigningStale {
     what: "active revision",
 };
 
@@ -605,7 +605,7 @@ fn decided(
 }
 
 /// The limits of the tables after a decision went in, the rows that its targets will add included.
-fn within_limits(connection: &Connection) -> Result<(), StoreError> {
+pub(super) fn within_limits(connection: &Connection) -> Result<(), StoreError> {
     let count = |what: &'static str, limit: usize, select: &str| {
         let count: i64 = connection
             .query_row(select, [], |row| row.get(0))
@@ -742,20 +742,30 @@ fn allowed(
         return Ok(None);
     };
     let old = old.map(inside_bound).transpose()?;
-    let row = WitnessRow {
-        apex: target.apex.clone(),
-        first: old.as_ref().map_or(new.serial, |old| old.first),
+    let row = moved(old.as_ref(), (&target.apex, &target.zone_id), new, now);
+    serve_allows(old.as_ref(), &row, lost).map_err(Unfit::Problem)?;
+    Ok(Some(row))
+}
+
+/// The row of `apex` that the zone `zone_id` serves with the value `new` after `old`.
+pub(super) fn moved(
+    old: Option<&WitnessRow>,
+    (apex, zone_id): (&[u8], &str),
+    new: NewRow,
+    now: UnixSeconds,
+) -> WitnessRow {
+    WitnessRow {
+        apex: apex.to_vec(),
+        first: old.map_or(new.serial, |old| old.first),
         serial: new.serial,
         digest: Some(new.digest),
         digest_version: new.digest_version,
         state: WitnessState::Served,
-        zone_id: Some(target.zone_id.clone()),
+        zone_id: Some(zone_id.to_owned()),
         served_at: now,
         max_expire: Some(new.expire),
         spent_at: None,
-    };
-    serve_allows(old.as_ref(), &row, lost).map_err(Unfit::Problem)?;
-    Ok(Some(row))
+    }
 }
 
 /// Settle the owed `target` of `command`: see [`SerialWitness::settle`].
@@ -790,16 +800,7 @@ fn settled(
     };
     match target.fact {
         SignedFact::Keep => {}
-        SignedFact::Set => done(transaction.execute(
-            "INSERT INTO served_signed (apex, name, since, key) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (apex) DO UPDATE SET key = excluded.key",
-            params![
-                target.apex,
-                apex_text(&target.apex).unwrap_or_default(),
-                now.value(),
-                target.key_after
-            ],
-        ))?,
+        SignedFact::Set => set_served_signed(transaction, &target.apex, target.key_after, now)?,
         SignedFact::End => done(transaction.execute(
             "DELETE FROM served_signed WHERE apex = ?1",
             params![target.apex],
@@ -817,15 +818,41 @@ fn settled(
     ))
 }
 
+/// Write that `apex` is served signed with the key file `key`. An apex that is there keeps its time.
+pub(super) fn set_served_signed(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+    key: Option<[u8; 32]>,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    transaction
+        .execute(
+            "INSERT INTO served_signed (apex, name, since, key) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (apex) DO UPDATE SET key = excluded.key",
+            params![apex, apex_text(apex).unwrap_or_default(), now.value(), key],
+        )
+        .map(drop)
+        .map_err(|error| StoreError::failed("writing that a zone is served signed", &error))
+}
+
 /// Whether `row`, the one that stands, is the base of `target` or has its value already.
 fn row_fits(target: &SigningTarget, row: Option<&WitnessRow>) -> bool {
+    is_base_or_new(row, target.base, target.row.new_row())
+}
+
+/// Whether `row`, the one that stands, is `base` or has the value `new` already.
+pub(super) fn is_base_or_new(
+    row: Option<&WitnessRow>,
+    base: Option<BaseRow>,
+    new: Option<NewRow>,
+) -> bool {
     let stands = base_of(row);
-    let value = target.row.new_row().map(|new| BaseRow {
+    let value = new.map(|new| BaseRow {
         serial: new.serial,
         digest: Some(new.digest),
         digest_version: new.digest_version,
     });
-    stands == target.base || (value.is_some() && stands == value)
+    stands == base || (value.is_some() && stands == value)
 }
 
 /// The value of a row of the witness, as a target names it.
@@ -837,7 +864,7 @@ fn base_of(row: Option<&WitnessRow>) -> Option<BaseRow> {
     })
 }
 
-fn history_lost(connection: &Connection) -> Result<bool, StoreError> {
+pub(super) fn history_lost(connection: &Connection) -> Result<bool, StoreError> {
     read_file(connection)?
         .map(|file| file.history_lost.is_some())
         .ok_or_else(|| StoreError::unreadable("store", "1", "no row"))
@@ -920,7 +947,7 @@ pub(in crate::witness) fn still_settles(
 }
 
 /// Whether an open decision owes a target or a cleanup of `apex`.
-fn is_owed(connection: &Connection, apex: &[u8]) -> Result<bool, StoreError> {
+pub(super) fn is_owed(connection: &Connection, apex: &[u8]) -> Result<bool, StoreError> {
     connection
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM signing_targets

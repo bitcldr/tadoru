@@ -80,7 +80,7 @@ pub use command::{
     WitnessHandle, WitnessListing, WitnessStop, ZoneState, ZonesHandle, check_set_names,
     command_id, command_id_against, command_id_for_key, command_id_salted, command_settle_line,
     edit_text, holds_record, open_started, record_tag_of, skipped_record_refusal, snapshot_in,
-    stated_from_flags, statement_finished_line, withheld_summary, witness_list,
+    stated_from_flags, statement_finished_line, with_key_files, withheld_summary, witness_list,
 };
 pub use command::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,

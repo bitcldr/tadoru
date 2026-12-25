@@ -445,11 +445,11 @@ tadoru/src/main.rs	%state	1
 tadoru/src/main.rs	%why	2
 tadoru/src/main.rs	%zone	1
 tadoru/src/main.rs	?asked	1
-tadoru/src/main.rs	?found	1
 tadoru/src/main.rs	?metrics	1
 tadoru/src/main.rs	?window	1
 tadoru/src/search_route.rs	%error	1
 tadoru/src/state_open.rs	%file	3
 tadoru/src/state_open.rs	?finished	1
+tadoru/src/state_open.rs	?found	1
 tadoru/src/upstream_routes.rs	%error	1
 tadoru/src/zone_reach.rs	%net	1

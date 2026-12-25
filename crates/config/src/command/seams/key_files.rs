@@ -26,6 +26,10 @@ pub trait KeyFiles: Send + Sync {
     /// The identity of `keys.toml`. It loads no key, so it works where a key does not load.
     fn current(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault>;
 
+    /// The apex that the head of `keys.toml` names, or `None` where no file is there. It loads no
+    /// key and asks for no zone, so it works for a directory whose zone is gone.
+    fn apex(&self, zone: &ZoneId) -> Result<Option<Name<'static>>, KeyFileFault>;
+
     /// The identity of `keys.toml.next`, for a proof that needs it, and for the start, which asks
     /// each zone of [`KeyFiles::zones`].
     fn next(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault>;
@@ -84,6 +88,9 @@ pub trait KeyFiles: Send + Sync {
     /// calls on that zone refuse it.
     fn zones(&self) -> Result<Vec<ZoneId>, KeyFileFault>;
 }
+
+/// Opens the key files, for a caller that needs them seldom. An error says nothing of the files.
+pub type OpenKeyFiles = dyn Fn() -> Result<Box<dyn KeyFiles>, KeyFileFault> + Send + Sync;
 
 /// How [`KeyFiles::commit`] ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,6 +165,12 @@ pub enum KeyFileFault {
 }
 
 impl KeyFileFault {
+    /// The most names that a list of a directory of the keys reads.
+    pub const MOST_NAMES: usize = 20_000;
+
+    /// The step of a state root whose path names another directory than the one that is locked.
+    pub const ROOT_MOVED: &str = "the state root is not the directory that this process locked";
+
     /// What the fault says of the file: damaged only where its octets prove that.
     pub fn verdict(self) -> KeyFileVerdict {
         match self {

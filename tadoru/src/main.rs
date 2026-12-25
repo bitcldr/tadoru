@@ -869,7 +869,9 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // anything serves.
     let mut stops = Stops::listen(logged.pipe.clone());
 
-    let (_owner, mut state_opened) = (claim_state(&roots)?, state_open::opened(&roots)?);
+    // Held to the end of this function, whatever else holds it.
+    let owner = Arc::new(claim_state(&roots)?);
+    let mut state_opened = state_open::opened(&roots)?;
     // Whether the step of the start made the part of the query log again from a loss: the log
     // says so in the row of its store.
     let query_log_remade = state_opened.query_log_found().remade();
@@ -880,11 +882,11 @@ fn start(args: &Args, started: api::info::Started) -> Result<(), Box<dyn std::er
     // every path, a start that fails or unwinds after its first revision included, also inside
     // `serve_and_stop`, which takes `opened`.
     opened.identity_writes = Some(reloading.reload.client_identity.closing());
-    let manager = open_manager(&roots, state_opened.control()?, &path, &reloading)?;
+    let manager = open_manager(&roots, &owner, state_opened.control()?, &path, &reloading)?;
     if let Some(signal) = stops.pending() {
         return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
     }
-    open_serial_witness(&manager, &mut state_opened)?;
+    state_open::open_serial_witness(&manager, &mut state_opened)?;
     if let Some(signal) = stops.pending() {
         return stopped_early(&signal, &stops, &reloading.reload, opened, path.telemetry);
     }
@@ -1462,6 +1464,7 @@ struct Reloading {
 /// The config manager, with the hooks of the server, before the serial witness and the recovery.
 fn open_manager(
     roots: &Roots,
+    owner: &Arc<config::Owner>,
     control: state::ControlStore,
     path: &QueryPath,
     reloading: &Reloading,
@@ -1491,33 +1494,9 @@ fn open_manager(
         .with_clock(Arc::clone(&reloading.clock))
         // The differences of each zone, which the IXFR answers of the gate read.
         .with_difference_lists(lists_of(IXFR));
-    Ok(manager)
-}
-
-/// The serial witness, opened and settled before the recovery.
-fn open_serial_witness(
-    manager: &config::ConfigManager,
-    state_opened: &mut state::state_file::OpenedState,
-) -> Result<(), Box<dyn std::error::Error>> {
-    // Before the recovery and before anything publishes a zone, from the part `serials` that the
-    // step of the state file made, checked or made again with the mark of a lost history. Each
-    // command of `tadoru zone witness` that the last run did not finish is settled. A read that
-    // fails for another cause than damage refuses the start, and the error names the stage.
-    let witness = manager
-        .witness()
-        .open_started(state_opened, UnixSeconds::new(unix_time()))?;
-    tracing::info!(
-        found = ?witness.found,
-        rows = witness.rows,
-        past_bound = witness.past_bound,
-        settled = witness.settled.len(),
-        pruned = witness.pruned,
-        pruned_quarantine = witness.pruned_quarantine,
-        history_lost = witness.history_lost,
-        "opened the serial witness"
-    );
-    start_step("witness");
-    Ok(())
+    // The key files of the signed zones, in the state root that this process holds.
+    let keys = secrets::DnssecFiles::opener(Arc::clone(owner));
+    Ok(config::with_key_files(manager, keys))
 }
 
 /// The defaults of a first boot, and the recovery of the commands that the last run left.

@@ -52,6 +52,26 @@ pub fn signing_in(
     Ok((checked.apex().clone(), policy))
 }
 
+/// The apex of the `zone.toml` with the text `text` at `meta`, where its `[signing]` asks for a
+/// signed zone, or `None`. It reads what the file declares, also in a build that refuses to sign, so
+/// it is evidence of a zone that another build signed. No other value of the table is checked.
+///
+/// # Errors
+///
+/// A text that does not read, or a zone with no legal name.
+pub fn declared_signed(
+    text: &str,
+    meta: &Path,
+) -> Result<Option<dns_proto::Name<'static>>, ConfigError> {
+    let mut raw: raw::Zone =
+        toml::from_str(text).map_err(|error| ConfigError::unparsable(meta, &error, text))?;
+    let table = raw.signing.take();
+    if table.and_then(|table| table.enabled) != Some(true) {
+        return Ok(None);
+    }
+    Ok(Some(super::validate_meta(&raw, meta)?.apex().clone()))
+}
+
 /// Whether this build takes `enabled = true`. Where it does not, no `zone.toml` that it reads gives a
 /// policy.
 pub fn signing_is_open() -> bool {

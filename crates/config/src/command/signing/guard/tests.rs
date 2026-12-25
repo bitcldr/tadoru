@@ -16,7 +16,7 @@ use crate::command::journal::updates::tests::{add, command as update, note};
 use crate::command::tests::{ZONE_META, ZONE_RECORDS, manager, replace};
 use crate::command::witness::tests::{NOW, offline, started, state_root, stop_in, wire};
 
-const META: &str = "zones/example-test/zone.toml";
+pub(in crate::command) const META: &str = "zones/example-test/zone.toml";
 const RECORDS: &str = "zones/example-test/records.zone";
 #[cfg(debug_assertions)]
 /// The table that signs a zone, with each value at its default.
@@ -29,11 +29,11 @@ fn signed_meta() -> String {
     format!("{ZONE_META}{SIGNING}")
 }
 
-fn id() -> ZoneId {
+pub(in crate::command) fn id() -> ZoneId {
     ZoneId::new(ID).unwrap()
 }
 
-fn name(text: &str) -> Name<'static> {
+pub(in crate::command) fn name(text: &str) -> Name<'static> {
     Name::from_text(text).unwrap()
 }
 
@@ -92,12 +92,12 @@ fn give_live(live: &Live, zone: &ZoneId, policy: Option<zone::SigningPolicy>) {
 
 /// A configuration root with `files` beside those of the zone `example.test`, whose `zone.toml` is
 /// `meta`, adopted by the first start of a server that then stopped.
-fn adopted(meta: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
+pub(in crate::command) fn adopted(meta: &str, files: &[(&str, &str)]) -> tempfile::TempDir {
     adopted_after(meta, files, |_| {})
 }
 
 /// [`adopted`], with `before` run on the state root right before that first start.
-fn adopted_after(
+pub(in crate::command) fn adopted_after(
     meta: &str,
     files: &[(&str, &str)],
     before: impl FnOnce(&tempfile::TempDir),
@@ -127,7 +127,7 @@ fn start(dir: &tempfile::TempDir) -> (ConfigManager, Arc<Live>) {
 
 /// How the set that `live` serves answers for `name`: the reason that stops it, `serves`, or
 /// `nothing`, which sends the name to a wider zone or a resolver.
-fn at(live: &Live, text: &str) -> String {
+pub(in crate::command) fn at(live: &Live, text: &str) -> String {
     let zones = live.snapshot().zones.clone();
     match zones.covering_query(&name(text)) {
         Some(zone) => zone.stopped().map_or("serves", |reason| reason).to_owned(),
@@ -136,7 +136,7 @@ fn at(live: &Live, text: &str) -> String {
 }
 
 /// The part of a reason before its colon.
-fn word(reason: &str) -> &str {
+pub(in crate::command) fn word(reason: &str) -> &str {
     reason.split(':').next().unwrap()
 }
 
@@ -355,7 +355,7 @@ fn a_first_start_seeds_no_row_of_a_signed_name() {
 }
 
 /// The wider zone and the files beside it that would answer for `child.wide.test`.
-fn wide() -> [(&'static str, &'static str); 2] {
+pub(in crate::command) fn wide() -> [(&'static str, &'static str); 2] {
     [
         (
             "zones/wide-test/zone.toml",
@@ -754,6 +754,7 @@ fn a_protected_name_takes_only_a_signed_primary() {
         .with_overrides(zone.overrides().clone().with_signing(Some(policy(14))));
     let names = |cause: Cause| Protected {
         names: BTreeMap::from([(wire("example.test"), cause)]),
+        open: None,
     };
     let apex = name("EXAMPLE.test");
     let cases = [

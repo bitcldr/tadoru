@@ -28,6 +28,7 @@ mod decide;
 mod holds;
 mod read;
 mod restore;
+mod serve;
 
 pub use decide::Settled;
 pub(super) use decide::{not_owed, owes, reserved_rows, still_settles};
@@ -35,6 +36,7 @@ pub use holds::{HoldCause, NewHold};
 pub(super) use read::{check, read};
 pub(super) use restore::restored;
 pub use restore::{DecisionSide, EndedDecision, RestoreSigning, RestoredSigning};
+pub use serve::SignedServe;
 
 /// How many apexes "served signed" holds, and how many holds stand: one for each row that the
 /// witness can hold.

@@ -64,6 +64,28 @@ impl SigningPolicy {
 }
 
 impl Overrides {
+    /// These values for a catalog zone, whose records this server builds and never signs.
+    pub(crate) fn of_catalog(self) -> Self {
+        Self {
+            is_catalog: true,
+            ..self
+        }
+    }
+
+    /// These values in the place of `old`. The file of a zone does not say whether its records are
+    /// those of a catalog zone, so that mark stays.
+    pub(crate) fn after(self, old: &Self) -> Self {
+        Self {
+            is_catalog: self.is_catalog || old.is_catalog,
+            ..self
+        }
+    }
+
+    /// Whether the zone is a catalog zone, whose records this server builds.
+    pub fn is_catalog(&self) -> bool {
+        self.is_catalog
+    }
+
     /// These values with the `[signing]` table of the zone's `zone.toml`, or with `None` where the
     /// zone is not signed.
     #[must_use]
@@ -81,6 +103,12 @@ impl Overrides {
 }
 
 impl Zone {
+    /// This zone with the values of its `zone.toml` that win over `[zones]`.
+    pub fn with_overrides(mut self, overrides: Overrides) -> Self {
+        self.overrides = overrides.after(&self.overrides);
+        self
+    }
+
     /// The reason of the stop of a zone with a [`SigningPolicy`] and no signed form.
     pub const WAITS_FOR_SIGNATURE: &str = "waits-for-signature";
 

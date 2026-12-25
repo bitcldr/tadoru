@@ -434,6 +434,23 @@ pub(super) fn is_served_signed(connection: &Connection, apex: &[u8]) -> Result<b
         .map_err(|error| read_failed(READING, "served_signed", &error))
 }
 
+/// The key file with which `apex` is served signed: `None` for an apex that is not, and
+/// `Some(None)` for one that only an archive says was.
+pub(super) fn served_signed_with(
+    connection: &Connection,
+    apex: &[u8],
+) -> Result<Option<Option<[u8; 32]>>, StoreError> {
+    let failed = |error| read_failed(READING, "served_signed", &error);
+    let mut statement = connection
+        .prepare_cached("SELECT apex, key FROM served_signed WHERE apex = ?1")
+        .map_err(failed)?;
+    let mut rows = statement.query([apex]).map_err(failed)?;
+    rows.next()
+        .map_err(failed)?
+        .map(|row| Cells::of_apex(row, "served_signed", 0)?.0.octets(1))
+        .transpose()
+}
+
 /// The decision `command` without its targets, or `None`.
 pub(super) fn head(
     connection: &Connection,

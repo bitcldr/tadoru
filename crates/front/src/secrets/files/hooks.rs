@@ -27,8 +27,8 @@ pub struct Faults {
 /// A step that fails, when, and with which code.
 type Fault = (Step, When, i32);
 
-/// What a test runs beside a step, and when.
-type Beside = (Step, When, Box<dyn FnOnce() + Send>);
+/// What a test runs once beside the first one of these steps, and when.
+type Beside = (Vec<Step>, When, Box<dyn FnOnce() + Send>);
 
 /// How long a held step waits for the test at most, so a test that fails cannot hold its thread.
 pub(crate) const HELD_AT_MOST: std::time::Duration = std::time::Duration::from_secs(10);
@@ -90,13 +90,19 @@ impl Faults {
     /// Run `run` once, after the next run of `step` did its work and before the step after it.
     #[cfg(test)]
     pub(crate) fn after_step(&self, step: Step, run: impl FnOnce() + Send + 'static) {
-        *self.beside.lock().unwrap() = Some((step, When::After, Box::new(run)));
+        *self.beside.lock().unwrap() = Some((vec![step], When::After, Box::new(run)));
     }
 
     /// Run `run` once, right before the next run of `step`.
     #[cfg(test)]
     pub(crate) fn before_step(&self, step: Step, run: impl FnOnce() + Send + 'static) {
-        *self.beside.lock().unwrap() = Some((step, When::Before, Box::new(run)));
+        self.before_any(&[step], run);
+    }
+
+    /// Run `run` once, right before the next step that is one of `steps`.
+    #[cfg(test)]
+    pub(crate) fn before_any(&self, steps: &[Step], run: impl FnOnce() + Send + 'static) {
+        *self.beside.lock().unwrap() = Some((steps.to_vec(), When::Before, Box::new(run)));
     }
 
     /// Each step reached since the last [`Faults::clear`].
@@ -131,7 +137,7 @@ impl Faults {
         let run = {
             let mut beside = self.beside.lock().unwrap();
             match beside.as_ref() {
-                Some((at, at_when, _)) if (*at, *at_when) == (step, when) => beside.take(),
+                Some((steps, at, _)) if *at == when && steps.contains(&step) => beside.take(),
                 _ => None,
             }
         };

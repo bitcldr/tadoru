@@ -1,4 +1,4 @@
-//! The open of the state file at a start, and the lines that the start logs of it.
+//! The open of the state file and of the serial witness at a start, with the lines that it logs.
 
 /// The part of the times of records that the start opens from the open of the state file.
 pub(crate) type Times = Result<state::TimesStart, state::StoreError>;
@@ -39,4 +39,31 @@ pub(crate) fn opened(
     }
     crate::start_step("state");
     Ok(opened)
+}
+
+/// The serial witness, opened and settled before the recovery.
+pub(crate) fn open_serial_witness(
+    manager: &config::ConfigManager,
+    state_opened: &mut state::state_file::OpenedState,
+) -> Result<(), Box<dyn std::error::Error>> {
+    // Before the recovery and before anything publishes a zone, from the part `serials` that the
+    // step of the state file made, checked or made again with the mark of a lost history. Each
+    // command of `tadoru zone witness` that the last run did not finish is settled. A read that
+    // fails for another cause than damage refuses the start, and the error names the stage.
+    let witness = manager.witness().open_started(
+        state_opened,
+        tadoru_core::UnixSeconds::new(crate::unix_time()),
+    )?;
+    tracing::info!(
+        found = ?witness.found,
+        rows = witness.rows,
+        past_bound = witness.past_bound,
+        settled = witness.settled.len(),
+        pruned = witness.pruned,
+        pruned_quarantine = witness.pruned_quarantine,
+        history_lost = witness.history_lost,
+        "opened the serial witness"
+    );
+    crate::start_step("witness");
+    Ok(())
 }

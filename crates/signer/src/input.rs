@@ -27,6 +27,34 @@ pub(crate) fn read(
     Ok(octets)
 }
 
+/// What `from` gives up to the end of its line number `lines`, and at most `most` octets. One read can
+/// give octets after that line, and once the line is there, no other read comes. So a fault of a later
+/// read changes nothing, but a read that spans the end of the line and fails is a fault. An input
+/// that ends before gives what it has.
+pub(crate) fn read_lines(
+    from: &mut dyn io::Read,
+    lines: usize,
+    most: usize,
+) -> Result<Zeroizing<Vec<u8>>, io::ErrorKind> {
+    let mut octets = Zeroizing::new(vec![0; most]);
+    let mut length = 0;
+    let mut ended = 0;
+    while length < octets.len() && ended < lines {
+        match from.read(&mut octets[length..]) {
+            Ok(0) => break,
+            Ok(read) => {
+                let given = &octets[length..length + read];
+                ended += given.iter().filter(|octet| **octet == b'\n').count();
+                length += read;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.kind()),
+        }
+    }
+    octets.truncate(length);
+    Ok(octets)
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -72,6 +100,27 @@ mod tests {
     fn a_reader_with_no_end_stops_one_octet_past_the_bound() {
         let octets = read(&mut slow(usize::MAX), 8).unwrap();
         assert_eq!((octets.len(), octets.capacity()), (9, 9));
+    }
+
+    /// The lines are there after a few octets, so a reader that fails or has no end after them is no
+    /// fault. One that fails before is. Break: read to the end.
+    #[test]
+    fn a_reader_of_lines_asks_for_no_octet_after_them() {
+        struct Fails(&'static [u8]);
+        impl io::Read for Fails {
+            fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
+                let (first, rest) = self.0.split_first().ok_or(io::ErrorKind::TimedOut)?;
+                (into[0], self.0) = (*first, rest);
+                Ok(1)
+            }
+        }
+        assert_eq!(*read_lines(&mut Fails(b"a\nb\n"), 2, 8).unwrap(), b"a\nb\n");
+        assert_eq!(
+            read_lines(&mut Fails(b"a\nb"), 2, 8),
+            Err(io::ErrorKind::TimedOut)
+        );
+        assert_eq!(read_lines(&mut slow(usize::MAX), 1, 8).unwrap().len(), 8);
+        assert_eq!(*read_lines(&mut slow(3), 1, 8).unwrap(), b"xxx");
     }
 
     /// Break: take what came before the error.

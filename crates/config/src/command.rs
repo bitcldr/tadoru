@@ -496,6 +496,7 @@ pub use crate::command::journal::updates::{
 };
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
+pub use builders::with_key_files;
 pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
 pub use withheld::{WithheldRows, withheld_summary};
 // The hooks that the tests of this crate name at the path of the applier.
@@ -528,7 +529,7 @@ pub use prune::prune_rounds::{
 pub use prune::record_prune::WINDOW_BATCH;
 pub use seams::{
     Check, Committed, KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand, MachineRefusal,
-    Preflight, RetiredName, SettingRefusal, UpdatesWaiting,
+    OpenKeyFiles, Preflight, RetiredName, SettingRefusal, UpdatesWaiting,
 };
 pub use set_names::check_set_names;
 use settings::live::ZonesCommitted;
@@ -707,6 +708,8 @@ pub struct ConfigManager {
     /// `None` where nobody handed one in, and then the refusal reads the bounds of `until` alone.
     /// The binary hands in the gate the query path reads, so both agree on the clock.
     clock: Option<Arc<tadoru_core::ClockGate>>,
+    /// How this process opens the key files of the signed zones ([`with_key_files`]).
+    key_files: Option<Box<seams::OpenKeyFiles>>,
     /// The frame of the ledger arm of the prunes for this process (`command/prune/ledger_prune.rs`), set
     /// at its first batch, under the lock of the applier.
     ledger_frame: Mutex<Option<state::LedgerFrame>>,
@@ -828,6 +831,7 @@ impl ConfigManager {
             catalog_sync: Mutex::default(),
             prunes: Mutex::default(),
             clock: None,
+            key_files: None,
             ledger_frame: Mutex::default(),
             witness: Mutex::default(),
             witness_serials: std::sync::Arc::default(),

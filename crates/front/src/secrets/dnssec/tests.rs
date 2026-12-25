@@ -1036,6 +1036,188 @@ fn the_zones_are_listed_in_order() {
     assert!(case.files.zones().is_err());
 }
 
+/// The head gives the apex with no zone asked for, also where a key does not load. A name with no
+/// `keys.toml` gives none, and a fault is told. Break: read the keys, or take a fault for no file.
+#[test]
+fn the_apex_comes_from_the_head() {
+    let (mut case, _) = Case::with(1);
+    assert_eq!(case.files.apex(&case.zone), Ok(Some(apex())));
+    let text = std::fs::read_to_string(case.at(KEYS)).unwrap();
+    let head = text.split_once("algorithm").unwrap().0;
+    case.place(KEYS, head.as_bytes());
+    assert_eq!(case.files.apex(&case.zone), Ok(Some(apex())));
+    case.place(KEYS, b"");
+    let form = KeyFileFault::Content(KeyFileError::NotTheForm);
+    assert_eq!(case.files.apex(&case.zone), Err(form));
+    set_mode(&case.at(KEYS), 0o640);
+    let refused = KeyFileFault::Refused(SecretFault::WrongMode);
+    assert_eq!(case.files.apex(&case.zone), Err(refused));
+    case.zone = ZoneId::new("a-first").unwrap();
+    assert_eq!(case.files.apex(&case.zone), Ok(None));
+    case.prepare(None, 1).unwrap();
+    assert_eq!(case.files.apex(&case.zone), Ok(None));
+}
+
+/// What can be no key file stops nothing: a regular file at the name of a directory, and a `secrets/`
+/// of a wrong mode with nothing below it named `dnssec`. A link, a FIFO, and a wrong mode with that
+/// name in it are faults, and so is a look that fails.
+/// Breaks: a fault for each. No key file for each wrong mode, or for a link.
+#[test]
+fn what_can_be_no_key_file_stops_nothing() {
+    use SecretFault::{DirectoryLink, DirectoryNotADirectory, DirectoryWrongMode};
+    let refused = KeyFileFault::Refused;
+    for at in ["secrets", "secrets/dnssec", "secrets/dnssec/home"] {
+        // A FIFO is no directory too, and nothing proves that no key file was there.
+        for (kind, fault) in [
+            ("file", None),
+            ("link", Some(DirectoryLink)),
+            ("fifo", Some(DirectoryNotADirectory)),
+        ] {
+            let (case, _) = Case::with(1);
+            let path = case.dir.path().join(at);
+            std::fs::rename(&path, case.dir.path().join("moved")).unwrap();
+            match kind {
+                "file" => std::fs::write(&path, b"").unwrap(),
+                "link" => symlink("moved", &path).unwrap(),
+                _ => assert!(
+                    std::process::Command::new("mkfifo")
+                        .arg(&path)
+                        .status()
+                        .unwrap()
+                        .success()
+                ),
+            }
+            let (zones, apex) = in_time(move || (case.files.zones(), case.files.apex(&case.zone)));
+            assert_eq!(
+                apex,
+                fault.map_or(Ok(None), |fault| Err(refused(fault))),
+                "{at}: {kind}"
+            );
+            if at.ends_with("home") {
+                assert_eq!(zones.map(|zones| zones.len()), Ok(1), "{kind}");
+            } else {
+                assert_eq!(
+                    zones,
+                    fault.map_or(Ok(Vec::new()), |fault| Err(refused(fault))),
+                    "{at}: {kind}"
+                );
+            }
+        }
+    }
+    let wrong = Err(refused(DirectoryWrongMode));
+    let case = Case::new();
+    let secrets = case.dir.path().join("secrets");
+    std::fs::create_dir(&secrets).unwrap();
+    set_mode(&secrets, 0o755);
+    assert_eq!(case.files.zones(), Ok(Vec::new()));
+    case.fail(Step::LookKeys, When::Before);
+    assert!(
+        case.files
+            .zones()
+            .is_err_and(|fault| fault != refused(DirectoryWrongMode))
+    );
+    case.clear();
+    symlink("nowhere", secrets.join("dnssec")).unwrap();
+    assert_eq!(case.files.zones(), wrong);
+    let (case, _) = Case::with(1);
+    set_mode(&case.dir.path().join("secrets/dnssec"), 0o755);
+    assert_eq!(case.files.zones(), wrong);
+    set_mode(&case.dir.path().join("secrets/dnssec"), 0o700);
+    set_mode(&case.dir.path().join("secrets"), 0o755);
+    assert_eq!(case.files.zones(), wrong);
+}
+
+/// Whether the mark of the loss stands after a start on the root of `case`, whose facts of the signing
+/// are lost, with its key files. `after` runs when the start is over.
+#[cfg(debug_assertions)]
+fn keeps_the_mark(case: Case, after: impl FnOnce()) -> bool {
+    let decided = |path: PathBuf| config::Decided {
+        path,
+        source: config::Source::Flag,
+    };
+    let other = tempfile::tempdir().unwrap();
+    let roots = config::Roots {
+        config: decided(other.path().join("config")),
+        state: decided(case.dir.path().to_path_buf()),
+        runtime: decided(other.path().join("run")),
+    };
+    std::fs::create_dir(&roots.config.path).unwrap();
+    let now = tadoru_core::UnixSeconds::new(100);
+    // The mark of a server that had a witness.
+    let ledger = state::testing::control(case.dir.path()).unwrap();
+    ledger.mark_witness_since(now).unwrap();
+    drop(ledger);
+    state::testing::witness_dropped(case.dir.path()).unwrap();
+
+    let dir = case.dir;
+    let files = std::sync::Mutex::new(Some(case.files));
+    let manager = config::ConfigManager::open(&roots).unwrap();
+    let manager = config::with_key_files(manager, move || {
+        Ok(Box::new(files.lock().unwrap().take().unwrap()))
+    });
+    manager.witness().open_witness(now).unwrap();
+    drop(manager);
+    after();
+    let store = state::testing::witness(dir.path()).unwrap();
+    store.read_all().unwrap().signing.lost.is_some()
+}
+
+/// A zone can have the id `secrets` or `dnssec`. The exception for the mode of the top `secrets/` is
+/// not one for its directory, so a key file in it stays a fault. Break: the exception goes by the
+/// name alone.
+#[cfg(debug_assertions)]
+#[test]
+fn a_zone_named_as_a_directory_gets_no_exception() {
+    for id in ["secrets", "dnssec"] {
+        let (mut case, _) = Case::with(1);
+        case.zone = ZoneId::new(id).unwrap();
+        let _ = case.put(None, 1);
+        assert_eq!(case.files.apex(&case.zone), Ok(Some(apex())), "{id}");
+        let directory = case.dir.path().join("secrets/dnssec").join(id);
+        set_mode(&directory, 0o755);
+        let wrong = KeyFileFault::Refused(SecretFault::DirectoryWrongMode);
+        assert_eq!(case.files.apex(&case.zone), Err(wrong), "{id}");
+        assert!(keeps_the_mark(case, || {}), "{id}");
+    }
+}
+
+/// Another entry that takes the name of `secrets/` in the middle of a walk hides no key file: the
+/// start after a loss of the facts keeps the mark. `at_judged` is the swap between the judgment of
+/// the mode and the next step, and else it comes between the look at the name and the open.
+/// Breaks: look for `dnssec` below a path that is opened again. Take what the open found for what the
+/// look saw.
+#[cfg(debug_assertions)]
+#[test]
+fn a_swap_in_the_walk_keeps_the_mark_of_the_loss() {
+    for (at_judged, empty) in [(true, true), (false, true), (false, false)] {
+        let (case, _) = Case::with(1);
+        let secrets = case.dir.path().join("secrets");
+        set_mode(&secrets, 0o755);
+        let (from, to) = (secrets.clone(), case.dir.path().join("moved"));
+        let swap = move || {
+            std::fs::rename(&from, &to).unwrap();
+            match empty {
+                true => {
+                    std::fs::create_dir(&from).unwrap();
+                    set_mode(&from, 0o755);
+                }
+                false => std::fs::write(&from, b"").unwrap(),
+            }
+        };
+        let faults = Arc::clone(&case.files.files.faults);
+        case.files
+            .files
+            .faults
+            .before_step(Step::OpenDirectory, move || match at_judged {
+                true => faults.before_any(&[Step::OpenDirectory, Step::LookKeys], swap),
+                false => swap(),
+            });
+        let moved = case.dir.path().join("moved");
+        let kept = keeps_the_mark(case, || assert!(moved.exists(), "nothing was swapped"));
+        assert!(kept, "{at_judged} {empty}");
+    }
+}
+
 /// A directory with one name more than the bound is refused, and one with as many is listed. Break:
 /// leave out the bound.
 #[test]
