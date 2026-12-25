@@ -57,6 +57,9 @@ mod check;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod cut_tests;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod groups_tests;
 mod ledger;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

@@ -144,6 +144,51 @@ fn tree_of(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
     found
 }
 
+/// The host mends a server whose administrators are all in a group that does not read: `tadoru
+/// accounts add` makes one more, whose rights read, and the old ones still do not. Break: have the
+/// command read the rights of each account.
+#[test]
+fn a_new_administrator_reads_where_a_group_does_not() {
+    use state::{GroupMade, GroupRole, MemberAdded};
+
+    let (_dir, roots, passphrase) = two_accounts();
+    let by = state::Actor::nobody("test");
+    let now = UnixSeconds::new(100);
+    let store = AuthStore::open(&roots.state.path).unwrap();
+    let alice = store.account_named("alice").unwrap().unwrap();
+    let made = store.create_account_group("dns", GroupRole::Limited, &by, now);
+    let Ok(GroupMade::Applied(group)) = made else {
+        panic!("{made:?}");
+    };
+    assert_eq!(
+        store
+            .add_group_member(&group.id, &alice.id, &by, now)
+            .unwrap(),
+        MemberAdded::Applied
+    );
+    drop(store);
+    rusqlite::Connection::open(roots.state.path.join(state::publish::FILE))
+        .unwrap()
+        .execute_batch("UPDATE account_groups SET role = 'owner'")
+        .unwrap();
+
+    let add = AccountCommand::Add {
+        name: "carol".to_string(),
+        role: "admin".to_string(),
+        password_file: Some(passphrase),
+        display: None,
+    };
+    with_store(add, &roots, 200).unwrap();
+    let store = AuthStore::open(&roots.state.path).unwrap();
+    store.account_rights(&alice.id).unwrap_err();
+    let carol = store.account_named("carol").unwrap().unwrap();
+    let rights = store.account_rights(&carol.id).unwrap().unwrap().rights();
+    assert_eq!(
+        rights,
+        tadoru_core::rights::Rights::of_role(tadoru_core::Role::Admin)
+    );
+}
+
 /// Drop the table of the times of the state file of `roots`, so the next start salvages the file.
 fn damage_times(roots: &Roots) {
     rusqlite::Connection::open(roots.state.path.join(state::publish::FILE))

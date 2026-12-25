@@ -1,0 +1,1116 @@
+//! The groups of accounts and the rights in the part `auth`: what each account and each group
+//! holds beside its role.
+//!
+//! A right is one row, for one account or for one group. Every write runs in one transaction with
+//! its rows of the history, and every answer that names an account with its groups comes from one
+//! read, so nobody sees the old role with the new groups. A role, a section or a level that this
+//! build does not know refuses the whole read: a guess at a smaller right hides a fault, and a guess
+//! at a larger one opens a door.
+//!
+//! A write that refuses changes nothing. Each of its checks comes before its first change, and an
+//! error after that rolls the whole write back.
+
+use std::collections::BTreeMap;
+
+use dns_proto::Name;
+use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
+use tadoru_core::rights::{Level, Rights, Section};
+use tadoru_core::{Role, UnixSeconds};
+
+use super::{
+    ACCOUNT_ID_BYTES, Account, Actor, AuthStore, IDENTIFIER_TRIES, allowed_name, read_account,
+    write_row,
+};
+use crate::error::StoreError;
+
+/// The most groups of accounts.
+pub const MAX_GROUPS: usize = 256;
+
+/// The most groups that one account is in.
+pub const MAX_GROUPS_OF_ACCOUNT: usize = 64;
+
+/// The most zones that one account or one group holds a right on.
+pub const MAX_ZONES_OF_HOLDER: usize = 1000;
+
+/// The longest text of an apex that a right names, in bytes. A name of plain letters is far below
+/// it. Only a name made of escaped octets passes it, and its row of the history has no room.
+const MAX_APEX_TEXT: usize = 900;
+
+/// The words of the history for a change of a group or a right. No reader of this build has a type
+/// for them, so the history shows such a row with an action that it does not know.
+mod word {
+    pub(super) const GROUP_CREATE: &str = "group-create";
+    pub(super) const GROUP_RENAME: &str = "group-rename";
+    pub(super) const GROUP_ROLE: &str = "group-role";
+    pub(super) const GROUP_DELETE: &str = "group-delete";
+    pub(super) const MEMBER_ADD: &str = "member-add";
+    pub(super) const MEMBER_REMOVE: &str = "member-remove";
+    pub(super) const RIGHT: &str = "right";
+    pub(super) const GROUP_RIGHT: &str = "group-right";
+}
+
+/// The role that a group gives. `Limited` gives nothing, so the group holds its own rights alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GroupRole {
+    Limited,
+    Of(Role),
+}
+
+impl GroupRole {
+    /// The word that the store holds.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Limited => "limited",
+            Self::Of(role) => role.label(),
+        }
+    }
+
+    /// The role that a word names, or `None` for one that this build does not know.
+    pub fn from_label(label: &str) -> Option<Self> {
+        match label == Self::Limited.label() {
+            true => Some(Self::Limited),
+            false => Role::from_label(label).map(Self::Of),
+        }
+    }
+
+    fn rights(self) -> Rights {
+        match self {
+            Self::Limited => Rights::default(),
+            Self::Of(role) => Rights::of_role(role),
+        }
+    }
+}
+
+/// Why a set of rights is not one that this store keeps.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GrantProblem {
+    NoSuchLevel(Section, Level),
+    SectionTwice(Section),
+    ZoneTwice(String),
+    /// How many zones the set names, past [`MAX_ZONES_OF_HOLDER`].
+    TooManyZones(usize),
+    /// How many bytes the text of a zone has, past what a row of the history has room for.
+    LongName(usize),
+}
+
+impl std::fmt::Display for GrantProblem {
+    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoSuchLevel(section, level) => write!(
+                out,
+                "the section {} has no level {}",
+                section.label(),
+                level.label()
+            ),
+            Self::SectionTwice(section) => {
+                write!(out, "the section {} is named twice", section.label())
+            }
+            Self::ZoneTwice(apex) => write!(out, "the zone {apex} is named twice"),
+            Self::TooManyZones(many) => write!(
+                out,
+                "the rights name {many} zones, and {MAX_ZONES_OF_HOLDER} is the most"
+            ),
+            Self::LongName(bytes) => write!(
+                out,
+                "the name of a zone is {bytes} bytes as text, and {MAX_APEX_TEXT} is the most in a \
+                 right"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for GrantProblem {}
+
+/// The own rights of one account or one group: at most one level for each section and each zone.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Grants {
+    sections: BTreeMap<Section, Level>,
+    /// By the text of the apex in its one form ([`apex_text`]).
+    zones: BTreeMap<String, (Name<'static>, Level)>,
+}
+
+impl Grants {
+    /// The set of these rights.
+    ///
+    /// # Errors
+    ///
+    /// [`GrantProblem`] for a level that the section does not have, a section or a zone that comes
+    /// twice, in any case of its letters, and a set past its bounds.
+    pub fn new(
+        sections: impl IntoIterator<Item = (Section, Level)>,
+        zones: impl IntoIterator<Item = (Name<'static>, Level)>,
+    ) -> Result<Self, GrantProblem> {
+        let mut grants = Self::default();
+        for (section, level) in sections {
+            if !section.levels().contains(&level) {
+                return Err(GrantProblem::NoSuchLevel(section, level));
+            }
+            if grants.sections.insert(section, level).is_some() {
+                return Err(GrantProblem::SectionTwice(section));
+            }
+        }
+        for (apex, level) in zones {
+            let text = apex_text(&apex);
+            if text.len() > MAX_APEX_TEXT {
+                return Err(GrantProblem::LongName(text.len()));
+            }
+            if grants.zones.insert(text.clone(), (apex, level)).is_some() {
+                return Err(GrantProblem::ZoneTwice(text));
+            }
+        }
+        match grants.zones.len() {
+            many if many > MAX_ZONES_OF_HOLDER => Err(GrantProblem::TooManyZones(many)),
+            _ => Ok(grants),
+        }
+    }
+
+    /// The rights on sections.
+    pub fn sections(&self) -> impl Iterator<Item = (Section, Level)> + '_ {
+        self.sections
+            .iter()
+            .map(|(section, level)| (*section, *level))
+    }
+
+    /// The rights on zones, by apex.
+    pub fn zones(&self) -> impl Iterator<Item = (&Name<'static>, Level)> + '_ {
+        self.zones.values().map(|(apex, level)| (apex, *level))
+    }
+
+    /// Add these rights to `rights`.
+    fn add_to(&self, rights: &mut Rights) {
+        for (section, level) in self.sections() {
+            // Each pair was checked by the make of the set.
+            if let Some(right) = Rights::on_section(section, level) {
+                rights.add(&right);
+            }
+        }
+        for (apex, level) in self.zones() {
+            rights.add(&Rights::on_zone(apex.clone(), level));
+        }
+    }
+}
+
+/// The one text of an apex in the store: lower case, with the root dot, and with one spelling of
+/// each escape.
+fn apex_text(apex: &Name<'_>) -> String {
+    apex.to_string().to_ascii_lowercase()
+}
+
+/// A group of accounts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountGroup {
+    /// Immutable, and never used again, as the identifier of an account.
+    pub id: String,
+    pub name: String,
+    pub role: GroupRole,
+    pub created_at: UnixSeconds,
+    pub updated_at: UnixSeconds,
+}
+
+/// A group with its rights and the identifiers of its members, from one read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WholeGroup {
+    pub group: AccountGroup,
+    pub grants: Grants,
+    pub members: Vec<String>,
+}
+
+/// An account with everything that gives it a right, from one read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRights {
+    pub account: Account,
+    pub own: Grants,
+    /// Each group that it is in, with the rights of the group.
+    pub groups: Vec<(AccountGroup, Grants)>,
+}
+
+impl AccountRights {
+    /// The sum: the role and the own rights, and the role and the rights of each group.
+    pub fn rights(&self) -> Rights {
+        let mut rights = Rights::of_role(self.account.role);
+        self.own.add_to(&mut rights);
+        for (group, grants) in &self.groups {
+            rights.add(&group.role.rights());
+            grants.add_to(&mut rights);
+        }
+        rights
+    }
+}
+
+/// Who holds a set of rights, by identifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder<'a> {
+    Account(&'a str),
+    Group(&'a str),
+}
+
+impl<'a> Holder<'a> {
+    /// The column that names it in the two tables of rights.
+    const fn column(self) -> &'static str {
+        match self {
+            Self::Account(_) => "account",
+            Self::Group(_) => "account_group",
+        }
+    }
+
+    const fn id(self) -> &'a str {
+        match self {
+            Self::Account(id) | Self::Group(id) => id,
+        }
+    }
+
+    /// The table that holds it.
+    const fn table(self) -> &'static str {
+        match self {
+            Self::Account(_) => "accounts",
+            Self::Group(_) => "account_groups",
+        }
+    }
+}
+
+/// What `create_account_group` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupMade {
+    Applied(AccountGroup),
+    NameTaken,
+    /// There are [`MAX_GROUPS`] already.
+    TooMany,
+}
+
+/// What `change_account_group` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupChanged {
+    Applied(AccountGroup),
+    Missing,
+    NameTaken,
+}
+
+/// What `add_group_member` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberAdded {
+    Applied,
+    /// The account was in the group, so nothing changed.
+    Already,
+    MissingGroup,
+    MissingAccount,
+    /// The account is in [`MAX_GROUPS_OF_ACCOUNT`] groups already.
+    TooMany,
+}
+
+/// What `set_own_rights` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightsSet {
+    /// The set is the new one, and so many rights came, went or changed their level.
+    Applied {
+        changed: usize,
+    },
+    Missing,
+    /// The set is not the one that the caller judged, so somebody else changed it first.
+    Moved,
+}
+
+impl AuthStore {
+    /// Make a group with no member and no right.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Refused`] for a name that breaks the rule of the names of accounts, and the
+    /// errors of the store.
+    pub fn create_account_group(
+        &self,
+        name: &str,
+        role: GroupRole,
+        by: &Actor,
+        now: UnixSeconds,
+    ) -> Result<GroupMade, StoreError> {
+        self.create_group_as(name, role, by, now, || {
+            tadoru_core::Secret::generate(ACCOUNT_ID_BYTES)
+                .expose()
+                .to_string()
+        })
+    }
+
+    /// [`AuthStore::create_account_group`], with the maker of the identifiers.
+    fn create_group_as(
+        &self,
+        name: &str,
+        role: GroupRole,
+        by: &Actor,
+        now: UnixSeconds,
+        mut next: impl FnMut() -> String,
+    ) -> Result<GroupMade, StoreError> {
+        allowed_name(name)?;
+        let ids: Vec<String> = (0..IDENTIFIER_TRIES).map(|_| next()).collect();
+        self.write(
+            |transaction| {
+                let groups = count(transaction, "SELECT count(*) FROM account_groups", None)?;
+                if groups >= MAX_GROUPS {
+                    return Ok(GroupMade::TooMany);
+                }
+                if named(transaction, name)?.is_some() {
+                    return Ok(GroupMade::NameTaken);
+                }
+                let Some(id) = unused(transaction, &ids)? else {
+                    return Err(StoreError::failed(
+                        "making a group",
+                        &"every identifier this tried was already taken, which means the random \
+                          source is broken",
+                    ));
+                };
+                transaction
+                    .execute(
+                        "INSERT INTO account_groups (id, name, role, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, ?4, ?4)",
+                        params![id, name, role.label(), now.value()],
+                    )
+                    .map_err(|error| StoreError::failed("making a group", &error))?;
+                let subject = (id.as_str(), name);
+                write_row(
+                    transaction,
+                    now,
+                    by,
+                    word::GROUP_CREATE,
+                    subject,
+                    Some(role.label()),
+                )?;
+                Ok(GroupMade::Applied(AccountGroup {
+                    id: id.clone(),
+                    name: name.to_string(),
+                    role,
+                    created_at: now,
+                    updated_at: now,
+                }))
+            },
+            |_| false,
+        )
+    }
+
+    /// Give a group another name, another role, or both. What is left out stays.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`AuthStore::create_account_group`].
+    pub fn change_account_group(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        role: Option<GroupRole>,
+        by: &Actor,
+        now: UnixSeconds,
+    ) -> Result<GroupChanged, StoreError> {
+        if let Some(name) = name {
+            allowed_name(name)?;
+        }
+        self.write(
+            |transaction| group_changed(transaction, id, name, role, by, now),
+            |_| false,
+        )
+    }
+
+    /// Delete a group with its rights and its members. `false` is a group that is not there. It reads
+    /// no role and no right, so a group that does not read can go.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the store.
+    pub fn remove_account_group(
+        &self,
+        id: &str,
+        by: &Actor,
+        now: UnixSeconds,
+    ) -> Result<bool, StoreError> {
+        self.write(
+            |transaction| {
+                let Some(name) = name_of(transaction, Holder::Group(id))? else {
+                    return Ok(false);
+                };
+                let members = count(
+                    transaction,
+                    "SELECT count(*) FROM group_members WHERE account_group = ?1",
+                    Some(id),
+                )?;
+                let rights = count(
+                    transaction,
+                    "SELECT (SELECT count(*) FROM section_rights WHERE account_group = ?1)
+                          + (SELECT count(*) FROM zone_rights WHERE account_group = ?1)",
+                    Some(id),
+                )?;
+                transaction
+                    .execute("DELETE FROM account_groups WHERE id = ?1", params![id])
+                    .map_err(|error| StoreError::failed("deleting a group", &error))?;
+                let detail = format!("members: {members}, rights: {rights}");
+                write_row(
+                    transaction,
+                    now,
+                    by,
+                    word::GROUP_DELETE,
+                    (id, &name),
+                    Some(&detail),
+                )?;
+                Ok(true)
+            },
+            |_| false,
+        )
+    }
+
+    /// Put an account into a group.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the store.
+    pub fn add_group_member(
+        &self,
+        group: &str,
+        account: &str,
+        by: &Actor,
+        now: UnixSeconds,
+    ) -> Result<MemberAdded, StoreError> {
+        self.write(
+            |transaction| member_added(transaction, group, account, by, now),
+            |_| false,
+        )
+    }
+
+    /// Take an account out of a group. `false` is an account that is not in it.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the store.
+    pub fn remove_group_member(
+        &self,
+        group: &str,
+        account: &str,
+        by: &Actor,
+        now: UnixSeconds,
+    ) -> Result<bool, StoreError> {
+        self.write(
+            |transaction| {
+                let names = (
+                    name_of(transaction, Holder::Group(group))?,
+                    name_of(transaction, Holder::Account(account))?,
+                );
+                let (Some(group_name), Some(account_name)) = names else {
+                    return Ok(false);
+                };
+                let gone = transaction
+                    .execute(
+                        "DELETE FROM group_members WHERE account_group = ?1 AND account = ?2",
+                        params![group, account],
+                    )
+                    .map_err(|error| StoreError::failed("removing a member", &error))?;
+                if gone == 0 {
+                    return Ok(false);
+                }
+                write_row(
+                    transaction,
+                    now,
+                    by,
+                    word::MEMBER_REMOVE,
+                    (account, &account_name),
+                    Some(&format!("{group} {group_name}")),
+                )?;
+                Ok(true)
+            },
+            |_| false,
+        )
+    }
+
+    /// Make the own rights of `holder` the set `new`, where they still are `expected`, the set that
+    /// the caller judged. Each right that came, went or changed its level gets a row of the history.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Unreadable`] where the rights there do not read, and the errors of the store.
+    pub fn set_own_rights(
+        &self,
+        holder: Holder<'_>,
+        new: &Grants,
+        expected: &Grants,
+        by: &Actor,
+        now: UnixSeconds,
+    ) -> Result<RightsSet, StoreError> {
+        self.write(
+            |transaction| rights_set(transaction, holder, new, expected, by, now),
+            |_| false,
+        )
+    }
+
+    /// An account with everything that gives it a right, in one read. `None` is an account that is not
+    /// there.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Unreadable`] for a role, a section, a level or a zone that this build does not
+    /// know, of the account or of a group that it is in, and for a set past its bounds. Then nothing
+    /// of the rest is given.
+    pub fn account_rights(&self, id: &str) -> Result<Option<AccountRights>, StoreError> {
+        self.account_rights_with(id, || {})
+    }
+
+    /// [`AuthStore::account_rights`], with a call between the read of the account and the rest.
+    fn account_rights_with(
+        &self,
+        id: &str,
+        between: impl FnOnce(),
+    ) -> Result<Option<AccountRights>, StoreError> {
+        let connection = self.locked();
+        let snapshot = snapshot(&connection)?;
+        let account = snapshot
+            .query_row(
+                "SELECT id, name, role, display, verifier, created_at, updated_at
+                 FROM accounts WHERE id = ?1",
+                params![id],
+                read_account,
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading an account", &error))?
+            .transpose()?;
+        between();
+        let Some(account) = account else {
+            return Ok(None);
+        };
+        let groups = groups_where(
+            &snapshot,
+            "WHERE id IN (SELECT account_group FROM group_members WHERE account = ?1)",
+            Some(id),
+        )?;
+        let memberships = count(
+            &snapshot,
+            "SELECT count(*) FROM group_members WHERE account = ?1",
+            Some(id),
+        )?;
+        let refused = |problem| Err(StoreError::unreadable("group_members", id, problem));
+        if memberships > MAX_GROUPS_OF_ACCOUNT {
+            return refused(format!(
+                "{memberships} groups, and {MAX_GROUPS_OF_ACCOUNT} is the most for an account"
+            ));
+        }
+        // The foreign keys hold this for each write. A damaged file can still hold a member of a group
+        // that is not there, and an answer without that group is a part of the rights.
+        if memberships != groups.len() {
+            return refused(String::from("a member of a group that is not there"));
+        }
+        Ok(Some(AccountRights {
+            own: grants_of(&snapshot, Holder::Account(id))?,
+            groups: groups
+                .into_iter()
+                .map(|group| {
+                    let grants = grants_of(&snapshot, Holder::Group(&group.id))?;
+                    Ok((group, grants))
+                })
+                .collect::<Result<_, StoreError>>()?,
+            account,
+        }))
+    }
+
+    /// Every group by name, each with its rights and its members, in one read.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`AuthStore::account_rights`].
+    pub fn account_groups(&self) -> Result<Vec<WholeGroup>, StoreError> {
+        let connection = self.locked();
+        let snapshot = snapshot(&connection)?;
+        let groups = groups_where(&snapshot, "", None)?;
+        if groups.len() > MAX_GROUPS {
+            return Err(StoreError::unreadable(
+                "account_groups",
+                "all",
+                format!("more than {MAX_GROUPS} groups"),
+            ));
+        }
+        groups
+            .into_iter()
+            .map(|group| {
+                let failed = |error| StoreError::failed("reading the members of a group", &error);
+                let members = snapshot
+                    .prepare(
+                        "SELECT account FROM group_members WHERE account_group = ?1
+                         ORDER BY account",
+                    )
+                    .map_err(failed)?
+                    .query_map(params![group.id], |row| row.get(0))
+                    .map_err(failed)?
+                    .collect::<Result<_, _>>()
+                    .map_err(failed)?;
+                Ok(WholeGroup {
+                    grants: grants_of(&snapshot, Holder::Group(&group.id))?,
+                    members,
+                    group,
+                })
+            })
+            .collect()
+    }
+}
+
+/// One read of the store: everything that it answers is from one moment. It ends with a rollback,
+/// which changes nothing.
+fn snapshot(connection: &Connection) -> Result<Transaction<'_>, StoreError> {
+    connection
+        .unchecked_transaction()
+        .map_err(|error| StoreError::failed("reading the rights", &error))
+}
+
+/// The number that `query` counts, for `id` where it names one.
+fn count(connection: &Connection, query: &str, id: Option<&str>) -> Result<usize, StoreError> {
+    connection
+        .query_row(query, rusqlite::params_from_iter(id), |row| row.get(0))
+        .map_err(|error| StoreError::failed("counting the groups and the rights", &error))
+}
+
+/// The identifier of the group with this name.
+fn named(connection: &Connection, name: &str) -> Result<Option<String>, StoreError> {
+    connection
+        .query_row(
+            "SELECT id FROM account_groups WHERE name = ?1",
+            params![name],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| StoreError::failed("looking for a group", &error))
+}
+
+/// The first of `ids` that no group has or had. A deleted group leaves its rows in the history, and
+/// a request that still names it must not reach another group.
+fn unused<'a>(
+    connection: &Connection,
+    ids: &'a [String],
+) -> Result<Option<&'a String>, StoreError> {
+    for id in ids {
+        let taken = count(
+            connection,
+            "SELECT (SELECT count(*) FROM account_groups WHERE id = ?1)
+                  + (SELECT count(*) FROM account_changes WHERE account = ?1)",
+            Some(id),
+        )?;
+        if taken == 0 {
+            return Ok(Some(id));
+        }
+    }
+    Ok(None)
+}
+
+/// The name of an account or a group, with no read of its role. `None` is one that is not there.
+fn name_of(connection: &Connection, holder: Holder<'_>) -> Result<Option<String>, StoreError> {
+    connection
+        .query_row(
+            &format!("SELECT name FROM {} WHERE id = ?1", holder.table()),
+            params![holder.id()],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|error| StoreError::failed("looking for an account or a group", &error))
+}
+
+/// The groups that `filter` picks, by name, and at most one past [`MAX_GROUPS`], so a caller sees that
+/// a file passes the bound with no read of the rest. `filter` is text of this file.
+fn groups_where(
+    connection: &Connection,
+    filter: &str,
+    id: Option<&str>,
+) -> Result<Vec<AccountGroup>, StoreError> {
+    let failed = |error| StoreError::failed("reading the groups", &error);
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT id, name, role, created_at, updated_at FROM account_groups {filter}
+             ORDER BY name LIMIT {}",
+            MAX_GROUPS + 1
+        ))
+        .map_err(failed)?;
+    let rows = statement
+        .query_map(rusqlite::params_from_iter(id), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                UnixSeconds::new(row.get(3)?),
+                UnixSeconds::new(row.get(4)?),
+            ))
+        })
+        .map_err(failed)?;
+    rows.map(|row| {
+        let (id, name, label, created_at, updated_at) = row.map_err(failed)?;
+        let Some(role) = GroupRole::from_label(&label) else {
+            return Err(StoreError::unreadable(
+                "account_groups",
+                id,
+                format!("a role this build does not know: {label}"),
+            ));
+        };
+        Ok(AccountGroup {
+            id,
+            name,
+            role,
+            created_at,
+            updated_at,
+        })
+    })
+    .collect()
+}
+
+/// The own rights of `holder`. Anything that this build would not write refuses the whole set.
+fn grants_of(connection: &Connection, holder: Holder<'_>) -> Result<Grants, StoreError> {
+    let sections = levels_of(connection, "section_rights", "section", holder)?
+        .into_iter()
+        .map(|(label, level)| {
+            let section = Section::from_label(&label).ok_or_else(|| {
+                StoreError::unreadable(
+                    "section_rights",
+                    holder.id(),
+                    format!("a section this build does not know: {label}"),
+                )
+            })?;
+            Ok((section, level))
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    let zones = levels_of(connection, "zone_rights", "apex", holder)?
+        .into_iter()
+        .map(|(text, level)| {
+            // A second spelling of one name is a second row for one zone, and only one of them is
+            // found by a change.
+            let apex = Name::from_text(&text)
+                .filter(|apex| apex_text(apex) == text)
+                .ok_or_else(|| {
+                    StoreError::unreadable(
+                        "zone_rights",
+                        holder.id(),
+                        format!("a zone that is not in the form this store writes: {text}"),
+                    )
+                })?;
+            Ok((apex, level))
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+    Grants::new(sections, zones).map_err(|problem| {
+        let table = match problem {
+            GrantProblem::NoSuchLevel(..) | GrantProblem::SectionTwice(_) => "section_rights",
+            GrantProblem::ZoneTwice(_)
+            | GrantProblem::TooManyZones(_)
+            | GrantProblem::LongName(_) => "zone_rights",
+        };
+        StoreError::unreadable(table, holder.id(), problem.to_string())
+    })
+}
+
+/// The rows of `holder` in one of the two tables of rights: what each names, and its level.
+fn levels_of(
+    connection: &Connection,
+    table: &'static str,
+    key: &str,
+    holder: Holder<'_>,
+) -> Result<Vec<(String, Level)>, StoreError> {
+    let failed = |error| StoreError::failed("reading the rights", &error);
+    let mut statement = connection
+        .prepare(&format!(
+            "SELECT {key}, level, account IS NOT NULL AND account_group IS NOT NULL
+             FROM {table} WHERE {} = ?1",
+            holder.column()
+        ))
+        .map_err(failed)?;
+    let rows = statement
+        .query_map(params![holder.id()], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, bool>(2)?,
+            ))
+        })
+        .map_err(failed)?;
+    rows.map(|row| {
+        let (key, label, both) = row.map_err(failed)?;
+        // The table refuses such a row, and a damaged file can hold it. It gives one right twice.
+        if both {
+            return Err(StoreError::unreadable(
+                table,
+                holder.id(),
+                format!("a right of an account and of a group in one row: {key}"),
+            ));
+        }
+        let level = Level::from_label(&label).ok_or_else(|| {
+            StoreError::unreadable(
+                table,
+                holder.id(),
+                format!("a level this build does not know: {label}"),
+            )
+        })?;
+        Ok((key, level))
+    })
+    .collect()
+}
+
+/// The change of [`AuthStore::change_account_group`], inside its write.
+fn group_changed(
+    transaction: &Transaction<'_>,
+    id: &str,
+    name: Option<&str>,
+    role: Option<GroupRole>,
+    by: &Actor,
+    now: UnixSeconds,
+) -> Result<GroupChanged, StoreError> {
+    let Some(mut group) = groups_where(transaction, "WHERE id = ?1", Some(id))?.pop() else {
+        return Ok(GroupChanged::Missing);
+    };
+    if let Some(name) = name
+        && named(transaction, name)?.is_some_and(|other| other != id)
+    {
+        return Ok(GroupChanged::NameTaken);
+    }
+    let was = group.clone();
+    if let Some(name) = name {
+        group.name = name.to_string();
+    }
+    if let Some(role) = role {
+        group.role = role;
+    }
+    if group == was {
+        return Ok(GroupChanged::Applied(group));
+    }
+    group.updated_at = now;
+    transaction
+        .execute(
+            "UPDATE account_groups SET name = ?2, role = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, group.name, group.role.label(), now.value()],
+        )
+        .map_err(|error| StoreError::failed("changing a group", &error))?;
+    // Each row has the name of before, as the row of a renamed account has.
+    let subject = (id, was.name.as_str());
+    if group.role != was.role {
+        let detail = format!("{} -> {}", was.role.label(), group.role.label());
+        write_row(
+            transaction,
+            now,
+            by,
+            word::GROUP_ROLE,
+            subject,
+            Some(&detail),
+        )?;
+    }
+    if group.name != was.name {
+        write_row(
+            transaction,
+            now,
+            by,
+            word::GROUP_RENAME,
+            subject,
+            Some(&group.name),
+        )?;
+    }
+    Ok(GroupChanged::Applied(group))
+}
+
+/// The change of [`AuthStore::add_group_member`], inside its write.
+fn member_added(
+    transaction: &Transaction<'_>,
+    group: &str,
+    account: &str,
+    by: &Actor,
+    now: UnixSeconds,
+) -> Result<MemberAdded, StoreError> {
+    let Some(group_name) = name_of(transaction, Holder::Group(group))? else {
+        return Ok(MemberAdded::MissingGroup);
+    };
+    let Some(account_name) = name_of(transaction, Holder::Account(account))? else {
+        return Ok(MemberAdded::MissingAccount);
+    };
+    let there: bool = transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM group_members WHERE account_group = ?1 AND account = ?2)",
+            params![group, account],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("looking for a member", &error))?;
+    // Before the bound, so the same request at the bound is no refusal.
+    if there {
+        return Ok(MemberAdded::Already);
+    }
+    let groups = count(
+        transaction,
+        "SELECT count(*) FROM group_members WHERE account = ?1",
+        Some(account),
+    )?;
+    if groups >= MAX_GROUPS_OF_ACCOUNT {
+        return Ok(MemberAdded::TooMany);
+    }
+    transaction
+        .execute(
+            "INSERT INTO group_members (account_group, account) VALUES (?1, ?2)",
+            params![group, account],
+        )
+        .map_err(|error| StoreError::failed("adding a member", &error))?;
+    write_row(
+        transaction,
+        now,
+        by,
+        word::MEMBER_ADD,
+        (account, &account_name),
+        Some(&format!("{group} {group_name}")),
+    )?;
+    Ok(MemberAdded::Applied)
+}
+
+/// The change of [`AuthStore::set_own_rights`], inside its write.
+fn rights_set(
+    transaction: &Transaction<'_>,
+    holder: Holder<'_>,
+    new: &Grants,
+    expected: &Grants,
+    by: &Actor,
+    now: UnixSeconds,
+) -> Result<RightsSet, StoreError> {
+    let Some(name) = name_of(transaction, holder)? else {
+        return Ok(RightsSet::Missing);
+    };
+    // An account and a group can have one name, so the word of the row says which of them it is.
+    let action = match holder {
+        Holder::Account(_) => word::RIGHT,
+        Holder::Group(_) => word::GROUP_RIGHT,
+    };
+    let old = grants_of(transaction, holder)?;
+    if old != *expected {
+        return Ok(RightsSet::Moved);
+    }
+    let sections = |grants: &Grants| -> BTreeMap<String, Level> {
+        grants
+            .sections()
+            .map(|(section, level)| (section.label().to_string(), level))
+            .collect()
+    };
+    let zones = |grants: &Grants| -> BTreeMap<String, Level> {
+        grants
+            .zones
+            .iter()
+            .map(|(text, (_, level))| (text.clone(), *level))
+            .collect()
+    };
+    let mut changed = 0;
+    for (table, key, thing, old, new) in [
+        (
+            "section_rights",
+            "section",
+            "section",
+            sections(&old),
+            sections(new),
+        ),
+        ("zone_rights", "apex", "zone", zones(&old), zones(new)),
+    ] {
+        for (name_of_right, was, is) in differences(&old, &new) {
+            right_changed(transaction, (table, key), holder, &name_of_right, is)?;
+            let word = |level: Option<Level>| level.map_or("none", Level::label);
+            let detail = format!("{thing} {name_of_right}: {} -> {}", word(was), word(is));
+            let subject = (holder.id(), name.as_str());
+            write_row(transaction, now, by, action, subject, Some(&detail))?;
+            changed += 1;
+        }
+    }
+    Ok(RightsSet::Applied { changed })
+}
+
+/// Each right whose level is not the same in the two sets, with both levels.
+fn differences(
+    old: &BTreeMap<String, Level>,
+    new: &BTreeMap<String, Level>,
+) -> Vec<(String, Option<Level>, Option<Level>)> {
+    let names: std::collections::BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+    names
+        .into_iter()
+        .map(|name| (name.clone(), old.get(name).copied(), new.get(name).copied()))
+        .filter(|(_, was, is)| was != is)
+        .collect()
+}
+
+/// Make the one row of `holder` for `name` hold `level`, or none.
+fn right_changed(
+    transaction: &Transaction<'_>,
+    (table, key): (&str, &str),
+    holder: Holder<'_>,
+    name: &str,
+    level: Option<Level>,
+) -> Result<(), StoreError> {
+    let failed = |error| StoreError::failed("changing a right", &error);
+    let column = holder.column();
+    transaction
+        .execute(
+            &format!("DELETE FROM {table} WHERE {column} = ?1 AND {key} = ?2"),
+            params![holder.id(), name],
+        )
+        .map_err(failed)?;
+    if let Some(level) = level {
+        transaction
+            .execute(
+                &format!("INSERT INTO {table} ({column}, {key}, level) VALUES (?1, ?2, ?3)"),
+                params![holder.id(), name, level.label()],
+            )
+            .map_err(failed)?;
+    }
+    Ok(())
+}
+
+/// What the groups and the rights in the database `schema` of `connection` hold that no write of this
+/// store makes, or `None`: a row whose account or group is not there, a count past its bound, or a
+/// name that breaks the rule. For a copy, whose source comes from outside or is damaged. A group with such a name could not go, because its row of the history
+/// refuses the name. `schema` is a plain name that the caller names, never a text of a file.
+pub(crate) fn not_of_this_store(
+    connection: &Connection,
+    schema: &str,
+) -> rusqlite::Result<Option<String>> {
+    for table in ["group_members", "section_rights", "zone_rights"] {
+        let orphan = connection
+            .query_row(
+                &format!("PRAGMA \"{schema}\".foreign_key_check({table})"),
+                [],
+                |_| Ok(()),
+            )
+            .optional()?;
+        if orphan.is_some() {
+            return Ok(Some(format!(
+                "a row of {table} names an account or a group that is not there"
+            )));
+        }
+    }
+    for (what, bound, query) in [
+        (
+            "groups",
+            MAX_GROUPS,
+            format!("SELECT count(*) FROM \"{schema}\".account_groups"),
+        ),
+        (
+            "groups of one account",
+            MAX_GROUPS_OF_ACCOUNT,
+            format!(
+                "SELECT coalesce(max(held), 0) FROM (SELECT count(*) AS held
+                 FROM \"{schema}\".group_members GROUP BY account)"
+            ),
+        ),
+        (
+            "zones in the rights of one holder",
+            MAX_ZONES_OF_HOLDER,
+            format!(
+                "SELECT coalesce(max(held), 0) FROM (SELECT count(*) AS held
+                 FROM \"{schema}\".zone_rights GROUP BY account, account_group)"
+            ),
+        ),
+    ] {
+        let held: usize = connection.query_row(&query, [], |row| row.get(0))?;
+        if held > bound {
+            return Ok(Some(format!(
+                "it holds {held} {what}, and {bound} is the most"
+            )));
+        }
+    }
+    let mut statement =
+        connection.prepare(&format!("SELECT name FROM \"{schema}\".account_groups"))?;
+    let mut names = statement.query_map([], |row| row.get::<_, String>(0))?;
+    names
+        .find_map(|name| match name {
+            Ok(name) => tadoru_core::check_name(&name).err().map(|_| {
+                Ok(String::from(
+                    "the name of a group breaks the rule of the names",
+                ))
+            }),
+            Err(error) => Some(Err(error)),
+        })
+        .transpose()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

@@ -129,14 +129,14 @@ pub(crate) fn verifier() -> &'static str {
 }
 
 /// An account, with whatever this test needs about it.
-fn made(store: &AuthStore, name: &str, role: Role, verifier: Option<&str>) -> Account {
+pub(super) fn made(store: &AuthStore, name: &str, role: Role, verifier: Option<&str>) -> Account {
     store
         .create_account(name, role, None, verifier, &by(), UnixSeconds::new(100))
         .expect(name)
 }
 
 /// The actor a test's changes are recorded under.
-fn by() -> Actor {
+pub(super) fn by() -> Actor {
     Actor::nobody("test")
 }
 

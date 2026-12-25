@@ -109,10 +109,10 @@ pub(super) fn copied_into(
     };
     crate::part_copy::copy(connection, &plan, || {
         // A source that holds no row of the part copies nothing.
-        let holds: Option<i64> = connection
+        let version: Option<u32> = connection
             .query_row(
                 &format!(
-                    "SELECT 1 FROM \"{into}\".{} WHERE part = ?1",
+                    "SELECT version FROM \"{into}\".{} WHERE part = ?1",
                     part::SCHEMA_PARTS
                 ),
                 [Part::Auth.name()],
@@ -123,16 +123,27 @@ pub(super) fn copied_into(
                 rusqlite::Error::QueryReturnedNoRows => Ok(None),
                 error => Err(CheckError::Sqlite(error)),
             })?;
-        if holds.is_none() {
+        let Some(version) = version else {
             return Ok(());
-        }
+        };
         // Only a guard of this check: the copy of a part refuses a source with a table missing
         // before it, by its comparison of the schemas, so no test reaches this.
-        match crate::auth::missing_table(connection, into).map_err(CheckError::Sqlite)? {
-            None => Ok(()),
-            Some(table) => Err(CheckError::Damage {
+        if let Some(table) =
+            crate::auth::missing_table(connection, into, version).map_err(CheckError::Sqlite)?
+        {
+            return Err(CheckError::Damage {
                 problem: format!("its table {table} does not stand"),
-            }),
+            });
+        }
+        // The schema holds no bound and no rule of a name, so an archive from outside can break one.
+        if version < 2 {
+            return Ok(());
+        }
+        match crate::auth::groups::not_of_this_store(connection, into)
+            .map_err(CheckError::Sqlite)?
+        {
+            None => Ok(()),
+            Some(problem) => Err(CheckError::Damage { problem }),
         }
     })
     .map(|copied| copied.version)

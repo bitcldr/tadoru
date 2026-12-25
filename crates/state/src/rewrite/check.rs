@@ -177,7 +177,16 @@ pub(super) fn check(connection: &Connection, spec: &Spec) -> Result<(), String> 
     for table in &tables {
         same_rows(connection, table)?;
     }
-    Ok(())
+    // The copy has the rows of the source, so a fault of the source is in it too. SQLite calls such a
+    // file whole, because it checks no key of a row there.
+    if !spec.tables.contains(&"group_members") {
+        return Ok(());
+    }
+    match crate::auth::groups::not_of_this_store(connection, "out") {
+        Ok(None) => Ok(()),
+        Ok(Some(problem)) => Err(problem),
+        Err(error) => Err(format!("reading the groups of accounts: {error}")),
+    }
 }
 
 /// An identifier quoted for SQL.

@@ -210,8 +210,8 @@ fn checked(
     }
     super::query_log::hooks::steps_ran(path);
     // Step 8 of the accounts: each of their tables stands at the schema of the build.
-    if let Some(table) =
-        crate::auth::missing_table(connection, "main").map_err(|error| shared(path, &error))?
+    if let Some(table) = crate::auth::missing_table(connection, "main", crate::auth::newest())
+        .map_err(|error| shared(path, &error))?
     {
         return Err(StateFileError::PartDamaged {
             path: path.to_path_buf(),

@@ -102,9 +102,10 @@ pub const MAX_TEXT: usize = 1024;
 /// review. From the first release on, this list only grows.
 ///
 /// The part has no prerelease state root: the state file came after the last of them.
-pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    statements: "
+pub(crate) const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        statements: "
         -- The whole account in one place: who somebody is, what they may do, and what proves it.
         -- The role used to live in a `users.toml`, and that split one object across two consistency
         -- boundaries: a rename disconnected a credential, a delete waited for a later pass to
@@ -239,7 +240,72 @@ pub(crate) const MIGRATIONS: &[Migration] = &[Migration {
 
         CREATE INDEX account_changes_by_time ON account_changes (at);
     ",
-}];
+    },
+    Migration {
+        version: 2,
+        statements: "
+        -- A group of accounts. It gives its role and its rights to each member. The name says
+        -- `account`, because `clients.toml` has groups of clients.
+        CREATE TABLE account_groups (
+            -- Immutable, and never used again.
+            id          TEXT    PRIMARY KEY,
+            name        TEXT    NOT NULL UNIQUE,
+            -- `limited`, or the role of an account. Read back into a type, so a word that this
+            -- build does not know refuses each member.
+            role        TEXT    NOT NULL,
+            created_at  INTEGER NOT NULL,
+            updated_at  INTEGER NOT NULL
+        ) STRICT;
+
+        -- The members that an administrator added by hand.
+        CREATE TABLE group_members (
+            account_group TEXT NOT NULL REFERENCES account_groups (id) ON DELETE CASCADE,
+            account       TEXT NOT NULL REFERENCES accounts (id) ON DELETE CASCADE,
+            PRIMARY KEY (account_group, account)
+        ) STRICT;
+
+        CREATE INDEX group_members_by_account ON group_members (account);
+
+        -- A right on a part of the server, of one account or of one group.
+        CREATE TABLE section_rights (
+            account       TEXT REFERENCES accounts (id) ON DELETE CASCADE,
+            account_group TEXT REFERENCES account_groups (id) ON DELETE CASCADE,
+            section       TEXT NOT NULL,
+            level         TEXT NOT NULL,
+            CHECK ((account IS NULL) <> (account_group IS NULL))
+        ) STRICT;
+
+        CREATE UNIQUE INDEX section_rights_by_account ON section_rights (account, section)
+            WHERE account IS NOT NULL;
+        CREATE UNIQUE INDEX section_rights_by_group ON section_rights (account_group, section)
+            WHERE account_group IS NOT NULL;
+
+        -- A right on one zone, by its apex: a zone can move to another id and keeps its name.
+        CREATE TABLE zone_rights (
+            account       TEXT REFERENCES accounts (id) ON DELETE CASCADE,
+            account_group TEXT REFERENCES account_groups (id) ON DELETE CASCADE,
+            -- In lower case, with the root dot, and in one spelling of each escape.
+            apex          TEXT NOT NULL,
+            level         TEXT NOT NULL,
+            CHECK ((account IS NULL) <> (account_group IS NULL))
+        ) STRICT;
+
+        CREATE UNIQUE INDEX zone_rights_by_account ON zone_rights (account, apex)
+            WHERE account IS NOT NULL;
+        CREATE UNIQUE INDEX zone_rights_by_group ON zone_rights (account_group, apex)
+            WHERE account_group IS NOT NULL;
+    ",
+    },
+];
+
+/// The version of the part that this build writes.
+pub(crate) fn newest() -> u32 {
+    MIGRATIONS
+        .iter()
+        .map(|step| step.version)
+        .max()
+        .unwrap_or(0)
+}
 
 /// What a token is for.
 ///
@@ -527,7 +593,7 @@ pub struct AccountChange {
     /// `None` for a word this build does not know. The column takes no `NULL`, so no row is
     /// written without an action.
     pub action: Option<AccountAction>,
-    /// Which account it was done to.
+    /// Which account it was done to, or which group of accounts, by identifier.
     pub account: String,
     /// The name at the time, so a reader does not have to join a row that may be
     /// gone.
@@ -1632,12 +1698,27 @@ fn busy_or_failed(operation: &'static str, wait: Duration, error: &rusqlite::Err
     }
 }
 
-/// The tables of the part, each of which its open checks.
-pub(crate) const TABLES: [&str; 4] = ["accounts", "tokens", "sessions", "account_changes"];
+/// The tables of the part, each of which its open checks. The first [`TABLES_AT_1`] are those of
+/// version 1.
+pub(crate) const TABLES: [&str; 8] = [
+    "accounts",
+    "tokens",
+    "sessions",
+    "account_changes",
+    "account_groups",
+    "group_members",
+    "section_rights",
+    "zone_rights",
+];
+
+/// How many of [`TABLES`] the part has at version 1, which an archive of an older build holds.
+const TABLES_AT_1: usize = 4;
 
 /// Refuse a part of the state file at `path` that lacks one of [`TABLES`], read on `connection`.
 pub(crate) fn tables_stand(connection: &Connection, path: &Path) -> Result<(), StoreError> {
-    match missing_table(connection, "main").map_err(|error| StoreError::unopenable(path, &error))? {
+    match missing_table(connection, "main", newest())
+        .map_err(|error| StoreError::unopenable(path, &error))?
+    {
         None => Ok(()),
         Some(table) => Err(StoreError::unopenable(
             path,
@@ -1650,13 +1731,18 @@ pub(crate) fn tables_stand(connection: &Connection, path: &Path) -> Result<(), S
     }
 }
 
-/// The first of [`TABLES`] that does not stand in the database `schema` of `connection`, or `None`.
-/// `schema` is a plain name that the caller names, never a text of a file.
+/// The first of the [`TABLES`] of `version` that does not stand in the database `schema` of
+/// `connection`, or `None`. `schema` is a plain name that the caller names, never a text of a file.
 pub(crate) fn missing_table(
     connection: &Connection,
     schema: &str,
+    version: u32,
 ) -> rusqlite::Result<Option<&'static str>> {
-    for table in TABLES {
+    let tables = match version {
+        0 | 1 => TABLES_AT_1,
+        _ => TABLES.len(),
+    };
+    for table in TABLES.into_iter().take(tables) {
         let found: Option<String> = connection
             .query_row(
                 &format!(
@@ -1858,10 +1944,41 @@ fn write_change(
     transaction: &rusqlite::Transaction<'_>,
     change: &AccountChange,
 ) -> Result<(), StoreError> {
-    short_enough("actor", &change.actor)?;
-    short_enough("actor_name", &change.actor_name)?;
-    short_enough("name", &change.name)?;
-    if let Some(detail) = &change.detail {
+    let Some(action) = change.action else {
+        return Err(StoreError::failed(
+            "recording an account change",
+            &"it names no action",
+        ));
+    };
+    let by = Actor {
+        id: change.actor.clone(),
+        name: change.actor_name.clone(),
+    };
+    write_row(
+        transaction,
+        change.at,
+        &by,
+        action.label(),
+        (&change.account, &change.name),
+        change.detail.as_deref(),
+    )
+}
+
+/// One audit row with the word of its action: what `by` did to `subject`, an account or a group, by
+/// its identifier and its name at the time.
+fn write_row(
+    transaction: &rusqlite::Transaction<'_>,
+    at: UnixSeconds,
+    by: &Actor,
+    action: &str,
+    subject: (&str, &str),
+    detail: Option<&str>,
+) -> Result<(), StoreError> {
+    let (id, name) = subject;
+    short_enough("actor", &by.id)?;
+    short_enough("actor_name", &by.name)?;
+    short_enough("name", name)?;
+    if let Some(detail) = detail {
         short_enough("detail", detail)?;
     }
     transaction
@@ -1869,15 +1986,7 @@ fn write_change(
             "INSERT INTO account_changes
                  (at, actor, actor_name, action, account, name, detail)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                change.at.value(),
-                change.actor,
-                change.actor_name,
-                change.action.map(AccountAction::label),
-                change.account,
-                change.name,
-                change.detail,
-            ],
+            params![at.value(), by.id, by.name, action, id, name, detail],
         )
         .map_err(|error| StoreError::failed("recording an account change", &error))?;
     Ok(())
@@ -2095,6 +2204,8 @@ fn allowed_name(name: &str) -> Result<(), StoreError> {
 fn allowed_display(display: &str) -> Result<(), StoreError> {
     tadoru_core::check_display(display).map_err(|error| StoreError::refused(&error))
 }
+
+pub(crate) mod groups;
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod older;

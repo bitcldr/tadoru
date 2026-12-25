@@ -36,15 +36,43 @@ fn marked(store: Store) -> (&'static str, &'static str) {
 }
 
 /// The rows of the parts that an older build kept in files of their own, which the state file
-/// holds now: three of the history of the accounts, two commands of the ledger and two rows of the
-/// serial witness. Each is written by its own statement here, so the test of the rewrite counts them
+/// holds now: three of the history of the accounts, two accounts in two groups with rights of each
+/// kind, two commands of the ledger and two rows of the serial witness. Each is written by its own statement here, so the test of the rewrite counts them
 /// by what it wrote, and not by what a dump finds.
-const MOVED_PARTS: [(&str, &str, i64); 3] = [
+const MOVED_PARTS: [(&str, &str, i64); 8] = [
     (
         "account_changes",
         "INSERT INTO account_changes (at, actor, actor_name, action, account, name, detail)
          VALUES (?1, 'cli', 'cli', 'created', 'a', 'kept-account', 'kept-account')",
         3,
+    ),
+    (
+        "accounts",
+        "INSERT INTO accounts (id, name, role, created_at, updated_at)
+         VALUES ('kept-' || ?1, 'kept-' || ?1, 'viewer', 1, 1)",
+        2,
+    ),
+    (
+        "account_groups",
+        "INSERT INTO account_groups (id, name, role, created_at, updated_at)
+         VALUES ('kept-' || ?1, 'kept-' || ?1, 'limited', 1, 1)",
+        2,
+    ),
+    (
+        "group_members",
+        "INSERT INTO group_members (account_group, account) VALUES ('kept-' || ?1, 'kept-' || ?1)",
+        2,
+    ),
+    (
+        "section_rights",
+        "INSERT INTO section_rights (account, section, level) VALUES ('kept-' || ?1, 'cache', 'view')",
+        2,
+    ),
+    (
+        "zone_rights",
+        "INSERT INTO zone_rights (account_group, apex, level)
+         VALUES ('kept-' || ?1, 'kept.lan.', 'modify')",
+        2,
     ),
     (
         "commands",
@@ -187,6 +215,39 @@ fn left_of(result: &Result<Rewritten, StoreError>) -> Option<Left> {
     }
 }
 
+/// A file whose groups or rights no write of the store made is not rewritten, and stays as it is: a
+/// member of a group that is not there, and one group too many. Break: hold the copy to its source
+/// alone.
+#[test]
+fn a_file_with_broken_groups_is_not_rewritten() {
+    for (fault, wanted) in [
+        (
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO group_members (account_group, account) VALUES ('gone', 'kept-1')",
+            "a row of group_members names",
+        ),
+        (
+            "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 255)
+             INSERT INTO account_groups SELECT 'x' || i, 'x' || i, 'limited', 1, 1 FROM n",
+            "257 groups",
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        fixture(dir.path(), Store::State);
+        let path = dir.path().join(Store::State.file());
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(fault)
+            .unwrap();
+        let before = moved_counts(&path);
+        let refused = rewrite_in(dir.path(), Store::State);
+        assert!(left_of(&refused).is_some(), "{refused:?}");
+        let words = refused.unwrap_err().to_string();
+        assert!(words.contains(wanted), "{words}");
+        assert_eq!(moved_counts(&path), before, "{fault}");
+    }
+}
+
 /// Each store keeps its rows, each with its rowid or its key, and loses the bytes of what it
 /// deleted, and nothing else changes. The state file keeps the rows of the parts that an older
 /// build kept apart: the history of the accounts, the commands and the serial witness, counted by
@@ -217,7 +278,16 @@ fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
             );
             assert_eq!(
                 wanted,
-                [("account_changes", 3), ("commands", 2), ("witness", 2)]
+                [
+                    ("account_changes", 3),
+                    ("accounts", 2),
+                    ("account_groups", 2),
+                    ("group_members", 2),
+                    ("section_rights", 2),
+                    ("zone_rights", 2),
+                    ("commands", 2),
+                    ("witness", 2)
+                ]
             );
         }
         let expected = before.clone();

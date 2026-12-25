@@ -13,7 +13,16 @@ use sqlite_base::part::{self, Busy, Part};
 pub const TABLES: [(Part, &[&str]); 5] = [
     (
         Part::Auth,
-        &["accounts", "tokens", "sessions", "account_changes"],
+        &[
+            "accounts",
+            "tokens",
+            "sessions",
+            "account_changes",
+            "account_groups",
+            "group_members",
+            "section_rights",
+            "zone_rights",
+        ],
     ),
     (
         Part::Control,

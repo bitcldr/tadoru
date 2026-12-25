@@ -94,7 +94,16 @@ impl Part {
     /// so their statements do not change. Each table of a new part starts with the name of the part.
     pub fn tables(self) -> &'static [&'static str] {
         match self {
-            Self::Auth => &["accounts", "tokens", "sessions", "account_changes"],
+            Self::Auth => &[
+                "accounts",
+                "tokens",
+                "sessions",
+                "account_changes",
+                "account_groups",
+                "group_members",
+                "section_rights",
+                "zone_rights",
+            ],
             Self::Control => &[
                 "commands",
                 "command_zones",

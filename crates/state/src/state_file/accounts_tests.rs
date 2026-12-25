@@ -413,8 +413,9 @@ fn a_snapshot_of_a_file_with_no_part_auth_carries_none() {
     Connection::open(root.path().join(FILE))
         .unwrap()
         .execute_batch(
-            "DROP TABLE account_changes; DROP TABLE sessions; DROP TABLE tokens; \
-             DROP TABLE accounts; DELETE FROM schema_parts WHERE part = 'auth';",
+            "DROP TABLE zone_rights; DROP TABLE section_rights; DROP TABLE group_members; \
+             DROP TABLE account_groups; DROP TABLE account_changes; DROP TABLE sessions; \
+             DROP TABLE tokens; DROP TABLE accounts; DELETE FROM schema_parts WHERE part = 'auth';",
         )
         .unwrap();
     let directory = tempfile::tempdir().unwrap();

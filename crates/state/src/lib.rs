@@ -53,6 +53,10 @@ pub mod state_file;
 pub use state_file::testing;
 pub mod witness;
 
+pub use auth::groups::{
+    AccountGroup, AccountRights, GrantProblem, Grants, GroupChanged, GroupMade, GroupRole, Holder,
+    MAX_GROUPS, MAX_GROUPS_OF_ACCOUNT, MAX_ZONES_OF_HOLDER, MemberAdded, RightsSet, WholeGroup,
+};
 pub use auth::{
     Account, AccountAction, AccountChange, Actor, AuthStore, Change, Changed, LogCut, Removed,
     Replaced, Session, SetUp, Token, TokenKind,
