@@ -233,6 +233,15 @@ pub enum Needs {
     Open,
     /// A credential whose account has the right to this level of this section.
     Right(Section, Level),
+    /// A credential whose account can view one zone at least. The handler gives the zones that it can
+    /// view.
+    Zones,
+    /// This level on the zone that the path names, by a right on the section `zones` or on that zone.
+    /// The guard asks for the zone before it reads the body, and the handler asks again.
+    Zone(Level),
+    /// This level on the section `zones`, for a route that names one zone in its path. A right on that
+    /// zone is not enough, but it says whether the caller hears that the zone is there.
+    OfZone(Level),
     /// A credential whose account has the role `admin`, of its own or from a group. No right gives
     /// it.
     Admin,
@@ -270,6 +279,8 @@ impl Needs {
             Self::Right(section, level) => {
                 format!("the right `{}` on `{}`", level.label(), section.label())
             }
+            Self::Zones => Self::view(Section::Zones).missing(),
+            Self::Zone(level) | Self::OfZone(level) => Self::Right(Section::Zones, level).missing(),
             Self::Admin => String::from("the role `admin`"),
             Self::Open | Self::Own => String::from("nothing"),
         }
@@ -449,10 +460,10 @@ pub const ROUTES: &[Route] = &[
     read("/api/cache", Needs::view(Section::Cache), true),
     // No socket: no command of the command line searches the cached names.
     read("/api/cache/names", Needs::view(Section::Cache), false),
-    read("/api/zones", Needs::view(Section::Zones), true),
-    read("/api/zones/{id}", Needs::view(Section::Zones), true),
-    read("/api/zones/{id}/records", Needs::view(Section::Zones), true),
-    read("/api/zones/{id}/export", Needs::view(Section::Zones), true),
+    read("/api/zones", Needs::Zones, true),
+    read("/api/zones/{id}", Needs::Zone(Level::View), true),
+    read("/api/zones/{id}/records", Needs::Zone(Level::View), true),
+    read("/api/zones/{id}/export", Needs::Zone(Level::View), true),
     read("/api/clients", Needs::view(Section::Clients), true),
     read("/api/queries", Needs::view(Section::Queries), false),
     read("/api/stats/hourly", Needs::view(Section::Queries), false),
@@ -637,7 +648,7 @@ pub const ROUTES: &[Route] = &[
     change(
         Method::PATCH,
         "/api/zones/{id}",
-        Needs::modify(Section::Zones),
+        Needs::OfZone(Level::Modify),
         true,
         SETTINGS_BODY,
     ),
@@ -646,84 +657,84 @@ pub const ROUTES: &[Route] = &[
     change(
         Method::POST,
         "/api/zones/{id}/check",
-        Needs::modify(Section::Zones),
+        Needs::OfZone(Level::Modify),
         false,
         SETTINGS_BODY,
     ),
     change(
         Method::DELETE,
         "/api/zones/{id}",
-        Needs::delete(Section::Zones),
+        Needs::Zone(Level::Delete),
         true,
         SMALL_BODY,
     ),
     change(
         Method::PUT,
         "/api/zones/{id}/import",
-        Needs::modify(Section::Zones),
+        Needs::Zone(Level::Modify),
         true,
         IMPORT_BODY,
     ),
     change(
         Method::POST,
         "/api/zones/{id}/records",
-        Needs::modify(Section::Zones),
+        Needs::Zone(Level::Modify),
         true,
         RECORDS_BODY,
     ),
     change(
         Method::POST,
         "/api/zones/{id}/records/import",
-        Needs::modify(Section::Zones),
+        Needs::Zone(Level::Modify),
         true,
         RECORDS_BODY,
     ),
     change(
         Method::POST,
         "/api/zones/{id}/freeze",
-        Needs::modify(Section::Zones),
+        Needs::Zone(Level::Modify),
         true,
         SMALL_BODY,
     ),
     change(
         Method::POST,
         "/api/zones/{id}/thaw",
-        Needs::modify(Section::Zones),
+        Needs::Zone(Level::Modify),
         true,
         SMALL_BODY,
     ),
     change(
         Method::POST,
         "/api/zones/{id}/checkpoint",
-        Needs::modify(Section::Zones),
+        Needs::Zone(Level::Modify),
         true,
         SMALL_BODY,
     ),
     change(
         Method::POST,
         "/api/zones/{id}/convert",
-        Needs::modify(Section::Zones),
+        Needs::OfZone(Level::Modify),
         true,
         SMALL_BODY,
     ),
     change(
         Method::POST,
         "/api/zones/{id}/convert/check",
-        Needs::modify(Section::Zones),
+        Needs::OfZone(Level::Modify),
         true,
         SMALL_BODY,
     ),
     change(
         Method::POST,
         "/api/zones/{id}/refresh",
-        Needs::modify(Section::Zones),
+        Needs::Zone(Level::Modify),
         true,
         SMALL_BODY,
     ),
     change(
         Method::POST,
         "/api/zones/{id}/catalog/release",
-        Needs::modify(Section::Zones),
+        Needs::OfZone(Level::Modify),
         true,
         SMALL_BODY,
     ),
@@ -914,14 +925,26 @@ pub async fn role(
     // the body and the change keep their room in `REQUEST_TIMEOUT`.
     let budget = state.auth_reads.budget();
     crate::auth::with_budget(budget, async move {
+        let zone = zone_of(&mut request).await;
         let admitted = match admit(&request) {
-            Ok(Admission::Open) => Ok(()),
-            Ok(Admission::Prove(asked)) => asked.proved(&state).await,
+            Ok(Admission::Open) => Ok(None),
+            Ok(Admission::Prove(asked)) => asked.proved(&state, zone).await,
             Err(problem) => Err(problem),
         };
-        match admitted {
-            Ok(()) => next.run(request).await,
-            Err(problem) => problem.into_response(),
+        let judged = match admitted {
+            Ok(judged) => judged,
+            Err(problem) => return problem.into_response(),
+        };
+        let answer = next.run(request).await;
+        // The zone can have got another name while the request ran. Then a refusal for a missing right
+        // comes from a zone that this caller cannot view, and has to say what an absent one says.
+        match judged {
+            Some((caller, id, need)) if answer.status() == axum::http::StatusCode::FORBIDDEN => {
+                caller
+                    .zone(&state, &id, need)
+                    .map_or_else(IntoResponse::into_response, |()| answer)
+            }
+            _ => answer,
         }
     })
     .await
@@ -942,11 +965,21 @@ struct Asked {
     address: Option<std::net::IpAddr>,
     changes: crate::auth::Changes,
     needs: Needs,
+    /// Whether the request is an import that makes a zone, which a right on one zone never covers.
+    makes: bool,
 }
+
+/// The caller that the guard asked for a zone, the zone, and what it needs of it.
+type Judged = (crate::auth::Caller, zone::ZoneId, Needs);
 
 impl Asked {
     /// Prove the caller, off the workers of the runtime, and check the need of the row.
-    async fn proved(self, state: &crate::ApiState) -> Result<(), Problem> {
+    /// `zone` is the zone that the path names, for a row of one zone.
+    async fn proved(
+        self,
+        state: &crate::ApiState,
+        zone: Option<Result<zone::ZoneId, Problem>>,
+    ) -> Result<Option<Judged>, Problem> {
         let (caller, _) = crate::auth::prove(
             state,
             &self.headers,
@@ -955,7 +988,25 @@ impl Asked {
             self.changes,
         )
         .await?;
-        caller.has(state, self.needs)
+        caller.has(state, self.needs)?;
+        let (Needs::Zone(level) | Needs::OfZone(level)) = self.needs else {
+            return Ok(None);
+        };
+        let every = Needs::right(Section::Zones, level);
+        // The handler reads the id for a caller who has the right on every zone.
+        if caller.covers(every) {
+            return Ok(None);
+        }
+        if self.makes {
+            return caller.has(state, every).map(|()| None);
+        }
+        // Before the body is read: a caller with no right on this zone takes no place of the bodies.
+        let Some(id) = zone else {
+            return Err(no_route_row());
+        };
+        let id = id?;
+        caller.zone(state, &id, self.needs)?;
+        Ok(Some((caller, id, self.needs)))
     }
 }
 
@@ -981,7 +1032,7 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
     }
     let headers = request.headers();
     if route.socket
-        && matches!(route.needs, Needs::Right(..) | Needs::Admin)
+        && !matches!(route.needs, Needs::Open | Needs::Own)
         && door == Door::Socket
         && extensions.get::<crate::Local>().is_some()
         && !crate::auth::presented(door, headers)
@@ -1003,7 +1054,18 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
         address: extensions.get::<Remote>().map(|remote| remote.client),
         changes,
         needs: route.needs,
+        makes: crate::zone_import::makes(route.path, request.uri().query()),
     }))
+}
+
+/// The id of the zone that the path of `request` names, for a route of one zone, read as its handler
+/// reads it.
+async fn zone_of(request: &mut axum::extract::Request) -> Option<Result<zone::ZoneId, Problem>> {
+    use axum::RequestExt as _;
+    let matched = request.extensions().get::<axum::extract::MatchedPath>()?;
+    matched.as_str().strip_prefix("/api/zones/{id}")?;
+    let path = request.extract_parts::<axum::extract::Path<String>>().await;
+    Some(crate::zones::zone_id(path))
 }
 
 /// The budget of the bodies in flight of the open routes. A console path reads no body, so it
@@ -1564,14 +1626,12 @@ impl utoipa::Modify for TheGuardAnswers {
             // alone on a change of one's own credentials, the missing right alone on a read.
             let refused = match (route.needs, change) {
                 (Needs::Own, true) => Some("A session cookie without its forgery token"),
-                (Needs::Right(..) | Needs::Admin, false) => {
-                    Some("An account that is not allowed to read this")
-                }
-                (Needs::Right(..) | Needs::Admin, true) => Some(
+                (Needs::Own, false) | (Needs::Open, _) => None,
+                (_, false) => Some("An account that is not allowed to read this"),
+                (_, true) => Some(
                     "An account that is not allowed to make this change, or a session cookie without \
                      its forgery token",
                 ),
-                _ => None,
             };
             let answers = [
                 ("401", Some(unknown)),
@@ -1685,3 +1745,11 @@ pub fn allow(template: &str) -> Option<String> {
 mod rights_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod zone_tests;
+
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod zone_kind_tests;

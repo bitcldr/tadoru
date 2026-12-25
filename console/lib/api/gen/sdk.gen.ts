@@ -1494,7 +1494,8 @@ export const resume = <ThrowOnError extends boolean = false>(options?: Options<R
 /**
  * The zones of an operator, by id.
  *
- * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on one zone, or the server's own uid or root on the socket. The list holds
+ * the zones that the caller can view.
  */
 export const list = <ThrowOnError extends boolean = false>(options?: Options<ListData, ThrowOnError>): RequestResult<ListResponses, ListErrors, ThrowOnError> => (options?.client ?? client).get<ListResponses, ListErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1522,7 +1523,7 @@ export const list = <ThrowOnError extends boolean = false>(options?: Options<Lis
  * its `max_members`, `zonemd` and `primary_key` where the request names them. `primary_key` signs
  * the transfer of its own copy. Its sync makes its members once its first copy loads.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
  */
 export const create = <ThrowOnError extends boolean = false>(options: Options<CreateData, ThrowOnError>): RequestResult<CreateResponses, CreateErrors, ThrowOnError> => (options.client ?? client).post<CreateResponses, CreateErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1547,7 +1548,7 @@ export const create = <ThrowOnError extends boolean = false>(options: Options<Cr
  * catalog zone goes with each member that it made, the zones whose `member_of` names it, in the
  * same revision. A member of one is not deleted here: the next sync of its catalog makes it again.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `delete` on `zones` or on this zone, or the server's own uid or root on the socket.
  */
 export const delete_ = <ThrowOnError extends boolean = false>(options: Options<DeleteData, ThrowOnError>): RequestResult<DeleteResponses, DeleteErrors, ThrowOnError> => (options.client ?? client).delete<DeleteResponses, DeleteErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1562,7 +1563,7 @@ export const delete_ = <ThrowOnError extends boolean = false>(options: Options<D
 /**
  * One zone of an operator.
  *
- * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
  */
 export const one = <ThrowOnError extends boolean = false>(options: Options<OneData, ThrowOnError>): RequestResult<OneResponses, OneErrors, ThrowOnError> => (options.client ?? client).get<OneResponses, OneErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1577,7 +1578,7 @@ export const one = <ThrowOnError extends boolean = false>(options: Options<OneDa
 /**
  * Change settings of the `zone.toml` of a zone, one at a time. Anything left out is left alone.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
  */
 export const patch = <ThrowOnError extends boolean = false>(options: Options<PatchData, ThrowOnError>): RequestResult<PatchResponses, PatchErrors, ThrowOnError> => (options.client ?? client).patch<PatchResponses, PatchErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1603,7 +1604,7 @@ export const patch = <ThrowOnError extends boolean = false>(options: Options<Pat
  * the plan changed, the release is refused, and the operator reads the new plan first. The report
  * of the zone shows the outcome before the answer comes.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
  */
 export const release = <ThrowOnError extends boolean = false>(options: Options<ReleaseData, ThrowOnError>): RequestResult<ReleaseResponses, ReleaseErrors, ThrowOnError> => (options.client ?? client).post<ReleaseResponses, ReleaseErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1630,7 +1631,7 @@ export const release = <ThrowOnError extends boolean = false>(options: Options<R
  * published last. So where the two differ, the check reads the zones again and checks again, as
  * the `PATCH` does where its revision moved.
  *
- * Role: `operator` or `admin`. The word of the socket does not count: no command of the command
+ * Role: `operator` or `admin`, or the right `modify` on `zones`. The word of the socket does not count: no command of the command
  * line sends it.
  */
 export const checkZone = <ThrowOnError extends boolean = false>(options: Options<CheckZoneData, ThrowOnError>): RequestResult<CheckZoneResponses, CheckZoneErrors, ThrowOnError> => (options.client ?? client).post<CheckZoneResponses, CheckZoneErrors, ThrowOnError>({
@@ -1652,7 +1653,7 @@ export const checkZone = <ThrowOnError extends boolean = false>(options: Options
  * own. A zone that the configuration lists as unmarked is bound to its files again, where its
  * journal is whole.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
  */
 export const checkpoint = <ThrowOnError extends boolean = false>(options: Options<CheckpointData, ThrowOnError>): RequestResult<CheckpointResponses, CheckpointErrors, ThrowOnError> => (options.client ?? client).post<CheckpointResponses, CheckpointErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1671,7 +1672,7 @@ export const checkpoint = <ThrowOnError extends boolean = false>(options: Option
  * witness. With `id`, the zone moves to that id in the same revision, and what a journal left
  * under the old id stays there.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
  */
 export const convert = <ThrowOnError extends boolean = false>(options: Options<ConvertData, ThrowOnError>): RequestResult<ConvertResponses, ConvertErrors, ThrowOnError> => (options.client ?? client).post<ConvertResponses, ConvertErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1690,7 +1691,7 @@ export const convert = <ThrowOnError extends boolean = false>(options: Options<C
 /**
  * Check a convert of a zone as its save would check it, and change nothing.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
  */
 export const check = <ThrowOnError extends boolean = false>(options: Options<CheckData, ThrowOnError>): RequestResult<CheckResponses, CheckErrors, ThrowOnError> => (options.client ?? client).post<CheckResponses, CheckErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1714,7 +1715,7 @@ export const check = <ThrowOnError extends boolean = false>(options: Options<Che
  * reads as a comment. ANAME lines are the exception: only this server reads them, and another
  * server refuses them.
  *
- * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
  */
 export const export_ = <ThrowOnError extends boolean = false>(options: Options<ExportData, ThrowOnError>): RequestResult<ExportResponses, ExportErrors, ThrowOnError> => (options.client ?? client).get<ExportResponses, ExportErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1731,7 +1732,7 @@ export const export_ = <ThrowOnError extends boolean = false>(options: Options<E
  * does not come from its files until the thaw. Edit the files in the configuration root, then
  * thaw.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
  */
 export const freeze = <ThrowOnError extends boolean = false>(options: Options<FreezeData, ThrowOnError>): RequestResult<FreezeResponses, FreezeErrors, ThrowOnError> => (options.client ?? client).post<FreezeResponses, FreezeErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1756,7 +1757,8 @@ export const freeze = <ThrowOnError extends boolean = false>(options: Options<Fr
  * records of the zone: an `$INCLUDE` line is refused, because the file it names is on the machine
  * that the zone came from. The body is read as UTF-8 text, whatever its `Content-Type` says.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
+ * An import with `name` makes a zone, which needs the right on `zones`.
  */
 export const import_ = <ThrowOnError extends boolean = false>(options: Options<ImportData, ThrowOnError>): RequestResult<ImportResponses, ImportErrors, ThrowOnError> => (options.client ?? client).put<ImportResponses, ImportErrors, ThrowOnError>({
     bodySerializer: null,
@@ -1776,7 +1778,7 @@ export const import_ = <ThrowOnError extends boolean = false>(options: Options<I
 /**
  * The records of a zone at its head, in pages.
  *
- * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
  */
 export const records = <ThrowOnError extends boolean = false>(options: Options<RecordsData, ThrowOnError>): RequestResult<RecordsResponses, RecordsErrors, ThrowOnError> => (options.client ?? client).get<RecordsResponses, RecordsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1825,7 +1827,7 @@ export const records = <ThrowOnError extends boolean = false>(options: Options<R
  * The quiet checkpoint of a zone moves its version too, so a console that edits again after it
  * gets one `409` and reads again.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
  */
 export const change = <ThrowOnError extends boolean = false>(options: Options<ChangeData, ThrowOnError>): RequestResult<ChangeResponses, ChangeErrors, ThrowOnError> => (options.client ?? client).post<ChangeResponses, ChangeErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1863,7 +1865,7 @@ export const change = <ThrowOnError extends boolean = false>(options: Options<Ch
  * Another file under the key, or a key that a change of records used, is `422` `key-reused`.
  * `If-Match` takes the version of the records, as for a change of records.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
  */
 export const merge = <ThrowOnError extends boolean = false>(options: Options<MergeData, ThrowOnError>): RequestResult<MergeResponses, MergeErrors, ThrowOnError> => (options.client ?? client).post<MergeResponses, MergeErrors, ThrowOnError>({
     bodySerializer: null,
@@ -1889,7 +1891,8 @@ export const merge = <ThrowOnError extends boolean = false>(options: Options<Mer
  * secondary zone and the local root, `{"full": true}` asks for a whole transfer with no check of the serial first.
  * The answer says what the ask did. Read the zone again for the result.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
+ * A stub zone and the local root need the right on `zones`.
  */
 export const refresh = <ThrowOnError extends boolean = false>(options: Options<RefreshData, ThrowOnError>): RequestResult<RefreshResponses, RefreshErrors, ThrowOnError> => (options.client ?? client).post<RefreshResponses, RefreshErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1910,7 +1913,7 @@ export const refresh = <ThrowOnError extends boolean = false>(options: Options<R
  * revision. Where the records changed, the serial of the file must pass the serial of the freeze,
  * or the body asks for `serial_bump`.
  *
- * Role: `operator` or `admin`, or the server's own uid or root on the socket.
+ * Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
  */
 export const thaw = <ThrowOnError extends boolean = false>(options: Options<ThawData, ThrowOnError>): RequestResult<ThawResponses, ThawErrors, ThrowOnError> => (options.client ?? client).post<ThawResponses, ThawErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {

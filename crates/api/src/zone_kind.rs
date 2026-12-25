@@ -7,6 +7,7 @@
 
 use axum::http::StatusCode;
 use axum::response::{IntoResponse as _, Response};
+use tadoru_core::rights::Level;
 
 use crate::ApiState;
 use crate::problem::Problem;
@@ -84,6 +85,9 @@ pub(crate) fn record_refused(
         return Ok(None);
     };
     if let Err(refused) = caller.may_change(state, &view.snapshot, id) {
+        if let Err(hidden) = caller.zone(state, id, crate::guard::Needs::Zone(Level::Modify)) {
+            return Err(hidden.into_response());
+        }
         return Err(crate::zone_records::RecordProblem::not_permitted(&refused).into_response());
     }
     match words_of(&view.snapshot, id) {

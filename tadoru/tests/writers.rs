@@ -2078,6 +2078,10 @@ const PART_WRITES: &[PartWrite] = &[
             ),
             ("crates/api/src/guard/tests.rs", "through ApiState::auth"),
             (
+                "crates/api/src/guard/zone_tests.rs",
+                "through ApiState::auth",
+            ),
+            (
                 "crates/api/src/lib.rs",
                 "the state that the routes share holds the store",
             ),

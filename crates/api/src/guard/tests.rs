@@ -1292,7 +1292,7 @@ fn the_socket_counts_for_the_rows_of_a_right_and_the_secret_changes() {
     let mut admin = Vec::new();
     for route in ROUTES.iter().filter(|route| route.socket) {
         match route.needs {
-            Needs::Right(..) => {}
+            Needs::Right(..) | Needs::Zones | Needs::Zone(_) | Needs::OfZone(_) => {}
             Needs::Admin => admin.push((route.method.clone(), route.path)),
             Needs::Open | Needs::Own => panic!(
                 "{} {} takes the socket and needs {:?}",

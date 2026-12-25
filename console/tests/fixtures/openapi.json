@@ -10470,11 +10470,11 @@
       "get": {
         "tags": ["zones"],
         "summary": "The zones of an operator, by id.",
-        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.",
+        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on one zone, or the server's own uid or root on the socket. The list holds\nthe zones that the caller can view.",
         "operationId": "list",
         "responses": {
           "200": {
-            "description": "Each zone of an operator that the running revision holds, by id, the local root among them with `in_use` and `reason` in `local_root`. A zone that the server holds itself, such as `localhost`, is not listed",
+            "description": "Each zone of an operator that the running revision holds and that the account can view, by id, the local root among them with `in_use` and `reason` in `local_root`. A zone that the server holds itself, such as `localhost`, is not listed",
             "content": {
               "application/json": {
                 "schema": {
@@ -10530,7 +10530,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10564,7 +10564,7 @@
       "post": {
         "tags": ["zones"],
         "summary": "Make a zone in one revision. A primary gets its `zone.toml` and a `records.zone` of the\ndefaults, with the SOA, the NS set of one name server and the addresses of that server where it\nis inside the zone. With `serial`, its `zone.toml` names that scheme, and its first serial is\nthe step of the scheme from 0. A stub with `servers` gets its `zone.toml` and a `records.zone`\nof those servers. A stub with `primaries` gets its `zone.toml` alone, and learns its servers\nfrom them. A catalog zone gets its `zone.toml` alone, and the server builds its records from\nthe zones that name it. A secondary zone gets its `zone.toml` alone, with its primaries, and\nits `zonemd` and its `primary_key` where the request names them. It holds no copy until the first\ntransfer from them, which `primary_key` signs.\nThe local root gets its `zone.toml` alone, with the name `.` and its `primaries` where the request\nnames them, and the walk reads its copy once a transfer of the root loads.\nA secondary catalog zone gets its `zone.toml` alone, with its primaries, its `member_names`, and\nits `max_members`, `zonemd` and `primary_key` where the request names them. `primary_key` signs\nthe transfer of its own copy. Its sync makes its members once its first copy loads.",
-        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.",
         "operationId": "create",
         "parameters": [
           {
@@ -10746,7 +10746,7 @@
       "get": {
         "tags": ["zones"],
         "summary": "One zone of an operator.",
-        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.",
+        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.",
         "operationId": "one",
         "parameters": [
           {
@@ -10831,7 +10831,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10841,7 +10841,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator and no local root with this id",
+            "description": "The running revision holds no zone of an operator and no local root with this id. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10875,7 +10875,7 @@
       "delete": {
         "tags": ["zones"],
         "summary": "Delete a zone: its `zone.toml`, its `records.zone` and every other file of its directory, in\none revision. Deleting the local root takes its copy out of the walk, and the refresh task\ndeletes the files of its copy. Its journal stays in the state root, as for a zone deleted by hand. A stub zone\nis deleted the same way: its `zone.toml`, and its `records.zone` where it is a static stub. The\n`stub.zone` of a learned stub goes as it goes when a stub leaves the configuration. A secondary\ncatalog zone goes with each member that it made, the zones whose `member_of` names it, in the\nsame revision. A member of one is not deleted here: the next sync of its catalog makes it again.",
-        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "Role: `operator` or `admin`, or the right `delete` on `zones` or on this zone, or the server's own uid or root on the socket.",
         "operationId": "delete",
         "parameters": [
           {
@@ -10917,7 +10917,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try",
+            "description": "Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try. An account whose right is on this zone alone gets `404` for the repeat, because the zone is not there any more",
             "content": {
               "application/json": {
                 "schema": {
@@ -10952,7 +10952,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10962,7 +10962,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator, no stub zone and no local root with this id",
+            "description": "The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11046,7 +11046,7 @@
       "patch": {
         "tags": ["zones"],
         "summary": "Change settings of the `zone.toml` of a zone, one at a time. Anything left out is left alone.",
-        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.",
         "operationId": "patch",
         "parameters": [
           {
@@ -11138,7 +11138,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11148,7 +11148,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator, no stub zone and no local root with this id",
+            "description": "The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11254,7 +11254,7 @@
       "post": {
         "tags": ["zones"],
         "summary": "Release the plan of a secondary catalog zone that waits for the operator, for the digest that\nthe read of the zone gives in `catalog.held.digest`, and answer what the sync did.",
-        "description": "The refresh task submits the sync at its next round, past the gap between two syncs and the\nwait after a sync that failed, because the operator asked. The bound of the syncs of a day still\nholds. A release passes the plan of that digest alone: where the copy of the catalog moved and\nthe plan changed, the release is refused, and the operator reads the new plan first. The report\nof the zone shows the outcome before the answer comes.\n\nRole: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "The refresh task submits the sync at its next round, past the gap between two syncs and the\nwait after a sync that failed, because the operator asked. The bound of the syncs of a day still\nholds. A release passes the plan of that digest alone: where the copy of the catalog moved and\nthe plan changed, the release is refused, and the operator reads the new plan first. The report\nof the zone shows the outcome before the answer comes.\n\nRole: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.",
         "operationId": "release",
         "parameters": [
           {
@@ -11332,7 +11332,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11342,7 +11342,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone with this id",
+            "description": "The running revision holds no zone with this id. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11435,7 +11435,7 @@
       "post": {
         "tags": ["zones"],
         "summary": "Check a change of the `zone.toml` of zone `id`, with the body of `PATCH /api/zones/{id}`, as\nthat `PATCH` would check it, and change nothing.",
-        "description": "The order is that of the `PATCH`: with a key, the ledger first at each try, then the checks of\nthe zones that the `PATCH` runs, then the dry run. A refusal of those checks is judged under the\nlock of the applier, so a stale `If-Match` is the 409 of the save. The dry run judges the\nrevision that runs, and pins nothing. The checks of the zones read the revision that the server\npublished last. So where the two differ, the check reads the zones again and checks again, as\nthe `PATCH` does where its revision moved.\n\nRole: `operator` or `admin`. The word of the socket does not count: no command of the command\nline sends it.",
+        "description": "The order is that of the `PATCH`: with a key, the ledger first at each try, then the checks of\nthe zones that the `PATCH` runs, then the dry run. A refusal of those checks is judged under the\nlock of the applier, so a stale `If-Match` is the 409 of the save. The dry run judges the\nrevision that runs, and pins nothing. The checks of the zones read the revision that the server\npublished last. So where the two differ, the check reads the zones again and checks again, as\nthe `PATCH` does where its revision moved.\n\nRole: `operator` or `admin`, or the right `modify` on `zones`. The word of the socket does not count: no command of the command\nline sends it.",
         "operationId": "check_zone",
         "parameters": [
           {
@@ -11528,7 +11528,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11538,7 +11538,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator, no stub zone and no local root with this id",
+            "description": "The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11644,7 +11644,7 @@
       "post": {
         "tags": ["zones"],
         "summary": "Checkpoint a zone: write the updates of its journal into `records.zone`, as a revision of its\nown. A zone that the configuration lists as unmarked is bound to its files again, where its\njournal is whole.",
-        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.",
         "operationId": "checkpoint",
         "parameters": [
           {
@@ -11714,7 +11714,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11724,7 +11724,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone",
+            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11810,7 +11810,7 @@
       "post": {
         "tags": ["zones"],
         "summary": "Change the kind of a zone between a primary, a stub and a secondary, or the source of a stub\nbetween its servers and its primaries, in one revision. A secondary made a primary takes the\nrecords of its copy. The zone keeps its apex and the row of its serial\nwitness. With `id`, the zone moves to that id in the same revision, and what a journal left\nunder the old id stays there.",
-        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.",
         "operationId": "convert",
         "parameters": [
           {
@@ -11905,7 +11905,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11915,7 +11915,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator, no secondary and no stub zone with this id",
+            "description": "The running revision holds no zone of an operator, no secondary and no stub zone with this id. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12011,7 +12011,7 @@
       "post": {
         "tags": ["zones"],
         "summary": "Check a convert of a zone as its save would check it, and change nothing.",
-        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.",
         "operationId": "check",
         "parameters": [
           {
@@ -12107,7 +12107,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12117,7 +12117,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator, no secondary and no stub zone with this id, as the convert answers",
+            "description": "The running revision holds no zone of an operator, no secondary and no stub zone with this id, as the convert answers. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12213,7 +12213,7 @@
       "get": {
         "tags": ["zones"],
         "summary": "The zone at its head as a master file.",
-        "description": "The text is the one that BIND and Knot read, with every record turned off as its `;off` line.\nA record with a refresh time ends its line with its `;refreshed=` mark, which another server\nreads as a comment. ANAME lines are the exception: only this server reads them, and another\nserver refuses them.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.",
+        "description": "The text is the one that BIND and Knot read, with every record turned off as its `;off` line.\nA record with a refresh time ends its line with its `;refreshed=` mark, which another server\nreads as a comment. ANAME lines are the exception: only this server reads them, and another\nserver refuses them.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.",
         "operationId": "export",
         "parameters": [
           {
@@ -12266,7 +12266,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12276,7 +12276,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve",
+            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12322,7 +12322,7 @@
       "post": {
         "tags": ["zones"],
         "summary": "Freeze a zone: write the updates of its journal into `records.zone`, and take no change that\ndoes not come from its files until the thaw. Edit the files in the configuration root, then\nthaw.",
-        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.",
         "operationId": "freeze",
         "parameters": [
           {
@@ -12390,7 +12390,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12400,7 +12400,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve",
+            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12486,7 +12486,7 @@
       "put": {
         "tags": ["zones"],
         "summary": "Make a primary zone from the text of a master file, or replace the records of a zone that\nexists, in one revision.",
-        "description": "With `name`, it makes zone `id` at that apex: its `zone.toml`, of the kind `primary` and with\n`serial` where the query names one, and its `records.zone` with the text. With no `name`,\n`records.zone` takes the text, and every other master file of the zone goes, because the file\nholds every record. Without an\n`Idempotency-Key`, the same text again is no change. With a key, every request is recorded, so\nthe same text again is a revision of its own, with the same files. The text must hold all the\nrecords of the zone: an `$INCLUDE` line is refused, because the file it names is on the machine\nthat the zone came from. The body is read as UTF-8 text, whatever its `Content-Type` says.\n\nRole: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "With `name`, it makes zone `id` at that apex: its `zone.toml`, of the kind `primary` and with\n`serial` where the query names one, and its `records.zone` with the text. With no `name`,\n`records.zone` takes the text, and every other master file of the zone goes, because the file\nholds every record. Without an\n`Idempotency-Key`, the same text again is no change. With a key, every request is recorded, so\nthe same text again is a revision of its own, with the same files. The text must hold all the\nrecords of the zone: an `$INCLUDE` line is refused, because the file it names is on the machine\nthat the zone came from. The body is read as UTF-8 text, whatever its `Content-Type` says.\n\nRole: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.\nAn import with `name` makes a zone, which needs the right on `zones`.",
         "operationId": "import",
         "parameters": [
           {
@@ -12595,7 +12595,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12605,7 +12605,7 @@
             }
           },
           "404": {
-            "description": "With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change",
+            "description": "With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12691,7 +12691,7 @@
       "get": {
         "tags": ["zones"],
         "summary": "The records of a zone at its head, in pages.",
-        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.",
+        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.",
         "operationId": "records",
         "parameters": [
           {
@@ -12820,7 +12820,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12830,7 +12830,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve",
+            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12874,7 +12874,7 @@
       "post": {
         "tags": ["zones"],
         "summary": "Change the records of a zone: records to add, remove, turn off and turn on, the lifetime of a\nwhole set, the sets to replace, and the notes of records.",
-        "description": "The request states the records that you want. Each line acts where the zone is not yet as it\nsays, and is in effect where it is, so the same request again changes nothing. A line is one\nrecord in the form that `GET /api/zones/{id}/records` gives in `record`, with every name\nabsolute: an add with no lifetime takes the lifetime of its set, and an add with one must have\nit where `replace` does not name its set. For a set that the zone serves and `replace` does not\nname, `set_ttl` is the one way to change its lifetime. A removal and a turn off or on take a\nline with or without its lifetime. The change goes into the journal of the zone as one\ntransaction, and moves its serial once. It is not an RFC 2136 update: a line that an update\nwould pass over is a `422` that names the line, and nothing changes.\n\n`replace` names a set by its owner and its type. A record that the zone serves in the set leaves\nit where no line of `add`, `remove`, `turn_off` or `turn_on` names it, so `add` and `replace` of\none set replace its records. Its records turned off stay off. A replaced set takes the lifetime\nof its `set_ttl` item, else the lifetime of its adds that state one, else the lifetime that the\nzone served it with. `notes` sets the comment and the expiry time of a record that the change\nleaves in the zone: an absent field keeps, `null` clears, and a value sets. An expiry time needs\na zone with `record_expiry`. A change whose only lines that act are notes keeps the serial.\n\nEvery request needs an `Idempotency-Key` that names the change. A request again with the key\ngets the first answer, its status, its body and its `ETag`, for 24 hours after it settled,\nwhatever `If-Match` it sends. A request with other lines under the key is `422` `key-reused`,\nwhich shows the first answer. A `429` or a `503` keeps nothing, so the same key can still land.\nAfter a restore, every key is new. A large correction of the clock can end the window of a key\nearly, and a request again after that is a new change, which only a concrete `If-Match` guards.\n\n`If-Match` is optional. It takes the `ETag` of `GET /api/zones/{id}/records`, the version of the\nrecords of the zone, which only a change of that zone moves. A console sends it, because a\nremoval with a typo in its data reads as `in_effect`, and only the version says that the\nconsole read the zone that it changes. A version that moved is a `409` `version-moved`, and so\nis an `If-Match` that is an empty list, which matches no version. `*` means whatever is current.\nThe quiet checkpoint of a zone moves its version too, so a console that edits again after it\ngets one `409` and reads again.\n\nRole: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "The request states the records that you want. Each line acts where the zone is not yet as it\nsays, and is in effect where it is, so the same request again changes nothing. A line is one\nrecord in the form that `GET /api/zones/{id}/records` gives in `record`, with every name\nabsolute: an add with no lifetime takes the lifetime of its set, and an add with one must have\nit where `replace` does not name its set. For a set that the zone serves and `replace` does not\nname, `set_ttl` is the one way to change its lifetime. A removal and a turn off or on take a\nline with or without its lifetime. The change goes into the journal of the zone as one\ntransaction, and moves its serial once. It is not an RFC 2136 update: a line that an update\nwould pass over is a `422` that names the line, and nothing changes.\n\n`replace` names a set by its owner and its type. A record that the zone serves in the set leaves\nit where no line of `add`, `remove`, `turn_off` or `turn_on` names it, so `add` and `replace` of\none set replace its records. Its records turned off stay off. A replaced set takes the lifetime\nof its `set_ttl` item, else the lifetime of its adds that state one, else the lifetime that the\nzone served it with. `notes` sets the comment and the expiry time of a record that the change\nleaves in the zone: an absent field keeps, `null` clears, and a value sets. An expiry time needs\na zone with `record_expiry`. A change whose only lines that act are notes keeps the serial.\n\nEvery request needs an `Idempotency-Key` that names the change. A request again with the key\ngets the first answer, its status, its body and its `ETag`, for 24 hours after it settled,\nwhatever `If-Match` it sends. A request with other lines under the key is `422` `key-reused`,\nwhich shows the first answer. A `429` or a `503` keeps nothing, so the same key can still land.\nAfter a restore, every key is new. A large correction of the clock can end the window of a key\nearly, and a request again after that is a new change, which only a concrete `If-Match` guards.\n\n`If-Match` is optional. It takes the `ETag` of `GET /api/zones/{id}/records`, the version of the\nrecords of the zone, which only a change of that zone moves. A console sends it, because a\nremoval with a typo in its data reads as `in_effect`, and only the version says that the\nconsole read the zone that it changes. A version that moved is a `409` `version-moved`, and so\nis an `If-Match` that is an empty list, which matches no version. `*` means whatever is current.\nThe quiet checkpoint of a zone moves its version too, so a console that edits again after it\ngets one `409` and reads again.\n\nRole: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.",
         "operationId": "change",
         "parameters": [
           {
@@ -12995,17 +12995,17 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem"
+                  "$ref": "#/components/schemas/RecordProblem"
                 }
               }
             }
           },
           "404": {
-            "description": "This server holds no zone with this id (`not-held`), kept under the key",
+            "description": "This server holds no zone with this id (`not-held`), kept under the key. An account with rights on some zones alone gets `not-found` for every other id, and no key keeps it",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13121,7 +13121,7 @@
       "post": {
         "tags": ["zones"],
         "summary": "Merge a zone file into the records of a zone that exists.",
-        "description": "The body is the text of a zone file, read as UTF-8 whatever its `Content-Type` says, with the\napex of the zone as its origin. Each record of the file is an add, with the lifetime that the\nfile gives it: its own, that of `$TTL`, or the last one stated. A record with no lifetime, no\n`$TTL` before it and no earlier record that states one is refused. The SOA records of the file and its records turned off are skipped\nand counted, because the zone keeps its own SOA. The file holds 10,000 records at most, and the\nchange that the merge makes stays within one transaction of the journal. An `$INCLUDE` line is\nrefused, because the file that it names is on the machine that the file came from.\n\nA record that the zone does not serve takes the comment and the expiry time that the file gives\nit. Without `replace`, a record that the zone serves keeps its own. With `replace`, each set that\nthe file names ends as the file states it: its records that the file does not hold leave, and\neach record takes the notes of the file, an absent one cleared.\n\nThe merge goes into the journal of the zone as one transaction, as a change of records does,\nwith its key and its stored answer. Every request needs an `Idempotency-Key`, and the same key\nwith the same file and the same `replace` gets the first answer for 24 hours after it settled.\nAnother file under the key, or a key that a change of records used, is `422` `key-reused`.\n`If-Match` takes the version of the records, as for a change of records.\n\nRole: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "The body is the text of a zone file, read as UTF-8 whatever its `Content-Type` says, with the\napex of the zone as its origin. Each record of the file is an add, with the lifetime that the\nfile gives it: its own, that of `$TTL`, or the last one stated. A record with no lifetime, no\n`$TTL` before it and no earlier record that states one is refused. The SOA records of the file and its records turned off are skipped\nand counted, because the zone keeps its own SOA. The file holds 10,000 records at most, and the\nchange that the merge makes stays within one transaction of the journal. An `$INCLUDE` line is\nrefused, because the file that it names is on the machine that the file came from.\n\nA record that the zone does not serve takes the comment and the expiry time that the file gives\nit. Without `replace`, a record that the zone serves keeps its own. With `replace`, each set that\nthe file names ends as the file states it: its records that the file does not hold leave, and\neach record takes the notes of the file, an absent one cleared.\n\nThe merge goes into the journal of the zone as one transaction, as a change of records does,\nwith its key and its stored answer. Every request needs an `Idempotency-Key`, and the same key\nwith the same file and the same `replace` gets the first answer for 24 hours after it settled.\nAnother file under the key, or a key that a change of records used, is `422` `key-reused`.\n`If-Match` takes the version of the records, as for a change of records.\n\nRole: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.",
         "operationId": "merge",
         "parameters": [
           {
@@ -13233,17 +13233,17 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Problem"
+                  "$ref": "#/components/schemas/RecordProblem"
                 }
               }
             }
           },
           "404": {
-            "description": "This server holds no zone with this id (`not-held`), kept under the key",
+            "description": "This server holds no zone with this id (`not-held`), kept under the key. An account with rights on some zones alone gets `not-found` for every other id, and no key keeps it",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13349,7 +13349,7 @@
       "post": {
         "tags": ["zones"],
         "summary": "Refresh a stub zone that learns its servers, a secondary zone or the local root, now: ask its\nprimaries the questions of its timers before the timers say, at most once a minute.",
-        "description": "The minute counts from the start of the last try, whatever started it: the timers, a revision\nor an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. For a\nsecondary zone and the local root, `{\"full\": true}` asks for a whole transfer with no check of the serial first.\nThe answer says what the ask did. Read the zone again for the result.\n\nRole: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "The minute counts from the start of the last try, whatever started it: the timers, a revision\nor an ask. Inside it, and while a refresh of the zone runs, an ask starts nothing. For a\nsecondary zone and the local root, `{\"full\": true}` asks for a whole transfer with no check of the serial first.\nThe answer says what the ask did. Read the zone again for the result.\n\nRole: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.\nA stub zone and the local root need the right on `zones`.",
         "operationId": "refresh",
         "parameters": [
           {
@@ -13428,7 +13428,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13438,7 +13438,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator, no stub zone and no local root with this id",
+            "description": "The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13524,7 +13524,7 @@
       "post": {
         "tags": ["zones"],
         "summary": "Thaw a zone: read its files from the configuration root, check them, and serve them as a new\nrevision. Where the records changed, the serial of the file must pass the serial of the freeze,\nor the body asks for `serial_bump`.",
-        "description": "Role: `operator` or `admin`, or the server's own uid or root on the socket.",
+        "description": "Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.",
         "operationId": "thaw",
         "parameters": [
           {
@@ -13612,7 +13612,7 @@
             }
           },
           "403": {
-            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13622,7 +13622,7 @@
             }
           },
           "404": {
-            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve",
+            "description": "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -15801,7 +15801,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "Why, in the words of the log, for every state but `valid`, `off` and `pending`."
+            "description": "Why, in the words of the log, for every state but `valid`, `off` and `pending`. For `failed` and\n`over-limit`, an account that cannot view every zone reads fixed words."
           },
           "refused": {
             "type": "array",
@@ -21648,7 +21648,7 @@
           },
           "reason": {
             "type": "string",
-            "description": "Why: `reserved`, `out-of-scope`, `not-taken`, `clash`, `below-zone`, `below-forward`,\n`above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`."
+            "description": "Why: `reserved`, `out-of-scope`, `not-taken`, `clash`, `below-zone`, `below-forward`,\n`above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`. `withheld` where\nthe member meets something of this server and the account cannot view every zone."
           }
         }
       },
@@ -25253,7 +25253,7 @@
           },
           "catalog_leaving": {
             "type": "string",
-            "description": "The `catalog_leaving` that the `zone.toml` of a primary or a secondary zone writes: the id\nof the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none.\nPresent on `GET /api/zones/{id}` alone."
+            "description": "The `catalog_leaving` that the `zone.toml` of a primary or a secondary zone writes: the id\nof the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none,\nand where the account cannot view that catalog zone.\nPresent on `GET /api/zones/{id}` alone."
           },
           "default_ttl": {
             "$ref": "#/components/schemas/DefaultTtlRow",
@@ -25297,7 +25297,7 @@
           },
           "made_by": {
             "type": "string",
-            "description": "The id of the secondary catalog zone of this server that made the zone, the `member_of` of\nits `zone.toml`. Absent for a zone that no secondary catalog zone made. `member_of` names\nthe catalog zone that lists the zone, a key apart: a member can be in both."
+            "description": "The id of the secondary catalog zone of this server that made the zone, the `member_of` of\nits `zone.toml`. Absent for a zone that no secondary catalog zone made, and where\nthe account cannot view that catalog zone, and `member` is then absent too. `member_of` names\nthe catalog zone that lists the zone, a key apart: a member can be in both."
           },
           "member": {
             "$ref": "#/components/schemas/MemberRow",
@@ -25305,7 +25305,7 @@
           },
           "member_of": {
             "type": "string",
-            "description": "The id of the catalog zone of this server that lists the zone, the `catalog` of its\n`zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and\nit still lists the zone."
+            "description": "The id of the catalog zone of this server that lists the zone, the `catalog` of its\n`zone.toml`. Absent for a zone that names none, and where the account cannot view the catalog\nzone: `catalog`, `catalog_groups` and `catalog_epoch` are then absent too. The catalog zone can be off or stopped, and\nit still lists the zone."
           },
           "name": {
             "type": "string",

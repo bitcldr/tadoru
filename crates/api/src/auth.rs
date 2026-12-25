@@ -122,13 +122,22 @@ impl Caller {
         }
     }
 
-    /// Refuse unless this caller has what `need` names, and say in the log who lacked what. A right
-    /// on one zone opens no route here, because a need names a section.
+    /// Refuse unless this caller has what `need` names, and say in the log who lacked what. For a need
+    /// of one zone, a right on any zone can pass here, and [`Caller::zone`] then decides for the zone.
     pub(crate) fn has(&self, state: &ApiState, need: Needs) -> Result<(), Problem> {
         let allowed = match need {
             Needs::Open | Needs::Own => true,
             Needs::Admin => self.administers(),
-            Needs::Right(section, level) => self.rights.allows(&Touched::Section(section, level)),
+            Needs::Right(section, level) => self.on_section(section, level),
+            Needs::Zones => self.views_every_zone() || self.rights.on_a_zone(Level::View),
+            Needs::Zone(level) => {
+                self.on_section(Section::Zones, level)
+                    || self.rights.on_a_zone(level)
+                    || self.asks_for_a_zone()
+            }
+            Needs::OfZone(level) => {
+                self.on_section(Section::Zones, level) || self.asks_for_a_zone()
+            }
         };
         if allowed {
             hooks::passed(need);
@@ -140,6 +149,97 @@ impl Caller {
             "{} does not have {missing}, and this needs it",
             self.name
         )))
+    }
+
+    /// Whether this caller has the right on a section that `need` names, with no line in the log.
+    pub(crate) fn covers(&self, need: Needs) -> bool {
+        matches!(need, Needs::Right(section, level) if self.on_section(section, level))
+    }
+
+    fn on_section(&self, section: Section, level: Level) -> bool {
+        self.rights.allows(&Touched::Section(section, level))
+    }
+
+    /// Whether no zone is hidden from this caller.
+    pub(crate) fn views_every_zone(&self) -> bool {
+        self.on_section(Section::Zones, Level::View)
+    }
+
+    /// Whether some zones are hidden from this caller and some are not. Then the guard cannot refuse for
+    /// a level alone: a hidden zone has to answer as one that is not there.
+    fn asks_for_a_zone(&self) -> bool {
+        !self.views_every_zone() && self.rights.on_a_zone(Level::View)
+    }
+
+    /// Whether this caller can view the zone `id` of `snapshot`.
+    pub(crate) fn sees(&self, snapshot: &settings::Snapshot, id: &zone::ZoneId) -> bool {
+        self.views_every_zone()
+            || config::apex_in(snapshot, id)
+                .is_some_and(|apex| self.rights.allows(&Touched::Zone(apex, Level::View)))
+    }
+
+    /// Whether this caller has what `need` names for the zone `id` of a path. A zone that the caller
+    /// cannot view answers as one that is not there, to the byte. Where the caller can view it, the
+    /// refusal says which right is missing.
+    ///
+    /// Each route of one zone asks it before it looks at anything that depends on the zone: the kind,
+    /// the state, the key, the tag and the body. A caller with the right on the section is asked for
+    /// nothing here, so the route answers them as ever.
+    pub(crate) fn zone(
+        &self,
+        state: &ApiState,
+        id: &zone::ZoneId,
+        need: Needs,
+    ) -> Result<(), Problem> {
+        let (level, on_the_zone) = match need {
+            Needs::Zone(level) => (level, true),
+            Needs::OfZone(level) => (level, false),
+            // Another need says nothing of one zone, and `has` answered it.
+            other => return self.has(state, other),
+        };
+        if self.on_section(Section::Zones, level) {
+            return Ok(());
+        }
+        let Some(view) = state.config.zones().zone_view() else {
+            return Err(Problem::unavailable(
+                "the state of the zones is not published yet",
+            ));
+        };
+        self.zone_in(state, &view.snapshot, id, (level, on_the_zone))
+    }
+
+    /// [`Caller::zone`] for `snapshot`, which a route takes its answer from: the zone can have got
+    /// another name since the first question. `on_the_zone` says whether a right on the zone is enough.
+    pub(crate) fn zone_in(
+        &self,
+        state: &ApiState,
+        snapshot: &settings::Snapshot,
+        id: &zone::ZoneId,
+        (level, on_the_zone): (Level, bool),
+    ) -> Result<(), Problem> {
+        let section = Touched::Section(Section::Zones, level);
+        if self.rights.allows(&section) {
+            return Ok(());
+        }
+        let missing = match config::apex_in(snapshot, id) {
+            Some(apex) if self.sees(snapshot, id) => {
+                let own = Touched::Zone(apex, level);
+                if on_the_zone && self.rights.allows(&own) {
+                    return Ok(());
+                }
+                match on_the_zone {
+                    true => own,
+                    false => section,
+                }
+            }
+            None if self.views_every_zone() => section,
+            _ => {
+                self.refused_hidden(state, id);
+                return Err(crate::zones::absent(id));
+            }
+        };
+        self.lacked(state, &missing);
+        Err(Problem::from(&config::CommandError::NotAllowed { missing }))
     }
 
     /// Whether this caller has the role `admin`, of its own or from a group. The word of the kernel
@@ -196,6 +296,25 @@ impl Caller {
         }
     }
 
+    /// The answer of `error`, which a step after [`Caller::zone`] gave for the zone `id` of a path. The
+    /// zone can have another name by then, so where a right was missing, the caller is asked for the zone
+    /// that has the id now, and hears of a hidden one what it hears of one that is not there.
+    pub(crate) fn refusal(
+        &self,
+        state: &ApiState,
+        id: &zone::ZoneId,
+        error: &config::CommandError,
+    ) -> Problem {
+        if !matches!(error, config::CommandError::NotAllowed { .. }) {
+            return Problem::from(error);
+        }
+        self.heard(state, error);
+        match self.zone(state, id, Needs::Zone(Level::Modify)) {
+            Ok(()) => Problem::from(error),
+            Err(refused) => refused,
+        }
+    }
+
     /// Whether this caller can change the records or the state of zone `id` as `snapshot` holds it, and
     /// where not, the refusal, with its line in the log. A route asks it for the snapshot that its answer
     /// comes from, before the answer says anything of the zone.
@@ -222,6 +341,13 @@ impl Caller {
         }
     }
 
+    /// Say in the log that this caller asked for a zone that it cannot view, or that is not there. The
+    /// words are fixed, so an account that tries many ids has one line in a minute, with the first id.
+    fn refused_hidden(&self, state: &ApiState, id: &zone::ZoneId) {
+        let refusals = &state.attempts.refusals;
+        refusals.say(self, "the right `view` on a zone", Some(id.as_str()));
+    }
+
     /// Say in the log that this caller lacks a right on `missing`.
     pub(crate) fn lacked(&self, state: &ApiState, missing: &Touched) {
         let words = match missing {
@@ -242,7 +368,7 @@ impl Caller {
     /// Say in the log that this caller was refused for `missing`, which is fixed words and nothing of
     /// a request.
     pub(crate) fn refused(&self, state: &ApiState, missing: &str) {
-        state.attempts.refusals.say(self, missing);
+        state.attempts.refusals.say(self, missing, None);
     }
 }
 
@@ -1290,12 +1416,13 @@ impl Refusals {
         Some(std::mem::take(&mut said.left_out))
     }
 
-    fn say(&self, caller: &Caller, missing: &str) {
+    fn say(&self, caller: &Caller, missing: &str, zone: Option<&str>) {
         if let Some(left_out) = self.place(&caller.id, missing) {
             tracing::warn!(
                 account = caller.id,
                 name = caller.name,
                 missing,
+                zone,
                 left_out,
                 "a request was refused, because the account lacks a right"
             );
@@ -2038,7 +2165,7 @@ mod tests {
                 rights: Rights::default(),
                 how: How::Token,
             };
-            refusals.say(&caller, "the right `view` on `zones`");
+            refusals.say(&caller, "the right `view` on `zones`", None);
         }
         drop(guard);
         let lines = kept.text().matches("lacks a right").count();

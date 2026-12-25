@@ -344,8 +344,8 @@ async fn the_words_of_each_answer_name_the_kind() {
 }
 
 /// A caller with a right on one zone refreshes that zone where it is a secondary, and the task gets its
-/// apex. Another secondary, a primary and one that is off get one refusal, before their kind and their
-/// state. A stub takes the right on all zones, because it decides whom the resolver asks. Each refusal
+/// apex. Another secondary, a primary and one that is off answer as a zone that is not there, before
+/// their kind and their state. A stub takes the right on all zones, because it decides whom the resolver asks. Each refusal
 /// starts nothing. Break: ask for the zone after the kind, send no apex, or let a stub go by its own right.
 #[tokio::test]
 async fn a_right_on_a_zone_refreshes_a_secondary_alone() {
@@ -370,14 +370,14 @@ async fn a_right_on_a_zone_refreshes_a_secondary_alone() {
         crate::zone_refresh::refreshed_by(&served.state, &headers, caller, path, b"").await
     };
     let mut refusals = Vec::new();
-    for zone in ["copy-test", "off-test", "plain-test", "lab-stub"] {
+    for zone in ["copy-test", "off-test", "plain-test", "lab-stub", "no-zone"] {
         let refused = ask(zone, &on("other.test")).await.unwrap_err();
-        assert_eq!(refused.status, 403, "{zone} {}", refused.detail);
-        refusals.push(serde_json::to_string(&refused).unwrap());
+        assert_eq!(refused.status, 404, "{zone} {}", refused.detail);
+        let words = serde_json::to_string(&refused).unwrap();
+        refusals.push(words.replace(zone, "no-zone"));
     }
     refusals.dedup();
     assert_eq!(refusals.len(), 1, "{refusals:?}");
-    assert!(refusals[0].contains("not-permitted"), "{refusals:?}");
     let stub = ask("lab-stub", &on("lab.example")).await.unwrap_err();
     assert_eq!(stub.status, 403, "{}", stub.detail);
     assert!(

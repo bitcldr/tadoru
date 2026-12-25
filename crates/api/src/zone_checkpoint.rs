@@ -27,7 +27,7 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
 use serde::Serialize;
 use tadoru_core::Revision;
-use tadoru_core::rights::Section;
+use tadoru_core::rights::Level;
 
 use crate::problem::Problem;
 use crate::routes::now_seconds;
@@ -77,7 +77,7 @@ pub enum CheckpointText {
 /// own. A zone that the configuration lists as unmarked is bound to its files again, where its
 /// journal is whole.
 ///
-/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+/// Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
 #[utoipa::path(
     post,
     path = "/api/zones/{id}/checkpoint",
@@ -91,8 +91,8 @@ pub enum CheckpointText {
         (status = 200, body = Checkpointed, description = "The zone is at its files: this request made the revision, or the running revision had it there already. A repeat with the key of the first try gets the revision of that try", example = json!({"zone": "home-arpa", "result": "made", "revision": 14, "command": "api:checkpoint:home-arpa:1789137404.000000001.0", "text": "kept"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the request has a body, it sends `If-Match`, which this route does not take, or a key that does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone. A zone that the account cannot view answers the same"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The zone takes no checkpoint, and the problem says why and what to do: it has no journal, its journal ends in a torn append, is damaged or belongs to another zone, or it serves its files and is not listed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -113,7 +113,7 @@ pub async fn checkpoint(
         &headers,
         local,
         client,
-        Needs::modify(Section::Zones),
+        Needs::Zone(Level::Modify),
         now_seconds,
     )
     .await
@@ -132,7 +132,7 @@ async fn checkpointed(
     path: Result<Path<String>, PathRejection>,
     body: axum::body::Body,
 ) -> axum::response::Response {
-    let id = match crate::zones::zone_id(path) {
+    let id = match crate::zones::zone_for(state, caller, path, Needs::Zone(Level::Modify)) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };
@@ -175,8 +175,7 @@ async fn checkpointed(
             match tokio::task::spawn_blocking(read).await {
                 Ok(Ok(row)) => row.is_some(),
                 Ok(Err(error)) => {
-                    caller.heard(state, &error);
-                    return Problem::from(&error).into_response();
+                    return caller.refusal(state, &id, &error).into_response();
                 }
                 Err(error) => {
                     return Problem::storage(
@@ -195,7 +194,7 @@ async fn checkpointed(
                 .into_response();
         };
         if let Err(refused) = caller.may_change(state, &view.snapshot, &id) {
-            return Problem::from(&refused).into_response();
+            return caller.refusal(state, &id, &refused).into_response();
         }
         // The kind first: the local root holds no zone of the set, and takes no checkpoint.
         if let Some(problem) = crate::zone_kind::refused(&view.snapshot, &id) {
@@ -243,10 +242,7 @@ async fn checkpointed(
         .await;
     match done {
         Ok(Ok(done)) => Json(answer(&id, &done)).into_response(),
-        Ok(Err(error)) => {
-            caller.heard(state, &error);
-            Problem::from(&error).into_response()
-        }
+        Ok(Err(error)) => caller.refusal(state, &id, &error).into_response(),
         Err(answer) => answer,
     }
 }
@@ -305,8 +301,8 @@ mod tests {
     use crate::zones::tests::{call, four_zones_state};
 
     /// The checkpoint asks its caller for the zone before it says that the zone is there or what it is:
-    /// with a right on another zone, each zone gets one answer to the byte, and nothing is kept. The twin
-    /// with the right gets the checkpoint. Break: read the view first.
+    /// with a right on another zone, each zone answers as one that is not there, and nothing is kept. The
+    /// twin with the right gets the checkpoint. Break: read the view first.
     #[tokio::test]
     async fn a_checkpoint_asks_for_the_zone_first() {
         use tadoru_core::rights::{Level, Rights};
@@ -334,16 +330,13 @@ mod tests {
         let rows = || manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
         let before = rows();
         for key in [None, Some("k1")] {
-            let first = send("static-zone", key, &on("dynamic.test")).await;
-            assert_eq!(first.0, StatusCode::FORBIDDEN, "{}", first.1);
-            assert!(first.1.contains("/problems/not-permitted"), "{}", first.1);
-            for zone in ["frozen-zone", "off-zone"] {
-                assert_eq!(send(zone, key, &on("dynamic.test")).await, first, "{zone}");
+            let absent = send("no-zone", key, &on("dynamic.test")).await;
+            assert_eq!(absent.0, StatusCode::NOT_FOUND, "{}", absent.1);
+            for zone in ["static-zone", "frozen-zone", "off-zone"] {
+                let (status, body) = send(zone, key, &on("dynamic.test")).await;
+                assert_eq!((status, body.replace(zone, "no-zone")), absent, "{zone}");
             }
         }
-        // The words for a zone that is not there differ as long as a hidden zone is a `403` and no `404`.
-        let absent = send("no-zone", None, &on("dynamic.test")).await;
-        assert_eq!(absent.0, StatusCode::FORBIDDEN, "{}", absent.1);
         assert_eq!(rows(), before);
         let (status, body) = send("frozen-zone", None, &on("frozen.test")).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");

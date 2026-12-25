@@ -273,6 +273,12 @@ impl Rights {
         }
     }
 
+    /// Whether one zone at least has a right of its own here that covers `level`. A right on the
+    /// section is no such right.
+    pub fn on_a_zone(&self, level: Level) -> bool {
+        self.zones.values().any(|held| *held >= level)
+    }
+
     fn allows_section(&self, section: Section, level: Level) -> bool {
         section.has(level) && self.held(section).is_some_and(|held| held >= level)
     }

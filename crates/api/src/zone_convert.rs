@@ -29,7 +29,7 @@ use crate::guard::Needs;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use tadoru_core::UnixSeconds;
-use tadoru_core::rights::Section;
+use tadoru_core::rights::Level;
 
 use axum::Json;
 use axum::extract::rejection::PathRejection;
@@ -115,7 +115,7 @@ const ANSWER_BYTES: usize = 64 * 1024;
 /// witness. With `id`, the zone moves to that id in the same revision, and what a journal left
 /// under the old id stays there.
 ///
-/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+/// Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
 #[utoipa::path(
     post,
     path = "/api/zones/{id}/convert",
@@ -135,8 +135,8 @@ const ANSWER_BYTES: usize = 64 * 1024;
         (status = 200, body = Converted, description = "Converted, with the revision it became, the id of the zone after the change, and the keys of the old `zone.toml` that went over and that were dropped. A repeat of a request with its key gets this answer of its first try, its lists from the record of the command", example = json!({"revision": 412, "command": "api:9f31c0a7de54b18e2b7ac641", "zone": "corp-example-2", "carried": ["enabled"], "dropped": ["update", "notify", "transfer"]})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no secondary and no stub zone with this id"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no secondary and no stub zone with this id. A zone that the account cannot view answers the same"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The kind of the zone takes no convert (`zone-kind`, with `setting` `kind`): a catalog zone, a secondary catalog zone, the local root, a member of a secondary catalog, a kind that this build does not know, or a convert into a stub of a secondary zone that a catalog zone of this server lists by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`. Between a primary and a secondary those four keys go over, so the zone stays in its catalog with its label. A record of the revision that does not read never hides the refusal of a catalog zone. A secondary that holds no copy yet, converted to a primary (`zone-unloaded`). Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A value of the body does not read (`unreadable-body`), with its place in `setting`, such as `addresses[1]`, as `POST /api/zones` gives it. The body names no zone this server can make (`invalid-zone`, with the key in `setting`): a key of another kind, an empty list, both lists of a stub or neither, `kind` `catalog` (with `setting` `kind`: make a catalog zone with `POST /api/zones`), a list past its bound, a name that does not read, an `id` that is not an id, or `name_server` or `addresses` in the convert of a secondary to a primary. The zone is of that kind and source already (`same-kind`, with `setting` `kind`), with a new `id` too: a secondary changes its primaries with `PATCH`. A trace of a journal is in the way (`zone-journal`, with `setting` `id`): under the id with no new `id`, under the new `id`, or a look for one that failed. The defaults write no `records.zone` for a primary (`new-zone`). Or `invalid-configuration`: the record of the running revision or the old `zone.toml` does not read, the freeze state of a primary is in doubt, or the configuration with the new zone would not be valid"),
@@ -162,7 +162,7 @@ pub async fn convert(
         &headers,
         local,
         client,
-        Needs::modify(Section::Zones),
+        Needs::OfZone(Level::Modify),
         now_seconds,
     )
     .await
@@ -170,7 +170,7 @@ pub async fn convert(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    let id = match crate::zones::zone_id(path) {
+    let id = match crate::zones::zone_for(&state, &caller, path, Needs::OfZone(Level::Modify)) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };
@@ -266,7 +266,7 @@ pub struct ConvertChecked {
 
 /// Check a convert of a zone as its save would check it, and change nothing.
 ///
-/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+/// Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
 #[utoipa::path(
     post,
     path = "/api/zones/{id}/convert/check",
@@ -286,8 +286,8 @@ pub struct ConvertChecked {
         (status = 200, body = ConvertChecked, description = "The convert passed every check of its save that binds nothing, with the id after it and the keys that would go over and that would be dropped. Or its save would make no new revision (`unchanged`), with the command that landed and the lists of its record", example = json!({"revision": 412, "unchanged": false, "zone": "corp-example-2", "carried": ["enabled"], "dropped": ["update", "notify", "transfer"], "results_owed": false})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no secondary and no stub zone with this id, as the convert answers"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no secondary and no stub zone with this id, as the convert answers. A zone that the account cannot view answers the same"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-unloaded`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The refusals of the convert: `unreadable-body`, `invalid-zone`, `same-kind`, `zone-journal`, `new-zone` and `invalid-configuration`, each as the convert gives it. Where a zone owes a result of a change of records that the save tries first, a refusal of the checks carries `\"results_owed\": true`"),
@@ -311,7 +311,7 @@ pub async fn check(
         &headers,
         local,
         client,
-        Needs::modify(Section::Zones),
+        Needs::OfZone(Level::Modify),
         now_seconds,
     )
     .await
@@ -319,7 +319,7 @@ pub async fn check(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    let id = match crate::zones::zone_id(path) {
+    let id = match crate::zones::zone_for(&state, &caller, path, Needs::OfZone(Level::Modify)) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };

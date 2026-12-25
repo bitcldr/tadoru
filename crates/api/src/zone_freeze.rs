@@ -28,7 +28,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use dns_proto::Serial;
 use serde::Serialize;
-use tadoru_core::rights::Section;
+use tadoru_core::rights::Level;
 use tadoru_core::{Revision, UnixSeconds};
 
 use crate::problem::Problem;
@@ -77,7 +77,7 @@ pub struct ThawAsked {
 /// does not come from its files until the thaw. Edit the files in the configuration root, then
 /// thaw.
 ///
-/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+/// Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
 #[utoipa::path(
     post,
     path = "/api/zones/{id}/freeze",
@@ -91,8 +91,8 @@ pub struct ThawAsked {
         (status = 200, body = Frozen, description = "Frozen. The zone answers queries as before and takes no update until its thaw. A repeat with the key of the first try gets this again", example = json!({"zone": "home-arpa", "serial": 2026101901, "since": 1789137404})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the request sends `If-Match`, which this route does not take, or a key that does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The zone takes no freeze now, and the problem says why: it is stopped, its last update did not settle, a command waits for the next start"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -158,8 +158,7 @@ async fn froze(
         }
         // Refused before anything else was asked, so no other try of the key is looked for.
         Ok(Err(error @ config::CommandError::NotAllowed { .. })) => {
-            caller.heard(state, &error);
-            return Problem::from(&error).into_response();
+            return caller.refusal(state, id, &error).into_response();
         }
         // Whatever the ledger says of the first try of the key is truer than that nothing changed.
         Ok(Err(error @ config::CommandError::TooLate)) => {
@@ -181,7 +180,7 @@ async fn froze(
 /// revision. Where the records changed, the serial of the file must pass the serial of the freeze,
 /// or the body asks for `serial_bump`.
 ///
-/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+/// Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
 #[utoipa::path(
     post,
     path = "/api/zones/{id}/thaw",
@@ -200,8 +199,8 @@ async fn froze(
         (status = 200, body = Thawed, description = "Thawed. The files of the zone serve, and it takes updates again. A repeat with the key of the first try gets this again", example = json!({"zone": "home-arpa", "revision": 12, "command": "api:thaw:home-arpa:1789137404.000000001"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, which this route does not take, or a key that does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A body that is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A body with a key this route does not take (`unreadable-body`), files of the zone that do not make a zone that can serve, or a serial that did not pass the serial of the freeze. The zone stays frozen, and the problem names the file and the line. Files of a zone with `record_expiry` that leave no NS record of the apex without an expiry time are `apex-ns-expiry`, with `setting` `zones` and no line"),
@@ -284,8 +283,7 @@ async fn thawed(
         Ok(Ok(config::Thaw::NotFrozen)) => not_frozen(id).into_response(),
         // Refused before anything else was asked, so no other try of the key is looked for.
         Ok(Err(error @ config::CommandError::NotAllowed { .. })) => {
-            caller.heard(state, &error);
-            return Problem::from(&error).into_response();
+            return caller.refusal(state, id, &error).into_response();
         }
         // Whatever the ledger says of the first try of the key is truer than that nothing changed.
         Ok(Err(error @ config::CommandError::TooLate)) => {
@@ -402,11 +400,11 @@ async fn entered(
         headers,
         local,
         client,
-        Needs::modify(Section::Zones),
+        Needs::Zone(Level::Modify),
         now_seconds,
     )
     .await?;
-    let id = crate::zones::zone_id(path)?;
+    let id = crate::zones::zone_for(state, &caller, path, Needs::Zone(Level::Modify))?;
     if headers.contains_key(axum::http::header::IF_MATCH) {
         return Err(Problem::bad_request(
             "the freeze and the thaw take no If-Match: a freeze changes the journal and not the \
@@ -460,7 +458,7 @@ async fn first_check(
             );
         };
         if let Err(refused) = caller.may_change(state, &view.snapshot, id) {
-            return Err(Problem::from(&refused).into_response());
+            return Err(caller.refusal(state, id, &refused).into_response());
         }
         let statuses = view.zones().map_err(|why| {
             Problem::unavailable(format!("the state of the zones is not known: {why}"))
@@ -573,8 +571,7 @@ async fn replayed(
     let (row, waiting) = match read {
         Ok(Ok((row, waiting))) => (row?, waiting),
         Ok(Err(error)) => {
-            caller.heard(state, &error);
-            return Some((None, Problem::from(&error).into_response()));
+            return Some((None, caller.refusal(state, id, &error).into_response()));
         }
         Err(error) => {
             return Some((
@@ -1188,10 +1185,9 @@ mod tests {
     }
 
     /// The freeze and the thaw ask the caller for the zone in each view, before they say its kind or its
-    /// state: with a right on another zone alone, a zone that is frozen and one that is not get one
-    /// answer to the byte, and nothing is kept. One that is not there gets other words as long as a
-    /// hidden zone is a `403` and no `404`. The twin with the right hears the state. Break: read the
-    /// state of the view first.
+    /// state: with a right on another zone alone, a zone that is frozen and one that is not answer as
+    /// one that is not there, and nothing is kept. The twin with the right hears the state. Break: read
+    /// the state of the view first.
     #[tokio::test]
     async fn a_state_goes_to_a_caller_with_the_right_alone() {
         use tadoru_core::rights::{Level, Rights};
@@ -1223,19 +1219,12 @@ mod tests {
                     let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
                     (status, String::from_utf8(body.unwrap().to_vec()).unwrap())
                 };
-                let frozen = check("frozen-zone", &caller("dynamic.test")).await;
-                assert_eq!(check("static-zone", &caller("dynamic.test")).await, frozen);
+                let absent = check("no-zone", &caller("dynamic.test")).await;
+                assert_eq!(absent.0, StatusCode::NOT_FOUND, "{}", absent.1);
                 for id in ["frozen-zone", "static-zone"] {
                     let (status, body) = check(id, &caller("dynamic.test")).await;
-                    assert_eq!(status, StatusCode::FORBIDDEN, "{id} {body}");
-                    assert!(body.contains("/problems/not-permitted"), "{body}");
-                    assert!(
-                        !body.contains("frozen") && !body.contains("static"),
-                        "{body}"
-                    );
+                    assert_eq!((status, body.replace(id, "no-zone")), absent, "{id}");
                 }
-                let absent = check("no-zone", &caller("dynamic.test")).await;
-                assert_eq!(absent.0, StatusCode::FORBIDDEN, "{}", absent.1);
                 assert_eq!(
                     manager.audit(UnixSeconds::new(0), 1000).unwrap().len(),
                     before

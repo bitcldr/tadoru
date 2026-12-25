@@ -13,7 +13,7 @@ use crate::guard::Needs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tadoru_core::UnixSeconds;
-use tadoru_core::rights::Section;
+use tadoru_core::rights::Level;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -413,7 +413,7 @@ async fn read_on_a_place<T: Send + 'static>(
 /// The quiet checkpoint of a zone moves its version too, so a console that edits again after it
 /// gets one `409` and reads again.
 ///
-/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+/// Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
 #[utoipa::path(
     post,
     path = "/api/zones/{id}/records",
@@ -432,7 +432,8 @@ async fn read_on_a_place<T: Send + 'static>(
     responses(
         (status = 200, body = RecordsChanged, description = "The change landed, or every line was in effect already. The ETag is the version of the records after it", headers(("etag" = String, description = "The version of the records after the change, as `GET /api/zones/{id}/records` gives it")), example = json!({"command": "records:5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d:0b1c2d3e4f5061728394a5b6c7d8e9f0", "result": "applied", "version": "9a1b2c3d4e5f60718293a4b5c6d7e8f9", "serial": 2026102001, "outcomes": {"add": ["applied", "in_effect"], "remove": ["applied"], "turn_off": ["applied"], "turn_on": [], "set_ttl": ["applied"]}})),
         (status = 400, body = RecordProblem, content_type = "application/problem+json", description = "The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, a line that is not one record with every name absolute, or an item of `set_ttl`, `replace` or `notes` of another form, such as a key sent twice, which `list`, `index` and `excerpt` name"),
-        (status = 404, body = RecordProblem, content_type = "application/problem+json", description = "This server holds no zone with this id (`not-held`), kept under the key"),
+        (status = 403, body = RecordProblem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
+        (status = 404, body = RecordProblem, content_type = "application/problem+json", description = "This server holds no zone with this id (`not-held`), kept under the key. An account with rights on some zones alone gets `not-found` for every other id, and no key keeps it"),
         (status = 409, body = RecordProblem, content_type = "application/problem+json", description = "The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with the `rule` `kind`), which no key keeps"),
         (status = 413, body = RecordProblem, content_type = "application/problem+json", description = "More than 1,000 lines and items of all seven lists (`too-many-lines`)"),
         (status = 415, body = RecordProblem, content_type = "application/problem+json", description = "The body is not sent as `application/json` (`wrong-content-type`)"),
@@ -459,7 +460,7 @@ pub async fn change(
         &headers,
         local,
         client,
-        Needs::modify(Section::Zones),
+        Needs::Zone(Level::Modify),
         now_seconds,
     )
     .await
@@ -467,7 +468,7 @@ pub async fn change(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    let id = match crate::zones::zone_id(path) {
+    let id = match crate::zones::zone_for(&state, &caller, path, Needs::Zone(Level::Modify)) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };
@@ -513,6 +514,10 @@ fn answered(
 ) -> Response {
     if let RecordChangeAnswer::NotAllowed { missing } = &answer {
         caller.lacked(state, missing);
+        // The zone can have another name since the first question.
+        if let Err(refused) = caller.zone(state, id, Needs::Zone(Level::Modify)) {
+            return refused.into_response();
+        }
     }
     answer::response_of(answer, id)
 }

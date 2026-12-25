@@ -24,7 +24,7 @@
 use crate::guard::Needs;
 use std::sync::Arc;
 use tadoru_core::UnixSeconds;
-use tadoru_core::rights::Section;
+use tadoru_core::rights::{Level, Section};
 
 use axum::Json;
 use axum::extract::rejection::PathRejection;
@@ -643,7 +643,7 @@ pub(crate) async fn check_clients(
 /// published last. So where the two differ, the check reads the zones again and checks again, as
 /// the `PATCH` does where its revision moved.
 ///
-/// Role: `operator` or `admin`. The word of the socket does not count: no command of the command
+/// Role: `operator` or `admin`, or the right `modify` on `zones`. The word of the socket does not count: no command of the command
 /// line sends it.
 #[utoipa::path(
     post,
@@ -664,8 +664,8 @@ pub(crate) async fn check_clients(
         (status = 200, body = CheckedChange, description = "The change passed every check of its `PATCH`, or its `PATCH` would make no new revision (`unchanged`). A change of `zone.toml` waits for no restart, so `waits_for_restart` holds only what an earlier change of `node.toml` or `server.toml` left waiting", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": [], "results_owed": false, "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not a JSON object of settings, a member or a setting that the body names twice, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`), a revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The `PATCH` answers the same"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 428, body = Problem, content_type = "application/problem+json", description = "The change weakens how a secondary asks its primaries, or how a later member of a secondary catalog zone would ask them by the tables of its catalog, a catalog with no member or one that is off included, from TLS or QUIC to plain DNS, or from pins to the chain of a certificate, and the request names no strong entity tag (`channel-downgrade`), as its `PATCH` is. Send it again with `If-Match` of a read of the configuration"),
@@ -689,7 +689,7 @@ pub(crate) async fn check_zone(
         &state,
         &headers,
         client,
-        Needs::modify(Section::Zones),
+        Needs::OfZone(Level::Modify),
         now_seconds,
     )
     .await
@@ -697,7 +697,7 @@ pub(crate) async fn check_zone(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    let id = match crate::zones::zone_id(path) {
+    let id = match crate::zones::zone_for(&state, &caller, path, Needs::OfZone(Level::Modify)) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };

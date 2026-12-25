@@ -10,7 +10,7 @@
 use crate::guard::Needs;
 use std::sync::Arc;
 use tadoru_core::UnixSeconds;
-use tadoru_core::rights::Section;
+use tadoru_core::rights::Level;
 
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -90,7 +90,7 @@ pub struct RecordsImported {
 /// Another file under the key, or a key that a change of records used, is `422` `key-reused`.
 /// `If-Match` takes the version of the records, as for a change of records.
 ///
-/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+/// Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
 #[utoipa::path(
     post,
     path = "/api/zones/{id}/records/import",
@@ -111,7 +111,8 @@ pub struct RecordsImported {
     responses(
         (status = 200, body = RecordsImported, description = "The merge landed, or every record of the file was in effect already. The ETag is the version of the records after it", headers(("etag" = String, description = "The version of the records after the merge, as `GET /api/zones/{id}/records` gives it")), example = json!({"command": "records:5f0c6a8d21e94b7a8c3f1d2e4b6a9c0d:0b1c2d3e4f5061728394a5b6c7d8e9f0", "result": "applied", "version": "9a1b2c3d4e5f60718293a4b5c6d7e8f9", "serial": 2026102002, "added": 2, "removed": 0, "in_effect": 5, "skipped": 1})),
         (status = 400, body = RecordProblem, content_type = "application/problem+json", description = "The id is not the id of a zone, the key, `If-Match` or the query does not read, or `replace` is not `true` or `false` (`bad-request`). Or the body is not UTF-8 (`unreadable-body`)"),
-        (status = 404, body = RecordProblem, content_type = "application/problem+json", description = "This server holds no zone with this id (`not-held`), kept under the key"),
+        (status = 403, body = RecordProblem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
+        (status = 404, body = RecordProblem, content_type = "application/problem+json", description = "This server holds no zone with this id (`not-held`), kept under the key. An account with rights on some zones alone gets `not-found` for every other id, and no key keeps it"),
         (status = 409, body = RecordProblem, content_type = "application/problem+json", description = "The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with the `rule` `kind`), which no key keeps"),
         (status = 413, body = RecordProblem, content_type = "application/problem+json", description = "The file passes 10,000 records, the skipped ones counted (`too-many-records`), at the line of the record past it. A body past 1 MiB is refused before it is read"),
         (status = 422, body = RecordRefusal, content_type = "application/problem+json", description = "The file is no zone file that a merge takes (`invalid-import`): an `$INCLUDE` line, a line that does not read, a record with no lifetime, or no record at all. Or a rule refuses the merge, which `rule` names, with `list` `file` and the `line` of the record where one caused it: of the file alone (`aname`, `named-twice`, `two-lifetimes`, `replaces-itself`, `comment-form`, `expiry-time`), kept nowhere, or of the zone (`kind`, `outside-zone`, `turned-off`, `lifetime-differs`, `replaces-record`, `cname-beside-data`, `data-at-cname`, `apex-ns-expiry`, `expiry-off`, `expiry-time`, `broken`, `change-too-large`, `too-large`, `cross-file`), kept under the key. Or the key names another request (`key-reused`), with the first answer in `first`"),
@@ -140,7 +141,7 @@ pub async fn merge(
         &headers,
         local,
         client,
-        Needs::modify(Section::Zones),
+        Needs::Zone(Level::Modify),
         now_seconds,
     )
     .await
@@ -148,7 +149,7 @@ pub async fn merge(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    let id = match crate::zones::zone_id(path) {
+    let id = match crate::zones::zone_for(&state, &caller, path, Needs::Zone(Level::Modify)) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };

@@ -355,8 +355,8 @@ async fn a_refused_keyed_check_leaves_no_ledger_entry() {
     assert_eq!(again["type"], "/problems/already-refused", "{again}");
 }
 
-/// The kind of a zone goes to a caller who has the right on it. Another caller gets the same `403` for
-/// a secondary and for a primary, with the name of the zone in the log alone. Break: say the kind first.
+/// The kind of a zone goes to a caller who has the right on it. For another caller, a secondary and a
+/// primary are not there, and the log alone has the name of the zone. Break: say the kind first.
 #[tokio::test]
 async fn a_kind_goes_to_a_caller_with_the_right_alone() {
     use tadoru_core::rights::{Level, Rights};
@@ -389,8 +389,11 @@ async fn a_kind_goes_to_a_caller_with_the_right_alone() {
     let secondary = ask("copy-test", &caller("other.test")).await;
     let primary = ask("plain-test", &caller("other.test")).await;
     drop(guard);
-    assert_eq!(secondary.0, StatusCode::FORBIDDEN, "{}", secondary.1);
-    assert_eq!(secondary, primary);
+    let absent = ask("no-zone", &caller("other.test")).await;
+    assert_eq!(absent.0, StatusCode::NOT_FOUND, "{}", absent.1);
+    for (id, (status, body)) in [("copy-test", secondary), ("plain-test", primary)] {
+        assert_eq!((status, body.replace(id, "no-zone")), absent, "{id}");
+    }
     let text = kept.text();
     assert!(text.contains("`modify` on the zone copy.test"), "{text}");
     let (status, body) = ask("copy-test", &caller("copy.test")).await;

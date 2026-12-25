@@ -18,7 +18,7 @@ use crate::guard::Needs;
 use std::path::Path as FilePath;
 use std::sync::Arc;
 use tadoru_core::Revision;
-use tadoru_core::rights::Section;
+use tadoru_core::rights::{Level, Section};
 
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -47,6 +47,16 @@ pub struct ImportQuery {
     pub serial: Option<crate::zone_changes::SerialScheme>,
 }
 
+/// Whether a request for the route `template` with `query` is an import that makes a zone.
+pub(crate) fn makes(template: &str, query: Option<&str>) -> bool {
+    template == "/api/zones/{id}/import"
+        && query.is_some_and(|query| {
+            query
+                .split('&')
+                .any(|part| part.split('=').next() == Some("name"))
+        })
+}
+
 /// Make a primary zone from the text of a master file, or replace the records of a zone that
 /// exists, in one revision.
 ///
@@ -59,7 +69,8 @@ pub struct ImportQuery {
 /// records of the zone: an `$INCLUDE` line is refused, because the file it names is on the machine
 /// that the zone came from. The body is read as UTF-8 text, whatever its `Content-Type` says.
 ///
-/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+/// Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
+/// An import with `name` makes a zone, which needs the right on `zones`.
 #[utoipa::path(
     put,
     path = "/api/zones/{id}/import",
@@ -81,8 +92,8 @@ pub struct ImportQuery {
         (status = 200, body = crate::routes::Applied, description = "Imported, with the revision it became. Without a key, the same text again changes nothing, and answers with the revision that runs. With a key, every request is recorded, so the same text again is a revision of its own, with the same files. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a query this route does not take, a `serial` that is no scheme or that comes without `name`, a body that is not UTF-8, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change. A zone that the account cannot view answers the same"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The text is no zone of this apex (`invalid-import`), such as a line that does not read or an `$INCLUDE` line, the name is not a domain name (`invalid-zone`), or the configuration with the zone would not be valid, such as a hand edit of a zone that takes updates, which no state of the zone lets an import make. A replace of a zone with `record_expiry` whose text leaves no NS record of the apex without an expiry time is `apex-ns-expiry`, with `setting` `zones`"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -108,7 +119,7 @@ pub async fn import(
         &headers,
         local,
         client,
-        Needs::modify(Section::Zones),
+        Needs::Zone(Level::Modify),
         now_seconds,
     )
     .await
@@ -116,7 +127,14 @@ pub async fn import(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    let id = match crate::zones::zone_id(path) {
+    // An import with `name` makes a zone, which a right on one zone never covers. So it is refused
+    // before the id says whether a zone is there.
+    let making = matches!(&query, Ok(Query(asked)) if asked.name.is_some());
+    let need = match making {
+        true => Needs::Right(Section::Zones, Level::Modify),
+        false => Needs::Zone(Level::Modify),
+    };
+    let id = match crate::zones::zone_for(&state, &caller, path, need) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };
@@ -184,6 +202,11 @@ pub async fn import(
         let base = view.snapshot.revision;
         #[cfg(test)]
         paused(&id).await;
+        // Again, for the view that the answers below come from. An import with a name needed the right
+        // on every zone.
+        if let Err(problem) = caller.zone_in(&state, &view.snapshot, &id, (Level::Modify, true)) {
+            return problem.into_response();
+        }
         let checked = match &named {
             Some(apex) => made(&view.snapshot, &id).map(|()| apex.clone()),
             None => replaced(&view.snapshot, &id),

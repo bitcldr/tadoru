@@ -24,7 +24,7 @@ use crate::guard::Needs;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use tadoru_core::Revision;
-use tadoru_core::rights::Section;
+use tadoru_core::rights::{Level, Section};
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -268,7 +268,7 @@ pub struct NewStubServer {
 /// its `max_members`, `zonemd` and `primary_key` where the request names them. `primary_key` signs
 /// the transfer of its own copy. Its sync makes its members once its first copy loads.
 ///
-/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+/// Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
 #[utoipa::path(
     post,
     path = "/api/zones",
@@ -1404,7 +1404,7 @@ pub(crate) async fn repeated(
 /// catalog zone goes with each member that it made, the zones whose `member_of` names it, in the
 /// same revision. A member of one is not deleted here: the next sync of its catalog makes it again.
 ///
-/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+/// Role: `operator` or `admin`, or the right `delete` on `zones` or on this zone, or the server's own uid or root on the socket.
 #[utoipa::path(
     delete,
     path = "/api/zones/{id}",
@@ -1416,11 +1416,11 @@ pub(crate) async fn repeated(
         ("x-csrf-token" = Option<String>, Header, description = "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token"),
     ),
     responses(
-        (status = 200, body = crate::routes::Applied, description = "Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
+        (status = 200, body = crate::routes::Applied, description = "Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try. An account whose right is on this zone alone gets `404` for the repeat, because the zone is not there any more", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. A secondary catalog zone lists the zone (`catalog-member`): remove it at the producer of the catalog, or remove the catalog. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The configuration without the zone would not be valid"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -1440,7 +1440,7 @@ pub async fn delete(
         &headers,
         local,
         client,
-        Needs::delete(Section::Zones),
+        Needs::Zone(Level::Delete),
         now_seconds,
     )
     .await
@@ -1448,7 +1448,7 @@ pub async fn delete(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    let id = match crate::zones::zone_id(path) {
+    let id = match crate::zones::zone_for(&state, &caller, path, Needs::Zone(Level::Delete)) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };
@@ -1476,6 +1476,12 @@ pub async fn delete(
             return unpublished();
         };
         let base = view.snapshot.revision;
+        #[cfg(test)]
+        crate::zone_consumer::before_the_delete();
+        // Again, for the view that the answers below come from.
+        if let Err(problem) = caller.zone_in(&state, &view.snapshot, &id, (Level::Delete, true)) {
+            return problem.into_response();
+        }
         // A zone of an operator, a stub zone or the local root. A zone of this server is a 404,
         // and nothing reaches the applier for it but the refusal of a key.
         if !held_id(&view.snapshot, &id) {
@@ -1543,8 +1549,6 @@ pub async fn delete(
                     .map(|member| FilePath::new(zone_store::zones::DIR).join(member.as_str())),
             )
             .collect();
-        #[cfg(test)]
-        crate::zone_consumer::before_the_delete();
         // The files that the revision of the check holds, which the applier deletes only where
         // that revision still runs.
         let files: Vec<PathBuf> = match recorded_files(&state, base.value(), deadline).await {
@@ -1645,7 +1649,7 @@ pub(crate) fn unlisted(why: &str) -> axum::response::Response {
 
 /// Change settings of the `zone.toml` of a zone, one at a time. Anything left out is left alone.
 ///
-/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+/// Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
 #[utoipa::path(
     patch,
     path = "/api/zones/{id}",
@@ -1665,8 +1669,8 @@ pub(crate) fn unlisted(why: &str) -> axum::response::Response {
         (status = 200, body = crate::routes::Applied, description = "Applied, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not a JSON object of settings, a member or a setting that the body names twice, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none. A `428` of a weaker channel is not kept: it records nothing, so the same key goes again with the tag of a read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 428, body = Problem, content_type = "application/problem+json", description = "The change weakens how a secondary asks its primaries, or how a later member of a secondary catalog zone would ask them by the tables of its catalog, a catalog with no member or one that is off included, from TLS or QUIC to plain DNS, or from pins to the chain of a certificate, whatever key of the body causes it, and the request names no strong entity tag (`channel-downgrade`). `If-Match` absent, `*` or weak tags alone confirm nothing. Nothing is recorded, so the same change with the same key goes again with `If-Match` of a read of the configuration. A stale tag then gets the `409`, which the key keeps, so the change goes again with a new key"),
@@ -1693,7 +1697,7 @@ pub async fn patch(
         &headers,
         local,
         client,
-        Needs::modify(Section::Zones),
+        Needs::OfZone(Level::Modify),
         now_seconds,
     )
     .await
@@ -1701,7 +1705,7 @@ pub async fn patch(
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    let id = match crate::zones::zone_id(path) {
+    let id = match crate::zones::zone_for(&state, &caller, path, Needs::OfZone(Level::Modify)) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };

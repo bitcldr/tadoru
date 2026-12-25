@@ -1802,7 +1802,8 @@ export type ConsumerRow = {
      */
     members: Array<ConsumerMemberRow>;
     /**
-     * Why, in the words of the log, for every state but `valid`, `off` and `pending`.
+     * Why, in the words of the log, for every state but `valid`, `off` and `pending`. For `failed` and
+     * `over-limit`, an account that cannot view every zone reads fixed words.
      */
     reason?: string;
     /**
@@ -6935,7 +6936,8 @@ export type RefusedRow = {
     name: string;
     /**
      * Why: `reserved`, `out-of-scope`, `not-taken`, `clash`, `below-zone`, `below-forward`,
-     * `above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`.
+     * `above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`. `withheld` where
+     * the member meets something of this server and the account cannot view every zone.
      */
     reason: string;
 };
@@ -10332,7 +10334,8 @@ export type ZoneRow = {
     catalog_groups?: Array<string>;
     /**
      * The `catalog_leaving` that the `zone.toml` of a primary or a secondary zone writes: the id
-     * of the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none.
+     * of the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none,
+     * and where the account cannot view that catalog zone.
      * Present on `GET /api/zones/{id}` alone.
      */
     catalog_leaving?: string;
@@ -10391,7 +10394,8 @@ export type ZoneRow = {
     local_root?: LocalRootField;
     /**
      * The id of the secondary catalog zone of this server that made the zone, the `member_of` of
-     * its `zone.toml`. Absent for a zone that no secondary catalog zone made. `member_of` names
+     * its `zone.toml`. Absent for a zone that no secondary catalog zone made, and where
+     * the account cannot view that catalog zone, and `member` is then absent too. `member_of` names
      * the catalog zone that lists the zone, a key apart: a member can be in both.
      */
     made_by?: string;
@@ -10403,7 +10407,8 @@ export type ZoneRow = {
     member?: MemberRow;
     /**
      * The id of the catalog zone of this server that lists the zone, the `catalog` of its
-     * `zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and
+     * `zone.toml`. Absent for a zone that names none, and where the account cannot view the catalog
+     * zone: `catalog`, `catalog_groups` and `catalog_epoch` are then absent too. The catalog zone can be off or stopped, and
      * it still lists the zone.
      */
     member_of?: string;
@@ -15606,7 +15611,7 @@ export type ListErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -15623,7 +15628,7 @@ export type ListError = ListErrors[keyof ListErrors];
 
 export type ListResponses = {
     /**
-     * Each zone of an operator that the running revision holds, by id, the local root among them with `in_use` and `reason` in `local_root`. A zone that the server holds itself, such as `localhost`, is not listed
+     * Each zone of an operator that the running revision holds and that the account can view, by id, the local root among them with `in_use` and `reason` in `local_root`. A zone that the server holds itself, such as `localhost`, is not listed
      */
     200: Array<ZoneRow>;
 };
@@ -15748,11 +15753,11 @@ export type DeleteErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator, no stub zone and no local root with this id
+     * The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -15789,7 +15794,7 @@ export type DeleteError = DeleteErrors[keyof DeleteErrors];
 
 export type DeleteResponses = {
     /**
-     * Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try
+     * Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try. An account whose right is on this zone alone gets `404` for the repeat, because the zone is not there any more
      */
     200: Applied;
 };
@@ -15818,11 +15823,11 @@ export type OneErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator and no local root with this id
+     * The running revision holds no zone of an operator and no local root with this id. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -15887,11 +15892,11 @@ export type PatchErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator, no stub zone and no local root with this id
+     * The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -15974,11 +15979,11 @@ export type ReleaseErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone with this id
+     * The running revision holds no zone with this id. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -16063,11 +16068,11 @@ export type CheckZoneErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator, no stub zone and no local root with this id
+     * The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -16151,11 +16156,11 @@ export type CheckpointErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone
+     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -16238,11 +16243,11 @@ export type ConvertErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator, no secondary and no stub zone with this id
+     * The running revision holds no zone of an operator, no secondary and no stub zone with this id. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -16329,11 +16334,11 @@ export type CheckErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator, no secondary and no stub zone with this id, as the convert answers
+     * The running revision holds no zone of an operator, no secondary and no stub zone with this id, as the convert answers. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -16403,11 +16408,11 @@ export type ExportErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve
+     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -16467,11 +16472,11 @@ export type FreezeErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve
+     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -16566,11 +16571,11 @@ export type ImportErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change
+     * With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -16666,11 +16671,11 @@ export type RecordsErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve
+     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -16734,11 +16739,11 @@ export type ChangeErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
-    403: Problem;
+    403: RecordProblem;
     /**
-     * This server holds no zone with this id (`not-held`), kept under the key
+     * This server holds no zone with this id (`not-held`), kept under the key. An account with rights on some zones alone gets `not-found` for every other id, and no key keeps it
      */
     404: RecordProblem;
     /**
@@ -16832,11 +16837,11 @@ export type MergeErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
-    403: Problem;
+    403: RecordProblem;
     /**
-     * This server holds no zone with this id (`not-held`), kept under the key
+     * This server holds no zone with this id (`not-held`), kept under the key. An account with rights on some zones alone gets `not-found` for every other id, and no key keeps it
      */
     404: RecordProblem;
     /**
@@ -16911,11 +16916,11 @@ export type RefreshErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator, no stub zone and no local root with this id
+     * The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**
@@ -16994,11 +16999,11 @@ export type ThawErrors = {
      */
     401: Problem;
     /**
-     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
-     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve
+     * The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same
      */
     404: Problem;
     /**

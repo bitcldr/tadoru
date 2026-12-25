@@ -98,8 +98,8 @@ pub(crate) fn member_refusal(
 
 #[cfg(test)]
 thread_local! {
-    /// What a test runs in a deletion of a zone, between the read of the view and the read of the
-    /// files: a change of another writer that lands in between.
+    /// What a test runs in a deletion of a zone, right after the read of the view and before each check
+    /// of it: a change of another writer that lands in between.
     pub(crate) static BEFORE_THE_DELETE: std::cell::RefCell<Vec<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(Vec::new());
 }
@@ -155,7 +155,8 @@ pub struct ConsumerRow {
     /// Where the catalog stands: what its last plan found. `pending` where the refresh task has
     /// not planned it yet, as for a moment after a revision, or where no task reports.
     pub state: ConsumerState,
-    /// Why, in the words of the log, for every state but `valid`, `off` and `pending`.
+    /// Why, in the words of the log, for every state but `valid`, `off` and `pending`. For `failed` and
+    /// `over-limit`, an account that cannot view every zone reads fixed words.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub reason: Option<String>,
@@ -422,8 +423,34 @@ pub struct RefusedRow {
     /// Its label in the catalog.
     pub label: String,
     /// Why: `reserved`, `out-of-scope`, `not-taken`, `clash`, `below-zone`, `below-forward`,
-    /// `above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`.
+    /// `above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`. `withheld` where
+    /// the member meets something of this server and the account cannot view every zone.
     pub reason: String,
+}
+
+impl ConsumerRow {
+    /// Take out what tells of zones that the caller cannot view. The members, and the catalog zone that
+    /// one of them moves to, are the content of the catalog zone and stay. A member that was refused for
+    /// a zone or a rule of this server tells that it is there. So can the words of a sync that failed,
+    /// and those of a bound of all zones.
+    pub(crate) fn withhold(&mut self) {
+        for refused in &mut self.refused {
+            // The reasons that the content of the catalog and its own settings give.
+            if !matches!(
+                refused.reason.as_str(),
+                "reserved" | "out-of-scope" | "not-taken" | "witness-budget"
+            ) {
+                refused.reason = String::from("withheld");
+            }
+        }
+        if matches!(self.state, ConsumerState::Failed | ConsumerState::OverLimit) {
+            self.reason = self.reason.take().map(|_| {
+                String::from(
+                    "the reason can name a zone that this account cannot view, so ask an operator",
+                )
+            });
+        }
+    }
 }
 
 /// A plan of a secondary catalog zone that waits for the operator.
@@ -777,7 +804,7 @@ mod key_tests;
 mod patch_tests;
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod read_tests;
+pub(crate) mod read_tests;
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod release_tests;

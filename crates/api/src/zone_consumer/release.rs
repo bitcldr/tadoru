@@ -4,7 +4,7 @@
 
 use crate::guard::Needs;
 use std::time::Duration;
-use tadoru_core::rights::Section;
+use tadoru_core::rights::Level;
 
 use axum::Json;
 use axum::extract::{Path, State, rejection::PathRejection};
@@ -89,7 +89,7 @@ const PATH: &str = "/api/zones/{id}/catalog/release";
 /// the plan changed, the release is refused, and the operator reads the new plan first. The report
 /// of the zone shows the outcome before the answer comes.
 ///
-/// Role: `operator` or `admin`, or the server's own uid or root on the socket.
+/// Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
 #[utoipa::path(
     post,
     path = "/api/zones/{id}/catalog/release",
@@ -103,8 +103,8 @@ const PATH: &str = "/api/zones/{id}/catalog/release";
         (status = 200, body = Released, description = "The plan applied as a revision", example = json!({"last_sync": {"at": 1796032800, "outcome": "applied", "revision": 412, "added": 0, "removed": 12, "changed": 1}})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, or the body is not JSON"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone with this id"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone with this id. A zone that the account cannot view answers the same"),
         (status = 409, body = CatalogMoved, content_type = "application/problem+json", description = "A `CatalogMoved` for `catalog-moved`, and a `Problem` for every other `type`. The zone is no secondary catalog zone (`zone-kind`, with `setting` `kind`). No plan of the catalog waits (`catalog-not-held`). The plan that waits has another digest now (`catalog-moved`, with `setting` `digest` and `held`, the plan of now or `null`): read the zone, and release the new plan. A bound of the syncs of a day holds the catalog, or the server does not trust its clock yet (`catalog-paced`, with `Retry-After` where the moment is known). The refresh task does not follow the catalog zone yet, as for a moment after a revision (`zone-pending`): send it again"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A body without the JSON content type"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body holds a key other than `digest`, or `digest` is not 64 hex characters (`unreadable-body`, with `setting` `digest`)"),
@@ -141,12 +141,13 @@ async fn released(
         headers,
         local,
         client,
-        Needs::modify(Section::Zones),
+        Needs::OfZone(Level::Modify),
         now_seconds,
     )
     .await
     .map_err(Problem::into_response)?;
-    let id = crate::zones::zone_id(path).map_err(Problem::into_response)?;
+    let id = crate::zones::zone_for(state, &caller, path, Needs::OfZone(Level::Modify))
+        .map_err(Problem::into_response)?;
     let digest = digest_of(headers, body).map_err(Problem::into_response)?;
     let Some(view) = state.config.zones().zone_view() else {
         return Err(crate::zone_changes::unpublished());

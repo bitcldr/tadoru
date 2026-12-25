@@ -132,8 +132,35 @@ const TABLE: &[Row] = &[
     ("DELETE", "/api/tokens/{token}", Old::Own, None, false),
 ];
 
+/// The routes that name one zone and change its settings, or make another kind of zone of it. A right on
+/// that zone does not cover them.
+const SETTINGS_OF_A_ZONE: [(&str, &str); 5] = [
+    ("PATCH", "/api/zones/{id}"),
+    ("POST", "/api/zones/{id}/check"),
+    ("POST", "/api/zones/{id}/convert"),
+    ("POST", "/api/zones/{id}/convert/check"),
+    ("POST", "/api/zones/{id}/catalog/release"),
+];
+
+/// The right on a section that opens a route for every object of it.
+fn on_the_section(need: Needs) -> Option<(Section, Level)> {
+    match need {
+        Needs::Right(section, level) => Some((section, level)),
+        Needs::Zones => Some((Section::Zones, Level::View)),
+        Needs::Zone(level) | Needs::OfZone(level) => Some((Section::Zones, level)),
+        Needs::Open | Needs::Own | Needs::Admin => None,
+    }
+}
+
 fn need_of(row: &Row) -> Needs {
     match (row.2, row.3) {
+        (_, Some((Section::Zones, Level::View))) if row.1 == "/api/zones" => Needs::Zones,
+        (_, Some((Section::Zones, level))) if row.1.starts_with("/api/zones/{id}") => {
+            match SETTINGS_OF_A_ZONE.contains(&(row.0, row.1)) {
+                true => Needs::OfZone(level),
+                false => Needs::Zone(level),
+            }
+        }
         (_, Some((section, level))) => Needs::Right(section, level),
         (Old::Open, None) => Needs::Open,
         (Old::Own, None) => Needs::Own,
@@ -179,10 +206,10 @@ fn no_old_role_gained_or_lost_a_route() {
                 Old::Admin => role == Role::Admin,
             };
             let rights = Rights::of_role(role);
-            let now = match need_of(row) {
-                Needs::Open | Needs::Own => true,
-                Needs::Admin => rights.allows(&Touched::AdminOnly { proof: false }),
-                Needs::Right(section, level) => rights.allows(&Touched::Section(section, level)),
+            let need = need_of(row);
+            let now = match on_the_section(need) {
+                Some((section, level)) => rights.allows(&Touched::Section(section, level)),
+                None => need != Needs::Admin || rights.allows(&Touched::AdminOnly { proof: false }),
             };
             assert_eq!(now, before, "{} {} for {role:?}", row.0, row.1);
         }
@@ -222,11 +249,6 @@ fn give(state: &ApiState, holder: Holder<'_>, old: &Grants, new: &Grants) {
 
 fn on_section(section: Section, level: Level) -> Grants {
     Grants::new([(section, level)], []).unwrap()
-}
-
-fn on_zone(level: Level) -> Grants {
-    let apex = dns_proto::Name::from_text("home.lan").unwrap();
-    Grants::new([], [(apex, level)]).unwrap()
 }
 
 /// A group of the account `id` with `role` and `grants`.
@@ -320,9 +342,9 @@ async fn one_right_opens_its_routes_and_no_other() {
             give(&state, Holder::Account(&id), &held, &next);
             held = next;
             let who = format!("{} {}", section.label(), level.label());
-            walk(&router, &token, &who, |need| match need {
-                Needs::Right(on, asked) => on == section && asked <= level,
-                other => own(other),
+            walk(&router, &token, &who, |need| match on_the_section(need) {
+                Some((on, asked)) => on == section && asked <= level,
+                None => own(need),
             })
             .await;
         }
@@ -339,10 +361,11 @@ async fn each_role_and_an_admin_by_a_group_pass_their_routes() {
         let (_dir, state, _manager, token) = crate::testing::served_as(role);
         let router = crate::testing::router(state, Door::Api);
         let rights = Rights::of_role(role);
-        walk(&router, &token, role.label(), |need| match need {
-            Needs::Right(section, level) => rights.allows(&Touched::Section(section, level)),
-            Needs::Admin => role == Role::Admin,
-            Needs::Open | Needs::Own => true,
+        walk(&router, &token, role.label(), |need| {
+            match on_the_section(need) {
+                Some((section, level)) => rights.allows(&Touched::Section(section, level)),
+                None => need != Needs::Admin || role == Role::Admin,
+            }
         })
         .await;
     }
@@ -455,21 +478,6 @@ async fn an_admin_by_a_group_is_an_admin_in_each_handler() {
             "{said}"
         );
     }
-}
-
-/// A right on a zone opens no route, not even one of that zone, as long as no handler looks at the
-/// zone. Break: let the guard pass a caller with a right on any zone.
-#[tokio::test]
-async fn a_right_on_a_zone_opens_no_route_yet() {
-    let (_dir, state, token, id) = limited();
-    give(
-        &state,
-        Holder::Account(&id),
-        &Grants::default(),
-        &on_zone(Level::Delete),
-    );
-    let router = crate::testing::router(state, Door::Api);
-    walk(&router, &token, "a zone", |need| need == Needs::Own).await;
 }
 
 /// The word of the kernel passes each row that takes the socket, the six of an admin too, and its

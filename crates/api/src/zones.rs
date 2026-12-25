@@ -9,7 +9,7 @@
 
 use crate::guard::Needs;
 use std::sync::Arc;
-use tadoru_core::rights::Section;
+use tadoru_core::rights::Level;
 
 use axum::Json;
 use axum::extract::rejection::{PathRejection, QueryRejection};
@@ -249,7 +249,8 @@ pub struct ZoneRow {
     #[schema(nullable = false)]
     pub catalog: Option<crate::zone_catalog::CatalogField>,
     /// The id of the catalog zone of this server that lists the zone, the `catalog` of its
-    /// `zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and
+    /// `zone.toml`. Absent for a zone that names none, and where the account cannot view the catalog
+    /// zone: `catalog`, `catalog_groups` and `catalog_epoch` are then absent too. The catalog zone can be off or stopped, and
     /// it still lists the zone.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -260,7 +261,8 @@ pub struct ZoneRow {
     #[schema(nullable = false)]
     pub catalog_groups: Option<Vec<String>>,
     /// The `catalog_leaving` that the `zone.toml` of a primary or a secondary zone writes: the id
-    /// of the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none.
+    /// of the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none,
+    /// and where the account cannot view that catalog zone.
     /// Present on `GET /api/zones/{id}` alone.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -284,7 +286,8 @@ pub struct ZoneRow {
     #[schema(nullable = false)]
     pub local_root: Option<crate::zone_local_root::LocalRootField>,
     /// The id of the secondary catalog zone of this server that made the zone, the `member_of` of
-    /// its `zone.toml`. Absent for a zone that no secondary catalog zone made. `member_of` names
+    /// its `zone.toml`. Absent for a zone that no secondary catalog zone made, and where
+    /// the account cannot view that catalog zone, and `member` is then absent too. `member_of` names
     /// the catalog zone that lists the zone, a key apart: a member can be in both.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -714,7 +717,8 @@ pub enum ZoneEdits {
 
 /// The zones of an operator, by id.
 ///
-/// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on one zone, or the server's own uid or root on the socket. The list holds
+/// the zones that the caller can view.
 #[utoipa::path(
     get,
     path = "/api/zones",
@@ -723,10 +727,11 @@ pub enum ZoneEdits {
         (
             status = 200,
             body = Vec<ZoneRow>,
-            description = "Each zone of an operator that the running revision holds, by id, the local root among them with `in_use` and `reason` in `local_root`. A zone that the server holds itself, such as `localhost`, is not listed",
+            description = "Each zone of an operator that the running revision holds and that the account can view, by id, the local root among them with `in_use` and `reason` in `local_root`. A zone that the server holds itself, such as `localhost`, is not listed",
             example = json!([{"id": "example-net", "name": "example.net.", "kind": "primary", "enabled": true, "state": "dynamic", "serial": 2026101801, "records": 12, "records_off": 1}, {"id": "lab-test", "name": "lab.test.", "kind": "primary", "enabled": true, "state": "frozen", "frozen_since": 1789137404, "serial": 7, "records": 3, "records_off": 0}]),
         ),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account has no right to view this (`forbidden`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The read of the zones did not finish"),
     ),
@@ -737,27 +742,27 @@ pub async fn list(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(
-        &state,
-        &headers,
-        local,
-        client,
-        Needs::view(Section::Zones),
-        now_seconds,
-    )
-    .await
-    {
-        return problem.into_response();
-    }
-    match rows(&state, None) {
-        Ok((_, rows)) => Json(rows).into_response(),
+    let caller =
+        match auth::reader_or_socket(&state, &headers, local, client, Needs::Zones, now_seconds)
+            .await
+        {
+            Ok(caller) => caller,
+            Err(problem) => return problem.into_response(),
+        };
+    let listed = view_of(&state).and_then(|view| {
+        let mut rows = rows_in(&state, &view, None)?;
+        shown_to(&caller, &view.snapshot, &mut rows);
+        Ok(rows)
+    });
+    match listed {
+        Ok(rows) => Json(rows).into_response(),
         Err(problem) => problem.into_response(),
     }
 }
 
 /// One zone of an operator.
 ///
-/// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
 #[utoipa::path(
     get,
     path = "/api/zones/{id}",
@@ -776,7 +781,8 @@ pub async fn list(
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no local root with this id"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account has no right to view this (`forbidden`)"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator and no local root with this id. A zone that the account cannot view answers the same"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The read of the zones did not finish"),
     ),
@@ -788,23 +794,17 @@ pub async fn one(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(
-        &state,
-        &headers,
-        local,
-        client,
-        Needs::view(Section::Zones),
-        now_seconds,
-    )
-    .await
-    {
-        return problem.into_response();
-    }
-    let id = match zone_id(path) {
+    let need = Needs::Zone(Level::View);
+    let caller =
+        match auth::reader_or_socket(&state, &headers, local, client, need, now_seconds).await {
+            Ok(caller) => caller,
+            Err(problem) => return problem.into_response(),
+        };
+    let id = match zone_for(&state, &caller, path, need) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };
-    let view = match view_of(&state) {
+    let view = match seen_by(&state, &caller, &id) {
         Ok(view) => view,
         Err(problem) => return problem.into_response(),
     };
@@ -974,13 +974,18 @@ pub async fn one(
                     row.first_serial = Some(first);
                     row.served_serial = Some(served);
                 }
+                let mut shown = vec![row];
+                shown_to(&caller, &view.snapshot, &mut shown);
+                let Some(row) = shown.pop() else {
+                    return absent(&id).into_response();
+                };
                 // The stub state moves with the clock and the ANAME states with each sample, with
                 // no new revision, so no cache keeps the answer. The entity tag is the revision
                 // and its record, which `If-Match` of a change takes.
                 let answer = tagged(&state, revision.value(), Json(row)).await;
                 ([(axum::http::header::CACHE_CONTROL, "no-store")], answer).into_response()
             }
-            None => Problem::not_found(format!("no zone {id}")).into_response(),
+            None => absent(&id).into_response(),
         },
         Err(problem) => problem.into_response(),
     }
@@ -1012,13 +1017,29 @@ pub(crate) async fn journal_of(state: &ApiState, id: &zone::ZoneId) -> bool {
     )
 }
 
-/// The rows of the zones of an operator in the view that the applier last published, by id, or of
-/// the one zone `only`, with the revision they come from. The view is one pointer with no lock,
-/// and its snapshot and its states belong to one moment. A view whose states do not read, such as
-/// one whose revision has no record that reads, is a 503 rather than a zone that reads as healthy.
-fn rows(state: &ApiState, only: Option<&zone::ZoneId>) -> Result<(u64, Vec<ZoneRow>), Problem> {
-    let view = view_of(state)?;
-    Ok((view.snapshot.revision.value(), rows_in(state, &view, only)?))
+/// Leave in `rows` what `caller` can view of `snapshot`: the zones, and in each row no id of a catalog
+/// zone that is hidden from the caller.
+fn shown_to(caller: &auth::Caller, snapshot: &settings::Snapshot, rows: &mut Vec<ZoneRow>) {
+    if caller.views_every_zone() {
+        return;
+    }
+    let sees = |id: &str| zone::ZoneId::new(id).is_ok_and(|id| caller.sees(snapshot, &id));
+    rows.retain(|row| sees(&row.id));
+    for row in rows {
+        // What the zone is to a hidden catalog zone goes with the id of that zone.
+        if row.made_by.take_if(|id| !sees(id)).is_some() {
+            row.member = None;
+        }
+        if row.member_of.take_if(|id| !sees(id)).is_some() {
+            row.catalog = None;
+            row.catalog_groups = None;
+            row.catalog_epoch = None;
+        }
+        row.catalog_leaving.take_if(|id| !sees(id));
+        if let Some(crate::zone_catalog::CatalogField::Consumer(consumer)) = &mut row.catalog {
+            consumer.withhold();
+        }
+    }
 }
 
 /// The tries of the learned stub `stub` that is on, from `tried`, the report of the refresh task,
@@ -1047,8 +1068,10 @@ fn with_tries(
         .map(crate::zone_refresh::seconds_up);
 }
 
-/// The rows of [`rows`], from `view`: the zones of an operator, the stub zones and the local root,
-/// by id. The row of the local root reads the look of its slot through `state`.
+/// The rows of `view`, or of the one zone `only`: the zones of an operator, the stub zones and the local
+/// root, by id. The view is one pointer with no lock, and its snapshot and its states belong to one
+/// moment. A view whose states do not read, such as one whose revision has no record that reads, is a 503
+/// rather than a zone that reads as healthy. The row of the local root reads the look of its slot through `state`.
 fn rows_in(
     state: &ApiState,
     view: &config::command::view::ZoneView,
@@ -1334,8 +1357,27 @@ pub(crate) fn no_zone(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> Probl
             "{id} is a stub zone, which holds no records, and this route serves zones with records \
              alone"
         )),
-        false => Problem::not_found(format!("no zone {id}")),
+        false => absent(id),
     }
+}
+
+/// The 404 of a zone that is not there, and of one that the caller cannot view.
+pub(crate) fn absent(id: &zone::ZoneId) -> Problem {
+    Problem::not_found(format!("no zone {id}"))
+}
+
+/// The id that `path` names, once `caller` has what `need` names for that zone
+/// ([`auth::Caller::zone`]). Each route of one zone gets its id here, before it looks at anything else
+/// of the request.
+pub(crate) fn zone_for(
+    state: &ApiState,
+    caller: &auth::Caller,
+    path: Result<Path<String>, PathRejection>,
+    need: Needs,
+) -> Result<zone::ZoneId, Problem> {
+    let id = zone_id(path)?;
+    caller.zone(state, &id, need)?;
+    Ok(id)
 }
 
 /// The view of the zones that the applier last published, or a 503 before the first.
@@ -1345,6 +1387,18 @@ fn view_of(state: &ApiState) -> Result<Arc<config::command::view::ZoneView>, Pro
         .zones()
         .zone_view()
         .ok_or_else(|| Problem::unavailable("the state of the zones is not published yet"))
+}
+
+/// The view that a read of zone `id` answers from, where `caller` can view the zone in it: the zone can
+/// have got another name since the first question.
+pub(crate) fn seen_by(
+    state: &ApiState,
+    caller: &auth::Caller,
+    id: &zone::ZoneId,
+) -> Result<Arc<config::command::view::ZoneView>, Problem> {
+    let view = view_of(state)?;
+    caller.zone_in(state, &view.snapshot, id, (Level::View, true))?;
+    Ok(view)
 }
 
 /// The state of each zone of `view`, or a 503 that says why the states do not read.
@@ -1606,7 +1660,7 @@ pub struct RecordLine {
 
 /// The records of a zone at its head, in pages.
 ///
-/// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
 #[utoipa::path(
     get,
     path = "/api/zones/{id}/records",
@@ -1626,7 +1680,8 @@ pub struct RecordLine {
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the page asks for no record, a page after the first names no version, or the filter does not read: a `name` that is no DNS name or an absolute name outside the zone (`setting` `name`), or a `type` that is no type (`setting` `type`)"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The page names a version that moved, so it cannot come from the same records as the page before. Or the zone is the local root, whose records no route reads (`zone-kind`, with `setting` `kind`): the root zone is published by IANA"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account has no right to view this (`forbidden`)"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, a secondary zone is stopped or its copy passed its deadline, or the state of the zones does not read or lacks an input of the version of the zone"),
     ),
@@ -1639,19 +1694,13 @@ pub async fn records(
     path: Result<Path<String>, PathRejection>,
     asked: Result<axum::extract::Query<RecordsAt>, QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(
-        &state,
-        &headers,
-        local,
-        client,
-        Needs::view(Section::Zones),
-        now_seconds,
-    )
-    .await
-    {
-        return problem.into_response();
-    }
-    let id = match zone_id(path) {
+    let need = Needs::Zone(Level::View);
+    let caller =
+        match auth::reader_or_socket(&state, &headers, local, client, need, now_seconds).await {
+            Ok(caller) => caller,
+            Err(problem) => return problem.into_response(),
+        };
+    let id = match zone_for(&state, &caller, path, need) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };
@@ -1678,7 +1727,7 @@ pub async fn records(
         return Problem::bad_request("a page after the first names the version of the page before")
             .into_response();
     }
-    let view = match view_of(&state) {
+    let view = match seen_by(&state, &caller, &id) {
         Ok(view) => view,
         Err(problem) => return problem.into_response(),
     };
@@ -1742,7 +1791,7 @@ pub async fn records(
 /// reads as a comment. ANAME lines are the exception: only this server reads them, and another
 /// server refuses them.
 ///
-/// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
 #[utoipa::path(
     get,
     path = "/api/zones/{id}/export",
@@ -1758,7 +1807,8 @@ pub async fn records(
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "The account has no right to view this (`forbidden`)"),
+        (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "`zone-unloaded`: a secondary zone that holds no copy yet, so there is no record to export. Or the zone is the local root, whose records no route reads (`zone-kind`, with `setting` `kind`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, a secondary zone is stopped or its copy passed its deadline, or the state of the zones does not read or lacks an input of the version of the zone"),
@@ -1771,23 +1821,17 @@ pub async fn export(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(
-        &state,
-        &headers,
-        local,
-        client,
-        Needs::view(Section::Zones),
-        now_seconds,
-    )
-    .await
-    {
-        return problem.into_response();
-    }
-    let id = match zone_id(path) {
+    let need = Needs::Zone(Level::View);
+    let caller =
+        match auth::reader_or_socket(&state, &headers, local, client, need, now_seconds).await {
+            Ok(caller) => caller,
+            Err(problem) => return problem.into_response(),
+        };
+    let id = match zone_for(&state, &caller, path, need) {
         Ok(id) => id,
         Err(problem) => return problem.into_response(),
     };
-    let view = match view_of(&state) {
+    let view = match seen_by(&state, &caller, &id) {
         Ok(view) => view,
         Err(problem) => return problem.into_response(),
     };

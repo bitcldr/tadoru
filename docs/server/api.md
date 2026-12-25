@@ -2246,16 +2246,17 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 The zones of an operator, by id.
 
-Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
+Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on one zone, or the server's own uid or root on the socket. The list holds
+the zones that the caller can view.
 
 This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | array of [`ZoneRow`](#schema-zonerow) as `application/json` | Each zone of an operator that the running revision holds, by id, the local root among them with `in_use` and `reason` in `local_root`. A zone that the server holds itself, such as `localhost`, is not listed |
+| 200 | array of [`ZoneRow`](#schema-zonerow) as `application/json` | Each zone of an operator that the running revision holds and that the account can view, by id, the local root among them with `in_use` and `reason` in `local_root`. A zone that the server holds itself, such as `localhost`, is not listed |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
@@ -2307,7 +2308,7 @@ A secondary catalog zone gets its `zone.toml` alone, with its primaries, its `me
 its `max_members`, `zonemd` and `primary_key` where the request names them. `primary_key` signs
 the transfer of its own copy. Its sync makes its members once its first copy loads.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -2369,7 +2370,7 @@ is deleted the same way: its `zone.toml`, and its `records.zone` where it is a s
 catalog zone goes with each member that it made, the zones whose `member_of` names it, in the
 same revision. A member of one is not deleted here: the next sync of its catalog makes it again.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `delete` on `zones` or on this zone, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -2380,11 +2381,11 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Applied`](#schema-applied) as `application/json` | Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try |
+| 200 | [`Applied`](#schema-applied) as `application/json` | Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try. An account whose right is on this zone alone gets `404` for the repeat, because the zone is not there any more |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. A secondary catalog zone lists the zone (`catalog-member`): remove it at the producer of the catalog, or remove the catalog. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -2410,7 +2411,7 @@ curl -s -X DELETE --unix-socket $S -H "$A" \
 
 One zone of an operator.
 
-Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
+Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -2421,8 +2422,8 @@ Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the se
 | 200 | [`ZoneRow`](#schema-zonerow) as `application/json` | The zone, as the list shows it. A stub zone adds `stub`: where its servers come from, its `dnssec` and `rebind_protection` settings, and where its last refresh stands. A secondary zone adds `secondary`: its primaries, its `notify_from`, the bounds of its timers, where its copy stands as `state`, the copy it holds with its `serial`, the primary that sent it as `from`, the end of its transfer as `transferred`, its last check that found it current as `checked`, and its `expires`, the timers of that copy, and its last try with the times of the next check and of the next ask. It names the `zonemd` of its `zone.toml`, or `null` where it takes `zones.zonemd`, and the last ZONEMD verification of a copy as `verification`. A secondary zone with no copy yet, or whose copy expired, names that in `serving`, as `unloaded` or `expired`, and carries no `records` count. A zone with ANAME records adds `anames`: where the set of each owner stands. A primary, a catalog or a secondary zone adds `replication`: what its `zone.toml` names for zone transfers and NOTIFY, with `null` for a key that it leaves to `[zones]`. A primary zone also adds `ns_ttl`: the `ns_ttl` of its `zone.toml` or null, and the lifetime of a new NS set. A primary zone also adds `record_expiry`: whether its records take an expiry time. A primary zone also adds `default_ttl` and `serial_scheme`, each with the key of its `zone.toml` as `set` (null where the file names none) and the value that applies as `in_force`, and `update`: its `[update]` table as the file writes it, which `PATCH` writes by `update.allow` and the two keys of `update.aging`, with `allow` and `aging` null where the file has none, and absent where the file did not read, or the server could not read it now (no free place, or past 2 s), and a line of the log says which. A catalog zone adds `catalog`: an object with each member that it lists, with its label, its groups, its `coo` and its salt, and takes none of `ns_ttl`, `record_expiry`, `default_ttl`, `serial_scheme` and `update`. A primary, a catalog or a secondary zone adds `query_from` where its `zone.toml` writes it. A primary that names a catalog zone adds `catalog`, the id of that catalog zone, and each of `catalog_groups`, `catalog_leaving` and `catalog_epoch` that its `zone.toml` writes. A secondary catalog zone adds `catalog` as an object of its own: its `member_names` and `max_members`, its `member` table and its `group` profiles in the shape that `PATCH` takes, its members, the members that its last plan refused, a plan that waits, its last sync, and its `state`, `pending` until the refresh task plans it. A member of a secondary catalog zone adds `made_by`, the id of that catalog zone, and `member`: its label, its groups, its profile and the member settings that its own `zone.toml` writes. Each of these keys is absent where it does not apply, never null. A zone whose apex has a row in the serial witness adds `served_serial` and `first_serial`: the last serial that the apex served, and the first serial of its history. Every zone adds `journal`: whether its id holds a trace of a journal, which a convert that keeps the id refuses. The local root adds `secondary`, with its sources in `primaries`, `notify_from` `null` and `zonemd` `require`, and `local_root`: whether the walk reads its copy now (`in_use`), why not (`reason`), where the copy comes from (`sources`), its `serial`, and the `withdrawn` of the walk. Until the refresh task follows this local root, `reason` is `pending` and no field of the tries shows. The `expires` of its copy is the deadline of the SOA timers: the walk also stops at the end of the signatures over the apex, and `reason` says `expired` then. Carries `cache-control`, `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no local root with this id |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator and no local root with this id. A zone that the account cannot view answers the same |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read of the zones did not finish. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
@@ -2468,7 +2469,7 @@ curl -s --unix-socket $S -H "$A" \
 
 Change settings of the `zone.toml` of a zone, one at a time. Anything left out is left alone.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -2483,8 +2484,8 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 200 | [`Applied`](#schema-applied) as `application/json` | Applied, with the revision it became. A repeat of a request with its key gets this answer of its first try |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not a JSON object of settings, a member or a setting that the body names twice, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none. A `428` of a weaker channel is not kept: it records nothing, so the same key goes again with the tag of a read |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
@@ -2521,7 +2522,7 @@ holds. A release passes the plan of that digest alone: where the copy of the cat
 the plan changed, the release is refused, and the operator reads the new plan first. The report
 of the zone shows the outcome before the answer comes.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -2534,8 +2535,8 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 200 | [`Released`](#schema-released) as `application/json` | The plan applied as a revision |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, or the body is not JSON. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone with this id |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone with this id. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`CatalogMoved`](#schema-catalogmoved) or [`Problem`](#schema-problem) as `application/problem+json` | A `CatalogMoved` for `catalog-moved`, and a `Problem` for every other `type`. The zone is no secondary catalog zone (`zone-kind`, with `setting` `kind`). No plan of the catalog waits (`catalog-not-held`). The plan that waits has another digest now (`catalog-moved`, with `setting` `digest` and `held`, the plan of now or `null`): read the zone, and release the new plan. A bound of the syncs of a day holds the catalog, or the server does not trust its clock yet (`catalog-paced`, with `Retry-After` where the moment is known). The refresh task does not follow the catalog zone yet, as for a moment after a revision (`zone-pending`): send it again |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -2576,7 +2577,7 @@ revision that runs, and pins nothing. The checks of the zones read the revision 
 published last. So where the two differ, the check reads the zones again and checks again, as
 the `PATCH` does where its revision moved.
 
-Role: `operator` or `admin`. The word of the socket does not count: no command of the command
+Role: `operator` or `admin`, or the right `modify` on `zones`. The word of the socket does not count: no command of the command
 line sends it.
 
 | In | Name | Type | Required | Description |
@@ -2592,8 +2593,8 @@ line sends it.
 | 200 | [`CheckedChange`](#schema-checkedchange) as `application/json` | The change passed every check of its `PATCH`, or its `PATCH` would make no new revision (`unchanged`). A change of `zone.toml` waits for no restart, so `waits_for_restart` holds only what an earlier change of `node.toml` or `server.toml` left waiting |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not a JSON object of settings, a member or a setting that the body names twice, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen (`zone-frozen`), a revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The `PATCH` answers the same |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 1 MiB (`body-too-large`). |
@@ -2627,7 +2628,7 @@ Checkpoint a zone: write the updates of its journal into `records.zone`, as a re
 own. A zone that the configuration lists as unmarked is bound to its files again, where its
 journal is whole.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -2640,8 +2641,8 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 200 | [`Checkpointed`](#schema-checkpointed) as `application/json` | The zone is at its files: this request made the revision, or the running revision had it there already. A repeat with the key of the first try gets the revision of that try |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the request has a body, it sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`) |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -2673,7 +2674,7 @@ records of its copy. The zone keeps its apex and the row of its serial
 witness. With `id`, the zone moves to that id in the same revision, and what a journal left
 under the old id stays there.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -2694,8 +2695,8 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 200 | [`Converted`](#schema-converted) as `application/json` | Converted, with the revision it became, the id of the zone after the change, and the keys of the old `zone.toml` that went over and that were dropped. A repeat of a request with its key gets this answer of its first try, its lists from the record of the command |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no secondary and no stub zone with this id |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no secondary and no stub zone with this id. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The kind of the zone takes no convert (`zone-kind`, with `setting` `kind`): a catalog zone, a secondary catalog zone, the local root, a member of a secondary catalog, a kind that this build does not know, or a convert into a stub of a secondary zone that a catalog zone of this server lists by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`. Between a primary and a secondary those four keys go over, so the zone stays in its catalog with its label. A record of the revision that does not read never hides the refusal of a catalog zone. A secondary that holds no copy yet, converted to a primary (`zone-unloaded`). Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -2732,7 +2733,7 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 Check a convert of a zone as its save would check it, and change nothing.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `modify` on `zones`, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -2753,8 +2754,8 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 200 | [`ConvertChecked`](#schema-convertchecked) as `application/json` | The convert passed every check of its save that binds nothing, with the id after it and the keys that would go over and that would be dropped. Or its save would make no new revision (`unchanged`), with the command that landed and the lists of its record |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no secondary and no stub zone with this id, as the convert answers |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no secondary and no stub zone with this id, as the convert answers. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-unloaded`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -2797,7 +2798,7 @@ A record with a refresh time ends its line with its `;refreshed=` mark, which an
 reads as a comment. ANAME lines are the exception: only this server reads them, and another
 server refuses them.
 
-Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
+Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -2808,8 +2809,8 @@ Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the se
 | 200 | string as `text/dns` | The zone as master file text, with every update applied, the records that the server builds for a catalog zone, or the copy that a secondary zone holds. It reads back into the same zone. The entity tag is the version of the records that the pages of the records give, which a change of the records through the API will take as `If-Match`. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | `zone-unloaded`: a secondary zone that holds no copy yet, so there is no record to export. Or the zone is the local root, whose records no route reads (`zone-kind`, with `setting` `kind`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, a secondary zone is stopped or its copy passed its deadline, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
@@ -2825,7 +2826,7 @@ Freeze a zone: write the updates of its journal into `records.zone`, and take no
 does not come from its files until the thaw. Edit the files in the configuration root, then
 thaw.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -2838,8 +2839,8 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 200 | [`Frozen`](#schema-frozen) as `application/json` | Frozen. The zone answers queries as before and takes no update until its thaw. A repeat with the key of the first try gets this again |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`) |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -2875,7 +2876,8 @@ the same text again is a revision of its own, with the same files. The text must
 records of the zone: an `$INCLUDE` line is refused, because the file it names is on the machine
 that the zone came from. The body is read as UTF-8 text, whatever its `Content-Type` says.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
+An import with `name` makes a zone, which needs the right on `zones`.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -2892,8 +2894,8 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 200 | [`Applied`](#schema-applied) as `application/json` | Imported, with the revision it became. Without a key, the same text again changes nothing, and answers with the revision that runs. With a key, every request is recorded, so the same text again is a revision of its own, with the same files. A repeat of a request with its key gets this answer of its first try |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a query this route does not take, a `serial` that is no scheme or that comes without `name`, a body that is not UTF-8, or a header this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 MiB (`body-too-large`). |
@@ -2921,7 +2923,7 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 
 The records of a zone at its head, in pages.
 
-Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
+Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -2937,8 +2939,8 @@ Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the se
 | 200 | [`RecordsPage`](#schema-recordspage) as `application/json` | One page of the records the zone serves and the records it turns off, with every update applied, the comment and the expiry time of each record that has one, the time that each record last changed on this server where it is known, and the time of the last refresh of a record that ages. The comment, the expiry time and the time of a refresh come from the files and the journal. The entity tag is the version of the records, which a change of the records through the API will take as `If-Match`. `modified_at` alone is outside the version and the entity tag, and two reads of one version can give different values of it: a rollback or a hand edit that brings back the same records gives them new times, and a failed write of the times, a failure that stops the times or a restart takes times away. So a client never keeps `modified_at` by the version or the entity tag. `refreshed_at`, `comment` and `expires_at` are inside the version. A catalog zone gives the records that the server builds for it, and its version moves with each change of a zone that it lists too. A secondary zone gives the records of the copy that it holds, and its version moves with each new copy. A secondary zone with no copy yet gives one empty page. Carries `etag`. |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, the page asks for no record, a page after the first names no version, or the filter does not read: a `name` that is no DNS name or an absolute name outside the zone (`setting` `name`), or a `type` that is no type (`setting` `type`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The page names a version that moved, so it cannot come from the same records as the page before. Or the zone is the local root, whose records no route reads (`zone-kind`, with `setting` `kind`): the root zone is published by IANA |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 503 | [`Problem`](#schema-problem) as `application/problem+json` | The records of the zone are not known: the zone is stopped for its journal, its last update did not settle, a secondary zone is stopped or its copy passed its deadline, or the state of the zones does not read or lacks an input of the version of the zone. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
@@ -3013,7 +3015,7 @@ is an `If-Match` that is an empty list, which matches no version. `*` means what
 The quiet checkpoint of a zone moves its version too, so a console that edits again after it
 gets one `409` and reads again.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -3034,8 +3036,8 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 200 | [`RecordsChanged`](#schema-recordschanged) as `application/json` | The change landed, or every line was in effect already. The ETag is the version of the records after it. Carries `etag`. |
 | 400 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The id is not the id of a zone, or the key or `If-Match` does not read (`bad-request`). Or the body is not one this route can use (`unreadable-body`): JSON that does not read, an unknown field, no line, a line that is not one record with every name absolute, or an item of `set_ttl`, `replace` or `notes` of another form, such as a key sent twice, which `list`, `index` and `excerpt` name. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | This server holds no zone with this id (`not-held`), kept under the key |
+| 403 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | This server holds no zone with this id (`not-held`), kept under the key. An account with rights on some zones alone gets `not-found` for every other id, and no key keeps it |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with the `rule` `kind`), which no key keeps |
 | 413 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | More than 1,000 lines and items of all seven lists (`too-many-lines`). Or: The body passes the limit of this route, 1 MiB (`body-too-large`). |
@@ -3101,7 +3103,7 @@ with the same file and the same `replace` gets the first answer for 24 hours aft
 Another file under the key, or a key that a change of records used, is `422` `key-reused`.
 `If-Match` takes the version of the records, as for a change of records.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -3117,8 +3119,8 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 200 | [`RecordsImported`](#schema-recordsimported) as `application/json` | The merge landed, or every record of the file was in effect already. The ETag is the version of the records after it. Carries `etag`. |
 | 400 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The id is not the id of a zone, the key, `If-Match` or the query does not read, or `replace` is not `true` or `false` (`bad-request`). Or the body is not UTF-8 (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | This server holds no zone with this id (`not-held`), kept under the key |
+| 403 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | This server holds no zone with this id (`not-held`), kept under the key. An account with rights on some zones alone gets `not-found` for every other id, and no key keeps it |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The records moved since the version of `If-Match` (`version-moved`), or the zone is off (`zone-off`), frozen (`zone-frozen`), at its files with nothing that marks its updates (`zone-listed`), or without its journal (`journal-lost`). Each is kept under the key. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with the `rule` `kind`), which no key keeps |
 | 413 | [`RecordProblem`](#schema-recordproblem) as `application/problem+json` | The file passes 10,000 records, the skipped ones counted (`too-many-records`), at the line of the record past it. A body past 1 MiB is refused before it is read. Or: The body passes the limit of this route, 1 MiB (`body-too-large`). |
@@ -3158,7 +3160,8 @@ or an ask. Inside it, and while a refresh of the zone runs, an ask starts nothin
 secondary zone and the local root, `{"full": true}` asks for a whole transfer with no check of the serial first.
 The answer says what the ask did. Read the zone again for the result.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
+A stub zone and the local root need the right on `zones`.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -3171,8 +3174,8 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 202 | [`RefreshAsked`](#schema-refreshasked) as `application/json` | The refresh task took the ask. `started` says whether it started a refresh, `running` whether one runs, and `queued` whether the zone waits for a free place |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone (`bad-request`), or the body is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator, no stub zone and no local root with this id. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | A primary zone, a catalog zone or a static stub, which has nothing to refresh (`zone-kind`). Or a stub zone that learns its servers with `{"full": true}`, which only a secondary zone and the local root take (`zone-kind` with the setting `kind`). Or `zone.toml` turns the zone off, so the task does not refresh it (`zone-off`). Or a local root while the resolver forwards or does not check its answers by DNSSEC, so it takes no copy (`zone-idle`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -3204,7 +3207,7 @@ Thaw a zone: read its files from the configuration root, check them, and serve t
 revision. Where the records changed, the serial of the file must pass the serial of the freeze,
 or the body asks for `serial_bump`.
 
-Role: `operator` or `admin`, or the server's own uid or root on the socket.
+Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, or the server's own uid or root on the socket.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -3218,8 +3221,8 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 200 | [`Thawed`](#schema-thawed) as `application/json` | Thawed. The files of the zone serve, and it takes updates again. A repeat with the key of the first try gets this again |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve. A zone that the account cannot view answers the same |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 409 | [`Problem`](#schema-problem) as `application/problem+json` | The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`) |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -6082,7 +6085,7 @@ the last plan of it found.
 | `member` | [`MemberSettingsRow`](#schema-membersettingsrow) | yes | `[member]`: the settings that each member takes where its own `zone.toml` and its profile write none, in the shape that `member` of `PATCH /api/zones/{id}` takes. An empty object where the catalog writes none. Sent back unchanged, it changes nothing. |
 | `member_names` | array of string | yes | `member_names`: the names under which the catalog makes its members, each absolute. |
 | `members` | array of [`ConsumerMemberRow`](#schema-consumermemberrow) | yes | Each member that the catalog made, in the order of the labels: the zones whose `member_of` names it. |
-| `reason` | string | no | Why, in the words of the log, for every state but `valid`, `off` and `pending`. |
+| `reason` | string | no | Why, in the words of the log, for every state but `valid`, `off` and `pending`. For `failed` and `over-limit`, an account that cannot view every zone reads fixed words. |
 | `refused` | array of [`RefusedRow`](#schema-refusedrow) | yes | The first 100 members that the last plan refused, in its order. |
 | `refused_more` | integer | no | How many more members the last plan refused. Absent where it refused no more. |
 | `serial` | integer | no | The serial of the copy of the catalog that the last plan read. Absent where no copy read. |
@@ -8614,7 +8617,7 @@ One member that the last plan of a secondary catalog zone refused.
 | --- | --- | --- | --- |
 | `label` | string | yes | Its label in the catalog. |
 | `name` | string | yes | The name of the member, with its final dot. |
-| `reason` | string | yes | Why: `reserved`, `out-of-scope`, `not-taken`, `clash`, `below-zone`, `below-forward`, `above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`. |
+| `reason` | string | yes | Why: `reserved`, `out-of-scope`, `not-taken`, `clash`, `below-zone`, `below-forward`, `above-forward`, `above-stub`, `below-dname`, `id-taken` or `witness-budget`. `withheld` where the member meets something of this server and the account cannot view every zone. |
 
 <a id="schema-releasebody"></a>
 
@@ -10220,7 +10223,7 @@ One zone of an operator, as the server runs it.
 | `catalog` | [`CatalogField`](#schema-catalogfield) | no | On a catalog zone, the object with its members, as its build lists them, each with its label and its salt. On a primary or a secondary zone that names a catalog zone, the id of that catalog zone, the `catalog` of its `zone.toml`. Present on `GET /api/zones/{id}` alone. |
 | `catalog_epoch` | integer | no | The `catalog_epoch` that the `zone.toml` of a primary or a secondary zone writes, which can be 0. Absent where it writes none, and the label then takes the epoch 0. Present on `GET /api/zones/{id}` alone. |
 | `catalog_groups` | array of string | no | The `catalog_groups` that the `zone.toml` of a primary or a secondary zone writes, which can be an empty list. Absent where it writes none. Present on `GET /api/zones/{id}` alone. |
-| `catalog_leaving` | string | no | The `catalog_leaving` that the `zone.toml` of a primary or a secondary zone writes: the id of the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none. Present on `GET /api/zones/{id}` alone. |
+| `catalog_leaving` | string | no | The `catalog_leaving` that the `zone.toml` of a primary or a secondary zone writes: the id of the catalog zone that the zone leaves, which lists it with a `coo`. Absent where it writes none, and where the account cannot view that catalog zone. Present on `GET /api/zones/{id}` alone. |
 | `default_ttl` | [`DefaultTtlRow`](#schema-defaultttlrow) | no | The lifetime of a record that an add gives where it names none, with the key of `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no such key. |
 | `enabled` | boolean | yes | Whether `zone.toml` turns the zone on. A zone turned off answers no name. |
 | `expiry` | [`ZoneExpiryRow`](#schema-zoneexpiryrow) | no | What blocks the removal of the records of the zone at their expiry times: the next due time, and why a group past its time is still there. Present for a primary zone with `record_expiry` on `GET /api/zones/{id}` alone. |
@@ -10230,9 +10233,9 @@ One zone of an operator, as the server runs it.
 | `journal` | boolean | no | Whether the id of the zone holds a trace of a journal: a journal file, a row of the ledger, a statement of a freeze state, or history of a journal tied to it. A convert that keeps the id, or that moves another zone to it, is refused while it holds one, so a client asks for a new id first. `true` also where the look failed, did not end within 2 seconds, or found no free place, so it errs on the side of a new id. A change can land after the read, and the convert decides again. A primary that is frozen, or whose freeze state is in doubt or not read yet, takes no convert at any id, whatever this says. History of a journal that no zone is tied to counts under every id, so then every id reads `true`. Present on `GET /api/zones/{id}` alone, for a primary zone and a stub zone: the list leaves it out, because each look reads the ledger and the state root. |
 | `kind` | [`ZoneKind`](#schema-zonekind) | yes | What kind of zone it is. |
 | `local_root` | [`LocalRootField`](#schema-localrootfield) | no | For the local root: whether the walk reads its copy now, and why not. The list gives `in_use` and `reason` alone. `GET /api/zones/{id}` adds where the copy comes from, its serial, and the withdraw of the walk. |
-| `made_by` | string | no | The id of the secondary catalog zone of this server that made the zone, the `member_of` of its `zone.toml`. Absent for a zone that no secondary catalog zone made. `member_of` names the catalog zone that lists the zone, a key apart: a member can be in both. |
+| `made_by` | string | no | The id of the secondary catalog zone of this server that made the zone, the `member_of` of its `zone.toml`. Absent for a zone that no secondary catalog zone made, and where the account cannot view that catalog zone, and `member` is then absent too. `member_of` names the catalog zone that lists the zone, a key apart: a member can be in both. |
 | `member` | [`MemberRow`](#schema-memberrow) | no | What a member of a secondary catalog zone is to its catalog: its label, its groups, its profile, and the member settings that its own `zone.toml` writes. Present on `GET /api/zones/{id}` of a member alone. |
-| `member_of` | string | no | The id of the catalog zone of this server that lists the zone, the `catalog` of its `zone.toml`. Absent for a zone that names none. The catalog zone can be off or stopped, and it still lists the zone. |
+| `member_of` | string | no | The id of the catalog zone of this server that lists the zone, the `catalog` of its `zone.toml`. Absent for a zone that names none, and where the account cannot view the catalog zone: `catalog`, `catalog_groups` and `catalog_epoch` are then absent too. The catalog zone can be off or stopped, and it still lists the zone. |
 | `name` | string | yes | The apex of the zone, with its final dot. |
 | `ns_ttl` | [`NsTtlRow`](#schema-nsttlrow) | no | The lifetime of a new NS set, one that the zone does not serve, where an add names none, with the key of `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no such key. |
 | `query_from` | array of string | no | The `query_from` that the `zone.toml` of a primary, a catalog or a secondary zone writes, as networks. Absent where it writes none, and then `[zones]` decides for a primary and a secondary, and loopback alone for a catalog zone. Present on `GET /api/zones/{id}` alone. |
