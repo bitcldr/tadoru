@@ -106,6 +106,7 @@ fn each_case_of_list_gives_its_words() {
             }],
             uncovered: Vec::new(),
             rekey_pending: Vec::new(),
+            signing: Box::default(),
         },
     };
     assert_eq!(

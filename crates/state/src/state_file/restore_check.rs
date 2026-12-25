@@ -325,7 +325,9 @@ fn planned(
     let mut no_witness = |_: bool| {
         Ok(match witness {
             // A part that the preflight read and that the file no longer holds is a loss.
-            RestoreWitness::Lost { .. } | RestoreWitness::Kept => check::NoWitness::Lost,
+            RestoreWitness::Lost { .. } | RestoreWitness::Unowned { .. } | RestoreWitness::Kept => {
+                check::NoWitness::Lost
+            }
             RestoreWitness::Unmade => check::NoWitness::Leave,
         })
     };
@@ -345,7 +347,11 @@ fn planned(
         Ok(check::Checked::Whole {
             witness: Some((found, _)),
             ..
-        }) if matches!(witness, RestoreWitness::Lost { .. }) && found.history_lost.is_none() => {
+        }) if matches!(
+            witness,
+            RestoreWitness::Lost { .. } | RestoreWitness::Unowned { .. }
+        ) && found.history_lost.is_none() =>
+        {
             accounts_copy(scratch.path()).map_err(|error| names.error(error))?;
             StateFilePlan::Salvage {
                 file,
@@ -359,7 +365,9 @@ fn planned(
                 file,
                 problem: String::from(match witness {
                     RestoreWitness::Kept => super::GONE_HERE,
-                    RestoreWitness::Lost { .. } | RestoreWitness::Unmade => super::NO_WITNESS,
+                    RestoreWitness::Lost { .. }
+                    | RestoreWitness::Unowned { .. }
+                    | RestoreWitness::Unmade => super::NO_WITNESS,
                 }),
                 of_witness: true,
             }

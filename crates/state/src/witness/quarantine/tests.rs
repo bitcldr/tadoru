@@ -2,6 +2,7 @@ use dns_proto::Serial;
 use rusqlite::params;
 
 use super::*;
+use crate::witness::tests::RESTORE;
 use crate::witness::tests::{EXPIRE, NOW, apex, by_hand, served, store};
 use crate::witness::{
     AppliedCommand, AppliedState, FreezeHead, MAX_WITNESS_ROWS, SerialWitness, WitnessCommandKind,
@@ -747,14 +748,16 @@ fn a_reset_with_no_zone_frees_a_place_for_a_merge() {
     let copy = crate::state_file::testing::witness(copy_dir.path()).unwrap();
     copy.record(&[WitnessWrite::Serve(served("new.test", 1, 1))])
         .unwrap();
-    match store.merge(&copy, &ledger, UnixSeconds::new(NOW)) {
+    match store.merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW)) {
         Err(StoreError::WitnessFull { rows, .. }) => {
             assert_eq!(rows, MAX_WITNESS_ROWS + 1);
         }
         other => panic!("not full: {other:?}"),
     }
     command_at(&store, &[forget("h8.test")], NOW).unwrap();
-    store.merge(&copy, &ledger, UnixSeconds::new(NOW)).unwrap();
+    store
+        .merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW))
+        .unwrap();
     let read = store.read_all().unwrap();
     assert_eq!(read.rows.len(), MAX_WITNESS_ROWS);
     assert_eq!(read.quarantine.len(), 1);

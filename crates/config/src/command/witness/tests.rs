@@ -14,6 +14,15 @@ use settings::live::Live;
 
 const NOW: i64 = 1_791_374_400;
 
+/// A restore with a fixed id that puts the ledger of the archive in place and no key file.
+#[cfg(debug_assertions)]
+pub(in crate::command) const RESTORE: state::RestoreSigning<'static> = state::RestoreSigning {
+    id: state::RestoreId::new([0xa7; 16]),
+    keeps_ledger: false,
+    audits: &|_| false,
+    word: &|_, _| state::HoldWord::None,
+};
+
 /// The message of the line of a stop at the bound.
 const BOUND_LINE: &str =
     "a zone serves nothing: its serial reaches half the serial space past its first serial";

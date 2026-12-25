@@ -178,8 +178,13 @@ fn fill(connection: &Connection, part: Part) {
         Part::Serials => format!(
             "INSERT INTO witness (apex, name, first, serial, digest, digest_version, state,
                                   zone_id, served_at)
-             VALUES (randomblob(255), '{name}', 4294967295, 4294967295, randomblob(32), 65535,
+             VALUES (x'{apex}', '{name}', 4294967295, 4294967295, randomblob(32), 65535,
                      'served', '{zone}', 1)",
+            // A name of 255 octets in wire form, the longest that there is.
+            apex = [63, 63, 63, 61]
+                .map(|label: usize| format!("{label:02x}{}", "01".repeat(label)))
+                .concat()
+                + "00",
             name = "n".repeat(1004),
             zone = "z".repeat(40),
         ),

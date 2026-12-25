@@ -1361,6 +1361,27 @@ a restore never replaces it. The restore merges the copy of the archive into it,
 - A whole-zone time whose deadline passed comes in from the archive while either side holds a row
   of its apex.
 
+The part also has tables for DNSSEC signing. No build signs a zone yet, so they are empty. The restore already has
+the rules for them:
+
+- An apex that either side served signed, or that either side held, is held. It answers SERVFAIL until a person or
+  a proof ends the hold.
+- A decision about signing that did not finish ends here, and the rest of its work is cancelled. What it changed
+  before the restore stays. This holds for the decisions of this node and for those of the archive.
+- The archive can replace the ledger of this node. The result of a decision of the archive then comes in where the
+  ledger of the archive has the row of the same change. A backup copies the ledger before it copies the serial
+  witness, so a decision that began between the two copies has no such row. Its result stays out, and the preview does
+  not name it.
+- One gap stays. If the server wrote a result into its ledger between the two copies, and then deleted the decision,
+  the archive has neither. After the restore, that command reads as not carried out, though the server carried it out.
+  Only this word is false: the holds and the serials come from the copy of the witness, which has the change.
+- An archive with no readable copy of the witness does not say which zones were served signed. The restore then marks
+  these facts as lost.
+- Each wait of a change of keys goes, so the wait starts again.
+
+The preview prints each hold, each decision that ends, and the mark of the lost facts. For each decision it says
+whether it was of this node or of the archive. It does not print the waits.
+
 The revision of the restore then judges each restored zone against the merged rows, as a start does.
 A zone backed up at serial 100 that served 105 since comes back at a serial past 105, with the
 records of the archive. The preview with no `--yes` prints what the merge would change: which zone

@@ -425,6 +425,10 @@ pub(crate) mod hooks {
         Witness,
         /// The `name` of a row of the quarantine of the witness.
         Quarantine,
+        /// The frames of a target of a decision of the signing.
+        Frames,
+        /// The evidence of a target of a decision of the signing.
+        Evidence,
         QueryLog,
         Times,
         Shared,
@@ -458,6 +462,18 @@ pub(crate) mod hooks {
                 Self::Quarantine => {
                     "INSERT INTO quarantine (apex, name, until, max_expire, command, old_first, \
                      old_last) VALUES (x'036375740000', ?1, 1, NULL, zeroblob(16), 1, 0)"
+                }
+                Self::Frames => {
+                    "INSERT INTO signing_targets (command, apex, name, zone_id, row, fact, \
+                     ends_hold, journal, first_sequence, frames, cleanup, state) \
+                     VALUES ('cut', x'036375740000', 'cut', 'cut', 'stays', 'keep', 0, \
+                     zeroblob(16), 1, CAST(?1 AS BLOB), 'none', 'done')"
+                }
+                Self::Evidence => {
+                    "INSERT INTO signing_targets (command, apex, name, zone_id, row, fact, \
+                     ends_hold, evidence, evidence_at, cleanup, state) \
+                     VALUES ('cut', x'036375740000', 'cut', 'cut', 'stays', 'keep', 0, ?1, 1, \
+                     'none', 'done')"
                 }
                 Self::QueryLog => {
                     "INSERT INTO query_log_redactions (job, request, at, column_name, rows, who, \

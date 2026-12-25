@@ -19,8 +19,9 @@ use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use state::{
-    ControlStore, MergeKind, MergedRow, SerialWitness, SettledCommand, StoreError, WitnessContent,
-    WitnessFound, WitnessHere, WitnessMerge,
+    ControlStore, DecisionSide, EndedDecision, HoldWord, MergeKind, MergedRow, RestoreSigning,
+    RestoredSigning, SerialWitness, SettledCommand, StoreError, WitnessContent, WitnessFound,
+    WitnessHere, WitnessMerge,
 };
 
 use super::hooks;
@@ -177,6 +178,9 @@ pub struct WitnessPreflight {
     pub settled: Vec<SettledCommand>,
     /// The preview of the merge, where the archive carries a copy.
     pub merge: Option<WitnessMerge>,
+    /// What the restore does with the holds and the decisions of the signing, where it leaves a
+    /// witness.
+    pub signing: Option<RestoredSigning>,
     /// Whether the restore leaves a witness: a store stands, or the merge makes one.
     pub witnessed: bool,
     /// Whether the witness after the restore holds the mark of a lost history.
@@ -232,6 +236,8 @@ pub struct WitnessRestored {
     pub settled: Vec<SettledCommand>,
     /// The merge, where the archive carries a copy.
     pub merge: Option<WitnessMerge>,
+    /// What the restore did with the holds and the decisions of the signing, where a store stands.
+    pub signing: Option<RestoredSigning>,
     /// Whether the restore wrote the mark `witness_since` into the restored ledger, or found it.
     pub marked: bool,
 }
@@ -242,6 +248,8 @@ pub struct WitnessRestore<'a> {
     pub state_root: &'a Path,
     pub ledger: &'a ControlStore,
     pub copy: Option<&'a SerialWitness>,
+    /// The id of the restore, and the key file that each held zone gets.
+    pub signing: RestoreSigning<'a>,
     pub now: UnixSeconds,
 }
 
@@ -361,6 +369,7 @@ impl WitnessRestore<'_> {
             here: WitnessHereKind::Absent,
             settled: Vec::new(),
             merge: None,
+            signing: None,
             witnessed: true,
             lost: true,
             lost_cause: None,
@@ -415,20 +424,34 @@ impl WitnessRestore<'_> {
                 None
             }
         };
-        let Some(copy) = self.copy else {
+        // With no copy, the restore still holds the zones of this node that were served signed.
+        if self.copy.is_none() && !preflight.witnessed {
             return Ok(preflight);
-        };
+        }
         let target = match target {
             Some(store) => store,
             None => {
-                scratch_store =
-                    SerialWitness::lost_scratch(scratch, self.now).map_err(store_error)?;
+                scratch_store = SerialWitness::lost_scratch(
+                    scratch,
+                    self.now,
+                    preflight.here == WitnessHereKind::Lost,
+                )
+                .map_err(store_error)?;
                 &scratch_store
             }
         };
+        let Some(copy) = self.copy else {
+            preflight.signing = Some(
+                target
+                    .preview_restore_signing(&self.signing, self.now)
+                    .map_err(WitnessRestoreError::Merge)?,
+            );
+            return Ok(preflight);
+        };
         let merge = target
-            .preview_merge(copy, staged, self.now)
+            .preview_merge(copy, staged, &self.signing, self.now)
             .map_err(WitnessRestoreError::Merge)?;
+        preflight.signing = Some(merge.signing.clone());
         preflight.lost |= merge.marked_lost;
         for row in &merge.rows {
             preflight.past_bound.remove(&row.apex);
@@ -528,6 +551,7 @@ impl WitnessRestore<'_> {
         copies: DryCopies,
         (here, unknown): (WitnessHere, bool),
         copy: Option<&SerialWitness>,
+        signing: RestoreSigning<'_>,
         now: UnixSeconds,
         scratch: &Path,
     ) -> Result<WitnessPreflight, WitnessRestoreRefused> {
@@ -558,6 +582,7 @@ impl WitnessRestore<'_> {
             state_root: &here_at,
             ledger: &copies.node.store,
             copy,
+            signing,
             now,
         };
         let staged = copies.staged.as_ref().unwrap_or(&copies.node.store);
@@ -593,6 +618,7 @@ impl WitnessRestore<'_> {
                 found: None,
                 settled: Vec::new(),
                 merge: None,
+                signing: None,
                 marked: false,
             });
         };
@@ -606,15 +632,21 @@ impl WitnessRestore<'_> {
             (false, true) => WitnessFound::Marked,
             (false, false) => WitnessFound::Unmarked,
         };
-        let merge = match self.copy {
+        let (merge, signing) = match self.copy {
             Some(copy) => {
                 let merge = store
-                    .merge(copy, self.ledger, self.now)
+                    .merge(copy, self.ledger, &self.signing, self.now)
                     .map_err(WitnessRestoreError::Merge)?;
                 settled.extend(merge.settled.iter().cloned());
-                Some(merge)
+                let signing = merge.signing.clone();
+                (Some(merge), signing)
             }
-            None => None,
+            None => {
+                let signing = store
+                    .restore_signing(&self.signing, self.now)
+                    .map_err(WitnessRestoreError::Merge)?;
+                (None, signing)
+            }
         };
         self.ledger
             .mark_witness_since(self.now)
@@ -623,6 +655,7 @@ impl WitnessRestore<'_> {
             found: Some(found),
             settled: Vec::new(),
             merge,
+            signing: Some(signing),
             marked: true,
         })
     }
@@ -631,7 +664,8 @@ impl WitnessRestore<'_> {
 impl WitnessPreflight {
     /// The decision of the restore for the witness, from what the preflight read at `now`: the
     /// part of the node stays where it reads, it comes back with the mark of a lost history where
-    /// a witness existed or a copy comes to a node with none, and none is made where neither.
+    /// a witness existed, a new one is made where one comes to a node with none, and none where
+    /// neither.
     pub fn decision(&self, now: UnixSeconds) -> state::state_file::RestoreWitness {
         decided(self.here, self.witnessed, now)
     }
@@ -648,7 +682,7 @@ pub fn decided(
     match here {
         WitnessHereKind::Own { .. } => RestoreWitness::Kept,
         WitnessHereKind::Lost => RestoreWitness::Lost { at: now },
-        WitnessHereKind::Absent if witnessed => RestoreWitness::Lost { at: now },
+        WitnessHereKind::Absent if witnessed => RestoreWitness::Unowned { at: now },
         WitnessHereKind::Absent => RestoreWitness::Unmade,
     }
 }
@@ -951,6 +985,9 @@ impl WitnessPreflight {
         if let Some(merge) = &self.merge {
             lines.extend(merge_lines(merge, true));
         }
+        if let Some(signing) = &self.signing {
+            lines.extend(signing_lines(signing, true));
+        }
         lines
     }
 }
@@ -1008,6 +1045,9 @@ impl WitnessRestored {
         if let Some(merge) = &self.merge {
             lines.extend(merge_lines(merge, false));
         }
+        if let Some(signing) = &self.signing {
+            lines.extend(signing_lines(signing, false));
+        }
         lines
     }
 }
@@ -1052,6 +1092,45 @@ fn merge_lines(merge: &WitnessMerge, preview: bool) -> Vec<String> {
     };
     lines.extend(merge.settled.iter().map(|settled| settle_line(by, settled)));
     lines
+}
+
+/// The lines of what a restore does with the signing of the zones: each hold, each decision that it
+/// ended, and the mark of lost facts. A hold says no cause, because a zone can be held that was
+/// never served signed. A node and an archive with a copy that never signed a zone give none.
+fn signing_lines(signing: &RestoredSigning, preview: bool) -> Vec<String> {
+    let (is_held, ends) = match preview {
+        true => ("will be held", "will end"),
+        false => ("is held", "ended"),
+    };
+    let held = signing.held.iter().map(|hold| {
+        let key = match hold.word {
+            HoldWord::Node => "the key file of this node",
+            HoldWord::Archive => "the key file of an archive",
+            HoldWord::None => "no key file",
+        };
+        format!(
+            "{}: the zone {is_held} and answers SERVFAIL, with {key}",
+            apex_shown(&hold.apex)
+        )
+    });
+    let ended = signing.ended.iter().map(|EndedDecision { side, command }| {
+        let whose = match side {
+            DecisionSide::Node => "this node",
+            DecisionSide::Archive => "the archive",
+        };
+        format!(
+            "the open decision {command} of {whose} about signing {ends}, and the rest of its \
+             work is cancelled"
+        )
+    });
+    let lost = signing.lost.then(|| {
+        format!(
+            "it is not known which zones were served signed before, so the facts of the signing \
+             {} marked as lost",
+            if preview { "will be" } else { "are" }
+        )
+    });
+    held.chain(ended).chain(lost).collect()
 }
 
 /// The way out of a row that keeps its serial `witness` where the copy holds `copy`, at or past the

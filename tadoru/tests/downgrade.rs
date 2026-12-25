@@ -6,6 +6,8 @@
 //!   it to be from before the key `action` of a source too, such as the parent of `b6dc7bf9c`,
 //!   which is before schema 24 as well, so one build serves both.
 //! - `TADORU_OLD_BINARY_BEFORE_T24`: a build of schema 24 from before the merge of a zone file.
+//! - `TADORU_OLD_BINARY_BEFORE_SIGNING`: a build with the part `serials` at version 7, such as the
+//!   release v0.1.0-alpha.5.
 //!
 //! Build one with `git worktree add <dir> <commit>` and `cargo build -p tadoru` there. Each test
 //! runs one server at a time on a port that no other test holds, and kills it at its end, a failure
@@ -277,6 +279,162 @@ fn the_way_back_takes_an_archive_of_the_older_build_and_a_fresh_root() {
         String::from_utf8_lossy(&health.stdout)
     );
     server.stop();
+}
+
+/// Each table of the part `serials` from before the signing, with its columns and with each row as
+/// text.
+type SerialTables = Vec<(String, Vec<String>, Vec<String>)>;
+
+/// The version of the part `serials` of the state file under `dir`, and every column of every row of
+/// its tables. With `like`, the tables and the columns are those of `like`.
+fn serials(dir: &Path, like: Option<&SerialTables>) -> (i64, SerialTables) {
+    let file = rusqlite::Connection::open_with_flags(
+        dir.join("state").join(state::STATE_FILE),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    let version = file
+        .query_row(
+            "SELECT version FROM schema_parts WHERE part = 'serials'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let names = [
+        "store",
+        "witness",
+        "applied",
+        "quarantine",
+        "uncovered",
+        "rekey_pending",
+    ];
+    let tables = names.into_iter().enumerate().map(|(at, table)| {
+        let columns = match like {
+            Some(like) => like[at].1.clone(),
+            None => file
+                .prepare(&format!("SELECT * FROM {table}"))
+                .unwrap()
+                .column_names()
+                .map(str::to_owned)
+                .collect(),
+        };
+        let mut statement = file
+            .prepare(&format!(
+                "SELECT {} FROM {table} ORDER BY 1",
+                columns.join(", ")
+            ))
+            .unwrap();
+        let rows = statement
+            .query_map([], |row| {
+                let cells = (0..columns.len()).map(|at| format!("{:?}", row.get_ref(at).unwrap()));
+                Ok(cells.collect::<Vec<_>>().join(", "))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        (table.to_owned(), columns, rows)
+    });
+    (version, tables.collect())
+}
+
+/// The number of the rows of the witness in `tables`.
+fn witness_rows(tables: &SerialTables) -> usize {
+    tables
+        .iter()
+        .find(|(table, ..)| table == "witness")
+        .map_or(0, |(.., rows)| rows.len())
+}
+
+/// The words of `binary` on `dir` where it refuses to start, within 60 seconds.
+fn refused(binary: &Path, dir: &Path) -> String {
+    let mut server = Server(
+        Command::new(binary)
+            .arg("--data-dir")
+            .arg(dir)
+            .arg("--runtime-dir")
+            .arg(dir.join("run"))
+            .env_remove("TADORU_LOG_FORMAT")
+            .env_remove("RUST_LOG")
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("the binary runs"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = server.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(Instant::now() < deadline, "the older build started");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    assert!(!status.success(), "{status}");
+    let mut said = String::new();
+    let mut pipe = server.0.stderr.take().unwrap();
+    pipe.read_to_string(&mut said).unwrap();
+    said
+}
+
+/// The part `serials` of a build from before the tables of the signing, up and back. This build
+/// starts on a copy of the node of that build: the part gets the new version, and each column of each
+/// row of its older tables stays. The older build then refuses that root with both versions, and changes no octet
+/// of the state file. This build also restores the archive of the older build into a fresh root,
+/// and the part there has the new version. The way back is the same archive in the older build, as
+/// for each other step of a schema. Breaks: a migration that changes a row, and a step of the
+/// signing with no version of its own, which the older build starts on.
+#[test]
+#[ignore = "needs an older build, named by TADORU_OLD_BINARY_BEFORE_SIGNING"]
+fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
+    let old = old_binary("TADORU_OLD_BINARY_BEFORE_SIGNING");
+    let dir = tempfile::tempdir().unwrap();
+    let older = dir.path().join("older");
+    node_with_a_zone(&old, &older);
+    // The zones came in with the server stopped, so this start writes their rows.
+    Server::start(&old, &older).stop();
+    let (version, rows) = serials(&older, None);
+    assert_eq!(
+        version, 7,
+        "TADORU_OLD_BINARY_BEFORE_SIGNING is no such build"
+    );
+    assert_eq!(witness_rows(&rows), 2, "{rows:?}");
+    let archive = dir.path().join("older.tar.gz");
+    let archive = archive.to_str().unwrap();
+    let made = run(&old, &older, &["backup", "--output", archive]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+
+    let upgraded = dir.path().join("upgraded");
+    copied(&older, &upgraded);
+    let server = Server::start(Path::new(NEW), &upgraded);
+    server.stop();
+    assert_eq!(serials(&upgraded, Some(&rows)), (8, rows));
+
+    let file = upgraded.join("state").join(state::STATE_FILE);
+    let before = std::fs::read(&file).unwrap();
+    let said = refused(&old, &upgraded);
+    assert!(
+        said.contains("version 8") && said.contains("knows 7"),
+        "{said}"
+    );
+    assert_eq!(std::fs::read(&file).unwrap(), before, "{said}");
+
+    for binary in [Path::new(NEW), &old] {
+        let fresh = tempfile::tempdir().unwrap();
+        let restored = run(binary, fresh.path(), &["restore", "--yes", archive]);
+        assert!(
+            restored.status.success(),
+            "{}: {}",
+            binary.display(),
+            String::from_utf8_lossy(&restored.stderr)
+        );
+        let (version, rows) = serials(fresh.path(), None);
+        assert_eq!(version, if binary == old { 7 } else { 8 });
+        assert_eq!(witness_rows(&rows), 2, "{rows:?}");
+        Server::start(binary, fresh.path()).stop();
+    }
 }
 
 /// The uid of this process, as the socket of a server tells it to the server.

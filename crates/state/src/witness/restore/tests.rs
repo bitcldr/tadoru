@@ -2,6 +2,7 @@
 //! archive and the scratch part of a preview.
 
 use super::*;
+use crate::witness::tests::RESTORE;
 use crate::witness::tests::{by_hand, served};
 use crate::witness::{MergeKind, WitnessState, WitnessWrite};
 use sqlite_base::part;
@@ -211,14 +212,17 @@ fn a_scratch_part_previews_the_merge_into_a_part_made_with_the_mark() {
     let ledger = control(&ledger_dir);
 
     let scratch_dir = tempfile::tempdir().unwrap();
-    let scratch = SerialWitness::lost_scratch(scratch_dir.path(), UnixSeconds::new(NOW)).unwrap();
+    let scratch =
+        SerialWitness::lost_scratch(scratch_dir.path(), UnixSeconds::new(NOW), true).unwrap();
     let previewed = scratch
-        .preview_merge(&copy, &ledger, UnixSeconds::new(NOW))
+        .preview_merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW))
         .unwrap();
 
     let made_dir = tempfile::tempdir().unwrap();
-    let made = SerialWitness::lost_scratch(made_dir.path(), UnixSeconds::new(NOW)).unwrap();
-    let merged = made.merge(&copy, &ledger, UnixSeconds::new(NOW)).unwrap();
+    let made = SerialWitness::lost_scratch(made_dir.path(), UnixSeconds::new(NOW), true).unwrap();
+    let merged = made
+        .merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW))
+        .unwrap();
     assert_eq!(previewed.rows, merged.rows);
     let [row] = merged.rows.as_slice() else {
         panic!("{:?}", merged.rows);
@@ -230,7 +234,7 @@ fn a_scratch_part_previews_the_merge_into_a_part_made_with_the_mark() {
 
     let own = crate::state_file::testing::witness(there.path()).unwrap();
     let again = own
-        .preview_merge(&copy, &ledger, UnixSeconds::new(NOW))
+        .preview_merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW))
         .unwrap();
     assert_eq!(again.rows[0].merged.state, WitnessState::Served);
 }

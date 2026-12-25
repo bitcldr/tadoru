@@ -3,6 +3,14 @@ use rusqlite::params;
 
 use super::*;
 
+/// A restore with a fixed id that puts the ledger of the archive in place and no key file.
+pub(super) const RESTORE: RestoreSigning<'static> = RestoreSigning {
+    id: RestoreId::new([0xa7; 16]),
+    keeps_ledger: false,
+    audits: &|_| false,
+    word: &|_, _| HoldWord::None,
+};
+
 const HALF: u32 = 1 << 31;
 
 pub(super) fn store() -> (tempfile::TempDir, SerialWitness) {
@@ -1141,11 +1149,11 @@ impl Case {
                 .map(drop),
             Way::Merge => self
                 .store
-                .merge(&self.copy.1, &self.ledger.1, now)
+                .merge(&self.copy.1, &self.ledger.1, &RESTORE, now)
                 .map(drop),
             Way::Preview => self
                 .store
-                .preview_merge(&self.copy.1, &self.ledger.1, now)
+                .preview_merge(&self.copy.1, &self.ledger.1, &RESTORE, now)
                 .map(drop),
             Way::AsIs => self.store.write_row_as_is(&served("c.test", 1, 1)),
         }

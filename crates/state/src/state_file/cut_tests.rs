@@ -99,14 +99,22 @@ fn started(root: &Path) -> (String, bool) {
 /// the disk.
 #[test]
 fn a_start_over_a_part_cut_inside_a_page_makes_that_part_again_and_keeps_the_file() {
-    for cut in [Cut::Witness, Cut::Quarantine, Cut::QueryLog, Cut::Times] {
+    let cuts = [
+        Cut::Witness,
+        Cut::Quarantine,
+        Cut::Frames,
+        Cut::Evidence,
+        Cut::QueryLog,
+        Cut::Times,
+    ];
+    for cut in cuts {
         let root = made();
         testing::cut_inside(root.path(), cut).unwrap();
         let before = std::fs::read(root.path().join(FILE)).unwrap();
         let mut opened = open_at_start(root.path(), &mut |_| {})
             .unwrap_or_else(|error| panic!("{cut:?}: {error}"));
         let said = match cut {
-            Cut::Witness | Cut::Quarantine => {
+            Cut::Witness | Cut::Quarantine | Cut::Frames | Cut::Evidence => {
                 let control = opened.control().unwrap();
                 match opened.witness(&control).unwrap().found {
                     WitnessFound::Damaged { problem, .. } => problem,

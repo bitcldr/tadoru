@@ -108,6 +108,10 @@ fn fixture(root: &Path, store: Store) {
     connection.execute_batch(delete).unwrap();
     if store == Store::State {
         moved_parts(&connection);
+        // A row in each table of the signing, with frames in overflow pages.
+        connection
+            .execute_batch(crate::part_copy::fuzzing::FULL_ROWS)
+            .unwrap();
     }
     connection
         .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))

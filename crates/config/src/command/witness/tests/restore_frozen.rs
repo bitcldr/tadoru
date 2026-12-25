@@ -62,6 +62,7 @@ fn preflight_of(rows: &[(&str, u32)]) -> WitnessPreflight {
         })
         .collect();
     WitnessPreflight {
+        signing: None,
         here: WitnessHereKind::Own { lost: false },
         settled: Vec::new(),
         merge: None,

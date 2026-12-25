@@ -17,6 +17,8 @@
 //! differences of it again. Each audited command writes it in the transaction of its
 //! rows.
 //!
+//! The tables of the signing of the zones are in the module `signing`.
+//!
 //! One writer. `synchronous=FULL`, because a lost write here is a serial that can go back.
 
 use std::path::{Path, PathBuf};
@@ -41,6 +43,7 @@ mod old_serials;
 mod pending;
 mod quarantine;
 mod restore;
+mod signing;
 mod start;
 mod uncovered;
 
@@ -72,6 +75,14 @@ pub use old_serials::OldSerials;
 use quarantine::OldWrite;
 pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
 pub use restore::WitnessHere;
+pub use signing::{
+    BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, DecisionSide,
+    EndedDecision, Frames, FramesOf, HoldCause, HoldWord, MAX_ALL_FRAMES, MAX_DECISIONS,
+    MAX_EVIDENCE, MAX_FRAMES, MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SIGNED_ROWS, MAX_TARGETS,
+    MAX_WAITS, MAX_ZONE_ID, NewDecision, NewHold, NewRow, Permission, RestoreId, RestoreSigning,
+    RestoredSigning, ServedSigned, Settled, SignedFact, SigningBasis, SigningDecision, SigningHold,
+    SigningRows, SigningTarget, SigningWait, StoredTarget, TargetRow, TargetState, WaitKind,
+};
 pub(crate) use start::schema_stands;
 pub use start::{WitnessFound, WitnessLook, WitnessStart};
 
@@ -171,6 +182,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 7,
         statements: pending::MIGRATION_7,
     },
+    // The decisions of the signing, what is served signed, the holds and the waits.
+    Migration {
+        version: 8,
+        statements: signing::MIGRATION_8,
+    },
 ];
 
 /// Whether a row says what this node served.
@@ -259,6 +275,8 @@ pub struct WitnessRows {
     /// order: the table `rekey_pending`. A start holds the copy of such an apex with no key. A
     /// restore takes none of an archive: the marks name copies of this node.
     pub rekey_pending: Vec<Vec<u8>>,
+    /// What the signing of the zones keeps, with no frames and no evidence.
+    pub signing: Box<SigningRows>,
 }
 
 /// The store row of the file.
@@ -805,9 +823,16 @@ impl SerialWitness {
         }
         let mut added = false;
         let mut rows = Vec::new();
+        let owes = signing::owes(transaction)?;
         for write in writes {
+            if owes && kind.is_some() {
+                signing::not_owed(transaction, write.apex())?;
+            }
             let old = stored(transaction, write.apex())?;
             added |= apply(transaction, write, lost)?;
+            if owes && kind.is_none() {
+                signing::still_settles(transaction, write.apex())?;
+            }
             if kind.is_none() {
                 rekey_quarantine(transaction, write, old.as_ref())?;
                 continue;
@@ -861,9 +886,11 @@ impl SerialWitness {
             let rows = rows
                 .as_ref()
                 .map_err(|error| StoreError::failed("counting the witness", error))?;
-            if *rows > MAX_WITNESS_ROWS {
+            // A row that a decision of the signing owes has its place already.
+            let rows = rows.saturating_add(signing::reserved_rows(transaction)?);
+            if rows > MAX_WITNESS_ROWS {
                 return Err(StoreError::WitnessFull {
-                    rows: *rows,
+                    rows,
                     limit: MAX_WITNESS_ROWS,
                 });
             }
@@ -1073,7 +1100,15 @@ pub(crate) fn read_rows(connection: &Connection) -> Result<WitnessRows, StoreErr
     read.quarantine = quarantine::read(connection)?;
     read.uncovered = uncovered::read(connection)?;
     read.rekey_pending = pending::read(connection)?;
+    read.signing = Box::new(signing::read(connection)?);
     Ok(read)
+}
+
+/// What [`read_rows`] leaves out: each target of a decision of the signing whole, with its frames
+/// and its evidence. A start and the check of a copy read them, in the transaction that gave
+/// `rows`.
+pub(crate) fn check_signing(connection: &Connection, rows: &WitnessRows) -> Result<(), StoreError> {
+    signing::check(connection, &rows.signing)
 }
 
 /// The store row, or `None` where the file has none.

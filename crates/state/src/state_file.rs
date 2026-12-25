@@ -691,7 +691,10 @@ pub fn open_at_start(
             let lost = orphans || !shows_a_first_start(state_root)?;
             let at = serials::now();
             let plan = match lost {
-                true => Plan::steps(Serials::Marked { at }, Control::Marked { at }),
+                true => Plan::steps(
+                    Serials::Marked { at, existed: true },
+                    Control::Marked { at },
+                ),
                 false => Plan::steps(Serials::Plain, Control::Steps),
             };
             let backups = held_off(&mut backups, state_root, waiting)?;
@@ -759,7 +762,7 @@ pub fn open_at_start(
             // The mark `witness_since` of a copied witness with no part is read from the ledger
             // that the salvage copied, in the new file.
             let serials = match part {
-                Some(Part::Serials) | None => Serials::Marked { at },
+                Some(Part::Serials) | None => Serials::Marked { at, existed: true },
                 Some(_) => Serials::Copied {
                     from: file.clone(),
                     at,
@@ -918,9 +921,12 @@ pub enum RestoreWitness {
     /// The part of the node reads, and stays with its rows and any mark of a loss that it holds.
     /// A copy of it that a new file finds damaged takes the mark of a lost history.
     Kept,
-    /// The witness of the node is lost, or a copy comes to a node with none: the part comes back
-    /// with the mark of a lost history at `at`.
+    /// The witness of the node is lost: the part comes back with the mark of a lost history at
+    /// `at`, and with the mark that the facts of its signing are lost.
     Lost { at: UnixSeconds },
+    /// A witness comes to a node that never had one, with a copy or with the mark of a ledger: the
+    /// part is made with the mark of a lost history at `at`. The node lost no fact of a signing.
+    Unowned { at: UnixSeconds },
     /// The node has no witness and the archive none to merge: no part. The next start is a first
     /// start.
     Unmade,

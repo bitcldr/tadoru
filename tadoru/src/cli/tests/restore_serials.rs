@@ -541,3 +541,139 @@ fn a_waiting_publication_whose_new_file_has_a_damaged_shared_page_plans_one_act(
         }
     }
 }
+
+/// Serve `home.arpa` signed in the witness of `roots`, by a decision that is settled, and leave a
+/// second decision about it owed.
+#[cfg(debug_assertions)]
+fn signed_with_an_open_decision(roots: &Roots) {
+    let store = state::testing::witness(&roots.state.path).unwrap();
+    let now = tadoru_core::UnixSeconds::new(1_791_374_400);
+    let rows = store.read_all().unwrap();
+    let stands = rows
+        .rows
+        .iter()
+        .find(|row| row.apex == b"\x04home\x04arpa\x00")
+        .expect("the row of the start");
+    let next = dns_proto::Serial::new(stands.serial.value() + 1);
+    let base = |serial, digest| {
+        Some(state::BaseRow {
+            serial,
+            digest,
+            digest_version: stands.digest_version,
+        })
+    };
+    let signed = state::SigningTarget {
+        apex: stands.apex.clone(),
+        zone_id: String::from("home"),
+        base: base(stands.serial, stands.digest),
+        row: state::TargetRow::Signed(state::NewRow {
+            serial: next,
+            digest: [9; 32],
+            digest_version: stands.digest_version,
+            expire: 3_600,
+        }),
+        fact: state::SignedFact::Set,
+        ends_hold: None,
+        source: Some([1; 32]),
+        key_before: None,
+        key_after: Some([2; 32]),
+        frames: None,
+        permission: None,
+        retired_name: None,
+    };
+    let goes = state::SigningTarget {
+        base: base(next, Some([9; 32])),
+        row: state::TargetRow::Stays,
+        fact: state::SignedFact::End,
+        source: None,
+        key_before: Some([2; 32]),
+        key_after: None,
+        permission: Some(state::Permission::Override([3; 16])),
+        ..signed.clone()
+    };
+    // The revision that the generation replaces.
+    let before = state::SigningBasis {
+        active: Some(1),
+        ..state::SigningBasis::default()
+    };
+    for (command, kind, target) in [
+        ("signs", state::DecisionKind::Keys, signed),
+        (
+            "leaves",
+            state::DecisionKind::Generation {
+                revision: 2,
+                before: Some(1),
+            },
+            goes,
+        ),
+    ] {
+        let new = state::NewDecision {
+            command: tadoru_core::CommandId::new(command).unwrap(),
+            kind,
+            targets: vec![target],
+        };
+        store.decide(&new, &before, now).unwrap();
+        if command == "signs" {
+            store
+                .settle(
+                    &new.command,
+                    std::slice::from_ref(&stands.apex),
+                    &before,
+                    now,
+                )
+                .unwrap();
+        }
+    }
+}
+
+/// The dry run of `tadoru restore` and its run say the same of a zone that this node served signed
+/// and of a decision that is open: the zone is held and the decision ends. This holds for an
+/// archive with a copy of the witness and for one with none, and the part holds it after the run.
+/// Break: run the step of the signing only where the archive carries a copy.
+#[cfg(debug_assertions)]
+#[test]
+fn a_restore_holds_a_signed_zone_and_ends_its_decision_as_its_dry_run_says() {
+    let archives = tempfile::tempdir().unwrap();
+    for kind in [Archive::Started, Archive::UnreadUnmarked, Archive::FileGone] {
+        let archive = archive_of(kind, archives.path());
+        let (_dir, roots) = node_of(Node::Valid);
+        signed_with_an_open_decision(&roots);
+        let mut said = Vec::new();
+        restore_reporting(&roots, &archive, None, false, "0.1.0", &mut said).unwrap();
+        let plan = String::from_utf8(said).unwrap();
+        for line in [
+            "home.arpa.: the zone will be held and answers SERVFAIL",
+            "the open decision leaves of this node about signing will end",
+        ] {
+            assert!(plan.contains(line), "{kind:?}: {plan}");
+        }
+        let before = state::testing::witness(&roots.state.path)
+            .unwrap()
+            .read_all()
+            .unwrap()
+            .signing;
+        assert!(before.holds.is_empty(), "{kind:?}: the dry run held a zone");
+
+        let said = reported(&roots, &archive);
+        for line in [
+            "home.arpa.: the zone is held and answers SERVFAIL",
+            "the open decision leaves of this node about signing ended",
+        ] {
+            assert!(said.contains(line), "{kind:?}: {said}");
+        }
+        let after = state::testing::witness(&roots.state.path)
+            .unwrap()
+            .read_all()
+            .unwrap()
+            .signing;
+        assert_eq!(after.holds.len(), 1, "{kind:?}");
+        assert_eq!(after.holds[0].restore, after.last_restore, "{kind:?}");
+        assert!(after.last_restore.is_some(), "{kind:?}");
+        assert_eq!(after.lost.is_some(), !kind.copy(), "{kind:?}");
+        assert!(
+            after.decisions.iter().all(|head| head.end.is_some()),
+            "{kind:?}: {:?}",
+            after.decisions
+        );
+    }
+}

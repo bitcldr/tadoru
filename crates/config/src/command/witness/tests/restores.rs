@@ -149,6 +149,7 @@ fn the_preflight_refuses_a_union_past_the_limit_with_its_way_out_and_changes_not
         let (_staged_dir, staged) = ledger();
         let scratch = tempfile::tempdir().unwrap();
         let restore = WitnessRestore {
+            signing: crate::command::witness::tests::RESTORE,
             state_root: here.path(),
             ledger: &ledger_here,
             copy: Some(&copy),
@@ -257,6 +258,7 @@ fn the_preflight_settles_the_audit_rows_of_this_node_first() {
         let (_staged_dir, staged) = ledger();
         let scratch = tempfile::tempdir().unwrap();
         let restore = WitnessRestore {
+            signing: crate::command::witness::tests::RESTORE,
             state_root: &state_root(&dir),
             ledger: &control,
             copy: None,
@@ -292,11 +294,14 @@ fn a_copy_with_a_lost_history_stops_each_apex_with_no_row_until_accept() {
         let dir = served_node();
         let there = tempfile::tempdir().unwrap();
         let copy = match lost {
-            true => SerialWitness::lost_scratch(there.path(), UnixSeconds::new(NOW - 50)).unwrap(),
+            true => {
+                SerialWitness::lost_scratch(there.path(), UnixSeconds::new(NOW - 50), true).unwrap()
+            }
             false => state::testing::witness(there.path()).unwrap(),
         };
         let control = ControlStore::open(&state_root(&dir)).unwrap();
         let restored = WitnessRestore {
+            signing: crate::command::witness::tests::RESTORE,
             state_root: &state_root(&dir),
             ledger: &control,
             copy: Some(&copy),
@@ -356,6 +361,7 @@ fn a_node_with_no_witness_of_its_own_stops_each_restored_zone_until_accept() {
         }
         let control = ControlStore::open(&state_root(&dir)).unwrap();
         let restored = WitnessRestore {
+            signing: crate::command::witness::tests::RESTORE,
             state_root: &state_root(&dir),
             ledger: &control,
             copy: Some(&copy),
@@ -485,6 +491,7 @@ pub(super) fn built(
         let ledger = ControlStore::open(ledger_root).unwrap();
         let node = ControlStore::open(&root).unwrap();
         let restored = WitnessRestore {
+            signing: crate::command::witness::tests::RESTORE,
             state_root: build.folder(),
             ledger: &ledger,
             copy,
@@ -551,6 +558,7 @@ fn a_lost_witness_stays_lost_over_an_archive_with_no_mark() {
         let preflight = {
             let control = ControlStore::open(&state_root(&dir)).unwrap();
             WitnessRestore {
+                signing: crate::command::witness::tests::RESTORE,
                 state_root: &state_root(&dir),
                 ledger: &control,
                 copy: None,
@@ -615,6 +623,7 @@ fn the_settles_before_a_refusal_come_with_it() {
         let (_staged_dir, staged) = ledger();
         let scratch = tempfile::tempdir().unwrap();
         let restore = WitnessRestore {
+            signing: crate::command::witness::tests::RESTORE,
             state_root: &state_root(&dir),
             ledger: &control,
             copy: Some(&copy),

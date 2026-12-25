@@ -134,6 +134,15 @@ fn history_lost(path: &Path) -> Option<i64> {
         .unwrap()
 }
 
+/// The mark that the facts of the signing are lost of the witness in the file at `path`.
+fn signing_lost(path: &Path) -> Option<i64> {
+    read(path)
+        .query_row("SELECT signing_lost FROM store WHERE one = 1", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+}
+
 /// Build over the node of `node_root` into `target`, check the build, and place it.
 fn built(
     target: &Path,
@@ -166,6 +175,9 @@ fn ledger_file() -> (tempfile::TempDir, std::path::PathBuf) {
 const LOST: RestoreWitness = RestoreWitness::Lost {
     at: UnixSeconds::new(77),
 };
+const UNOWNED: RestoreWitness = RestoreWitness::Unowned {
+    at: UnixSeconds::new(77),
+};
 
 /// With no file of the node, the build holds empty accounts and the witness of a node with none:
 /// no part where the restore decided none, and the mark where it read one or decided a loss. With
@@ -175,7 +187,7 @@ const LOST: RestoreWitness = RestoreWitness::Lost {
 /// where no file stands, and the archive case fails.
 #[test]
 fn a_build_over_an_absent_node_file_holds_the_parts_of_a_node_with_none() {
-    for witness in [RestoreWitness::Unmade, LOST, RestoreWitness::Kept] {
+    for witness in [RestoreWitness::Unmade, LOST, UNOWNED, RestoreWitness::Kept] {
         for dry in [false, true] {
             let root = tempfile::tempdir().unwrap();
             let staging = tempfile::tempdir().unwrap();
@@ -206,8 +218,17 @@ fn a_build_over_an_absent_node_file_holds_the_parts_of_a_node_with_none() {
                 }
                 RestoreWitness::Lost { .. } => {
                     assert_eq!(history_lost(&made.file), Some(77));
+                    assert_eq!(signing_lost(&made.file), Some(77));
                 }
-                RestoreWitness::Kept => assert!(history_lost(&made.file).is_some()),
+                // The node never had a witness, so it lost no fact of a signing.
+                RestoreWitness::Unowned { .. } => {
+                    assert_eq!(history_lost(&made.file), Some(77));
+                    assert_eq!(signing_lost(&made.file), None);
+                }
+                RestoreWitness::Kept => {
+                    assert!(history_lost(&made.file).is_some());
+                    assert!(signing_lost(&made.file).is_some());
+                }
             }
             let left: Vec<String> = bytes_of(root.path()).into_iter().map(|(n, _)| n).collect();
             match dry {

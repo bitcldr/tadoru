@@ -120,6 +120,13 @@ impl Part {
                 "quarantine",
                 "uncovered",
                 "rekey_pending",
+                // A table that refers to another comes before it, so a drop of the part meets no
+                // row that refers to a table that is gone.
+                "signing_targets",
+                "signing_decisions",
+                "signing_waits",
+                "signing_holds",
+                "served_signed",
             ],
             Self::RecordTimes => &["points", "times"],
             Self::QueryLog => &["query_log_store", "query_log_ids", "query_log_redactions"],

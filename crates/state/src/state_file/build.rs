@@ -126,13 +126,29 @@ pub fn restore_build(
     let read = copy.join(part::FILE);
     let serials = match (sources.witness, node_stands) {
         (RestoreWitness::Unmade, _) => Serials::Left,
-        (RestoreWitness::Lost { at }, false) => Serials::Marked { at: at.value() },
+        (RestoreWitness::Lost { at }, false) => Serials::Marked {
+            at: at.value(),
+            existed: true,
+        },
+        (RestoreWitness::Unowned { at }, false) => Serials::Marked {
+            at: at.value(),
+            existed: false,
+        },
         (RestoreWitness::Lost { at }, true) => Serials::LostKept {
             from: read.clone(),
             at: at.value(),
+            existed: true,
+        },
+        (RestoreWitness::Unowned { at }, true) => Serials::LostKept {
+            from: read.clone(),
+            at: at.value(),
+            existed: false,
         },
         // A part that the restore read and that is gone with the file now is a loss.
-        (RestoreWitness::Kept, false) => Serials::Marked { at: serials::now() },
+        (RestoreWitness::Kept, false) => Serials::Marked {
+            at: serials::now(),
+            existed: true,
+        },
         (RestoreWitness::Kept, true) => Serials::Copied {
             from: read.clone(),
             at: serials::now(),

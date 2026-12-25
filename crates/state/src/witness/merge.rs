@@ -15,6 +15,9 @@
 //! the transaction of the witness takes no mutex of the ledger. It takes the union of the
 //! quarantine rows by apex too, and each row keeps the larger EXPIRE of the two, so a deadline
 //! after a new history never comes in shorter than either side holds it.
+//!
+//! Last, it holds each zone that either side served signed, and ends every decision and every wait
+//! of the signing.
 
 use std::collections::HashMap;
 
@@ -24,6 +27,7 @@ use tadoru_core::UnixSeconds;
 
 use super::applied::{self, AppliedEntry, AppliedState, MAX_RESTORED_APPLIED};
 use super::audit::{AuditState, SettledCommand, WitnessAudit};
+use super::signing::{self, RestoreSigning, RestoredSigning};
 use super::{
     MAX_WITNESS_ROWS, SerialWitness, WitnessContent, WitnessFile, WitnessRow, WitnessState,
     WitnessWrite, apex_text, apply, content, hex, inside_bound, is_inside_bound, merged_mark,
@@ -84,6 +88,8 @@ pub struct WitnessMerge {
     /// `unknown` with no summary where the ledger holds no audit row of it, and else the state
     /// that the audit row proves, with its summary.
     pub settled: Vec<SettledCommand>,
+    /// The holds after the merge, and the decisions of the signing that it ended.
+    pub signing: RestoredSigning,
 }
 
 /// Whether a merge keeps what it wrote.
@@ -119,6 +125,10 @@ impl SerialWitness {
     /// lineage, mark and fingerprint, and else `unknown`. Last, the count: where the merge adds
     /// entries, the table holds at most [`MAX_RESTORED_APPLIED`] after it.
     ///
+    /// The facts of the signing, by `restore`: each apex that is served signed or held on either
+    /// side is held with the id of the restore, and each wait and each open decision ends. The
+    /// owed targets of this witness end with it, so no place is kept for a row of theirs.
+    ///
     /// The restore runs [`crate::settle_witness_commands`] on its own stores before it replaces
     /// the ledger, so no entry of this witness is open, and
     /// [`crate::settle_restored_witness_commands`] on `ledger` before this.
@@ -133,14 +143,16 @@ impl SerialWitness {
     /// [`StoreError::WitnessCommandOpen`] for an open entry of this witness, and for an audit row
     /// of `ledger` at `received`: each settle comes first. [`StoreError::WitnessCommandConflict`]
     /// for an id that both hold with two fingerprints, and [`StoreError::WitnessAppliedFull`] for
-    /// entries added past [`MAX_RESTORED_APPLIED`]. Each changes nothing.
+    /// entries added past [`MAX_RESTORED_APPLIED`]. [`StoreError::SigningFull`] for more holds or
+    /// decisions than their limits. Each changes nothing.
     pub fn merge(
         &self,
         copy: &SerialWitness,
         ledger: &ControlStore,
+        restore: &RestoreSigning<'_>,
         now: UnixSeconds,
     ) -> Result<WitnessMerge, StoreError> {
-        self.merge_copy(copy, ledger, now, Run::Commit)
+        self.merge_copy(copy, ledger, restore, now, Run::Commit)
     }
 
     /// What [`SerialWitness::merge`] would do, from a transaction that is rolled back, with the
@@ -154,15 +166,17 @@ impl SerialWitness {
         &self,
         copy: &SerialWitness,
         ledger: &ControlStore,
+        restore: &RestoreSigning<'_>,
         now: UnixSeconds,
     ) -> Result<WitnessMerge, StoreError> {
-        self.merge_copy(copy, ledger, now, Run::Preview)
+        self.merge_copy(copy, ledger, restore, now, Run::Preview)
     }
 
     fn merge_copy(
         &self,
         copy: &SerialWitness,
         ledger: &ControlStore,
+        restore: &RestoreSigning<'_>,
         now: UnixSeconds,
         run: Run,
     ) -> Result<WitnessMerge, StoreError> {
@@ -178,6 +192,7 @@ impl SerialWitness {
         let copy_file = copy.file()?;
         let archive = copy.read_all()?;
         let entries = copy.entries()?;
+        let archived_signing = copy.archived_signing(*archive.signing, ledger, restore)?;
         // The audit rows that the settle of the copy reads, before this witness locks: a
         // transaction of a part takes no mutex of another part, so a thread inside it never waits
         // for a thread that holds the ledger and waits for the write lock of the file.
@@ -235,6 +250,7 @@ impl SerialWitness {
                 copy: copy_file,
                 marked_lost,
                 settled: merge_entries(transaction, &entries, &copy_file, audits, (now, run))?,
+                signing: RestoredSigning::default(),
             };
             for (archived, local) in archive.rows.into_iter().zip(locals) {
                 let local = local.map(inside_bound).transpose()?;
@@ -255,6 +271,7 @@ impl SerialWitness {
             quarantine::union(transaction, &archive.quarantine, now)?;
             // The marks of the copy, also where its row changes nothing here.
             uncovered::union(transaction, &archive.uncovered)?;
+            merge.signing = signing::restored(transaction, restore, Some(&archived_signing), now)?;
             Ok(merge)
         };
         // A merge carries every row of a copy, up to the limit of the rows, so each is a long write.

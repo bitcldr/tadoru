@@ -690,6 +690,7 @@ fn the_judgment_of_a_restore_names_no_serial_of_a_secondary() {
             );
         }
         let preflight = crate::WitnessPreflight {
+            signing: None,
             here: crate::WitnessHereKind::Absent,
             settled: Vec::new(),
             merge: None,

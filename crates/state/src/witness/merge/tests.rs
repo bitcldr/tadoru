@@ -1,6 +1,7 @@
 use rusqlite::params;
 
 use super::*;
+use crate::witness::tests::RESTORE;
 use crate::witness::tests::{NOW, apex, by_hand, row, served, store};
 use crate::witness::{
     APPLIED_KEEP_SECONDS, AppliedCommand, COLUMNS, FreezeHead, IntendedRow, IntentVersion,
@@ -19,12 +20,12 @@ fn ledger() -> (tempfile::TempDir, ControlStore) {
 
 /// The merge of `copy` into `local` at [`NOW`], with a fresh ledger in place.
 fn merge(local: &SerialWitness, copy: &SerialWitness) -> Result<WitnessMerge, StoreError> {
-    local.merge(copy, &ledger().1, UnixSeconds::new(NOW))
+    local.merge(copy, &ledger().1, &RESTORE, UnixSeconds::new(NOW))
 }
 
 /// The preview of that merge.
 fn preview(local: &SerialWitness, copy: &SerialWitness) -> Result<WitnessMerge, StoreError> {
-    local.preview_merge(copy, &ledger().1, UnixSeconds::new(NOW))
+    local.preview_merge(copy, &ledger().1, &RESTORE, UnixSeconds::new(NOW))
 }
 
 /// A witness of its own with the lineage of `local`, as the copy in a backup of this node holds.
@@ -988,7 +989,9 @@ fn each_open_entry_settles_for_good_by_the_audit_row_that_proves_it() {
         });
     }
 
-    let merged = local.merge(&copy, &ledger, UnixSeconds::new(NOW)).unwrap();
+    let merged = local
+        .merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW))
+        .unwrap();
     assert_eq!(merged.settled, expected);
     assert_eq!(
         settles(&local),
@@ -1022,7 +1025,7 @@ fn a_restored_audit_row_at_received_settles_unknown_before_the_merge() {
     entry(&copy_dir, 0x44, proven_by(&file), NOW - 59, ("open", None));
     assert_eq!(settle_of(&audit, &file, None), AuditState::Failed);
 
-    match local.merge(&copy, &ledger, UnixSeconds::new(NOW)) {
+    match local.merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW)) {
         Err(StoreError::WitnessCommandOpen { command }) => {
             assert_eq!(command, "00000000000000000000000000000044");
         }
@@ -1035,7 +1038,7 @@ fn a_restored_audit_row_at_received_settles_unknown_before_the_merge() {
         summary: Some(audit.summary.clone()),
     };
     let preview = local
-        .preview_merge(&copy, &ledger, UnixSeconds::new(NOW))
+        .preview_merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW))
         .unwrap();
     assert_eq!(preview.settled, std::slice::from_ref(&unknown));
 
@@ -1050,7 +1053,9 @@ fn a_restored_audit_row_at_received_settles_unknown_before_the_merge() {
         settle_restored_witness_commands(&ledger, UnixSeconds::new(NOW)).unwrap(),
         []
     );
-    let merged = local.merge(&copy, &ledger, UnixSeconds::new(NOW)).unwrap();
+    let merged = local
+        .merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW))
+        .unwrap();
     assert_eq!(merged.settled, [unknown]);
     assert_eq!(rows(&local), [served("a.test", 1, 9)]);
     assert_eq!(settles(&local), [(0x44, AppliedState::Unknown, Some(NOW))]);
@@ -1196,7 +1201,7 @@ fn a_restore_settles_the_audit_rows_in_place_before_it_replaces_the_ledger() {
         let entry = || local.applied([0x55; 16]).unwrap().unwrap();
         if settle_first {
             let merged = local
-                .merge(&copy, &restored, UnixSeconds::new(NOW))
+                .merge(&copy, &restored, &RESTORE, UnixSeconds::new(NOW))
                 .unwrap();
             assert_eq!(merged.settled, []);
             assert_eq!(entry().settled, AppliedState::Applied);
@@ -1208,10 +1213,10 @@ fn a_restore_settles_the_audit_rows_in_place_before_it_replaces_the_ledger() {
             other => panic!("not refused: {other:?}"),
         };
         let preview = local
-            .preview_merge(&copy, &restored, UnixSeconds::new(NOW))
+            .preview_merge(&copy, &restored, &RESTORE, UnixSeconds::new(NOW))
             .unwrap();
         assert_eq!(preview.settled, []);
-        refused(local.merge(&copy, &restored, UnixSeconds::new(NOW)));
+        refused(local.merge(&copy, &restored, &RESTORE, UnixSeconds::new(NOW)));
         assert_eq!(
             (entry().settled, entry().settled_at),
             (AppliedState::Open, None)
@@ -1233,12 +1238,14 @@ fn a_second_merge_changes_nothing() {
     entry(&copy_dir, 0x66, plain(6), NOW - 20, ("open", None));
     let (_ledger_dir, ledger) = ledger();
 
-    let first = local.merge(&copy, &ledger, UnixSeconds::new(NOW)).unwrap();
+    let first = local
+        .merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW))
+        .unwrap();
     assert_eq!(first.settled.len(), 1);
     assert_eq!(first.rows[0].local, Some(served("a.test", 1, 5).content()));
     let (held, settled) = (rows(&local), settles(&local));
     let second = local
-        .merge(&copy, &ledger, UnixSeconds::new(NOW + 60))
+        .merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW + 60))
         .unwrap();
     assert_eq!(second.settled, []);
     assert!(
@@ -1293,7 +1300,9 @@ fn a_damaged_audit_row_of_an_entry_that_the_merge_leaves_fails_nothing() {
     damage_audit(&ledger, 0x44);
     assert!(ledger.witness_command(0x44_u128.to_be_bytes()).is_err());
 
-    let merged = local.merge(&copy, &ledger, UnixSeconds::new(NOW)).unwrap();
+    let merged = local
+        .merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW))
+        .unwrap();
     assert_eq!(merged.settled, []);
     assert_eq!(
         settles(&local),
@@ -1311,7 +1320,7 @@ fn a_damaged_audit_row_of_an_entry_that_the_merge_leaves_fails_nothing() {
         .unwrap();
     damage_audit(&ledger, 0x55);
     local
-        .merge(&copy, &ledger, UnixSeconds::new(NOW))
+        .merge(&copy, &ledger, &RESTORE, UnixSeconds::new(NOW))
         .expect_err("the entry that the merge settles has a row that does not read");
     assert_eq!(
         settles(&local),

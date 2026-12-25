@@ -94,6 +94,7 @@ fn restored(
     let preflight = {
         let control = ControlStore::open(&state_root(dir)).unwrap();
         WitnessRestore {
+            signing: crate::command::witness::tests::RESTORE,
             state_root: &state_root(dir),
             ledger: &control,
             copy: copy.as_ref(),
@@ -451,6 +452,7 @@ fn the_rows_of_a_restore_never_lower_a_row_of_this_node() {
         let ledger = state::testing::control(ledger_dir.path()).unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let preflight = WitnessRestore {
+            signing: crate::command::witness::tests::RESTORE,
             state_root: here.path(),
             ledger: &ledger,
             copy: Some(&copy),

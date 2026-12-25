@@ -152,6 +152,14 @@ fn blob_length(text: &str, column: &str) -> u32 {
 
 /// A row in `table`, from the types that it declares. A table whose rules refuse it stays empty.
 fn rows_for(connection: &Connection, table: &str) {
+    // The words, the pairs of columns and the references of these tables refuse a row of any values.
+    // The last table of them brings the rows of all.
+    if table == "served_signed" {
+        connection
+            .execute_batch(FULL_ROWS)
+            .expect("the rows of the signing hold every rule of their tables");
+        return;
+    }
     let Ok(mut info) = connection.prepare(&format!("PRAGMA table_info(\"{table}\")")) else {
         return;
     };
@@ -415,6 +423,10 @@ pub fn copy_for_fuzzing(data: &[u8]) -> Outcome {
                 "the version of the part"
             );
             assert_eq!(wanted.unwrap_or(0), i64::from(copied.version));
+            // The reader of a copy after the copy: it takes or refuses any rows, and never panics.
+            if part == Part::Serials {
+                let _ = crate::state_file::witness_rows_read(&connection);
+            }
             Outcome::Copied(copied)
         }
         Err(error) => {
@@ -436,3 +448,39 @@ pub fn copy_for_fuzzing(data: &[u8]) -> Outcome {
         }
     }
 }
+
+/// A row in each table of the signing of the part `serials`, with a value in every column that can
+/// hold one: an open decision with a signed target and one that ends signing, a decision that
+/// ended, a hold, two waits and an apex that is served signed.
+pub(crate) const FULL_ROWS: &str = "
+    UPDATE store SET last_restore = x'0102030405060708090a0b0c0d0e0f10', signing_lost = 41;
+    INSERT INTO served_signed (apex, name, since, key)
+        VALUES (x'046c65667400', 'left.', 42, zeroblob(32));
+    INSERT INTO signing_holds (apex, name, word, restore_id, since)
+        VALUES (x'046c65667400', 'left.', 'archive', x'0102030405060708090a0b0c0d0e0f10', 43);
+    INSERT INTO signing_waits (apex, name, kind, restore_id, key_identity, serial, needed_ms,
+                               proved_ms, boot_id, boot_ms)
+        VALUES (x'046c65667400', 'left.', 'ds', x'0102030405060708090a0b0c0d0e0f10',
+                zeroblob(32), 4294967295, 9, 8, zeroblob(16), 7),
+               (x'046c65667400', 'left.', 'signature', NULL, NULL, NULL, 9, 8, zeroblob(16), 7);
+    INSERT INTO signing_decisions (command, kind, restore_id, revision, revision_before, decided_at,
+                                   result, problem, ended_at)
+        VALUES ('full-open', 'generation', x'0102030405060708090a0b0c0d0e0f10', 9, 8, 44,
+                NULL, NULL, NULL),
+               ('full-ended', 'keys', NULL, NULL, NULL, 45, 'failed', 'the words', 46);
+    INSERT INTO signing_targets (command, apex, name, zone_id, base_serial, base_digest,
+            base_version, row, serial, digest, digest_version, max_expire, fact, ends_hold,
+            hold_restore, source, key_before, key_after, journal, first_sequence, frames,
+            frame_checksum, evidence, evidence_at, audit, retired_name, cleanup, state, problem)
+        VALUES ('full-open', x'067369676e656400', 'signed.', 'signed', 3, zeroblob(32), 1,
+                'signed', 4, zeroblob(32), 1, 3600, 'set', 0, NULL, zeroblob(32), zeroblob(32),
+                zeroblob(32), zeroblob(16), 5, zeroblob(9000), NULL, NULL, NULL, NULL, NULL,
+                'none', 'owed', NULL),
+               ('full-open', x'046c65667400', 'left.', 'left', NULL, NULL, NULL, 'stays', NULL,
+                NULL, NULL, NULL, 'end', 1, x'0102030405060708090a0b0c0d0e0f10', NULL,
+                zeroblob(32), NULL, zeroblob(16), 6, NULL, zeroblob(32), 'the parent has no DS',
+                47, NULL, 'keys.retired-3.toml', 'left', 'owed', NULL),
+               ('full-ended', x'056f7468657200', 'other.', 'other', 3, NULL, 0, 'stays', NULL,
+                NULL, NULL, NULL, 'keep', 0, NULL, zeroblob(32), NULL, zeroblob(32), NULL, NULL,
+                NULL, NULL, NULL, NULL, zeroblob(16), NULL, 'none', 'failed', 'the words');
+";

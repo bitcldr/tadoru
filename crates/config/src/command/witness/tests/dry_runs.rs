@@ -9,7 +9,9 @@ use state::SerialWitness;
 
 use super::commands::raised_by_hand;
 use super::commands::stopped;
-use super::restores::{copy_of, ledger, lost_at, parts_restored, served_node, served_row};
+use super::restores::{
+    built, copy_of, ledger, lost_at, parts_restored, served_node, served_row, staged_ledger,
+};
 use super::*;
 use crate::command::witness::{
     WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,
@@ -144,6 +146,7 @@ pub(super) fn dry_run_at(
         copies,
         (here, unknown),
         copy,
+        crate::command::witness::tests::RESTORE,
         UnixSeconds::new(NOW + 10),
         scratch,
     )
@@ -199,6 +202,7 @@ fn the_dry_run_gives_the_rows_of_the_run() {
         let control = ControlStore::open(&state_root(&dir)).unwrap();
         let scratch = tempfile::tempdir().unwrap();
         let run = WitnessRestore {
+            signing: crate::command::witness::tests::RESTORE,
             state_root: &state_root(&dir),
             ledger: &control,
             copy: Some(&copy),
@@ -266,6 +270,7 @@ fn the_lines_of_a_preflight_say_what_it_would_do() {
     let control = ControlStore::open(&state_root(&dir)).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let run = WitnessRestore {
+        signing: crate::command::witness::tests::RESTORE,
         state_root: &state_root(&dir),
         ledger: &control,
         copy: Some(&copy),
@@ -313,12 +318,15 @@ fn the_restore_holds_the_witness_only_where_a_store_stands() {
             &dir,
             match (here, with_copy) {
                 (Here::Absent, false) => RestoreWitness::Unmade,
-                (Here::Absent, true) => lost_at(NOW + 10),
+                (Here::Absent, true) => RestoreWitness::Unowned {
+                    at: UnixSeconds::new(NOW + 10),
+                },
                 _ => RestoreWitness::Kept,
             },
         );
         let control = ControlStore::open(&state_root(&dir)).unwrap();
         let restored = WitnessRestore {
+            signing: crate::command::witness::tests::RESTORE,
             state_root: &state_root(&dir),
             ledger: &control,
             copy: with_copy.then_some(&copy),
@@ -387,6 +395,7 @@ fn the_preview_names_each_rule_of_the_merge() {
     let served = WitnessState::Served;
     let fenced = WitnessState::Fenced;
     let merge = WitnessMerge {
+        signing: state::RestoredSigning::default(),
         rows: vec![
             merged(
                 "a.test",
@@ -438,6 +447,7 @@ fn the_preview_names_each_rule_of_the_merge() {
         settled: Vec::new(),
     };
     let preflight = WitnessPreflight {
+        signing: None,
         here: crate::command::witness::WitnessHereKind::Own { lost: false },
         settled: Vec::new(),
         merge: Some(merge),
@@ -528,6 +538,7 @@ fn merged_past(
     let copy = state::testing::witness_copy(there.path(), copy_dir.path()).unwrap();
     let control = ControlStore::open(&state_root(dir)).unwrap();
     WitnessRestore {
+        signing: crate::command::witness::tests::RESTORE,
         state_root: &state_root(dir),
         ledger: &control,
         copy: Some(&copy),
@@ -758,6 +769,7 @@ fn a_refused_dry_run_says_what_it_would_settle() {
     let control = ControlStore::open(&state_root(&dir)).unwrap();
     let scratch = tempfile::tempdir().unwrap();
     let run = WitnessRestore {
+        signing: crate::command::witness::tests::RESTORE,
         state_root: &state_root(&dir),
         ledger: &control,
         copy: Some(&copy),
@@ -837,6 +849,7 @@ fn an_archive_with_no_ledger_takes_one_copy_of_the_ledger() {
         let dry = dry_run_at(&root, &root, Some(&copy), scratch.path()).unwrap();
         let control = ControlStore::open(&root).unwrap();
         let run = WitnessRestore {
+            signing: crate::command::witness::tests::RESTORE,
             state_root: &root,
             ledger: &control,
             copy: Some(&copy),
@@ -987,6 +1000,7 @@ fn a_write_on_the_copies_with_no_room_is_scratch() {
     let control = ControlStore::open(&root).unwrap();
     FAULT_AT.with(|at| at.set(Some((Step::Settle, Fault::NoSpace))));
     let refused = WitnessRestore {
+        signing: crate::command::witness::tests::RESTORE,
         state_root: &root,
         ledger: &control,
         copy: Some(&copy),
@@ -999,4 +1013,242 @@ fn a_write_on_the_copies_with_no_room_is_scratch() {
         "{:?}",
         refused.error
     );
+}
+
+/// Serve `apex` signed in the witness of the node `dir`, by a decision that is settled, and leave
+/// the decision `open` of its signing owed.
+fn signed_with_an_open_decision(dir: &tempfile::TempDir, apex: &str, open: &str) {
+    let store = state::testing::witness(&state_root(dir)).unwrap();
+    let stands = row(&store.read_all().unwrap(), apex).unwrap().clone();
+    let base = |serial, digest| {
+        Some(state::BaseRow {
+            serial,
+            digest,
+            digest_version: stands.digest_version,
+        })
+    };
+    let next = Serial::new(stands.serial.value() + 1);
+    let signed = state::SigningTarget {
+        apex: stands.apex.clone(),
+        zone_id: String::from("example-test"),
+        base: base(stands.serial, stands.digest),
+        row: state::TargetRow::Signed(state::NewRow {
+            serial: next,
+            digest: [9; 32],
+            digest_version: stands.digest_version,
+            expire: 3_600,
+        }),
+        fact: state::SignedFact::Set,
+        ends_hold: None,
+        source: Some([1; 32]),
+        key_before: None,
+        key_after: Some([2; 32]),
+        frames: None,
+        permission: None,
+        retired_name: None,
+    };
+    let goes = state::SigningTarget {
+        base: base(next, Some([9; 32])),
+        row: state::TargetRow::Stays,
+        fact: state::SignedFact::End,
+        source: None,
+        key_before: Some([2; 32]),
+        key_after: None,
+        permission: Some(state::Permission::Override([3; 16])),
+        ..signed.clone()
+    };
+    // The revision that the generation replaces.
+    let before = state::SigningBasis {
+        active: Some(1),
+        ..state::SigningBasis::default()
+    };
+    let decide = |command: &str, kind, target| {
+        let command = tadoru_core::CommandId::new(command).unwrap();
+        let new = state::NewDecision {
+            command: command.clone(),
+            kind,
+            targets: vec![target],
+        };
+        store.decide(&new, &before, UnixSeconds::new(NOW)).unwrap();
+        command
+    };
+    let done = decide("signs", state::DecisionKind::Keys, signed);
+    let settled = store
+        .settle(
+            &done,
+            std::slice::from_ref(&stands.apex),
+            &before,
+            UnixSeconds::new(NOW),
+        )
+        .unwrap();
+    assert!(settled.is_ended());
+    let kind = state::DecisionKind::Generation {
+        revision: 2,
+        before: Some(1),
+    };
+    decide(open, kind, goes);
+}
+
+/// The dry run gives the holds, the ended decisions and the mark of lost facts that the run then
+/// gives, for each side that signed, with and without a copy of the archive. The facts are lost
+/// where the witness here was, and where the archive has no copy. A node that never had a witness
+/// and takes a readable copy lost none. Breaks: skip the step of the signing in the dry run or in
+/// the run where no copy comes, and the cases with no copy differ. Mark the part of a new node as
+/// one that a loss made, and the new node with a copy says that its facts are lost.
+#[test]
+fn the_dry_run_gives_the_holds_and_the_decisions_of_the_run() {
+    let other = served_node();
+    signed_with_an_open_decision(&other, "example.test", "of-the-archive");
+    let (_other, copy) = copy_of(&other);
+    let ids = |ended: &[state::EndedDecision]| {
+        ended
+            .iter()
+            .map(|ended| (ended.side, ended.command.as_str().to_owned()))
+            .collect::<Vec<_>>()
+    };
+    for (here, with_copy, ended, lost) in [
+        (
+            Here::Settles,
+            true,
+            vec!["of-this-node", "of-the-archive"],
+            false,
+        ),
+        (Here::Settles, false, vec!["of-this-node"], true),
+        (Here::Missing, true, vec!["of-the-archive"], true),
+        (Here::Absent, true, vec!["of-the-archive"], false),
+    ] {
+        let case = format!("{here:?}, copy {with_copy}");
+        let dir = node(here);
+        if here == Here::Settles {
+            signed_with_an_open_decision(&dir, "example.test", "of-this-node");
+        }
+        let copy = with_copy.then_some(&copy);
+        let staged = tempfile::tempdir().unwrap();
+        let ledger = staged_ledger(&dir, staged.path());
+        let archived = tadoru_core::CommandId::new("of-the-archive").unwrap();
+        let recorded = ledger
+            .record(
+                &archived,
+                &tadoru_core::ChangeOrigin::Filesystem,
+                "s",
+                UnixSeconds::new(NOW),
+            )
+            .unwrap();
+        assert!(
+            matches!(recorded, state::Outcome::Recorded(revision) if revision.value() == 2),
+            "the revision of the decision: {recorded:?}"
+        );
+        ledger.close().unwrap();
+        let scratch = tempfile::tempdir().unwrap();
+        let dry = dry_run_at(&state_root(&dir), staged.path(), copy, scratch.path()).unwrap();
+        let planned = dry.signing.clone().expect("the restore leaves a witness");
+        let sides = ended.iter().map(|&command| match command {
+            "of-this-node" => (state::DecisionSide::Node, command.to_owned()),
+            _ => (state::DecisionSide::Archive, command.to_owned()),
+        });
+        assert_eq!(ids(&planned.ended), sides.collect::<Vec<_>>(), "{case}");
+        assert_eq!(planned.lost, lost, "{case}");
+        assert_eq!(planned.held.len(), 1, "{case}: {planned:?}");
+        assert_eq!(planned.held[0].apex, wire("example.test"), "{case}");
+
+        let run = built(
+            &dir,
+            staged.path(),
+            copy,
+            NOW + 10,
+            dry.decision(UnixSeconds::new(NOW + 10)),
+        );
+        assert_eq!(run.signing.as_ref(), Some(&planned), "{case}");
+        let rows = state::testing::witness(&state_root(&dir))
+            .unwrap()
+            .read_all()
+            .unwrap();
+        assert_eq!(rows.signing.holds, planned.held, "{case}");
+        assert_eq!(rows.signing.lost.is_some(), lost, "{case}");
+
+        let (plan, said) = (dry.lines(), run.lines());
+        assert!(
+            plan.contains(&String::from(
+                "example.test.: the zone will be held and answers SERVFAIL, with no key file"
+            )),
+            "{case}: {plan:?}"
+        );
+        assert!(
+            said.contains(&String::from(
+                "example.test.: the zone is held and answers SERVFAIL, with no key file"
+            )),
+            "{case}: {said:?}"
+        );
+        let facts = "it is not known which zones were served signed before, so the facts of the \
+                     signing";
+        assert_eq!(
+            plan.contains(&format!("{facts} will be marked as lost")),
+            lost
+        );
+        assert_eq!(said.contains(&format!("{facts} are marked as lost")), lost);
+        for command in ended {
+            let side = match command {
+                "of-this-node" => "this node",
+                _ => "the archive",
+            };
+            let open = format!("the open decision {command} of {side} about signing");
+            assert!(
+                plan.contains(&format!(
+                    "{open} will end, and the rest of its work is cancelled"
+                )),
+                "{case}: {plan:?}"
+            );
+            assert!(
+                said.contains(&format!(
+                    "{open} ended, and the rest of its work is cancelled"
+                )),
+                "{case}: {said:?}"
+            );
+        }
+    }
+}
+
+/// A hold of a zone that was never served signed, as for a key file that changed before its first
+/// signed version, prints no cause in the dry run and in the run. Break: say that each held zone was
+/// served signed.
+#[test]
+fn a_zone_that_was_never_served_signed_prints_its_hold_alone() {
+    let dir = node(Here::Settles);
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
+    let hold = state::NewHold {
+        apex: wire("example.test"),
+        word: state::HoldWord::Node,
+    };
+    store
+        .hold(
+            &[hold],
+            state::HoldCause::KeyFile,
+            &state::SigningBasis::default(),
+            UnixSeconds::new(NOW),
+        )
+        .unwrap();
+    drop(store);
+    let staged = tempfile::tempdir().unwrap();
+    staged_ledger(&dir, staged.path()).close().unwrap();
+    let scratch = tempfile::tempdir().unwrap();
+    let dry = dry_run_at(&state_root(&dir), staged.path(), None, scratch.path()).unwrap();
+    let run = built(
+        &dir,
+        staged.path(),
+        None,
+        NOW + 10,
+        dry.decision(UnixSeconds::new(NOW + 10)),
+    );
+    for (lines, verb) in [(dry.lines(), "will be"), (run.lines(), "is")] {
+        let of_zone: Vec<&String> = lines
+            .iter()
+            .filter(|line| line.contains("SERVFAIL"))
+            .collect();
+        assert_eq!(
+            of_zone,
+            [&format!(
+                "example.test.: the zone {verb} held and answers SERVFAIL, with no key file"
+            )]
+        );
+    }
 }

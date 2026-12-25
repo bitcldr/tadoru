@@ -361,6 +361,7 @@ pub(super) fn preview(
             copies,
             (here, unknown),
             copy,
+            restore_signing(&staged.manifest),
             UnixSeconds::new(now),
             &scratch,
         )
@@ -550,10 +551,12 @@ pub(super) fn preflight(
             format!("the ledger of this state root cannot be read: {error}. Nothing was replaced")
         })?;
     }
+    let signing = restore_signing(&staged.manifest);
     let restore = config::WitnessRestore {
         state_root,
         ledger: &node.store,
         copy,
+        signing,
         now: UnixSeconds::new(now),
     };
     let ledger = put_back.as_ref().unwrap_or(&node.store);
@@ -591,6 +594,7 @@ pub(super) fn preflight(
         state_root: build.folder(),
         ledger,
         copy,
+        signing,
         now: UnixSeconds::new(now),
     };
     let mut restored = merging
@@ -628,6 +632,18 @@ pub(super) fn preflight(
         restored,
         built,
     })
+}
+
+/// What this restore tells the witness for the signing of the zones, by the manifest of its archive:
+/// a new id. No build writes an audit row of the signing yet, and no restore places a key file yet,
+/// so each held zone gets none.
+fn restore_signing(manifest: &state::backup::Manifest) -> state::RestoreSigning<'static> {
+    state::RestoreSigning {
+        id: state::RestoreId::random(),
+        keeps_ledger: !super::restore::carries_ledger(manifest),
+        audits: &|_| false,
+        word: &|_, _| state::HoldWord::None,
+    }
 }
 
 /// `decided`, the decision of the restore for the witness, with a kept witness taken as lost at

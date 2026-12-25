@@ -191,6 +191,11 @@ fn a_state_file_with_no_part_stays_as_it_was() {
                 "quarantine",
                 "uncovered",
                 "rekey_pending",
+                "signing_targets",
+                "signing_decisions",
+                "signing_waits",
+                "signing_holds",
+                "served_signed",
             ] {
                 statements.push_str(&format!("DROP TABLE IF EXISTS \"{table}\";"));
             }

@@ -150,7 +150,10 @@ pub(crate) fn schema_stands(connection: &Connection) -> Result<(), StoreError> {
         format!("SELECT {} FROM uncovered", uncovered::SCHEMA),
         format!("SELECT {} FROM rekey_pending", super::pending::SCHEMA),
     ];
-    for read in reads {
+    let signing = super::signing::SCHEMA
+        .iter()
+        .map(|(table, columns)| format!("SELECT {columns} FROM {table}"));
+    for read in reads.into_iter().chain(signing) {
         let lacks = match connection.prepare(&read) {
             Ok(_) => continue,
             Err(rusqlite::Error::SqliteFailure(error, message))

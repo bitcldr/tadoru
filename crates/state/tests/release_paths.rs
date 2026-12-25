@@ -676,8 +676,14 @@ fn the_writes_of_the_serial_witness_go_through_every_fallback_of_the_witness() {
     let (_, copy) = witness_of(&other);
     copy.record(&[WitnessWrite::Serve(served("copy.arpa", 3, Some([3; 32])))])
         .unwrap();
-    store.preview_merge(&copy, &control, now).unwrap();
-    store.merge(&copy, &control, now).unwrap();
+    let restore = state::RestoreSigning {
+        id: state::RestoreId::new([9; 16]),
+        keeps_ledger: true,
+        audits: &|_| false,
+        word: &|_, _| state::HoldWord::None,
+    };
+    store.preview_merge(&copy, &control, &restore, now).unwrap();
+    store.merge(&copy, &control, &restore, now).unwrap();
     let rows = store.read_all().unwrap().rows;
     assert!(
         rows.iter().any(|row| row.apex == apex("copy.arpa")),

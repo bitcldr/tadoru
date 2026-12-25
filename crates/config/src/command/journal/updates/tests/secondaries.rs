@@ -179,6 +179,7 @@ fn a_change_to_or_from_a_secondary_gives_no_warning_to_raise_a_serial() {
 #[test]
 fn the_judgment_of_a_restore_passes_a_zone_with_no_copy_over() {
     let preflight = || crate::WitnessPreflight {
+        signing: None,
         here: crate::WitnessHereKind::Absent,
         settled: Vec::new(),
         merge: None,

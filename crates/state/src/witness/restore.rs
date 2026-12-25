@@ -130,14 +130,25 @@ impl SerialWitness {
 
     /// A part with a new lineage and the mark of a lost history at `now`, in a state file of its
     /// own made under `directory`, which holds none: the target of the preview of a merge where
-    /// the node has no part that reads. A merge into it gives the rows that the merge of the
+    /// the node has no part that reads. `existed` says that the node had a witness, so the facts
+    /// of its signing are lost too. A merge into it gives the rows that the merge of the
     /// restore gives after it makes the part again.
     ///
     /// # Errors
     ///
     /// The errors of the make of the file and of its open.
-    pub fn lost_scratch(directory: &Path, now: UnixSeconds) -> Result<SerialWitness, StoreError> {
-        scratch_witness(directory, &Scratch::Marked { at: now.value() })?;
+    pub fn lost_scratch(
+        directory: &Path,
+        now: UnixSeconds,
+        existed: bool,
+    ) -> Result<SerialWitness, StoreError> {
+        scratch_witness(
+            directory,
+            &Scratch::Marked {
+                at: now.value(),
+                existed,
+            },
+        )?;
         Self::open(directory)
     }
 }

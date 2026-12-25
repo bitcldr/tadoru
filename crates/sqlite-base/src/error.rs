@@ -291,6 +291,56 @@ pub enum StoreError {
     #[error("the serial witness holds an entry of command {command} already")]
     WitnessCommandTaken { command: String },
 
+    /// A decision of the signing, or a write on it, whose parts do not hold together or that the
+    /// rows of the store do not allow. It writes nothing. The apex is empty where the whole
+    /// decision is refused.
+    #[error("the decision {command} of the signing is refused{}: {problem}", at_apex(.apex))]
+    SigningRefused {
+        command: String,
+        apex: String,
+        problem: String,
+    },
+
+    /// A target of a decision of the signing meets a row, a hold or a fact that it cannot replace.
+    /// The write settles nothing, and the target stays owed.
+    #[error("the decision {command} of the signing does not settle{}: {problem}", at_apex(.apex))]
+    SigningConflict {
+        command: String,
+        apex: String,
+        problem: String,
+    },
+
+    /// A write of the signing that was planned with another `what` than the one that stands. It
+    /// writes nothing, and the caller reads and plans again.
+    #[error("the {what} is not the one that this change of the signing was made for")]
+    SigningStale { what: &'static str },
+
+    /// A write of a witness row that an open decision of the signing owes. No other write moves
+    /// that row, so the target can always settle.
+    #[error(
+        "the open decision {command} of the signing owes {apex} its row of the witness, so nothing \
+         else moves that row before the decision ends"
+    )]
+    SigningOwed { command: String, apex: String },
+
+    /// A write that carries out a decision of the signing from before the last restore. A restore
+    /// ends every open decision, so none of them runs.
+    #[error("the decision {command} of the signing is from before the last restore")]
+    DecisionOfAnotherRestore { command: String },
+
+    /// A write on a decision of the signing that the store does not hold.
+    #[error("the store holds no decision {command} of the signing")]
+    DecisionUnknown { command: String },
+
+    /// A write that would leave more of `what` in the tables of the signing than their limit. It
+    /// writes nothing.
+    #[error("the tables of the signing would hold {count} {what}, past the limit of {limit}")]
+    SigningFull {
+        what: &'static str,
+        count: usize,
+        limit: usize,
+    },
+
     /// The copy of the serial witness in an archive does not read: it is no store, its integrity
     /// check fails, or a part of its schema or a row is wrong. A restore merges nothing of it.
     #[error(
@@ -371,6 +421,14 @@ fn moved_aside(moved: &[std::path::PathBuf]) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+    }
+}
+
+/// The apex of an error of the signing, or nothing where the error is of the whole decision.
+fn at_apex(apex: &str) -> String {
+    match apex {
+        "" => String::new(),
+        apex => format!(" for {apex}"),
     }
 }
 

@@ -1,0 +1,594 @@
+//! The tables of the signing over a crash, a migration, a copy and damage.
+
+use std::path::Path;
+
+use rusqlite::Connection;
+use sqlite_base::part::{self, FILE, Part};
+
+use super::restore::raised;
+use super::*;
+use crate::part_copy::fuzzing::FULL_ROWS;
+use crate::state_file::{self, RestoreWitness, testing};
+use crate::witness::{MIGRATIONS, WitnessFound};
+
+/// The state file of `dir` and its log, with every page of an earlier write folded into the file.
+fn folded(dir: &Path) {
+    Connection::open(dir.join(FILE))
+        .unwrap()
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+}
+
+/// Each image of the file of `dir` with its log cut after each of its frames and inside each one, as
+/// a power cut leaves it. The file must be open, so the log stands.
+fn images(dir: &Path) -> Vec<tempfile::TempDir> {
+    let file = std::fs::read(dir.join(FILE)).unwrap();
+    let log = std::fs::read(dir.join(format!("{FILE}-wal"))).unwrap();
+    let page = usize::try_from(u32::from_be_bytes(log[8..12].try_into().unwrap())).unwrap();
+    let frame = 24 + page;
+    let frames = (log.len() - 32) / frame;
+    assert!(frames > 0);
+    (0..=frames)
+        .flat_map(|at| [32 + at * frame, 32 + at * frame + frame / 2])
+        .filter(|end| *end <= log.len())
+        .map(|end| {
+            let image = tempfile::tempdir().unwrap();
+            std::fs::write(image.path().join(FILE), &file).unwrap();
+            std::fs::write(image.path().join(format!("{FILE}-wal")), &log[..end]).unwrap();
+            image
+        })
+        .collect()
+}
+
+/// Every value of the signing, and the rows of the two zones.
+type State = (Vec<String>, Option<(u32, u32, u8)>, Option<(u32, u32, u8)>);
+
+fn state(store: &SerialWitness) -> State {
+    let signing = dump(&store.lock());
+    (signing, at(store, "a.test"), at(store, "b.test"))
+}
+
+/// A transaction that moves two rows and sets the fact of each, cut at each frame of the log: a
+/// start finds all of it or none, and settles the rest to the same end. With no cleanup it ends the
+/// decision too, so no image holds two settled targets beside an open decision. With an end of
+/// signing it ends a hold, and the cleanup is left. Breaks: move the rows in a write of its own, and
+/// an image holds a row that moved beside an owed target. End the decision in a second one.
+#[test]
+fn a_cut_of_a_settle_leaves_all_of_it_or_none() {
+    for ends in [false, true] {
+        let (dir, store) = store();
+        serve(&store, "a.test", 1, 5);
+        serve(&store, "b.test", 1, 5);
+        let mut second = signed("b.test", Some(base(5)), 9);
+        if ends {
+            let first = signed("b.test", Some(base(5)), 6);
+            store
+                .decides(&decision("s", GENERATION, vec![first]), AT)
+                .unwrap();
+            store.settles(&command("s"), &[apex("b.test")], AT).unwrap();
+            store
+                .restore_signing(&restore_of(ID, true, &|_, _| HoldWord::Node), AT)
+                .unwrap();
+            store.holds(&[], HoldCause::LostFacts, AT).unwrap();
+            let on = BaseRow {
+                digest: Some([2; 32]),
+                ..base(6)
+            };
+            second = SigningTarget {
+                ends_hold: Some(Some(ID)),
+                permission: Some(Permission::Override([6; 16])),
+                ..unsigned("b.test", Some(on), 9, SignedFact::End)
+            };
+        }
+        let targets = vec![signed("a.test", Some(base(5)), 8), second];
+        store
+            .decides(&decision("g", GENERATION, targets), AT)
+            .unwrap();
+        folded(dir.path());
+        let both = [apex("a.test"), apex("b.test")];
+        let before = state(&store);
+        store.settles(&command("g"), &both, AT).unwrap();
+        let after = state(&store);
+        assert_eq!(states(&store, "g").1.is_some(), !ends);
+        let digest = if ends { 4 } else { 2 };
+        assert_eq!((after.1, after.2), (Some((1, 8, 2)), Some((1, 9, digest))));
+        let (mut old, mut new) = (0, 0);
+        for image in images(dir.path()) {
+            let start = || {
+                let store = SerialWitness::open(image.path()).unwrap();
+                let found = state(&store);
+                (store, found)
+            };
+            let (store, found) = start();
+            match found == before {
+                true => old += 1,
+                false => {
+                    assert_eq!(found, after, "a part of the transaction");
+                    new += 1;
+                }
+            }
+            store.settles(&command("g"), &both, AT).unwrap();
+            drop(store);
+            assert_eq!(start().1, after);
+        }
+        assert!(old > 0 && new > 0, "{old} {new}");
+    }
+}
+
+/// A whole state file with the ledger, and the part `serials` at `version` with a row, as a start of
+/// an older build left it.
+fn older_root(version: u32) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    testing::state_file(root.path()).unwrap();
+    testing::witness_dropped(root.path()).unwrap();
+    let path = root.path().join(FILE);
+    let connection = Connection::open(&path).unwrap();
+    older_part(&connection, &path, version);
+    connection.close().unwrap();
+    root
+}
+
+fn older_part(connection: &Connection, path: &Path, version: u32) {
+    let steps = usize::try_from(version).unwrap();
+    part::migrate_part(connection, path, Part::Serials, &MIGRATIONS[..steps]).unwrap();
+    connection
+        .execute(
+            "INSERT INTO witness (apex, name, first, serial, digest, digest_version, state,
+                                  zone_id, served_at)
+             VALUES (?1, 'a.test.', 1, 5, ?2, 1, 'served', 'zone', 7)",
+            rusqlite::params![apex("a.test"), [1_u8; 32]],
+        )
+        .unwrap();
+}
+
+/// A part of every older version comes to this one at a start, in place, with its row as it was and
+/// nothing in the new tables, and it takes a decision after that. So does the copy of an archive of
+/// that version. Break: a step that needs a value that an older row does not have, or one that marks
+/// the facts of the signing lost.
+#[test]
+fn every_older_version_migrates_with_its_rows_and_no_fact_of_a_signing() {
+    for version in 1..=7 {
+        let root = older_root(version);
+        let mut opened = state_file::open_at_start(root.path(), &mut |_| {}).unwrap();
+        let control = opened.control().unwrap();
+        let started = opened.witness(&control).unwrap();
+        assert!(
+            !matches!(
+                started.found,
+                WitnessFound::Damaged { .. } | WitnessFound::Lost { .. }
+            ),
+            "{version}: {:?}",
+            started.found
+        );
+        assert_eq!(*started.rows.signing, SigningRows::default(), "{version}");
+        assert_eq!(at(&started.store, "a.test"), Some((1, 5, 1)), "{version}");
+        started
+            .store
+            .decides(
+                &decision("g", GENERATION, vec![signed("a.test", Some(base(5)), 6)]),
+                AT,
+            )
+            .unwrap();
+        started
+            .store
+            .settles(&command("g"), &[apex("a.test")], AT)
+            .unwrap();
+
+        let place = tempfile::tempdir().unwrap();
+        let archived = place.path().join("archived.sqlite");
+        let connection = part::make(&archived).unwrap();
+        older_part(&connection, &archived, version);
+        connection.close().unwrap();
+        let opened = place.path().join("opened");
+        std::fs::create_dir(&opened).unwrap();
+        let copy = SerialWitness::open_copy(&archived, &opened).unwrap();
+        assert_eq!(at(&copy, "a.test"), Some((1, 5, 1)), "{version}");
+        assert_eq!(rows(&copy), SigningRows::default(), "{version}");
+    }
+}
+
+/// The step to version 8 cut at each frame of its log: the file is whole at version 7, with none of
+/// the new tables, or whole at version 8, and its row is as it was. The next start brings it to
+/// version 8. Break: write the version in a transaction of its own.
+#[test]
+fn a_cut_of_the_step_leaves_a_whole_version() {
+    let root = older_root(7);
+    let path = root.path().join(FILE);
+    let connection = Connection::open(&path).unwrap();
+    connection
+        .query_row("PRAGMA journal_mode = WAL", [], |_| Ok(()))
+        .unwrap();
+    folded(root.path());
+    part::migrate_part(&connection, &path, Part::Serials, MIGRATIONS).unwrap();
+    let mut found = std::collections::BTreeSet::new();
+    for image in images(root.path()) {
+        let read = Connection::open(image.path().join(FILE)).unwrap();
+        let one = |select: &str| {
+            read.query_row(select, [], |row| row.get::<_, i64>(0))
+                .unwrap()
+        };
+        let version = one("SELECT version FROM schema_parts WHERE part = 'serials'");
+        let objects = one("SELECT COUNT(*) FROM sqlite_master
+             WHERE name LIKE 'signing%' OR name = 'served_signed'");
+        let columns = one("SELECT COUNT(*) FROM pragma_table_info('store')
+             WHERE name IN ('last_restore', 'signing_lost')");
+        match version {
+            7 => assert_eq!((objects, columns), (0, 0)),
+            8 => assert_eq!((objects, columns), (6, 2)),
+            other => panic!("version {other}"),
+        }
+        assert_eq!(one("SELECT serial FROM witness"), 5);
+        found.insert(version);
+        drop(read);
+        let store = SerialWitness::open(image.path()).unwrap();
+        assert_eq!(at(&store, "a.test"), Some((1, 5, 1)));
+        assert_eq!(rows(&store), SigningRows::default());
+    }
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), [7, 8]);
+}
+
+/// A build that knows the steps up to 7 refuses the part and changes no octet of the file. Break:
+/// put the tables into step 7, and the older build takes the file.
+#[test]
+fn a_build_of_version_7_refuses_the_part_and_changes_nothing() {
+    let (dir, store) = store();
+    store.lock().execute_batch(FULL_ROWS).unwrap();
+    folded(dir.path());
+    drop(store);
+    let before = std::fs::read(dir.path().join(FILE)).unwrap();
+    let refused = part::open_part_read_only(dir.path(), Part::Serials, &MIGRATIONS[..7]).err();
+    assert!(
+        matches!(
+            &refused,
+            Some(StoreError::PartFromTheFuture {
+                found: 8,
+                known: 7,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    let refused = part::open_part(
+        dir.path(),
+        Part::Serials,
+        &MIGRATIONS[..7],
+        part::Busy::Handled,
+    )
+    .err();
+    assert!(
+        matches!(
+            &refused,
+            Some(StoreError::PartFromTheFuture {
+                found: 8,
+                known: 7,
+                ..
+            })
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::read(dir.path().join(FILE)).unwrap(), before);
+}
+
+/// What the rules of the tables refuse, on any connection to a copy with [`FULL_ROWS`]: a target
+/// with no decision, a second owed target of one apex, and a value past its limit.
+fn rules_hold(connection: &Connection, name: &str) {
+    connection
+        .execute_batch("PRAGMA foreign_keys = ON")
+        .unwrap();
+    let refused = |statement: &str, words: &str| {
+        let error = connection.execute(statement, []).unwrap_err().to_string();
+        assert!(error.contains(words), "{name}: {error}");
+    };
+    let target = |command: &str, apex: &str| {
+        format!(
+            "INSERT INTO signing_targets (command, apex, name, zone_id, row, fact, ends_hold,
+                                          cleanup, state)
+             VALUES ('{command}', {apex}, 'x.', 'z', 'stays', 'keep', 0, 'none', 'owed')"
+        )
+    };
+    refused(&target("nobody", "x'0178036f7200'"), "FOREIGN KEY");
+    refused(&target("full-ended", "x'046c65667400'"), "UNIQUE");
+    for long in [
+        "UPDATE signing_targets SET frames = zeroblob(16385) WHERE frames IS NOT NULL",
+        "UPDATE signing_targets SET evidence = printf('%4097s', '') WHERE evidence IS NOT NULL",
+        "UPDATE signing_holds SET word = 'other'",
+        "UPDATE store SET last_restore = zeroblob(15)",
+        "UPDATE served_signed SET key = zeroblob(31)",
+    ] {
+        refused(long, "CHECK");
+    }
+    let gone = connection
+        .execute(
+            "DELETE FROM signing_decisions WHERE command = 'full-ended'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(gone, 1);
+    let left: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM signing_targets WHERE command = 'full-ended'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0, "{name}: the targets go with their decision");
+}
+
+/// Each copy of the part keeps every value of a full row in each table, and the rules of the tables
+/// with them: the copy of a backup with its open for a restore, the salvage of a start over a damaged
+/// other part, and the build of a restore. The rewrite is held to it by its own fixture. Break: leave
+/// a table out of the list of the part, and it stays empty in the copy.
+#[test]
+fn every_copy_of_the_part_keeps_the_full_rows_and_their_rules() {
+    let made = || {
+        let (dir, store) = store();
+        store.lock().execute_batch(FULL_ROWS).unwrap();
+        let rows = dump(&store.lock());
+        assert_eq!(rows.len(), 1 + 1 + 1 + 2 + 2 + 3);
+        drop(store);
+        (dir, rows)
+    };
+    let (dir, rows) = made();
+    let place = tempfile::tempdir().unwrap();
+    let copy = testing::witness_copy(dir.path(), place.path()).unwrap();
+    assert_eq!(dump(&copy.lock()), rows);
+    drop(copy);
+    rules_hold(
+        &Connection::open(place.path().join("opened").join(FILE)).unwrap(),
+        "the copy of a backup",
+    );
+
+    let (dir, rows) = made();
+    testing::restored_in_place(dir.path(), None, RestoreWitness::Kept, false).unwrap();
+    let built = by_hand(&dir);
+    assert_eq!(dump(&built), rows);
+    rules_hold(&built, "the build of a restore");
+
+    let (dir, rows) = made();
+    {
+        let hand = by_hand(&dir);
+        hand.execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             INSERT INTO points (zone, version, revision, record, files, journal, sequence)
+             VALUES ('z', zeroblob(16), 1, zeroblob(32), zeroblob(32), NULL, 0);
+             INSERT INTO times (zone, digest, ttl, off, at) VALUES ('z', zeroblob(32), 1, 2, 1);",
+        )
+        .unwrap();
+    }
+    let opened = state_file::open_at_start(dir.path(), &mut |_| {}).unwrap();
+    drop(opened);
+    assert!(
+        dir.path().join("state.sqlite.damaged").exists(),
+        "a salvage ran"
+    );
+    let salvaged = by_hand(&dir);
+    assert_eq!(
+        dump(&salvaged),
+        rows,
+        "a salvage of the same node ends no decision"
+    );
+    rules_hold(&salvaged, "the salvage of a start");
+}
+
+/// A value that does not hold, in each table, is damage of the part: a start salvages the part with
+/// both marks, and every zone stops until a `raise`, which leaves the mark of the lost facts. The
+/// control: the full rows with no damage start as they are. Break: map a value of another type to a
+/// failure of the disk, and the start refuses for ever.
+#[test]
+fn a_value_that_does_not_hold_loses_the_part_and_marks_the_facts_lost() {
+    let long = "UPDATE signing_targets SET problem = printf('%5000s', '')";
+    let damages = [
+        ("", ""),
+        ("served_signed", "UPDATE served_signed SET apex = x'0141'"),
+        (
+            "served_signed",
+            "UPDATE served_signed SET key = zeroblob(33)",
+        ),
+        ("signing_holds", "UPDATE signing_holds SET word = 'other'"),
+        (
+            "signing_holds",
+            "UPDATE signing_holds SET word = CAST(x'ff' AS TEXT)",
+        ),
+        ("signing_waits", "UPDATE signing_waits SET proved_ms = -1"),
+        ("signing_waits", "UPDATE signing_waits SET boot_id = x'01'"),
+        (
+            "signing_waits",
+            "UPDATE signing_waits SET serial = 4294967296 WHERE kind = 'ds'",
+        ),
+        ("store", "UPDATE store SET last_restore = x'01'"),
+        (
+            "signing_decisions",
+            "UPDATE signing_decisions SET kind = 'keys'",
+        ),
+        (
+            "signing_decisions",
+            "UPDATE signing_decisions SET command = 'a b' WHERE kind = 'keys'",
+        ),
+        (
+            "signing_decisions",
+            "UPDATE signing_decisions SET result = 'applied', ended_at = 1 WHERE result IS NULL",
+        ),
+        (
+            "signing_decisions",
+            "UPDATE signing_targets SET state = 'done', cleanup = 'none'",
+        ),
+        (
+            "signing_decisions",
+            "UPDATE signing_decisions SET restore_id = zeroblob(16) WHERE result IS NULL",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET source = NULL WHERE row = 'signed'",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET evidence = NULL, evidence_at = NULL",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET evidence = NULL, evidence_at = NULL, ends_hold = 0,
+                 hold_restore = NULL",
+        ),
+        (
+            "signing_targets",
+            "INSERT INTO signing_decisions (command, kind, restore_id, revision, decided_at)
+                 SELECT 'second', kind, restore_id, 10, 1 FROM signing_decisions
+                 WHERE command = 'full-open';
+             UPDATE signing_targets SET command = 'second' WHERE apex = x'046c65667400'",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_decisions SET kind = 'keys', revision = NULL, revision_before = NULL
+                 WHERE command = 'full-open';
+             UPDATE signing_targets SET fact = 'keep', ends_hold = 0, hold_restore = NULL,
+                 retired_name = NULL, cleanup = 'none' WHERE cleanup = 'left'",
+        ),
+        (
+            "signing_targets",
+            "DELETE FROM signing_decisions WHERE command = 'full-ended'",
+        ),
+        (
+            "signing_targets",
+            "DELETE FROM signing_decisions WHERE command = 'full-open'",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET digest = NULL",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET row = 'stays'",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET ends_hold = 2",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET frames = zeroblob(16385)",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET journal = NULL",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET evidence_at = NULL",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET base_version = NULL",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET zone_id = printf('%256s', '')",
+        ),
+        ("signing_targets", long),
+    ];
+    for (table, damage) in damages {
+        let (dir, store) = store();
+        serve(&store, "a.test", 1, 5);
+        store.lock().execute_batch(FULL_ROWS).unwrap();
+        drop(store);
+        by_hand(&dir)
+            .execute_batch(&format!(
+                "PRAGMA ignore_check_constraints = ON; PRAGMA foreign_keys = OFF; {damage}"
+            ))
+            .unwrap();
+        let mut opened = state_file::open_at_start(dir.path(), &mut |_| {}).unwrap();
+        let control = opened.control().unwrap();
+        let started = opened.witness(&control).unwrap();
+        if damage.is_empty() {
+            assert!(!matches!(started.found, WitnessFound::Damaged { .. }));
+            assert_eq!(started.rows.signing.holds.len(), 1);
+            continue;
+        }
+        match &started.found {
+            WitnessFound::Damaged { problem, .. } => {
+                assert!(problem.contains(table), "{damage}: {problem}");
+            }
+            found => panic!("{damage}: {found:?}"),
+        }
+        let store = started.store;
+        let file = store.file().unwrap();
+        assert_eq!(rows(&store).lost, file.history_lost, "{damage}");
+        assert!(file.history_lost.is_some(), "{damage}");
+        raised(&store, "a.test", 9);
+        assert!(
+            rows(&store).lost.is_some(),
+            "{damage}: a raise clears no mark"
+        );
+    }
+}
+
+/// An ordinary read of the witness, as a writer makes after a failed write, reads no frames and no
+/// evidence: a target whose frames are past their limit stops the check of a start alone. Break: put
+/// the full check into the ordinary read.
+#[test]
+fn an_ordinary_read_takes_no_frames_and_no_evidence() {
+    let (dir, store) = store();
+    store.lock().execute_batch(FULL_ROWS).unwrap();
+    by_hand(&dir)
+        .execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             UPDATE signing_targets SET frames = zeroblob(16385) WHERE frames IS NOT NULL;
+             UPDATE signing_targets SET evidence = printf('%4097s', '') WHERE evidence IS NOT NULL",
+        )
+        .unwrap();
+    let read = rows(&store);
+    assert_eq!(
+        (read.holds.len(), read.waits.len(), read.decisions.len()),
+        (1, 2, 2)
+    );
+    let problem = crate::state_file::witness_rows_read(&store.lock())
+        .unwrap()
+        .unwrap_err();
+    assert!(problem.contains("signing_targets"), "{problem}");
+}
+
+/// The frames of all the targets together have a limit in the check of a start, and those of one
+/// decision and its targets in its read. Break: count no octets, or no targets.
+#[test]
+fn a_store_past_the_limit_of_all_frames_does_not_read() {
+    let (dir, store) = store();
+    by_hand(&dir)
+        .execute_batch(
+            "INSERT INTO signing_decisions (command, kind, decided_at, result, ended_at)
+                 VALUES ('c', 'keys', 1, 'applied', 1);
+             WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 4096)
+             INSERT INTO signing_targets (command, apex, name, zone_id, row, fact, ends_hold,
+                                          journal, first_sequence, frames, cleanup, state)
+             SELECT 'c', CAST(char(6) || printf('%06d', i) || char(0) AS BLOB), 'x.', 'z', 'stays', 'keep',
+                    0, zeroblob(16), 1, zeroblob(16384), 'none', 'done' FROM n",
+        )
+        .unwrap();
+    let read = || crate::state_file::witness_rows_read(&store.lock()).unwrap();
+    read().unwrap();
+    let of_one = || store.decision(&command("c"));
+    assert_eq!(of_one().unwrap().unwrap().targets.len(), 4_096);
+    by_hand(&dir)
+        .execute(
+            "INSERT INTO signing_targets (command, apex, name, zone_id, row, fact, ends_hold,
+                                          journal, first_sequence, frames, cleanup, state)
+             VALUES ('c', x'017800', 'x.', 'z', 'stays', 'keep', 0, zeroblob(16), 1, x'00',
+                     'none', 'done')",
+            [],
+        )
+        .unwrap();
+    assert!(read().unwrap_err().contains("frames past the limit"));
+    let whole = of_one().unwrap_err().to_string();
+    assert!(whole.contains("frames past the limit"), "{whole}");
+    // The same decision with few octets and one target past their number.
+    by_hand(&dir)
+        .execute_batch(
+            "DELETE FROM signing_targets;
+             WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 100001)
+             INSERT INTO signing_targets (command, apex, name, zone_id, row, fact, ends_hold,
+                                          cleanup, state)
+             SELECT 'c', CAST(char(6) || printf('%06d', i) || char(0) AS BLOB), 'x.', 'z', 'stays',
+                    'keep', 0, 'none', 'done' FROM n",
+        )
+        .unwrap();
+    let whole = of_one().unwrap_err().to_string();
+    assert!(whole.contains("a row past the limit"), "{whole}");
+}

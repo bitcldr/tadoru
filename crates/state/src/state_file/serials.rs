@@ -25,18 +25,24 @@ pub(super) enum Serials {
     /// By its steps, with a new lineage and no mark: the first make of the witness, with no mark
     /// `witness_since` and no file that a witness could have held.
     Plain,
-    /// By its steps, with the mark of a lost history at `at` in the store row.
-    Marked { at: i64 },
+    /// By its steps, with the mark of a lost history at `at` in the store row. `existed` says that
+    /// the node had a witness, so the facts of its signing are lost too.
+    Marked { at: i64, existed: bool },
     /// Copied whole from the state file `from`, with its lineage, its mark and every row of its
-    /// five tables. Where it does not read, it is made with the mark at `at`. Where `from` holds no
+    /// tables. Where it does not read, it is made with the mark at `at`. Where `from` holds no
     /// part, it is made with the mark at `at` where `mark` says that the mark `witness_since`
     /// stands, and plain where it does not.
     Copied { from: PathBuf, at: i64, mark: bool },
     /// For a witness that a restore found lost: copied whole from the state file `from` where its
     /// part reads, with its rows and its lineage, and with the mark of a lost history at `at` where
     /// it holds none yet. A mark that it holds stays, so the first loss stays the one that it
-    /// names. Else made by its steps with the mark at `at`: no part, and a part that does not read.
-    LostKept { from: PathBuf, at: i64 },
+    /// names. Else made by its steps with the mark at `at`: a part that does not read, and no part,
+    /// for which `existed` is as in [`Serials::Marked`].
+    LostKept {
+        from: PathBuf,
+        at: i64,
+        existed: bool,
+    },
     /// No part: a restore with no witness to keep and none lost.
     Left,
 }
@@ -76,8 +82,8 @@ pub(super) fn made(
             steps(connection, new)?;
             Ok(SerialsMade::Plain)
         }
-        Serials::Marked { at } => {
-            marked(connection, new, *at)?;
+        Serials::Marked { at, existed } => {
+            marked(connection, new, *at, *existed)?;
             Ok(SerialsMade::Marked)
         }
         Serials::Copied { from, at, mark } => match copied(connection, new, from, Source::Whole)? {
@@ -88,12 +94,12 @@ pub(super) fn made(
                 Ok(()) => Ok(SerialsMade::Copied),
                 Err(problem) => {
                     dropped(connection, new)?;
-                    marked(connection, new, *at)?;
+                    marked(connection, new, *at, true)?;
                     Ok(SerialsMade::Unread { problem })
                 }
             },
             Copy::None if *mark => {
-                marked(connection, new, *at)?;
+                marked(connection, new, *at, true)?;
                 Ok(SerialsMade::Marked)
             }
             Copy::None => {
@@ -101,32 +107,34 @@ pub(super) fn made(
                 Ok(SerialsMade::Plain)
             }
             Copy::Unread(problem) => {
-                marked(connection, new, *at)?;
+                marked(connection, new, *at, true)?;
                 Ok(SerialsMade::Unread { problem })
             }
         },
-        Serials::LostKept { from, at } => match copied(connection, new, from, Source::Whole)? {
-            Copy::Whole => match checked_copy(connection, new)? {
-                Ok(()) if history_lost(connection)? => Ok(SerialsMade::Copied),
-                Ok(()) => {
-                    mark_added(connection, *at)?;
-                    Ok(SerialsMade::CopiedMarked)
+        Serials::LostKept { from, at, existed } => {
+            match copied(connection, new, from, Source::Whole)? {
+                Copy::Whole => match checked_copy(connection, new)? {
+                    Ok(()) if history_lost(connection)? => Ok(SerialsMade::Copied),
+                    Ok(()) => {
+                        mark_added(connection, *at)?;
+                        Ok(SerialsMade::CopiedMarked)
+                    }
+                    Err(problem) => {
+                        dropped(connection, new)?;
+                        marked(connection, new, *at, true)?;
+                        Ok(SerialsMade::Unread { problem })
+                    }
+                },
+                Copy::None => {
+                    marked(connection, new, *at, *existed)?;
+                    Ok(SerialsMade::Marked)
                 }
-                Err(problem) => {
-                    dropped(connection, new)?;
-                    marked(connection, new, *at)?;
+                Copy::Unread(problem) => {
+                    marked(connection, new, *at, true)?;
                     Ok(SerialsMade::Unread { problem })
                 }
-            },
-            Copy::None => {
-                marked(connection, new, *at)?;
-                Ok(SerialsMade::Marked)
             }
-            Copy::Unread(problem) => {
-                marked(connection, new, *at)?;
-                Ok(SerialsMade::Unread { problem })
-            }
-        },
+        }
     }
 }
 
@@ -193,14 +201,15 @@ fn steps(connection: &Connection, new: &Path) -> Result<(), StoreError> {
     part::migrate_part(connection, new, Part::Serials, witness::MIGRATIONS).map(drop)
 }
 
-/// The part by its steps, then the mark of a lost history at `at` in its store row. The new file
-/// is published only after both, so no reader meets the part without the mark.
-fn marked(connection: &Connection, new: &Path, at: i64) -> Result<(), StoreError> {
+/// The part by its steps, then the mark of a lost history at `at` in its store row, and where the
+/// node had a witness, which `existed` says, the mark that the facts of its signing are lost. The
+/// new file is published only after both, so no reader meets the part without its marks.
+fn marked(connection: &Connection, new: &Path, at: i64, existed: bool) -> Result<(), StoreError> {
     steps(connection, new)?;
     connection
         .execute(
-            "UPDATE main.store SET history_lost = ?1 WHERE one = 1",
-            [at],
+            "UPDATE main.store SET history_lost = ?1, signing_lost = ?2 WHERE one = 1",
+            (at, existed.then_some(at)),
         )
         .map_err(|error| StoreError::failed("writing the mark of a lost history", &error))?;
     Ok(())
@@ -286,7 +295,11 @@ pub(super) fn rows_read(
                 )
             })
         })
-        .and_then(|file| witness::read_rows(connection).map(|rows| (file, rows)));
+        .and_then(|file| {
+            let rows = witness::read_rows(connection)?;
+            witness::check_signing(connection, &rows)?;
+            Ok((file, rows))
+        });
     match read {
         Ok(rows) => Ok(Ok(rows)),
         Err(error @ StoreError::Unreadable { .. }) => Ok(Err(error.to_string())),
@@ -302,8 +315,9 @@ pub(super) fn now() -> i64 {
 /// How [`scratch_witness`] makes the part.
 #[derive(Debug, Clone)]
 pub(crate) enum Scratch {
-    /// By its steps with the mark of a lost history at `at`.
-    Marked { at: i64 },
+    /// By its steps with the mark of a lost history at `at`. `existed` is as in
+    /// [`Serials::Marked`].
+    Marked { at: i64, existed: bool },
     /// Copied from the database of the part alone at this path, as an archive carries it.
     Alone(PathBuf),
     /// Copied from the whole state file at this path, as the dry run of a restore reads its copy
@@ -330,7 +344,7 @@ pub(crate) fn scratch_witness(directory: &Path, how: &Scratch) -> Result<(), Sto
     };
     let connection = part::make(&new)?;
     match how {
-        Scratch::Marked { at } => marked(&connection, &new, *at)?,
+        Scratch::Marked { at, existed } => marked(&connection, &new, *at, *existed)?,
         Scratch::Alone(from) | Scratch::Whole(from) => {
             let damaged = |problem: String| StoreError::WitnessCopyDamaged { problem };
             let source = match how {

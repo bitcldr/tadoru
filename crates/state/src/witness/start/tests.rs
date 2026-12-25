@@ -127,6 +127,18 @@ fn ran_here(dir: &tempfile::TempDir) {
     std::fs::write(current, "1\n").unwrap();
 }
 
+/// The rows of a part with no row: where its history was lost, the facts of the signing were lost
+/// at the same time.
+fn no_row(store: &SerialWitness) -> WitnessRows {
+    WitnessRows {
+        signing: Box::new(crate::SigningRows {
+            lost: store.file().unwrap().history_lost,
+            ..crate::SigningRows::default()
+        }),
+        ..WitnessRows::default()
+    }
+}
+
 /// No state file on a root that a server ran on, here with its `generations/current`, is a lost
 /// witness: the part comes with a new lineage and the mark of a lost history from the first commit
 /// of its file, and no row, and the ledger with the mark `witness_since`. The mark stays at the
@@ -142,7 +154,7 @@ fn no_state_file_beside_the_mark_makes_the_part_with_a_lost_history() {
     ran_here(&dir);
     let lost = start(&dir);
     assert_eq!(lost.found, WitnessFound::Lost { moved: vec![] });
-    assert_eq!(lost.rows, WitnessRows::default());
+    assert_eq!(lost.rows, no_row(&lost.store));
     let file = lost.store.file().unwrap();
     assert_ne!(file.lineage, lineage);
     let at = file.history_lost.expect("the mark of a lost history");
@@ -192,7 +204,8 @@ fn a_state_file_with_no_part_beside_the_mark_makes_the_part_with_a_lost_history(
                 assert_eq!(inode, now, "the part is made in place");
             }
         }
-        assert_eq!(found.rows, WitnessRows::default(), "marked {marked}");
+        assert_eq!(found.rows, no_row(&found.store), "marked {marked}");
+        assert_eq!(found.rows.signing.lost.is_some(), marked);
     }
 }
 
@@ -211,7 +224,7 @@ fn a_stop_after_the_publication_of_a_lost_witness_still_reads_lost() {
     let next = start(&dir);
     assert_eq!(next.found, WitnessFound::Marked);
     assert!(next.store.file().unwrap().history_lost.is_some());
-    assert_eq!(next.rows, WitnessRows::default());
+    assert_eq!(next.rows, no_row(&next.store));
 }
 
 /// A part with the mark of a lost history and no mark `witness_since` beside it is a lost witness:
@@ -301,7 +314,7 @@ fn a_part_that_does_not_read_whole_is_damaged() {
             panic!("{edit}: {:?}", damaged.found);
         };
         assert!(!problem.is_empty(), "{edit}");
-        assert_eq!(damaged.rows, WitnessRows::default(), "{edit}");
+        assert_eq!(damaged.rows, no_row(&damaged.store), "{edit}");
         assert!(
             damaged.store.file().unwrap().history_lost.is_some(),
             "{edit}"

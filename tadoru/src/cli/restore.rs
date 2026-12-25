@@ -2545,7 +2545,8 @@ fn replaced_line(file: &Path, witness: state::state_file::RestoreWitness) -> Str
              time in it takes its place, and the old one goes aside",
             file.display()
         ),
-        state::state_file::RestoreWitness::Lost { .. } => format!(
+        state::state_file::RestoreWitness::Lost { .. }
+        | state::state_file::RestoreWitness::Unowned { .. } => format!(
             "a new state file with the accounts of the archive, the serial witness with the mark \
              of a lost history and no time in it takes the place of {}, and the old one goes \
              aside",

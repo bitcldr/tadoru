@@ -1,0 +1,370 @@
+//! What a restore does with the facts of the signing: it holds each zone that was ever served
+//! signed here or in the archive, and it ends all that was under way.
+//!
+//! It runs in the transaction of the merge of the witness, or in one of its own where the archive
+//! has no copy of the witness that reads. The restore gives its id and the verdict of the key file
+//! of each apex, so a second run with the same input comes to the same end.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rusqlite::{Transaction, params};
+use tadoru_core::{CommandId, UnixSeconds};
+
+use super::decide::{drop_what_is_left, end, insert_head, insert_target};
+use super::{
+    DecisionEnd, DecisionHead, DecisionKind, DecisionResult, HoldWord, MAX_DECISIONS,
+    MAX_SIGNED_ROWS, MAX_TARGETS, Permission, RestoreId, SigningHold, SigningRows, StoredTarget,
+    holds, read,
+};
+use crate::ControlStore;
+use crate::error::StoreError;
+use crate::witness::{Length, SerialWitness, rolled_back};
+
+/// Why a decision that a restore ended did not go on.
+const ENDED: &str = "a restore ended it";
+
+/// Which key file the zone of an apex gets: see [`RestoreSigning::word`].
+pub(super) type KeyFileWord<'a> = dyn Fn(&[u8], Option<&[u8; 32]>) -> HoldWord + 'a;
+
+/// What a restore tells the witness for the facts of the signing.
+#[derive(Clone, Copy)]
+pub struct RestoreSigning<'a> {
+    /// The id of this restore, which every hold gets. A second run of an unfinished restore gives
+    /// the same one.
+    pub id: RestoreId,
+    /// Whether the ledger of this node stays. A receipt goes with the ledger that has its command and
+    /// its audit row. So where this one stays, no receipt of the archive comes in. Where that of the
+    /// archive goes in, each receipt of the archive with a row in it does, in place of one of this node
+    /// with the same command, and no other receipt of this node counts as applied.
+    pub keeps_ledger: bool,
+    /// Whether the ledger that the restore puts in place holds the audit row of an override with
+    /// this id. A receipt that names one comes in only with it.
+    pub audits: &'a dyn Fn(&[u8; 16]) -> bool,
+    /// The key file that the zone of an apex, in lowercased wire form, gets. The second value is
+    /// [`ServedSigned::key`] of this node there: a key file with another identity, or one beside no
+    /// value, is not known to be of this node.
+    ///
+    /// [`ServedSigned::key`]: super::ServedSigned::key
+    pub word: &'a KeyFileWord<'a>,
+}
+
+impl std::fmt::Debug for RestoreSigning<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RestoreSigning")
+            .field("id", &self.id)
+            .field("keeps_ledger", &self.keeps_ledger)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whose decision a restore ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecisionSide {
+    Node,
+    Archive,
+}
+
+/// An open decision that a restore ended. Both sides can hold one with the same command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndedDecision {
+    pub side: DecisionSide,
+    pub command: CommandId,
+}
+
+/// What a restore did with the facts of the signing, or would do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RestoredSigning {
+    /// Every hold that stands after it, in the order of the apex.
+    pub held: Vec<SigningHold>,
+    /// Each open decision of this node, and then of the archive, that it ended.
+    pub ended: Vec<EndedDecision>,
+    /// Whether the facts of the signing are not known after it.
+    pub lost: bool,
+}
+
+/// What the copy of an archive holds of the signing.
+pub(in crate::witness) struct ArchivedSigning {
+    pub rows: SigningRows,
+    /// The commands whose decision has its row in the ledger that the restore puts in place. Empty
+    /// where the ledger of this node stays.
+    in_ledger: BTreeSet<String>,
+    /// The targets of every decision as receipts, with the id of the decision of each: no target can
+    /// run, and none has frames or evidence. Empty where the ledger of this node stays.
+    pub receipts: Vec<(String, StoredTarget)>,
+}
+
+impl SerialWitness {
+    /// [`SerialWitness::merge`] for an archive with no copy of the witness that reads: the facts of
+    /// the signing alone. Each apex that this node served signed is held, all that was under way
+    /// ends, and the store marks that the facts of the archive are not known.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningFull`] past a limit, which writes nothing.
+    pub fn restore_signing(
+        &self,
+        restore: &RestoreSigning<'_>,
+        now: UnixSeconds,
+    ) -> Result<RestoredSigning, StoreError> {
+        self.signing_write(Length::Long, |transaction| {
+            restored(transaction, restore, None, now)
+        })
+    }
+
+    /// What [`SerialWitness::restore_signing`] would do, from a transaction that is rolled back.
+    ///
+    /// # Errors
+    ///
+    /// As [`SerialWitness::restore_signing`].
+    pub fn preview_restore_signing(
+        &self,
+        restore: &RestoreSigning<'_>,
+        now: UnixSeconds,
+    ) -> Result<RestoredSigning, StoreError> {
+        self.long(|transaction| {
+            rolled_back(transaction, |transaction| {
+                restored(transaction, restore, None, now)
+            })
+        })
+    }
+
+    /// What this store, the copy of an archive, holds of the signing for `restore`, which puts
+    /// `ledger` in place. `rows` is its read. It runs before the store of the node locks, because a
+    /// transaction of the witness asks nothing of the ledger.
+    pub(in crate::witness) fn archived_signing(
+        &self,
+        rows: SigningRows,
+        ledger: &ControlStore,
+        restore: &RestoreSigning<'_>,
+    ) -> Result<ArchivedSigning, StoreError> {
+        let mut archived = ArchivedSigning {
+            rows,
+            in_ledger: BTreeSet::new(),
+            receipts: Vec::new(),
+        };
+        if restore.keeps_ledger {
+            return Ok(archived);
+        }
+        archived.receipts = read::receipts(&self.lock())?;
+        let mut audits: BTreeMap<&str, Vec<[u8; 16]>> = BTreeMap::new();
+        for (command, target) in &archived.receipts {
+            if let Some(Permission::Override(audit)) = target.target.permission {
+                audits.entry(command).or_default().push(audit);
+            }
+        }
+        for head in &archived.rows.decisions {
+            let named = audits.get(head.command.as_str());
+            if in_ledger(head, named, ledger, restore)? {
+                archived.in_ledger.insert(head.command.to_string());
+            }
+        }
+        Ok(archived)
+    }
+}
+
+/// Whether `ledger` waits for the result of the decision `head`, by the row that it has: the command
+/// with the same revision, one of the audit rows `audits` that an override names, or a command with
+/// no revision. A backup copies the ledger before the witness, so a decision that began between the
+/// two has no row there. Its receipt would wait for ever, and a new change with the same command
+/// would meet it.
+fn in_ledger(
+    head: &DecisionHead,
+    audits: Option<&Vec<[u8; 16]>>,
+    ledger: &ControlStore,
+    restore: &RestoreSigning<'_>,
+) -> Result<bool, StoreError> {
+    let row = ledger.get(&head.command)?;
+    if let DecisionKind::Generation { revision, .. } = head.kind {
+        return Ok(row
+            .and_then(|row| row.revision)
+            .is_some_and(|found| found.value() == revision));
+    }
+    Ok(match audits {
+        Some(audits) => audits.iter().any(|audit| (restore.audits)(audit)),
+        None => row.is_some_and(|row| row.revision.is_none()),
+    })
+}
+
+/// The step of a restore in `transaction`, with what the copy of the archive holds, or `None` for an
+/// archive with no copy that reads.
+pub(in crate::witness) fn restored(
+    transaction: &Transaction<'_>,
+    restore: &RestoreSigning<'_>,
+    archive: Option<&ArchivedSigning>,
+    now: UnixSeconds,
+) -> Result<RestoredSigning, StoreError> {
+    let here = read::read(transaction)?;
+    let failed = |error: rusqlite::Error| StoreError::failed("restoring the signing", &error);
+    let unknown = archive.is_none_or(|archive| archive.rows.lost.is_some());
+    transaction
+        .execute(
+            "UPDATE store SET last_restore = ?1,
+                 signing_lost = COALESCE(signing_lost, ?2) WHERE one = 1",
+            params![restore.id.octets(), unknown.then_some(now.value())],
+        )
+        .map_err(failed)?;
+
+    // What was served signed on either side stays known, and each such apex is held. The key of a row
+    // of the archive stays out: it is no key that this node signed with.
+    for served in archive
+        .iter()
+        .flat_map(|archive| &archive.rows.served_signed)
+    {
+        transaction
+            .prepare_cached(
+                "INSERT INTO served_signed (apex, name, since) VALUES (?1, ?2, ?3)
+                 ON CONFLICT (apex) DO NOTHING",
+            )
+            .and_then(|mut statement| {
+                statement.execute(params![
+                    served.apex,
+                    crate::witness::apex_text(&served.apex).unwrap_or_default(),
+                    served.since.value()
+                ])
+            })
+            .map_err(failed)?;
+    }
+    let apexes: BTreeSet<&[u8]> = [Some(&here), archive.map(|archive| &archive.rows)]
+        .into_iter()
+        .flatten()
+        .flat_map(|rows| {
+            let served = rows.served_signed.iter().map(|served| &served.apex);
+            served.chain(rows.holds.iter().map(|hold| &hold.apex))
+        })
+        .map(Vec::as_slice)
+        .collect();
+    let of_archive: BTreeSet<&[u8]> = here
+        .holds
+        .iter()
+        .filter(|hold| hold.word == HoldWord::Archive)
+        .map(|hold| hold.apex.as_slice())
+        .collect();
+    let mut held = Vec::with_capacity(apexes.len());
+    for apex in apexes {
+        // The key file that an earlier restore placed is the one on the disk, and it is not one
+        // that this node trusts.
+        let word = match of_archive.contains(apex) {
+            true => HoldWord::Archive,
+            false => {
+                let own = here
+                    .served_signed
+                    .binary_search_by(|served| served.apex.as_slice().cmp(apex))
+                    .ok()
+                    .and_then(|at| here.served_signed[at].key.as_ref());
+                (restore.word)(apex, own)
+            }
+        };
+        held.push(holds::put(
+            transaction,
+            (apex, word),
+            Some(restore.id),
+            now,
+        )?);
+    }
+    holds::held_to_limit(transaction)?;
+
+    // Every wait begins again, and nothing that was decided before goes on.
+    transaction
+        .execute("DELETE FROM signing_waits", [])
+        .map_err(failed)?;
+    let mut ended = Vec::new();
+    for head in here.decisions.iter().filter(|head| head.end.is_none()) {
+        drop_what_is_left(transaction, &head.command)?;
+        end(
+            transaction,
+            &head.command,
+            DecisionResult::Void,
+            Some(ENDED),
+            now,
+        )?;
+        ended.push(EndedDecision {
+            side: DecisionSide::Node,
+            command: head.command.clone(),
+        });
+    }
+    // A second run of this restore finds the receipts that the first one wrote.
+    if !restore.keeps_ledger && here.last_restore != Some(restore.id) {
+        transaction
+            .execute(
+                "UPDATE signing_decisions SET result = 'void', problem = ?1 WHERE result <> 'void'",
+                [ENDED],
+            )
+            .map_err(failed)?;
+        if let Some(archive) = archive {
+            ended.extend(put_receipts(transaction, archive, now)?);
+        }
+    }
+    for (what, limit, count) in [
+        (
+            "apexes served signed",
+            MAX_SIGNED_ROWS,
+            "SELECT COUNT(*) FROM served_signed",
+        ),
+        (
+            "decisions",
+            MAX_DECISIONS,
+            "SELECT COUNT(*) FROM signing_decisions",
+        ),
+        (
+            "targets",
+            MAX_TARGETS,
+            "SELECT COUNT(*) FROM signing_targets",
+        ),
+    ] {
+        let count: i64 = transaction
+            .query_row(count, [], |row| row.get(0))
+            .map_err(failed)?;
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        if count > limit {
+            return Err(StoreError::SigningFull { what, count, limit });
+        }
+    }
+    Ok(RestoredSigning {
+        held,
+        ended,
+        lost: unknown || here.lost.is_some(),
+    })
+}
+
+/// Write each decision of `archive` that the ledger of the archive has as its receipt, and give the
+/// open ones, which end void at `now`. A receipt of this node with the same command goes: it can be
+/// about another revision or another audit row.
+fn put_receipts(
+    transaction: &Transaction<'_>,
+    archive: &ArchivedSigning,
+    now: UnixSeconds,
+) -> Result<Vec<EndedDecision>, StoreError> {
+    let mut open = Vec::new();
+    let has_row = |command: &str| archive.in_ledger.contains(command);
+    for head in &archive.rows.decisions {
+        if !has_row(head.command.as_str()) {
+            continue;
+        }
+        transaction
+            .execute(
+                "DELETE FROM signing_decisions WHERE command = ?1",
+                [head.command.as_str()],
+            )
+            .map_err(|error| StoreError::failed("replacing a receipt", &error))?;
+        let end = head.end.clone().unwrap_or_else(|| {
+            open.push(EndedDecision {
+                side: DecisionSide::Archive,
+                command: head.command.clone(),
+            });
+            DecisionEnd {
+                result: DecisionResult::Void,
+                at: now,
+                problem: Some(String::from(ENDED)),
+            }
+        });
+        insert_head(transaction, head, Some(&end))?;
+    }
+    for (command, target) in &archive.receipts {
+        if !has_row(command) {
+            continue;
+        }
+        insert_target(transaction, command, target)?;
+    }
+    Ok(open)
+}

@@ -585,6 +585,7 @@ fn a_restore_judges_a_catalog_from_the_whole_row() {
     for (members, state, words) in cases {
         let row = row_for(9, &members, state);
         let preflight = crate::command::WitnessPreflight {
+            signing: None,
             here: crate::command::WitnessHereKind::Own { lost: false },
             settled: Vec::new(),
             merge: None,

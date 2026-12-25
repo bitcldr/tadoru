@@ -1,0 +1,1099 @@
+//! The decisions: one goes in, its targets settle or fail, and it goes once its receipt is durable.
+
+use std::collections::BTreeSet;
+
+use rusqlite::{Connection, Transaction, params};
+use tadoru_core::{CommandId, UnixSeconds};
+
+use super::read::{self, frame_octets};
+use super::{
+    BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, Frames, FramesOf,
+    MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES, MAX_RETIRED_NAME, MAX_SIGNED_ROWS,
+    MAX_TARGETS, MAX_ZONE_ID, NewDecision, Permission, SignedFact, SigningBasis, SigningDecision,
+    SigningTarget, StoredTarget, TargetRow, TargetState, cut,
+};
+use crate::error::StoreError;
+use crate::witness::{
+    Length, MAX_WITNESS_ROWS, SerialWitness, WitnessRow, WitnessState, WitnessWrite, apex_text,
+    apply, counted, hooks, inside_bound, read_file, serve_allows, set_rows, stored,
+};
+
+/// What is left of a decision after a write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Settled {
+    /// The targets that are owed.
+    pub owed: usize,
+    /// The cleanups that are left.
+    pub left: usize,
+}
+
+impl Settled {
+    /// Whether the decision is ended, so its receipt can go to the ledger or the audit row.
+    pub fn is_ended(self) -> bool {
+        self.owed == 0 && self.left == 0
+    }
+}
+
+impl SerialWitness {
+    /// The decision `command` with every target, its frames and its evidence, or `None`.
+    ///
+    /// # Errors
+    ///
+    /// A read that failed, and [`StoreError::Unreadable`] for a value that does not hold.
+    pub fn decision(&self, command: &CommandId) -> Result<Option<SigningDecision>, StoreError> {
+        let mut connection = self.lock();
+        let transaction = connection
+            .transaction()
+            .map_err(|error| StoreError::failed("beginning a transaction", &error))?;
+        read::decision(&transaction, command)
+    }
+
+    /// Record the decision `new` at `now`, with the id of the last restore, in one transaction. Each
+    /// target is owed after it, and nothing of a zone changed.
+    ///
+    /// A decision of the kind [`DecisionKind::Leave`] does its work in this transaction: each hold
+    /// and each fact "served signed" that it names goes, each target is done, and the cleanup alone
+    /// is left.
+    ///
+    /// It runs the rules of [`SerialWitness::settle`] on each target first. So a decision that
+    /// could not settle is refused here, before the caller changes a source. A target that adds a
+    /// row to the witness keeps a place for it: every other write that adds a row counts it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningRefused`] for a decision whose parts do not hold together, for a
+    /// command that stands already, for a target that the rows of the store do not allow, for a
+    /// generation beside one that owes a target, and while the facts of the signing are lost.
+    /// [`StoreError::SigningStale`] where `basis` is not what stands, or where a generation does not
+    /// replace the active revision. [`StoreError::SigningFull`] and [`StoreError::WitnessFull`] past
+    /// a limit. Each writes nothing.
+    pub fn decide(
+        &self,
+        new: &NewDecision,
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
+        whole(new)?;
+        self.signing_write(length_of(new.targets.len()), |transaction| {
+            stands(transaction, basis)?;
+            if let DecisionKind::Generation { before, .. } = new.kind
+                && basis.active != before
+            {
+                return Err(REVISION);
+            }
+            decided(transaction, new, basis, now)
+        })
+    }
+
+    /// Settle the targets of the decision `command` at `apexes`, at `now`, in one transaction. For
+    /// each one that is owed: the row of the witness takes the value of the target by the rule of a
+    /// serve, "served signed" is set or taken away, the hold that the target names ends, and the
+    /// target is done. Where nothing of the decision is left, it ends as applied in the same
+    /// transaction. A target that is done or failed is not written again, so a second call changes
+    /// nothing. The caller proved the source, the key file and the prepared file of each one.
+    ///
+    /// A target of a generation settles after its pointer moved. An unsigned zone that was never
+    /// signed settles before that too, as its row moves first. A hold that a start wrote after the
+    /// decision stays where the target has no permission to end it.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningStale`] where `basis` is not what stands, or where the active revision
+    /// is not the one of the phase of a target that is owed.
+    /// [`StoreError::SigningConflict`] for a row that is neither the base nor the value of the
+    /// target, and for a row, a hold or a fact that does not allow the move.
+    /// [`StoreError::DecisionOfAnotherRestore`] for a decision from before the last restore, and
+    /// [`StoreError::DecisionUnknown`] for a command or an apex that the store does not hold. Each
+    /// writes nothing.
+    pub fn settle(
+        &self,
+        command: &CommandId,
+        apexes: &[Vec<u8>],
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<Settled, StoreError> {
+        self.signing_write(length_of(apexes.len()), |transaction| {
+            let head = executable(transaction, command, basis)?;
+            let lost = history_lost(transaction)?;
+            for apex in apexes {
+                let target = target_there(transaction, command, apex)?;
+                if target.state == TargetState::Owed {
+                    let early = moves_before_pointer(&target.target) && is_before(&head, basis);
+                    if !early && !is_after(&head, basis) {
+                        return Err(REVISION);
+                    }
+                    settled(transaction, (command, &target.target), lost, now)?;
+                }
+            }
+            ended_where_done(transaction, command, now)
+        })
+    }
+
+    /// The signed target of the decision `command` at `apex` failed after the pointer moved, for
+    /// `problem`: it is `failed`, and its row stays. The other targets stay as they are. A target
+    /// that failed already stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningRefused`] for a target that is not of a signed row, for one that is
+    /// done, and for a decision with no pointer, which fails as a whole.
+    /// [`StoreError::SigningStale`] while the pointer does not name the revision of the decision.
+    /// The errors of [`SerialWitness::settle`] for the decision itself. Each writes nothing.
+    pub fn fail_target(
+        &self,
+        command: &CommandId,
+        apex: &[u8],
+        problem: &str,
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<Settled, StoreError> {
+        self.signing_write(Length::Short, |transaction| {
+            let head = executable(transaction, command, basis)?;
+            let target = target_there(transaction, command, apex)?;
+            let refused = |why: &str| refusal(command, apex, why);
+            if !matches!(head.kind, DecisionKind::Generation { .. }) {
+                return Err(refused(
+                    "the change moves no pointer, so it fails as a whole",
+                ));
+            }
+            if !matches!(target.target.row, TargetRow::Signed(_)) {
+                return Err(refused("only a signed target can fail alone"));
+            }
+            match target.state {
+                TargetState::Done => return Err(refused("the target is done")),
+                TargetState::Failed => {}
+                TargetState::Owed if !is_after(&head, basis) => return Err(REVISION),
+                TargetState::Owed => {
+                    transaction
+                        .execute(
+                            "UPDATE signing_targets SET state = 'failed', problem = ?3
+                             WHERE command = ?1 AND apex = ?2",
+                            params![command.as_str(), apex, cut(problem)],
+                        )
+                        .map_err(|error| StoreError::failed("failing a target", &error))?;
+                }
+            }
+            ended_where_done(transaction, command, now)
+        })
+    }
+
+    /// The whole decision `command` failed for `problem`, before its pointer moved or with none:
+    /// each owed target is `failed`, no cleanup is left, and the decision ends. The rows of the
+    /// unsigned zones that moved before the pointer stay. A decision that ended stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningRefused`] for a decision with a target that settled or failed after its
+    /// pointer. [`StoreError::SigningStale`] where the active revision is not the one that the
+    /// decision replaces. The errors of [`SerialWitness::settle`] for the decision itself. Each
+    /// writes nothing.
+    pub fn fail_decision(
+        &self,
+        command: &CommandId,
+        problem: &str,
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
+        self.signing_write(Length::Long, |transaction| {
+            let head = executable(transaction, command, basis)?;
+            if head.end.is_some() {
+                return Ok(());
+            }
+            let after: bool = transaction
+                .query_row(
+                    // Only a target after the pointer fails alone, so one that failed proves the
+                    // move as one that is done does.
+                    "SELECT EXISTS (SELECT 1 FROM signing_targets WHERE command = ?1
+                         AND state <> 'owed' AND NOT (row = 'unsigned' AND fact = 'keep'))",
+                    [command.as_str()],
+                    |row| row.get(0),
+                )
+                .map_err(|error| StoreError::failed("reading the targets", &error))?;
+            if after {
+                return Err(refusal(
+                    command,
+                    &[],
+                    "a target of it settled or failed, so the change is made and cannot fail as a \
+                     whole",
+                ));
+            }
+            if !is_before(&head, basis) {
+                return Err(REVISION);
+            }
+            drop_what_is_left(transaction, command)?;
+            end(
+                transaction,
+                command,
+                DecisionResult::Failed,
+                Some(problem),
+                now,
+            )
+        })
+    }
+
+    /// The cleanup of the end of signing of `apex` in the decision `command` is over, in the files
+    /// and in their directories. `found` is the identity of the key file under its retired name, or
+    /// `None` where no file is there. Then the record of a key file ends as "missing". A key file
+    /// that somebody changed is not the one of the record, so the caller leaves it, and it counts as
+    /// not there. A cleanup that is over is not written again.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningRefused`] for a target that is owed or ends no signing, and for a key
+    /// file with another identity than the one of the record. The errors of
+    /// [`SerialWitness::settle`] for the decision itself. Each writes nothing.
+    pub fn clean(
+        &self,
+        command: &CommandId,
+        apex: &[u8],
+        found: Option<[u8; 32]>,
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<Settled, StoreError> {
+        self.signing_write(Length::Short, |transaction| {
+            executable(transaction, command, basis)?;
+            let target = target_there(transaction, command, apex)?;
+            let refused = |why: &str| refusal(command, apex, why);
+            if target.state == TargetState::Owed {
+                return Err(refused(
+                    "the target is owed, and its files go after its row",
+                ));
+            }
+            let retires = target.target.retired_name.is_some();
+            let cleanup = match (target.cleanup, found) {
+                (Cleanup::None, _) => return Err(refused("the target has no cleanup")),
+                (Cleanup::Done | Cleanup::Missing, _) => None,
+                (Cleanup::Left, None) if retires => Some(Cleanup::Missing),
+                (Cleanup::Left, None) => Some(Cleanup::Done),
+                (Cleanup::Left, found) if retires && found == target.target.key_before => {
+                    Some(Cleanup::Done)
+                }
+                (Cleanup::Left, Some(_)) => {
+                    return Err(refused("the key file is not the one of the record"));
+                }
+            };
+            if let Some(cleanup) = cleanup {
+                transaction
+                    .execute(
+                        "UPDATE signing_targets SET cleanup = ?3 WHERE command = ?1 AND apex = ?2",
+                        params![command.as_str(), apex, cleanup.word()],
+                    )
+                    .map_err(|error| StoreError::failed("ending a cleanup", &error))?;
+            }
+            ended_where_done(transaction, command, now)
+        })
+    }
+
+    /// Delete the decision `command`, whose result the ledger or the audit row holds now. A receipt
+    /// runs nothing, so one from before the last restore goes too. A command that the store does
+    /// not hold is gone already.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningRefused`] for a decision that is open, and [`StoreError::SigningStale`]
+    /// where `basis` is not what stands: a restore can bring another ledger, which needs the
+    /// receipt.
+    pub fn forget_decision(
+        &self,
+        command: &CommandId,
+        basis: &SigningBasis,
+    ) -> Result<(), StoreError> {
+        self.signing_write(Length::Short, |transaction| {
+            stands(transaction, basis)?;
+            match read::head(transaction, command)? {
+                None => return Ok(()),
+                Some(head) if head.end.is_none() => {
+                    return Err(refusal(command, &[], "the decision is open"));
+                }
+                Some(_) => {}
+            }
+            transaction
+                .execute(
+                    "DELETE FROM signing_decisions WHERE command = ?1",
+                    [command.as_str()],
+                )
+                .map(drop)
+                .map_err(|error| StoreError::failed("deleting a decision", &error))
+        })
+    }
+
+    /// Run `body`, a write of the signing, as one write of `length`. It spends the seams of a failed
+    /// write, counts a write that fails, and sets the gauge of the rows.
+    pub(super) fn signing_write<T>(
+        &self,
+        length: Length,
+        body: impl FnOnce(&Transaction<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let fail = hooks::fails_next_write(&self.hooks);
+        let written = self.queued(length, |transaction| {
+            let done = body(transaction)?;
+            let rows = witness_rows(transaction)?;
+            hooks::commit_fails(fail)?;
+            Ok((done, rows))
+        });
+        let written = written.and_then(|(done, rows)| {
+            set_rows(rows);
+            match hooks::fails_after_commit(&self.hooks) {
+                true => Err(StoreError::failed(
+                    "syncing the serial witness",
+                    &"the test seam failed this write after its commit",
+                )),
+                false => Ok(done),
+            }
+        });
+        counted(written)
+    }
+}
+
+/// A write of one zone is short. One of several is a write of the zones of a whole set.
+fn length_of(zones: usize) -> Length {
+    match zones {
+        0 | 1 => Length::Short,
+        _ => Length::Long,
+    }
+}
+
+fn refusal(command: &CommandId, apex: &[u8], problem: &str) -> StoreError {
+    StoreError::SigningRefused {
+        command: command.to_string(),
+        apex: apex_text(apex).unwrap_or_default(),
+        problem: problem.to_owned(),
+    }
+}
+
+/// The active revision is not the one of the phase that a write needs.
+const REVISION: StoreError = StoreError::SigningStale {
+    what: "active revision",
+};
+
+/// Refuse a write that was planned with another restore or another loss than the ones that stand.
+pub(super) fn stands(connection: &Connection, basis: &SigningBasis) -> Result<(), StoreError> {
+    let (restore, lost) = read::store_row(connection)?;
+    if restore != basis.restore {
+        return Err(StoreError::SigningStale {
+            what: "last restore",
+        });
+    }
+    match lost == basis.lost {
+        true => Ok(()),
+        false => Err(StoreError::SigningStale {
+            what: "loss of the facts",
+        }),
+    }
+}
+
+/// Whether the change of `head` can still not be made: its pointer did not move, or it has none.
+fn is_before(head: &DecisionHead, basis: &SigningBasis) -> bool {
+    match head.kind {
+        DecisionKind::Generation { before, .. } => basis.active == before,
+        _ => true,
+    }
+}
+
+/// Whether the pointer of `head` moved, or it has none.
+fn is_after(head: &DecisionHead, basis: &SigningBasis) -> bool {
+    match head.kind {
+        DecisionKind::Generation { revision, .. } => basis.active == Some(revision),
+        _ => true,
+    }
+}
+
+/// Whether the row of `target` moves before the pointer: a zone that is unsigned before and after.
+fn moves_before_pointer(target: &SigningTarget) -> bool {
+    matches!(target.row, TargetRow::Unsigned(_)) && target.fact == SignedFact::Keep
+}
+
+/// The checks of `new` that need no store: its targets, each once, and the parts of each.
+fn whole(new: &NewDecision) -> Result<(), StoreError> {
+    let refused = |apex: &[u8], problem: &str| Err(refusal(&new.command, apex, problem));
+    if new.targets.is_empty() {
+        return refused(&[], "a decision has a target");
+    }
+    if new.kind == DecisionKind::Release {
+        return refused(&[], "the end of a hold is one transaction, and no decision");
+    }
+    if let DecisionKind::Generation { revision, before } = new.kind {
+        if [Some(revision), before]
+            .into_iter()
+            .flatten()
+            .any(|revision| i64::try_from(revision).is_err())
+        {
+            return refused(&[], "a revision past the largest one");
+        }
+        if before == Some(revision) {
+            return refused(&[], "a generation that replaces itself");
+        }
+        // Such a decision would end before its pointer moves.
+        if new.targets.iter().all(moves_before_pointer) {
+            return refused(&[], "a generation with no zone that is or was signed");
+        }
+    }
+    // One that settled in part could not fail as a whole, and has no pointer to fail alone after.
+    if new.kind == DecisionKind::Keys && new.targets.len() > 1 {
+        return refused(&[], "a change of keys is about one zone");
+    }
+    let mut apexes = BTreeSet::new();
+    let mut octets = 0_usize;
+    for target in &new.targets {
+        let apex = target.apex.as_slice();
+        if apex_text(apex).is_none() {
+            return refused(apex, "the apex is no name in lowercased wire form");
+        }
+        if !apexes.insert(apex) {
+            return refused(apex, "the apex has two targets");
+        }
+        if let Err(problem) = parts_fit(new.kind, target) {
+            return refused(apex, problem);
+        }
+        octets = octets.saturating_add(frame_octets(target));
+    }
+    if octets > MAX_ALL_FRAMES {
+        return Err(StoreError::SigningFull {
+            what: "octets of frames",
+            count: octets,
+            limit: MAX_ALL_FRAMES,
+        });
+    }
+    Ok(())
+}
+
+/// An end of signing that the guard asks a reason for.
+pub(super) const NO_PERMISSION: &str =
+    "the end of signing of an apex that is held or served signed has a permission";
+
+/// Whether the parts of `target` hold together in a decision of `kind`: also for the read of a target
+/// that is owed.
+pub(super) fn parts_fit(kind: DecisionKind, target: &SigningTarget) -> Result<(), &'static str> {
+    match target.row {
+        TargetRow::Signed(_) if target.fact != SignedFact::Set || target.key_after.is_none() => {
+            return Err("a signed target sets \"served signed\" and names its key file");
+        }
+        TargetRow::Unsigned(_) | TargetRow::Stays if target.fact == SignedFact::Set => {
+            return Err("only a signed target sets \"served signed\"");
+        }
+        _ => {}
+    }
+    if matches!(target.row, TargetRow::Signed(_)) && target.source.is_none() {
+        return Err("a signed target names the digest of its source");
+    }
+    if target.ends_hold.is_some() && target.fact != SignedFact::End {
+        return Err("a hold ends with the end of signing alone");
+    }
+    if target.ends_hold.is_some() && target.permission.is_none() {
+        return Err(NO_PERMISSION);
+    }
+    if kind == DecisionKind::Keys
+        && (target.fact == SignedFact::End || matches!(target.row, TargetRow::Unsigned(_)))
+    {
+        return Err("a change of keys ends no signing");
+    }
+    if target.retired_name.is_some()
+        && (target.fact != SignedFact::End || target.key_before.is_none())
+    {
+        return Err("only an end of signing retires a key file, and it names that file");
+    }
+    if kind == DecisionKind::Leave
+        && (target.row != TargetRow::Stays
+            || target.fact != SignedFact::End
+            || target.frames.is_some())
+    {
+        return Err("a zone that is unsigned or gone keeps its row and its source");
+    }
+    let long = |text: &Option<String>, most: usize| {
+        text.as_ref()
+            .is_some_and(|text| text.is_empty() || text.len() > most)
+    };
+    if target.zone_id.is_empty()
+        || target.zone_id.len() > MAX_ZONE_ID
+        || long(&target.retired_name, MAX_RETIRED_NAME)
+        || matches!(&target.permission, Some(Permission::Evidence { text, .. })
+            if text.len() > MAX_EVIDENCE)
+    {
+        return Err("a text is empty or past its limit");
+    }
+    match &target.frames {
+        Some(Frames { first_sequence, .. }) if i64::try_from(*first_sequence).is_err() => {
+            Err("a sequence past the largest one")
+        }
+        Some(Frames {
+            what: FramesOf::Octets(octets),
+            ..
+        }) if octets.is_empty() || octets.len() > MAX_FRAMES => {
+            Err("the frames are empty or past their limit")
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The statements of [`SerialWitness::decide`].
+fn decided(
+    transaction: &Transaction<'_>,
+    new: &NewDecision,
+    basis: &SigningBasis,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    let whole = |problem: &str| Err(refusal(&new.command, &[], problem));
+    if basis.lost.is_some() {
+        return whole("the facts of the signing are lost, and a start holds each zone first");
+    }
+    // The pointer names one revision, so a second generation could never get past the first.
+    if matches!(new.kind, DecisionKind::Generation { .. }) && read::owes_generation(transaction)? {
+        return whole("another generation is not settled");
+    }
+    if read::head(transaction, &new.command)?.is_some() {
+        return whole("the store holds a decision of this command already");
+    }
+    let lost = history_lost(transaction)?;
+    insert_head(
+        transaction,
+        &DecisionHead {
+            command: new.command.clone(),
+            kind: new.kind,
+            restore: basis.restore,
+            decided_at: now,
+            end: None,
+        },
+        None,
+    )?;
+    let leaves = new.kind == DecisionKind::Leave;
+    for target in &new.targets {
+        let old = stored(transaction, &target.apex)?;
+        if base_of(old.as_ref()) != target.base {
+            return Err(refusal(
+                &new.command,
+                &target.apex,
+                "the row of the witness is not the base of the target",
+            ));
+        }
+        if target.ends_hold.is_none()
+            && (target.row, target.fact) != (TargetRow::Stays, SignedFact::Keep)
+            && read::hold(transaction, &target.apex)?.is_some()
+        {
+            return Err(refusal(
+                &new.command,
+                &target.apex,
+                "the apex is held, and the target does not end the hold",
+            ));
+        }
+        allowed(transaction, target, old, lost, now)
+            .map_err(|problem| problem.of(&new.command, &target.apex, refusal))?;
+        if is_owed(transaction, &target.apex)? {
+            return Err(refusal(
+                &new.command,
+                &target.apex,
+                "another open decision owes a target of the apex",
+            ));
+        }
+        let stored = StoredTarget {
+            target: target.clone(),
+            state: TargetState::Owed,
+            cleanup: match target.fact {
+                SignedFact::End => Cleanup::Left,
+                SignedFact::Keep | SignedFact::Set => Cleanup::None,
+            },
+            problem: None,
+        };
+        insert_target(transaction, new.command.as_str(), &stored)?;
+    }
+    within_limits(transaction)?;
+    if leaves {
+        for target in &new.targets {
+            settled(transaction, (&new.command, target), lost, now)?;
+        }
+    }
+    Ok(())
+}
+
+/// The limits of the tables after a decision went in, the rows that its targets will add included.
+fn within_limits(connection: &Connection) -> Result<(), StoreError> {
+    let count = |what: &'static str, limit: usize, select: &str| {
+        let count: i64 = connection
+            .query_row(select, [], |row| row.get(0))
+            .map_err(|error| StoreError::failed("counting the tables of the signing", &error))?;
+        let count = usize::try_from(count).unwrap_or(usize::MAX);
+        match count > limit {
+            true => Err(StoreError::SigningFull { what, count, limit }),
+            false => Ok(()),
+        }
+    };
+    count(
+        "decisions",
+        MAX_DECISIONS,
+        "SELECT COUNT(*) FROM signing_decisions",
+    )?;
+    count(
+        "targets",
+        MAX_TARGETS,
+        "SELECT COUNT(*) FROM signing_targets",
+    )?;
+    count(
+        "octets of frames",
+        MAX_ALL_FRAMES,
+        "SELECT COALESCE(SUM(length(frames)), 0) FROM signing_targets",
+    )?;
+    count(
+        "apexes served signed",
+        MAX_SIGNED_ROWS,
+        "SELECT (SELECT COUNT(*) FROM served_signed) + (SELECT COUNT(*) FROM signing_targets AS t
+             WHERE t.state = 'owed' AND t.fact = 'set'
+             AND NOT EXISTS (SELECT 1 FROM served_signed AS s WHERE s.apex = t.apex))",
+    )?;
+    let rows = witness_rows(connection)?.saturating_add(reserved_rows(connection)?);
+    match rows > MAX_WITNESS_ROWS {
+        true => Err(StoreError::WitnessFull {
+            rows,
+            limit: MAX_WITNESS_ROWS,
+        }),
+        false => Ok(()),
+    }
+}
+
+/// How many rows the owed targets will add to the witness. Each write that adds a row counts them,
+/// so no other write takes the place of a target that is decided.
+// The first condition is that of the index of the targets that are open, so SQLite uses it.
+pub(in crate::witness) fn reserved_rows(connection: &Connection) -> Result<usize, StoreError> {
+    connection
+        .query_row(
+            "SELECT COUNT(*) FROM signing_targets AS t
+             WHERE (t.state = 'owed' OR t.cleanup = 'left')
+             AND t.state = 'owed' AND t.row <> 'stays'
+             AND NOT EXISTS (SELECT 1 FROM witness AS w WHERE w.apex = t.apex)",
+            [],
+            |row| row.get::<_, i64>(0),
+        )
+        .map(|rows| usize::try_from(rows).unwrap_or(usize::MAX))
+        .map_err(|error| StoreError::failed("counting the rows that are owed", &error))
+}
+
+fn witness_rows(connection: &Connection) -> Result<usize, StoreError> {
+    connection
+        .query_row("SELECT COUNT(*) FROM witness", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .map(|rows| usize::try_from(rows).unwrap_or(usize::MAX))
+        .map_err(|error| StoreError::failed("counting the witness", &error))
+}
+
+/// Why a target does not fit the rows of the store.
+enum Unfit {
+    Problem(&'static str),
+    Store(StoreError),
+}
+
+impl Unfit {
+    /// The error of the target at `apex` of `command`, with `named` for a problem of the target.
+    fn of(
+        self,
+        command: &CommandId,
+        apex: &[u8],
+        named: fn(&CommandId, &[u8], &str) -> StoreError,
+    ) -> StoreError {
+        match self {
+            Self::Problem(problem) => named(command, apex, problem),
+            Self::Store(error) => error,
+        }
+    }
+}
+
+impl From<StoreError> for Unfit {
+    fn from(error: StoreError) -> Self {
+        Self::Store(error)
+    }
+}
+
+/// The row that `target` writes over `old` at `now`, or `None` where the row stays, where the hold,
+/// the fact and the rule of a serve allow it. The caller compared the base.
+fn allowed(
+    connection: &Connection,
+    target: &SigningTarget,
+    old: Option<WitnessRow>,
+    lost: bool,
+    now: UnixSeconds,
+) -> Result<Option<WitnessRow>, Unfit> {
+    let hold = read::hold(connection, &target.apex)?;
+    match (&hold, target.ends_hold) {
+        (Some(hold), Some(restore)) if hold.restore == restore => {}
+        // A decision about a held apex ends the hold or keeps the row. So this is a hold of a
+        // start after the decision, and it stays. Only a signed version cannot go past it, and
+        // such a target can fail.
+        (Some(_), None) if !matches!(target.row, TargetRow::Signed(_)) => {}
+        (None, None) => {}
+        (Some(_), None) => {
+            return Err(Unfit::Problem(
+                "the apex is held, and no signed version ends that",
+            ));
+        }
+        (_, Some(_)) => {
+            return Err(Unfit::Problem(
+                "the target ends a hold of another restore than the one that stands",
+            ));
+        }
+    }
+    let is_served_signed = read::is_served_signed(connection, &target.apex)?;
+    if moves_before_pointer(target) && is_served_signed {
+        return Err(Unfit::Problem(
+            "the apex is served signed, and an unsigned version does not end that",
+        ));
+    }
+    if target.fact == SignedFact::End && is_served_signed && target.permission.is_none() {
+        return Err(Unfit::Problem(NO_PERMISSION));
+    }
+    let Some(new) = target.row.new_row() else {
+        return Ok(None);
+    };
+    let old = old.map(inside_bound).transpose()?;
+    let row = WitnessRow {
+        apex: target.apex.clone(),
+        first: old.as_ref().map_or(new.serial, |old| old.first),
+        serial: new.serial,
+        digest: Some(new.digest),
+        digest_version: new.digest_version,
+        state: WitnessState::Served,
+        zone_id: Some(target.zone_id.clone()),
+        served_at: now,
+        max_expire: Some(new.expire),
+        spent_at: None,
+    };
+    serve_allows(old.as_ref(), &row, lost).map_err(Unfit::Problem)?;
+    Ok(Some(row))
+}
+
+/// Settle the owed `target` of `command`: see [`SerialWitness::settle`].
+fn settled(
+    transaction: &Transaction<'_>,
+    (command, target): (&CommandId, &SigningTarget),
+    lost: bool,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    let conflict = |command: &CommandId, apex: &[u8], problem: &str| StoreError::SigningConflict {
+        command: command.to_string(),
+        apex: apex_text(apex).unwrap_or_default(),
+        problem: problem.to_owned(),
+    };
+    let old = stored(transaction, &target.apex)?;
+    if !row_fits(target, old.as_ref()) {
+        return Err(conflict(
+            command,
+            &target.apex,
+            "the row of the witness is neither the base nor the value of the target",
+        ));
+    }
+    let row = allowed(transaction, target, old, lost, now)
+        .map_err(|problem| problem.of(command, &target.apex, conflict))?;
+    if let Some(row) = row {
+        apply(transaction, &WitnessWrite::Serve(row), lost)?;
+    }
+    let done = |result: rusqlite::Result<usize>| {
+        result
+            .map(drop)
+            .map_err(|error| StoreError::failed("settling a target", &error))
+    };
+    match target.fact {
+        SignedFact::Keep => {}
+        SignedFact::Set => done(transaction.execute(
+            "INSERT INTO served_signed (apex, name, since, key) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (apex) DO UPDATE SET key = excluded.key",
+            params![
+                target.apex,
+                apex_text(&target.apex).unwrap_or_default(),
+                now.value(),
+                target.key_after
+            ],
+        ))?,
+        SignedFact::End => done(transaction.execute(
+            "DELETE FROM served_signed WHERE apex = ?1",
+            params![target.apex],
+        ))?,
+    }
+    if target.ends_hold.is_some() {
+        done(transaction.execute(
+            "DELETE FROM signing_holds WHERE apex = ?1",
+            params![target.apex],
+        ))?;
+    }
+    done(transaction.execute(
+        "UPDATE signing_targets SET state = 'done' WHERE command = ?1 AND apex = ?2",
+        params![command.as_str(), target.apex],
+    ))
+}
+
+/// Whether `row`, the one that stands, is the base of `target` or has its value already.
+fn row_fits(target: &SigningTarget, row: Option<&WitnessRow>) -> bool {
+    let stands = base_of(row);
+    let value = target.row.new_row().map(|new| BaseRow {
+        serial: new.serial,
+        digest: Some(new.digest),
+        digest_version: new.digest_version,
+    });
+    stands == target.base || (value.is_some() && stands == value)
+}
+
+/// The value of a row of the witness, as a target names it.
+fn base_of(row: Option<&WitnessRow>) -> Option<BaseRow> {
+    row.map(|row| BaseRow {
+        serial: row.serial,
+        digest: row.digest,
+        digest_version: row.digest_version,
+    })
+}
+
+fn history_lost(connection: &Connection) -> Result<bool, StoreError> {
+    read_file(connection)?
+        .map(|file| file.history_lost.is_some())
+        .ok_or_else(|| StoreError::unreadable("store", "1", "no row"))
+}
+
+/// The head of the decision `command`, which a write is about to carry out: `basis` is what stands,
+/// and the decision is there and of the last restore.
+fn executable(
+    connection: &Connection,
+    command: &CommandId,
+    basis: &SigningBasis,
+) -> Result<DecisionHead, StoreError> {
+    stands(connection, basis)?;
+    let head = read::head(connection, command)?.ok_or_else(|| StoreError::DecisionUnknown {
+        command: command.to_string(),
+    })?;
+    match head.restore == basis.restore {
+        true => Ok(head),
+        false => Err(StoreError::DecisionOfAnotherRestore {
+            command: command.to_string(),
+        }),
+    }
+}
+
+fn target_there(
+    connection: &Connection,
+    command: &CommandId,
+    apex: &[u8],
+) -> Result<StoredTarget, StoreError> {
+    read::target(connection, command, apex)?
+        .ok_or_else(|| refusal(command, apex, "the decision has no target of the apex"))
+}
+
+/// Whether any target or cleanup is left. A batch of the witness asks it once, so a store with no
+/// open decision costs no look at each row.
+pub(in crate::witness) fn owes(connection: &Connection) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM signing_targets WHERE state = 'owed' OR cleanup = 'left')",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading the targets", &error))
+}
+
+fn owed_error(command: String, apex: &[u8]) -> StoreError {
+    StoreError::SigningOwed {
+        command,
+        apex: apex_text(apex).unwrap_or_default(),
+    }
+}
+
+/// Refuse an audited command on the row of an apex that is owed. It could leave a target that can
+/// neither settle nor fail.
+pub(in crate::witness) fn not_owed(connection: &Connection, apex: &[u8]) -> Result<(), StoreError> {
+    match read::owed(connection, apex)? {
+        Some((command, _)) => Err(owed_error(command, apex)),
+        None => Ok(()),
+    }
+}
+
+/// Refuse the write that a writer just made on the row of `apex` where the target that is owed there
+/// can not settle over it: another value, or a fence, which no serve lifts.
+pub(in crate::witness) fn still_settles(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+) -> Result<(), StoreError> {
+    let Some((command, owed)) = read::owed(transaction, apex)? else {
+        return Ok(());
+    };
+    let row = stored(transaction, apex)?;
+    let is_fenced = owed.target.row != TargetRow::Stays
+        && row
+            .as_ref()
+            .is_some_and(|row| row.state == WitnessState::Fenced);
+    match is_fenced || !row_fits(&owed.target, row.as_ref()) {
+        true => Err(owed_error(command, apex)),
+        false => Ok(()),
+    }
+}
+
+/// Whether an open decision owes a target or a cleanup of `apex`.
+fn is_owed(connection: &Connection, apex: &[u8]) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM signing_targets
+                 WHERE apex = ?1 AND (state = 'owed' OR cleanup = 'left'))",
+            [apex],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading the targets", &error))
+}
+
+/// End `command` as applied at `now` where nothing of it is left and it is open.
+fn ended_where_done(
+    transaction: &Transaction<'_>,
+    command: &CommandId,
+    now: UnixSeconds,
+) -> Result<Settled, StoreError> {
+    let (owed, left): (i64, i64) = transaction
+        .query_row(
+            "SELECT COALESCE(SUM(state = 'owed'), 0), COALESCE(SUM(cleanup = 'left'), 0)
+             FROM signing_targets WHERE command = ?1",
+            [command.as_str()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(|error| StoreError::failed("reading the targets", &error))?;
+    let count = |rows: i64| usize::try_from(rows).unwrap_or(usize::MAX);
+    let settled = Settled {
+        owed: count(owed),
+        left: count(left),
+    };
+    if settled.is_ended() {
+        end(transaction, command, DecisionResult::Applied, None, now)?;
+    }
+    Ok(settled)
+}
+
+/// End `command` with `result` at `now`. A decision that ended keeps its first end.
+pub(super) fn end(
+    transaction: &Transaction<'_>,
+    command: &CommandId,
+    result: DecisionResult,
+    problem: Option<&str>,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    transaction
+        .execute(
+            "UPDATE signing_decisions SET result = ?2, problem = ?3, ended_at = ?4
+             WHERE command = ?1 AND result IS NULL",
+            params![
+                command.as_str(),
+                result.word(),
+                problem.map(cut),
+                now.value()
+            ],
+        )
+        .map(drop)
+        .map_err(|error| StoreError::failed("ending a decision", &error))
+}
+
+/// Take away all that is left of `command`: each owed target is failed, and no cleanup is left.
+pub(super) fn drop_what_is_left(
+    transaction: &Transaction<'_>,
+    command: &CommandId,
+) -> Result<(), StoreError> {
+    transaction
+        .execute(
+            "UPDATE signing_targets SET
+                 state = CASE state WHEN 'owed' THEN 'failed' ELSE state END,
+                 cleanup = CASE cleanup WHEN 'left' THEN 'none' ELSE cleanup END
+             WHERE command = ?1 AND (state = 'owed' OR cleanup = 'left')",
+            [command.as_str()],
+        )
+        .map(drop)
+        .map_err(|error| StoreError::failed("failing the targets of a decision", &error))
+}
+
+/// `number` as SQLite holds it. The caller held it to the range.
+fn signed(number: u64) -> i64 {
+    i64::try_from(number).unwrap_or(i64::MAX)
+}
+
+/// Write `head` with the end `end`: `None` for an open decision.
+pub(super) fn insert_head(
+    transaction: &Transaction<'_>,
+    head: &DecisionHead,
+    end: Option<&DecisionEnd>,
+) -> Result<(), StoreError> {
+    let (revision, before) = match head.kind {
+        DecisionKind::Generation { revision, before } => (Some(revision), before),
+        _ => (None, None),
+    };
+    transaction
+        .execute(
+            "INSERT INTO signing_decisions
+                 (command, kind, restore_id, revision, revision_before, decided_at,
+                  result, problem, ended_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                head.command.as_str(),
+                head.kind.word(),
+                head.restore.map(super::RestoreId::octets),
+                revision.map(signed),
+                before.map(signed),
+                head.decided_at.value(),
+                end.map(|end| end.result.word()),
+                end.and_then(|end| end.problem.as_deref()),
+                end.map(|end| end.at.value()),
+            ],
+        )
+        .map(drop)
+        .map_err(|error| StoreError::failed("writing a decision", &error))
+}
+
+/// Write `stored` as a target of `command`.
+pub(super) fn insert_target(
+    transaction: &Transaction<'_>,
+    command: &str,
+    stored: &StoredTarget,
+) -> Result<(), StoreError> {
+    let target = &stored.target;
+    let new = target.row.new_row();
+    let (octets, checksum) = match target.frames.as_ref().map(|frames| &frames.what) {
+        Some(FramesOf::Octets(octets)) => (Some(octets), None),
+        Some(FramesOf::Checksum(checksum)) => (None, Some(checksum)),
+        None => (None, None),
+    };
+    let (evidence, evidence_at, audit) = match &target.permission {
+        Some(Permission::Evidence { text, at }) => (Some(text), Some(at.value()), None),
+        Some(Permission::Override(audit)) => (None, None, Some(audit)),
+        None => (None, None, None),
+    };
+    transaction
+        .prepare_cached(&format!(
+            "INSERT INTO signing_targets ({})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
+            read::TARGETS
+        ))
+        .and_then(|mut statement| {
+            statement.execute(params![
+                command,
+                target.apex,
+                apex_text(&target.apex).unwrap_or_default(),
+                target.zone_id,
+                target.base.map(|base| base.serial.value()),
+                target.base.and_then(|base| base.digest),
+                target.base.map(|base| base.digest_version),
+                target.row.word(),
+                new.map(|new| new.serial.value()),
+                new.map(|new| new.digest),
+                new.map(|new| new.digest_version),
+                new.map(|new| new.expire),
+                target.fact.word(),
+                target.ends_hold.is_some(),
+                target.ends_hold.flatten().map(super::RestoreId::octets),
+                target.source,
+                target.key_before,
+                target.key_after,
+                target.frames.as_ref().map(|frames| frames.journal),
+                target
+                    .frames
+                    .as_ref()
+                    .map(|frames| signed(frames.first_sequence)),
+                octets,
+                checksum,
+                evidence,
+                evidence_at,
+                audit,
+                target.retired_name,
+                stored.cleanup.word(),
+                stored.state.word(),
+                stored.problem,
+            ])
+        })
+        .map(drop)
+        .map_err(|error| StoreError::failed("writing a target of a decision", &error))
+}

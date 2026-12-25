@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use sqlite_base::part::Part;
 
-use super::{alone, fill};
+use super::{alone, copied, fill};
 use crate::part_copy::Source;
-use crate::part_copy::fuzzing::{Outcome, copy_for_fuzzing, crafted, file};
+use crate::part_copy::fuzzing::{FULL_ROWS, Outcome, copy_for_fuzzing, crafted, file};
 
 /// A view that calls the marker, on a table of the part.
 const VIEW: &str = "CREATE VIEW crafted AS SELECT $";
@@ -134,6 +134,13 @@ fn seeds_for_the_copy() {
         if part != Part::Control {
             fill(&rusqlite::Connection::open(&path).unwrap(), part);
         }
+        // The rules of the tables of the signing refuse the rows of `fill`.
+        if part == Part::Serials {
+            rusqlite::Connection::open(&path)
+                .unwrap()
+                .execute_batch(FULL_ROWS)
+                .unwrap();
+        }
         let bytes = std::fs::read(&path).unwrap();
         written.push((format!("file-{part}"), file(part, Source::Alone, &bytes)));
     }
@@ -154,6 +161,59 @@ fn seeds_for_the_copy() {
     for (name, input) in written {
         std::fs::write(seeds.join(name), input).unwrap();
     }
+}
+
+/// The seed of the part `serials` brings a row in each table of the signing to the copy, with frames
+/// that need an overflow page, and the reader of a copy takes the copy of it. Breaks: a seed from
+/// `fill` alone, whose rows the rules of those tables refuse, and the tables of the seed are empty.
+/// A row of the witness with an apex that is no name, and the reader stops before the signing.
+#[test]
+fn the_seed_of_the_witness_brings_the_rows_of_the_signing() {
+    let seed = std::fs::read(directory("seeds").join("file-serials")).unwrap();
+    let at = seed
+        .windows(16)
+        .position(|window| window == b"SQLite format 3\0")
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("seed.sqlite");
+    std::fs::write(&path, &seed[at..]).unwrap();
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    let one = |select: &str| {
+        connection
+            .query_row(select, [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    for (table, rows) in [
+        ("served_signed", 1),
+        ("signing_holds", 1),
+        ("signing_waits", 2),
+        ("signing_decisions", 2),
+        ("signing_targets", 3),
+    ] {
+        assert_eq!(
+            one(&format!("SELECT COUNT(*) FROM {table}")),
+            rows,
+            "{table}"
+        );
+    }
+    assert_eq!(
+        one("SELECT COUNT(*) FROM store WHERE last_restore IS NOT NULL"),
+        1
+    );
+    let page = one("PRAGMA page_size");
+    assert!(one("SELECT MAX(length(frames)) FROM signing_targets") > page);
+    let found = copy_for_fuzzing(&seed);
+    assert!(
+        matches!(found, Outcome::Copied(copied) if copied.rows >= 10),
+        "{found:?}"
+    );
+    let (result, copy) = copied(dir.path(), &path, Part::Serials, Source::Alone);
+    assert_eq!(result.unwrap().rows, 11);
+    let (_, rows) = crate::state_file::witness_rows_read(&copy)
+        .unwrap()
+        .unwrap();
+    assert_eq!(rows.rows.len(), 1);
+    assert_eq!(rows.signing.decisions.len(), 2);
 }
 
 /// A text cell that is not UTF-8 reads on both sides, so the rows are compared and equal. The
