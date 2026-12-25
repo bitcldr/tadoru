@@ -1003,20 +1003,45 @@ fn is_inside_bound(serial: Serial, first: Serial) -> bool {
     serial.distance_from(first) < 1 << 31
 }
 
+/// The error of `operation`, a read of the rows of `table` of the witness: a file that ends inside a
+/// page is damage of the
+/// part ([`crate::short_read`]), which a check takes as a witness that does not read, and every
+/// other error is a failure of the read.
+pub(super) fn read_failed(
+    operation: &'static str,
+    table: &'static str,
+    error: &rusqlite::Error,
+) -> StoreError {
+    match crate::short_read::is_cut(error) {
+        // The row is not known, since its value does not read.
+        true => StoreError::unreadable(
+            table,
+            "?",
+            format!(
+                "a value past the end of the file: {}",
+                crate::short_read::CUT
+            ),
+        ),
+        false => StoreError::failed(operation, error),
+    }
+}
+
 /// Every row of the witness, in the order of the apex, and every row of the quarantine and of
 /// `uncovered`, on any connection to the part, with the bounds and the rules of
 /// [`SerialWitness::read_all`]. The caller holds the read transaction, so the rows come from one
 /// snapshot.
 pub(crate) fn read_rows(connection: &Connection) -> Result<WitnessRows, StoreError> {
+    crate::short_read::hooks::reading_rows(connection, sqlite_base::part::Part::Serials, "main")
+        .map_err(|error| read_failed("reading the witness", "witness", &error))?;
     let mut statement = connection
         .prepare(&format!(
             "SELECT {COLUMNS} FROM witness ORDER BY apex LIMIT {}",
             MAX_WITNESS_ROWS + 1
         ))
-        .map_err(|error| StoreError::failed("reading the witness", &error))?;
+        .map_err(|error| read_failed("reading the witness", "witness", &error))?;
     let rows = statement
         .query_map([], read_row)
-        .map_err(|error| StoreError::failed("reading the witness", &error))?;
+        .map_err(|error| read_failed("reading the witness", "witness", &error))?;
     let mut read = WitnessRows::default();
     for (count, row) in rows.enumerate() {
         if count == MAX_WITNESS_ROWS {
@@ -1026,7 +1051,7 @@ pub(crate) fn read_rows(connection: &Connection) -> Result<WitnessRows, StoreErr
                 format!("a row past the limit of {MAX_WITNESS_ROWS}, which no write makes"),
             ));
         }
-        let row = row.map_err(|error| StoreError::failed("reading the witness", &error))??;
+        let row = row.map_err(|error| read_failed("reading the witness", "witness", &error))??;
         if row.spent_at == Some(UnixSeconds::new(UNREAD_SPENT_AT)) {
             tracing::warn!(
                 apex = apex_text(&row.apex).unwrap_or_default(),

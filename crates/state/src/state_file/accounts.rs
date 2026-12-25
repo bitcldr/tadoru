@@ -18,7 +18,7 @@ use crate::part_copy::{CheckError, CopyError, PartCopy, Source};
 pub const ACCOUNTS_ENTRY_NAME: &str = "auth.sqlite";
 
 /// The schema under which a copy attaches the database of the part alone.
-const ATTACHED: &str = "accounts_part";
+pub(super) const ATTACHED: &str = "accounts_part";
 
 /// Copy the part `auth` of the state file of `state_root` into a new database of the part alone,
 /// `ACCOUNTS_ENTRY_NAME` in `directory`, by the first snapshot of a backup

@@ -127,6 +127,11 @@ the space and start the server again ([Troubleshooting](troubleshooting.md#a-dat
 not run an older build on this state root afterwards. It reads version 2 as damage and makes a new state file with the part
 empty. It keeps the old file as `state.sqlite.damaged`, which holds the accounts, so keep that file secret.
 
+A state file whose last page is there only in part counts as damage of the part that holds the cut. A start makes only
+the serial witness, the times and the part `query_log` again, as for a damaged page. A file that lost whole pages is no
+such case: SQLite reads it as malformed, and the start refuses it. An error of the disk, such as a read that fails, is
+no damage: the start stops with it, sets no file aside and makes no part again.
+
 A damaged part `record_times`, or one that a newer build wrote, has the effect of a loss of the times: every record
 shows no time until it changes again. A start makes a new file with the part empty as `state.sqlite.new`, and puts it in place
 through the marker `state.sqlite.aside`. The damaged file goes to `state.sqlite.damaged`, a second one to

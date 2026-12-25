@@ -2100,14 +2100,25 @@ stops` at error. The line names the path, and with `moved` each file that it mov
 zone stops with `witness-history-lost`, and so does a zone that you make later, until a command
 names its apex. The mark of the loss stays for good, and each start logs the line again.
 
-A part does not read where a table, an index, a column or a row of it is wrong, or where its row
-`store` is missing. The start then makes a new state file. It copies the accounts whole, leaves the
+A part does not read where a table, an index, a column or a row of it is wrong, where its row
+`store` is missing, or where the last page of the state file is there only in part and holds a
+value of the part. For such a cut, the words of the part say `the file ends before the pages that
+its header counts`. The start then makes a new state file. It copies the accounts whole, leaves the
 times of records empty, and makes the part `serials` again with the mark of a loss. The damaged
 file goes aside as `state.sqlite.damaged`, with its `-wal` and its `-shm` where they stand, and a
 second one as `state.sqlite.damaged.2`, and on. The log says `the state file does not read whole,
 so a new file takes its place` at warning, with the part that did not read. The server never reads
 the files aside. They hold the accounts too, so keep them as secret as the state file, and delete
-them with the server stopped.
+them with the server stopped. An error of the disk, such as a read that fails, is no damage: the
+start stops with it, sets no file aside and makes no part again.
+
+A start never makes the accounts or the ledger again, so a cut inside either is no part that comes
+back. Cut accounts fail at their first read, as damaged ones do. A cut inside a command of the
+ledger that has not finished stops the start with `reading a row: the file ends before the pages
+that its header counts`. So does a cut inside the command of the running revision, which a start
+reads too. A restore of an archive with a ledger is the way back. A cut inside any other command
+that finished is in no row that a start reads, and the server starts. A file that lost
+whole pages, and not part of its last one, reads as malformed, and the start refuses it.
 
 A damage of the times of records alone keeps the witness: the new file holds the part `serials`
 copied whole, with its rows and its mark. Where the part `serials` is of a later build, the start
@@ -5209,6 +5220,12 @@ accounts of the archive`, and the file here goes aside. The build reads from it 
 file takes from the node: the serial witness, where it stays or its rows read, and the ledger, where
 the archive carries none. Where the accounts of the node stay and do not copy, the restore refuses
 before the mark with `the part auth does not read` and says to give the passphrase of the archive.
+A state file whose last page is there only in part counts as damage of the part that holds the cut:
+the words say `the file ends before the pages that its header counts`. A backup refuses a cut in
+the accounts or the ledger with those words. A cut in the serial witness or in the part `query_log`
+stays out of the archive, and the backup says why in a line of its output. The archive never
+carries the times. An error of the disk, such as a read that fails, is no damage: the restore and
+the backup refuse with it, nothing is replaced, and the restore does not ask for the passphrase.
 
 In each case the file here goes aside as `state.sqlite.replaced`, mode 0600, with its side files.
 The run names it: it still holds the accounts, the password hashes and the sessions of the node.

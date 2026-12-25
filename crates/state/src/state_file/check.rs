@@ -323,7 +323,8 @@ fn log_rows(connection: &Connection, path: &Path) -> Result<Result<(), String>, 
     let failed = |error: rusqlite::Error| StoreError::unopenable(path, &error);
     connection.execute_batch("BEGIN").map_err(failed)?;
     let read = super::query_log::rows_read(connection, path, "main");
-    connection.execute_batch("COMMIT").map_err(failed)?;
+    crate::short_read::read_ended(connection, read.as_ref().is_ok_and(Result::is_ok))
+        .map_err(failed)?;
     Ok(read?)
 }
 
@@ -336,9 +337,11 @@ fn witness_rows(
     let failed = |error: rusqlite::Error| StoreError::unopenable(path, &error);
     connection.execute_batch("BEGIN").map_err(failed)?;
     let read = serials::rows_read(connection);
-    connection.execute_batch("COMMIT").map_err(failed)?;
+    crate::short_read::read_ended(connection, read.as_ref().is_ok_and(Result::is_ok))
+        .map_err(failed)?;
     Ok(read?)
 }
+
 /// The refusal of a part that `schema_parts` names and this build does not keep in the file.
 fn kept(connection: &Connection, path: &Path) -> Result<(), StateFileError> {
     let failed = |error: rusqlite::Error| shared(path, &error);
@@ -430,7 +433,8 @@ pub(crate) fn structure(
             }
             Err(error) if damage(&error) => {
                 return Ok(Err(format!(
-                    "the part {part}: the check of the table {table} fails: {error}"
+                    "the part {part}: the check of the table {table} fails: {}",
+                    crate::short_read::words(&error)
                 )));
             }
             Err(error) => return Err(StoreError::unopenable(path, &error).into()),
@@ -475,19 +479,22 @@ fn shared(path: &Path, error: &rusqlite::Error) -> StoreError {
     match damage(error) {
         true => StoreError::NotADatabase {
             path: path.to_path_buf(),
-            problem: format!("a page that the parts share does not read: {error}"),
+            problem: format!(
+                "a page that the parts share does not read: {}",
+                crate::short_read::words(error)
+            ),
         },
         false => StoreError::unopenable(path, error),
     }
 }
 
-/// Whether an error of a check is damage of the part: a page that does not read, or a value past
-/// the longest that a read takes.
+/// Whether an error of a check is damage of the part: a page that does not read, a value past the
+/// longest that a read takes, or a file that ends inside a page ([`crate::short_read`]).
 pub(super) fn damage(error: &rusqlite::Error) -> bool {
     matches!(
         error.sqlite_error_code(),
         Some(ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase | ErrorCode::TooBig)
-    )
+    ) || crate::short_read::is_cut(error)
 }
 
 /// Step 8: every row of the part, each value checked, in one read, with the longest value at the
@@ -501,7 +508,7 @@ fn rows(
         .execute_batch("BEGIN")
         .map_err(failed)
         .map(|()| crate::record_times::read_rows(connection));
-    let ended = connection.execute_batch("COMMIT");
+    let ended = crate::short_read::read_ended(connection, matches!(read, Ok(Ok(_))));
     let read = read?;
     ended.map_err(failed)?;
     match read {

@@ -395,6 +395,159 @@ pub(crate) mod hooks {
             .map_err(|error| StoreError::failed("damaging a state file", &error))
     }
 
+    /// Make the next read of the rows of the part named `part` on this thread, from the state file
+    /// of a node or a copy of it for a check or a build, fail once with the extended code `code` of
+    /// SQLite, as a disk that fails a read makes it fail. A read of a part of an archive is left
+    /// alone.
+    pub fn fail_the_next_read_of_rows(part: &str, code: i32) {
+        crate::short_read::hooks::fail_the_next_read_of_rows(part, code);
+    }
+
+    /// Make the next attach of the accounts of a state file on this thread fail once with the
+    /// extended code `code` of SQLite, as a disk that fails the read of the header of the file, or
+    /// a process with no free descriptor, makes it fail.
+    pub fn fail_the_next_attach_of_the_accounts(code: i32) {
+        crate::short_read::hooks::fail_the_next_attach(crate::state_file::accounts::ATTACHED, code);
+    }
+
+    /// Where [`cut_inside`] cuts a state file: inside the overflow chain of a long value of a table
+    /// of one part, or of `schema_parts`, a page that the parts share.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Cut {
+        Accounts,
+        /// A command of the ledger at `received`, which a start reads as unfinished.
+        Ledger,
+        /// A command of the ledger at `activated` that no revision runs, which a start does not
+        /// read.
+        FinishedLedger,
+        /// The generation of the command of the newest revision, which a start reads.
+        RunningCommand,
+        Witness,
+        /// The `name` of a row of the quarantine of the witness.
+        Quarantine,
+        QueryLog,
+        Times,
+        Shared,
+    }
+
+    impl Cut {
+        /// The statement that adds a row whose value `?1` is long enough for a chain of several
+        /// overflow pages.
+        fn row(self) -> &'static str {
+            match self {
+                Self::Accounts => {
+                    "INSERT INTO accounts (id, name, role, display, created_at, updated_at) \
+                     VALUES ('cut', 'cut', 'viewer', ?1, 1, 1)"
+                }
+                Self::Ledger => {
+                    "INSERT INTO commands (id, revision, origin, summary, state, received_at) \
+                     VALUES ('cut', 999999, 'cut', ?1, 'received', 1)"
+                }
+                Self::FinishedLedger => {
+                    "INSERT INTO commands (id, revision, origin, summary, state, received_at, \
+                     finished_at) VALUES ('cut', 999999, 'cut', ?1, 'activated', 1, 2)"
+                }
+                Self::Witness => {
+                    "INSERT INTO witness (apex, name, first, serial, digest_version, state, \
+                     served_at, zone_id) VALUES (x'00', 'cut', 1, 1, 0, 'served', 1, ?1)"
+                }
+                Self::RunningCommand => {
+                    "UPDATE commands SET generation = CAST(?1 AS BLOB) \
+                     WHERE revision = (SELECT max(revision) FROM commands)"
+                }
+                Self::Quarantine => {
+                    "INSERT INTO quarantine (apex, name, until, max_expire, command, old_first, \
+                     old_last) VALUES (x'036375740000', ?1, 1, NULL, zeroblob(16), 1, 0)"
+                }
+                Self::QueryLog => {
+                    "INSERT INTO query_log_redactions (job, request, at, column_name, rows, who, \
+                     deleted) VALUES (1, 0, 1, 'name', 1, 'cut', ?1)"
+                }
+                // Each long value of the part is a key, which `integrity_check` reads to check the
+                // order of the keys, so the check of the part meets the cut before the read of the
+                // rows does.
+                Self::Times => {
+                    "INSERT INTO times (zone, digest, ttl, off, at) \
+                     VALUES (?1, zeroblob(32), 1, 0, 1)"
+                }
+                Self::Shared => "INSERT INTO schema_parts (part, version) VALUES (?1, 1)",
+            }
+        }
+    }
+
+    /// Cut the state file of `state_root` inside a page, as a copy that was cut short leaves it,
+    /// at `at`. A row with a long value gets a chain of overflow pages at the end of the file, with
+    /// the constraints of the columns and the foreign keys off. The last two pages of the chain trade
+    /// places, with their pointers and their entries in the map of the pointers, so that the last
+    /// page of the file is in the middle of the chain. Then the file ends in the middle of that page. The header still
+    /// counts the whole page, so SQLite reads the page directly and finds the end of the file:
+    /// `SQLITE_IOERR_SHORT_READ`. Nothing else of the file is damaged. The file must be closed.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the open, of the write and of the file, and a refusal where the chain of the
+    /// row is not the last pages of the file, as a free page that the row took leaves it.
+    pub fn cut_inside(state_root: &Path, at: Cut) -> Result<(), StoreError> {
+        let path = state_root.join(part::FILE);
+        let failed = |error: rusqlite::Error| StoreError::unopenable(&path, &error);
+        let refused = |why: &str| StoreError::failed("cutting a state file", &why.to_owned());
+        let connection =
+            Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE)
+                .map_err(failed)?;
+        connection
+            .execute_batch("PRAGMA ignore_check_constraints = ON; PRAGMA foreign_keys = OFF")
+            .map_err(failed)?;
+        let changed = connection
+            .execute(at.row(), ["d".repeat(5 * 4096)])
+            .map_err(failed)?;
+        if changed != 1 {
+            return Err(refused("the statement of the place changed no row"));
+        }
+        connection
+            .execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")
+            .map_err(failed)?;
+        connection.close().map_err(|(_, error)| failed(error))?;
+        let mut bytes = std::fs::read(&path)
+            .map_err(|error| StoreError::failed("reading a state file", &error))?;
+        let size = 4096;
+        if bytes.get(16..18) != Some(&[0x10, 0x00][..]) || bytes.len() % size != 0 {
+            return Err(refused("the file has no pages of 4096 octets"));
+        }
+        let last = bytes.len() / size;
+        let next = |bytes: &[u8], page: usize| {
+            let at = (page - 1) * size;
+            u32::from_be_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
+        };
+        let number = |page: usize| u32::try_from(page).unwrap_or(u32::MAX);
+        if last < 4
+            || next(&bytes, last - 2) != number(last - 1)
+            || next(&bytes, last - 1) != number(last)
+            || next(&bytes, last) != 0
+        {
+            return Err(refused(
+                "the chain of the row is not the last pages of the file",
+            ));
+        }
+        let (head, tail) = bytes.split_at_mut((last - 1) * size);
+        head[(last - 2) * size..].swap_with_slice(&mut tail[..size]);
+        bytes[(last - 3) * size..][..4].copy_from_slice(&number(last).to_be_bytes());
+        bytes[(last - 1) * size..][..4].copy_from_slice(&number(last - 1).to_be_bytes());
+        bytes[(last - 2) * size..][..4].copy_from_slice(&[0; 4]);
+        // With auto-vacuum, the map of the pointers on page 2 names the page before each page of
+        // the chain, so the two pages that traded places trade their entries too.
+        if bytes[52..56] != [0; 4] {
+            let entry = |page: usize| size + 5 * (page - 3);
+            if last >= size / 5 + 2 || bytes[entry(last)] != 4 || bytes[entry(last - 1)] != 4 {
+                return Err(refused("the map of the pointers does not hold the chain"));
+            }
+            bytes[entry(last)..][1..5].copy_from_slice(&number(last - 2).to_be_bytes());
+            bytes[entry(last - 1)..][1..5].copy_from_slice(&number(last).to_be_bytes());
+        }
+        bytes.truncate((last - 1) * size + size / 2);
+        std::fs::write(&path, bytes)
+            .map_err(|error| StoreError::failed("cutting a state file", &error))
+    }
+
     /// Drop the part `query_log` from the state file of `state_root` by hand, with every other part
     /// kept: the file of a build before the part moved into it, which the next start gives the part.
     ///
@@ -676,7 +829,8 @@ pub(crate) mod hooks {
 
 #[cfg(any(test, debug_assertions))]
 pub use hooks::{
-    WriteHeld, WritePoint, after_the_next_read_alone_open, at_the_next, break_table, hold_writes,
+    Cut, WriteHeld, WritePoint, after_the_next_read_alone_open, at_the_next, break_table,
+    cut_inside, fail_the_next_attach_of_the_accounts, fail_the_next_read_of_rows, hold_writes,
     ledger_version_read_only, query_log_dropped, query_log_logged, query_log_page_damaged,
     query_log_read, state_file_where_none, witness_dropped,
 };

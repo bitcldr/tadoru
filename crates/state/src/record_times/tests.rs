@@ -467,3 +467,25 @@ fn a_whole_write_of_the_times_takes_the_long_slot() {
     assert!(whole >= hold / 2, "the whole writes: {whole:?}");
     assert!(delta < hold / 2, "the delta writes: {delta:?}");
 }
+
+/// A read of the times that reaches the end of a file whose header counts more is damage of the
+/// part, and a read that the disk fails is not. The check of the part meets every cut of the part
+/// first, since `integrity_check` reads each key of its tables, so this holds the second guard of
+/// the read of the rows. Break: leave `SQLITE_IOERR_SHORT_READ` out of `Unread::of`.
+#[test]
+fn a_read_of_the_times_past_the_end_of_the_file_is_damage() {
+    let failure = |code| {
+        super::Unread::of(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(code),
+            None,
+        ))
+    };
+    assert!(matches!(
+        failure(rusqlite::ffi::SQLITE_IOERR_SHORT_READ),
+        super::Unread::Damaged(_)
+    ));
+    assert!(matches!(
+        failure(rusqlite::ffi::SQLITE_IOERR_READ),
+        super::Unread::Failed(_)
+    ));
+}

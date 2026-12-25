@@ -542,12 +542,14 @@ impl Unread {
     /// column, and a failure otherwise.
     fn of(error: rusqlite::Error) -> Self {
         let damaged = match &error {
-            rusqlite::Error::SqliteFailure(failure, _) => matches!(
-                failure.code,
-                rusqlite::ErrorCode::NotADatabase
-                    | rusqlite::ErrorCode::DatabaseCorrupt
-                    | rusqlite::ErrorCode::TooBig
-            ),
+            rusqlite::Error::SqliteFailure(failure, _) => {
+                matches!(
+                    failure.code,
+                    rusqlite::ErrorCode::NotADatabase
+                        | rusqlite::ErrorCode::DatabaseCorrupt
+                        | rusqlite::ErrorCode::TooBig
+                ) || crate::short_read::is_cut(&error)
+            }
             rusqlite::Error::FromSqlConversionFailure(..)
             | rusqlite::Error::InvalidColumnType(..)
             | rusqlite::Error::IntegralValueOutOfRange(..) => true,

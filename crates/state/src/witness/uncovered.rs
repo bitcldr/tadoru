@@ -43,14 +43,15 @@ pub(super) fn read(connection: &Connection) -> Result<Vec<Vec<u8>>, StoreError> 
             "SELECT apex FROM uncovered ORDER BY apex LIMIT {}",
             MAX_WITNESS_ROWS + 1
         ))
-        .map_err(|error| StoreError::failed("reading the uncovered apexes", &error))?;
+        .map_err(|error| super::read_failed("reading the uncovered apexes", "uncovered", &error))?;
     let apexes = statement
         .query_map([], |row| row.get::<_, Vec<u8>>(0))
-        .map_err(|error| StoreError::failed("reading the uncovered apexes", &error))?;
+        .map_err(|error| super::read_failed("reading the uncovered apexes", "uncovered", &error))?;
     let mut read = Vec::new();
     for (count, apex) in apexes.enumerate() {
-        let apex =
-            apex.map_err(|error| StoreError::failed("reading the uncovered apexes", &error))?;
+        let apex = apex.map_err(|error| {
+            super::read_failed("reading the uncovered apexes", "uncovered", &error)
+        })?;
         if count == MAX_WITNESS_ROWS {
             return Err(StoreError::unreadable(
                 "uncovered",

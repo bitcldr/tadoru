@@ -1087,7 +1087,9 @@ impl ControlStore {
                 },
             )
             .optional()
-            .map_err(|error| StoreError::failed("reading a command", &error))?;
+            .map_err(|error| {
+                StoreError::failed("reading a command", &crate::short_read::words(&error))
+            })?;
         let Some((recorded, raw)) = found else {
             return Ok(None);
         };
@@ -2133,7 +2135,12 @@ impl ControlStore {
                 row_with_changes,
             )
             .optional()
-            .map_err(|error| StoreError::failed("reading a command by revision", &error))?
+            .map_err(|error| {
+                StoreError::failed(
+                    "reading a command by revision",
+                    &crate::short_read::words(&error),
+                )
+            })?
             .transpose()
     }
 
@@ -2830,7 +2837,10 @@ where
 {
     let mut out = Vec::new();
     for row in rows {
-        out.push(row.map_err(|error| StoreError::failed("reading a row", &error))??);
+        // A file that ends inside a page is damage, so its words say so and not those of the disk.
+        out.push(row.map_err(|error| {
+            StoreError::failed("reading a row", &crate::short_read::words(&error))
+        })??);
     }
     Ok(out)
 }

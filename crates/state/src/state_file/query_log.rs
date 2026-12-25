@@ -153,7 +153,7 @@ pub(crate) fn rows_read(
 ) -> Result<Result<(), String>, StoreError> {
     match judged(connection, schema) {
         Ok(judged) => Ok(judged),
-        Err(error) if super::check::damage(&error) => Ok(Err(error.to_string())),
+        Err(error) if super::check::damage(&error) => Ok(Err(crate::short_read::words(&error))),
         Err(error) => Err(StoreError::unopenable(path, &error)),
     }
 }

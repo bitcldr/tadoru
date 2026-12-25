@@ -268,6 +268,300 @@ fn free_list_and_accounts_damaged(root: &Path) {
     }
 }
 
+/// The state file of `root` closed, then cut inside a page at `at`, as a copy that was cut short
+/// leaves it.
+#[cfg(debug_assertions)]
+fn cut(root: &Path, at: state::testing::Cut) {
+    drop(started(root));
+    state::testing::cut_inside(root, at).unwrap();
+}
+
+/// A state file cut inside the overflow chain of the accounts holds damaged accounts, not an error
+/// of the disk: a restore that keeps them refuses before its mark with the part named and the
+/// advice to give the passphrase, and every byte stays. With the passphrase, a new state file
+/// takes its place, and the cut file goes aside. The check before the mark took every error of the
+/// copy of these accounts as damage already, so what changes here are the words. Break: word the
+/// code as SQLite does, and the refusal names an error of the disk.
+#[cfg(debug_assertions)]
+#[test]
+fn a_state_file_cut_inside_the_accounts_is_damage_that_the_passphrase_replaces() {
+    let (dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    cut(root, state::testing::Cut::Accounts);
+    refused_before_the_mark(&roots, &archive, "the part auth does not read");
+    let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        refused.contains("the file ends before the pages that its header counts")
+            && refused.contains("Give the passphrase of the archive")
+            && !refused.contains("disk I/O error"),
+        "{refused}"
+    );
+    let passphrase = dir.path().join("passphrase");
+    restore(&roots, &archive, Some(&passphrase), true, "0.1.0").unwrap();
+    assert!(!state::backup::unfinished(root));
+    assert!(
+        beside_the_file(root)
+            .iter()
+            .any(|path| path.to_string_lossy().ends_with(REPLACED)),
+        "{:?}",
+        beside_the_file(root)
+    );
+    assert_eq!(started(root).found, TimesFound::Read);
+}
+
+/// A state file cut inside the serial witness, in a row of the witness or in the name of a row of
+/// its quarantine, holds a witness that does not read: a restore, with the passphrase and without
+/// it, takes the witness as lost, says so in its preview with the words of the cut, makes it again
+/// with the mark of a lost history, and sets the cut file aside. Breaks: leave
+/// `SQLITE_IOERR_SHORT_READ` out of the rule of damage, and the restore refuses for the disk at
+/// each run; leave `name` out of the read of the quarantine, and the check finds no damage.
+#[cfg(debug_assertions)]
+#[test]
+fn a_state_file_cut_inside_the_witness_is_a_witness_that_does_not_read() {
+    let places = [
+        state::testing::Cut::Witness,
+        state::testing::Cut::Quarantine,
+    ];
+    for (at, given) in places.into_iter().flat_map(|at| [(at, false), (at, true)]) {
+        let (dir, roots, archive) = archived();
+        let root = &roots.state.path;
+        cut(root, at);
+        let passphrase = dir.path().join("passphrase");
+        let passphrase = given.then_some(passphrase.as_path());
+        let mut report = Vec::new();
+        restore_reporting(&roots, &archive, passphrase, false, "0.1.0", &mut report).unwrap();
+        let report = String::from_utf8(report).unwrap();
+        assert!(
+            report.contains("the serial witness of this node is lost")
+                && report.contains("the file ends before the pages that its header counts")
+                && report.contains("the mark of a lost history")
+                && !report.contains("disk I/O error"),
+            "{at:?}, passphrase {given}: {report}"
+        );
+        restore(&roots, &archive, passphrase, true, "0.1.0")
+            .unwrap_or_else(|error| panic!("{at:?}, passphrase {given}: {error}"));
+        assert!(
+            !state::backup::unfinished(root),
+            "{at:?}, passphrase {given}"
+        );
+        assert!(
+            beside_the_file(root)
+                .iter()
+                .any(|path| path.to_string_lossy().contains(REPLACED)),
+            "{at:?}, passphrase {given}: {:?}",
+            beside_the_file(root)
+        );
+    }
+}
+
+/// A restore over a state file cut inside a command of the ledger that a start reads takes the
+/// ledger of an archive that carries one, as it does over a damaged ledger, and sets the cut file
+/// aside. Over an archive that carries no ledger, it keeps the ledger here, which does not read, so
+/// it refuses and every octet stays. Break: leave `SQLITE_IOERR_SHORT_READ` out of the rule of the
+/// copy, and the restore with a ledger in the archive refuses for the disk.
+#[cfg(debug_assertions)]
+#[test]
+fn a_restore_over_a_cut_ledger_takes_the_ledger_of_the_archive_or_refuses() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    cut(root, state::testing::Cut::Ledger);
+    restore(&roots, &archive, None, true, "0.1.0")
+        .unwrap_or_else(|error| panic!("with a ledger: {error}"));
+    assert!(!state::backup::unfinished(root));
+    assert!(
+        beside_the_file(root)
+            .iter()
+            .any(|path| path.to_string_lossy().contains(REPLACED)),
+        "{:?}",
+        beside_the_file(root)
+    );
+
+    let (dir, roots) = adopted();
+    let root = &roots.state.path;
+    let archive = dir.path().join("no-ledger.tar.gz");
+    super::restore_era::archive_with_no_ledger(&roots, &archive);
+    cut(root, state::testing::Cut::Ledger);
+    let before = super::digests_under(root);
+    let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        refused.contains("this archive carries no ledger") && !refused.contains("disk I/O error"),
+        "{refused}"
+    );
+    assert!(!state::backup::unfinished(root));
+    assert_eq!(super::digests_under(root), before);
+}
+
+/// An attach of the accounts here that the disk fails, under a restore that keeps them, is no
+/// damage either: the restore refuses with the error of the disk, asks for no passphrase, and
+/// every octet stays. The control: a damaged first page of the file still asks for the passphrase
+/// (`a_damaged_schema_under_kept_accounts_says_to_give_the_passphrase`). Break: take each error of
+/// the attach as damaged accounts, and the refusal asks for the passphrase.
+#[cfg(debug_assertions)]
+#[test]
+fn an_attach_of_the_accounts_that_the_disk_fails_asks_for_no_passphrase() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    let before = as_it_was(root);
+    state::testing::fail_the_next_attach_of_the_accounts(rusqlite::ffi::SQLITE_IOERR_READ);
+    let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        refused.contains("disk I/O error")
+            && !refused.contains("Give the passphrase")
+            && !refused.contains("does not read"),
+        "{refused}"
+    );
+    assert!(!state::backup::unfinished(root));
+    assert_eq!(as_it_was(root), before);
+}
+
+/// A state file cut inside the generation of the command of the running revision: a start reads
+/// that command, so the open of the manager or its check of the running revision refuses with
+/// the words of the cut and not those of the disk. Break: word the read of a command by revision
+/// as SQLite does, and the refusal names the disk.
+#[cfg(debug_assertions)]
+#[test]
+fn a_cut_in_the_command_of_the_running_revision_stops_a_start_with_its_words() {
+    let (_dir, roots, _archive) = archived();
+    cut(&roots.state.path, state::testing::Cut::RunningCommand);
+    let refused = match ConfigManager::open(&roots) {
+        Err(error) => error.to_string(),
+        Ok(manager) => manager.verified_current().unwrap_err().to_string(),
+    };
+    assert!(
+        refused.contains("the file ends before the pages that its header counts")
+            && !refused.contains("disk I/O error"),
+        "{refused}"
+    );
+}
+
+/// A read of the accounts here that the disk fails, under a restore that keeps them, is no damage:
+/// the restore refuses with the error of the disk, never asks for the passphrase of the archive,
+/// which would replace healthy accounts, and every octet stays. Break: take each failure of the
+/// copy of the accounts as damaged accounts, and the refusal asks for the passphrase.
+#[cfg(debug_assertions)]
+#[test]
+fn a_read_of_the_accounts_that_the_disk_fails_asks_for_no_passphrase() {
+    let (_dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    let before = as_it_was(root);
+    state::testing::fail_the_next_read_of_rows("auth", rusqlite::ffi::SQLITE_IOERR_READ);
+    let refused = restore(&roots, &archive, None, true, "0.1.0").unwrap_err();
+    assert!(
+        refused.contains("disk I/O error")
+            && !refused.contains("Give the passphrase")
+            && !refused.contains("does not read"),
+        "{refused}"
+    );
+    assert!(!state::backup::unfinished(root));
+    assert_eq!(as_it_was(root), before);
+}
+
+/// A read of the serial witness of the node that the disk fails is no damage: a restore with the
+/// passphrase refuses before its mark, and every byte stays, so no rule of a loss gives the node a
+/// new witness in place of a healthy one. The control: the same restore with no failure goes in.
+/// Break: count every error of a read as damage, and the restore takes the witness as lost and
+/// replaces the file.
+#[cfg(debug_assertions)]
+#[test]
+fn a_read_that_the_disk_fails_under_the_passphrase_replaces_nothing() {
+    let (dir, roots, archive) = archived();
+    let root = &roots.state.path;
+    drop(started(root));
+    let before = as_it_was(root);
+    let passphrase = dir.path().join("passphrase");
+    state::testing::fail_the_next_read_of_rows("serials", rusqlite::ffi::SQLITE_IOERR_READ);
+    let refused = restore(&roots, &archive, Some(&passphrase), true, "0.1.0").unwrap_err();
+    assert!(
+        refused.contains("witness")
+            && refused.contains("disk I/O error")
+            && !refused.contains("does not read"),
+        "{refused}"
+    );
+    assert!(!state::backup::unfinished(root));
+    assert_eq!(as_it_was(root), before);
+    restore(&roots, &archive, Some(&passphrase), true, "0.1.0").unwrap();
+    assert!(!state::backup::unfinished(root));
+}
+
+/// A backup of a state file cut inside the overflow chain of the accounts refuses with the words
+/// of a damaged part, and not with an error of the disk, which a retry would not mend. Break: leave
+/// `SQLITE_IOERR_SHORT_READ` a failure of the copy.
+#[cfg(debug_assertions)]
+#[test]
+fn a_backup_of_a_cut_state_file_says_that_the_accounts_do_not_read() {
+    let (dir, roots, _archive) = archived();
+    cut(&roots.state.path, state::testing::Cut::Accounts);
+    let refused = backup(
+        &roots,
+        Some(dir.path().join("again.tar.gz")),
+        true,
+        None,
+        "0.1.0",
+    )
+    .unwrap_err();
+    assert!(
+        refused.contains("the part auth does not read")
+            && refused.contains("the file ends before the pages that its header counts")
+            && !refused.contains("disk I/O error"),
+        "{refused}"
+    );
+}
+
+/// A backup of a state file cut inside a command of the ledger that is not finished refuses with
+/// the words of the cut, at the read of the command. One cut inside the serial witness goes on, leaves the witness out of its
+/// archive, and says why with the words of the cut, as for a damaged witness. Break: leave
+/// `SQLITE_IOERR_SHORT_READ` out of the rule of the copy, and the backup of the witness refuses
+/// for the disk; word the read of the ledger as SQLite does, and its refusal names the disk.
+#[cfg(debug_assertions)]
+#[test]
+fn a_backup_of_a_cut_ledger_refuses_and_of_a_cut_witness_leaves_it_out() {
+    let (dir, roots, _archive) = archived();
+    cut(&roots.state.path, state::testing::Cut::Ledger);
+    let refused = backup(
+        &roots,
+        Some(dir.path().join("again.tar.gz")),
+        true,
+        None,
+        "0.1.0",
+    )
+    .unwrap_err();
+    assert!(
+        refused.contains("the file ends before the pages that its header counts")
+            && !refused.contains("disk I/O error"),
+        "{refused}"
+    );
+
+    let (dir, roots, _archive) = archived();
+    cut(&roots.state.path, state::testing::Cut::Witness);
+    let again = dir.path().join("again.tar.gz");
+    let mut report = Vec::new();
+    crate::cli::archive::backup_reporting(
+        &roots,
+        Some(again.clone()),
+        true,
+        None,
+        "0.1.0",
+        &mut report,
+    )
+    .unwrap();
+    let report = String::from_utf8(report).unwrap();
+    assert!(
+        report.contains("the archive carries no copy of the serial witness")
+            && report.contains("the file ends before the pages that its header counts"),
+        "{report}"
+    );
+    let manifest = state::backup::manifest_of(&again).unwrap();
+    assert!(
+        manifest
+            .entries
+            .iter()
+            .all(|entry| !entry.path.ends_with(state::state_file::WITNESS_ENTRY_NAME)),
+        "the archive carries no witness"
+    );
+}
+
 /// A restore that keeps the accounts of the node, over times that read beside a damaged free list
 /// and damaged accounts, refuses before its mark with the part named, in the preview and the run,
 /// and every byte stays: the build of the restore copies the accounts whole, and these do not

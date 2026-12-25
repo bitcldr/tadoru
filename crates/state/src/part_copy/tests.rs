@@ -297,8 +297,9 @@ fn settled_row(writer: &Connection) {
 
 /// A check of the part that finds a broken rule makes the part a part that does not read, and one
 /// whose statement fails with an error of the disk makes the copy fail, so no rule of a loss throws
-/// a healthy part away. Either way nothing of the part stays in the new file. Break: map every
-/// error of a check to `Unread`.
+/// a healthy part away. A read past the end of a cut file is damage, not an error of the disk.
+/// Either way nothing of the part stays in the new file. Break: map every error of a check to
+/// `Unread`, or every read error of the disk to `Failed`.
 #[test]
 fn a_check_of_the_part_tells_damage_from_a_failure_of_the_disk() {
     let dir = tempfile::tempdir().unwrap();
@@ -332,6 +333,20 @@ fn a_check_of_the_part_tells_damage_from_a_failure_of_the_disk() {
         )))
     });
     assert!(matches!(found, Err(CopyError::Failed { .. })), "{found:?}");
+    assert_eq!(
+        tables(&connection, "main", Part::RecordTimes),
+        Vec::<String>::new()
+    );
+
+    // A direct read that reaches the end of a file that its header says is longer: the file is
+    // cut, and that read gives the same answer at every retry.
+    let found = copy(&connection, &plan, || {
+        Err(CheckError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR_SHORT_READ),
+            None,
+        )))
+    });
+    assert!(matches!(found, Err(CopyError::Unread { .. })), "{found:?}");
     assert_eq!(
         tables(&connection, "main", Part::RecordTimes),
         Vec::<String>::new()
@@ -380,4 +395,31 @@ fn the_copy_reads_the_schema_and_the_rows_from_one_point_of_the_source() {
     // The change was made, and a copy that reads the source again refuses it.
     let (again, _) = copied(dir.path(), &source, Part::RecordTimes, Source::Alone);
     assert!(matches!(again, Err(CopyError::Unread { .. })), "{again:?}");
+}
+
+/// An attach of a source whose header page ends inside the file is damage of the source, with the
+/// words of the cut, and an attach that the disk fails is not. Breaks: leave 522 out of the sort of
+/// the attach, and it is no damage; take every error of the attach as damage.
+#[test]
+fn an_attach_that_meets_the_end_of_the_file_is_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = alone(dir.path(), Part::RecordTimes);
+    let connection = Connection::open_in_memory().unwrap();
+    crate::short_read::hooks::fail_the_next_attach(
+        "source",
+        rusqlite::ffi::SQLITE_IOERR_SHORT_READ,
+    );
+    let found = super::attach(&connection, &source, "source");
+    assert!(
+        matches!(&found, Err(sqlite_base::StoreError::NotADatabase { problem, .. })
+            if problem.contains(crate::short_read::CUT)),
+        "{found:?}"
+    );
+    crate::short_read::hooks::fail_the_next_attach("source", rusqlite::ffi::SQLITE_IOERR_READ);
+    let found = super::attach(&connection, &source, "source");
+    assert!(
+        matches!(&found, Err(sqlite_base::StoreError::Unopenable { .. })),
+        "{found:?}"
+    );
+    super::attach(&connection, &source, "source").unwrap();
 }

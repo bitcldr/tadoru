@@ -45,7 +45,9 @@ pub fn attach(connection: &Connection, path: &Path, name: &str) -> Result<(), St
     let length = connection
         .set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES)
         .map_err(|error| StoreError::unopenable(path, &error))?;
-    let attached = connection.execute("ATTACH DATABASE ?1 AS ?2", rusqlite::params![uri, name]);
+    let attached = crate::short_read::hooks::attaching(name).and_then(|()| {
+        connection.execute("ATTACH DATABASE ?1 AS ?2", rusqlite::params![uri, name])
+    });
     let restored = connection.set_limit(Limit::SQLITE_LIMIT_LENGTH, length);
     attached.map_err(|error| {
         // A header that SQLite refuses with a plain error, not a code of damage, is damage too: a
@@ -54,6 +56,9 @@ pub fn attach(connection: &Connection, path: &Path, name: &str) -> Result<(), St
         let header = error.to_string().contains("same text encoding")
             || error.to_string().contains("unsupported file format");
         match error.sqlite_error_code() {
+            // A file that ends inside a page is damage, as `crate::short_read` says, and not the
+            // error of the disk that SQLite words it as.
+            _ if crate::short_read::is_cut(&error) => damaged(path, &error),
             Some(rusqlite::ErrorCode::TooBig) => damaged(path, &error),
             Some(rusqlite::ErrorCode::Unknown) if header => damaged(path, &error),
             _ => StoreError::unopenable(path, &error),
@@ -80,7 +85,7 @@ pub fn attach(connection: &Connection, path: &Path, name: &str) -> Result<(), St
 fn damaged(path: &Path, error: &rusqlite::Error) -> StoreError {
     StoreError::NotADatabase {
         path: path.to_path_buf(),
-        problem: error.to_string(),
+        problem: crate::short_read::words(error),
     }
 }
 

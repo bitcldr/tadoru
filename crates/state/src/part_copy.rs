@@ -420,8 +420,8 @@ fn copy_rows(
         into = schema::quoted(plan.into),
         from = schema::quoted(plan.from),
     );
-    let rows = connection
-        .execute(&statement, [])
+    let rows = crate::short_read::hooks::reading_rows(connection, part, plan.from)
+        .and_then(|()| connection.execute(&statement, []))
         .map_err(|error| sqlite(part, &format!("copying the rows of {table}"), &error))?;
     Ok(u64::try_from(rows).unwrap_or(u64::MAX))
 }
@@ -482,26 +482,29 @@ fn copy_sequence(
 }
 
 /// The error of a statement of the copy, by its code: a damaged file, a value past the limit, a row
-/// that breaks a rule, or a value of the wrong type is a part that does not read. Every other
-/// code, such as a full disk, a read that fails, a busy or a read-only file, is a failure that says
-/// nothing of the part, so no rule of a loss throws a healthy part away.
+/// that breaks a rule, or a value of the wrong type is a part that does not read. So is a file that
+/// ends inside a page, as [`crate::short_read`] says. Every other code, such as a full disk, a read
+/// that fails, a busy or a read-only file, is a failure that says nothing of the part, so no rule of
+/// a loss throws a healthy part away.
 fn sqlite(part: Part, doing: &str, error: &rusqlite::Error) -> CopyError {
     let damage = match error {
-        rusqlite::Error::SqliteFailure(failure, _) => matches!(
-            failure.code,
-            ErrorCode::DatabaseCorrupt
-                | ErrorCode::NotADatabase
-                | ErrorCode::TooBig
-                | ErrorCode::ConstraintViolation
-                | ErrorCode::TypeMismatch
-        ),
+        rusqlite::Error::SqliteFailure(failure, _) => {
+            matches!(
+                failure.code,
+                ErrorCode::DatabaseCorrupt
+                    | ErrorCode::NotADatabase
+                    | ErrorCode::TooBig
+                    | ErrorCode::ConstraintViolation
+                    | ErrorCode::TypeMismatch
+            ) || crate::short_read::is_cut(error)
+        }
         rusqlite::Error::FromSqlConversionFailure(..)
         | rusqlite::Error::Utf8Error(..)
         | rusqlite::Error::IntegralValueOutOfRange(..)
         | rusqlite::Error::InvalidColumnType(..) => true,
         _ => false,
     };
-    let problem = format!("{doing}: {error}");
+    let problem = format!("{doing}: {}", crate::short_read::words(error));
     match damage {
         true => CopyError::Unread { part, problem },
         false => CopyError::Failed { part, problem },

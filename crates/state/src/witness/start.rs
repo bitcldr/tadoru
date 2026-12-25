@@ -130,7 +130,8 @@ impl SerialWitness {
         let failed = |error: rusqlite::Error| StoreError::unopenable(&file, &error);
         connection.execute_batch("BEGIN").map_err(failed)?;
         let read = crate::state_file::witness_rows_read(&connection);
-        connection.execute_batch("COMMIT").map_err(failed)?;
+        crate::short_read::read_ended(&connection, read.as_ref().is_ok_and(Result::is_ok))
+            .map_err(failed)?;
         Ok(match read? {
             Ok((file, rows)) => WitnessLook::Store { file, rows },
             Err(problem) => WitnessLook::Damaged { problem },

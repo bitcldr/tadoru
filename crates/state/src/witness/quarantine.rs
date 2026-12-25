@@ -77,10 +77,12 @@ pub struct QuarantineRow {
     pub old: OldSerials,
 }
 
-pub(super) const COLUMNS: &str = "apex, until, max_expire, command, old_first, old_last";
+/// The columns that a read selects. `read_row` takes nothing from `name`, which comes last, but
+/// the select loads it, so a read of the rows meets each value of the table: the check of the part
+/// at a start reads its rows through this, and `integrity_check` reads no value of `name`.
+pub(super) const COLUMNS: &str = "apex, until, max_expire, command, old_first, old_last, name";
 
-/// Every column of the table, for the check of the schema at a start: the read takes nothing from
-/// `name`, and a write writes it.
+/// Every column of the table, for the check of the schema at a start: a write writes `name`.
 pub(super) const SCHEMA: &str = "apex, name, until, max_expire, command, old_first, old_last";
 
 /// Every quarantine row, in the order of the apex, at most [`MAX_QUARANTINE_ROWS`].
@@ -96,10 +98,10 @@ pub(super) fn read(connection: &Connection) -> Result<Vec<QuarantineRow>, StoreE
             "SELECT {COLUMNS} FROM quarantine ORDER BY apex LIMIT {}",
             MAX_QUARANTINE_ROWS + 1
         ))
-        .map_err(|error| StoreError::failed("reading the quarantine", &error))?;
+        .map_err(|error| super::read_failed("reading the quarantine", "quarantine", &error))?;
     let rows = statement
         .query_map([], read_row)
-        .map_err(|error| StoreError::failed("reading the quarantine", &error))?;
+        .map_err(|error| super::read_failed("reading the quarantine", "quarantine", &error))?;
     let mut read = Vec::new();
     for (count, row) in rows.enumerate() {
         if count == MAX_QUARANTINE_ROWS {
@@ -109,7 +111,9 @@ pub(super) fn read(connection: &Connection) -> Result<Vec<QuarantineRow>, StoreE
                 format!("a row past the limit of {MAX_QUARANTINE_ROWS}, which no write makes"),
             ));
         }
-        read.push(row.map_err(|error| StoreError::failed("reading the quarantine", &error))??);
+        read.push(row.map_err(|error| {
+            super::read_failed("reading the quarantine", "quarantine", &error)
+        })??);
     }
     Ok(read)
 }

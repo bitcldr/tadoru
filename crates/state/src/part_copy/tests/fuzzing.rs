@@ -209,6 +209,18 @@ fn a_schema_text_that_is_not_utf8_is_a_part_that_does_not_read() {
     assert_eq!(found, Outcome::Refused);
 }
 
+/// A file of the part `auth` that ends inside a page in the middle of an overflow chain, which its
+/// header still counts, is damage of the source, not a failure of the copy: SQLite reads that page
+/// directly, finds the end of the file, and gives `SQLITE_IOERR_SHORT_READ`, which it words as an
+/// error of the disk. The nightly fuzz run found it, and its input is the regression. Break: leave
+/// that code a failure of the copy.
+#[test]
+fn a_file_cut_inside_an_overflow_chain_is_a_part_that_does_not_read() {
+    let path = directory("regressions").join("a-cut-file-whose-overflow-chain-ends-past-its-end");
+    let found = copy_for_fuzzing(&std::fs::read(path).unwrap());
+    assert_eq!(found, Outcome::Refused);
+}
+
 /// The valid file of the part `query_log` with a row in each table is copied whole through the
 /// check of its rows, and a record whose name of who asked is not text is refused by it. Break: no
 /// check of the rows for the part, and the second is copied.

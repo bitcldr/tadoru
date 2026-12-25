@@ -522,6 +522,14 @@ const SITES: &[(&str, &str, Role)] = &[
         "hold_writes",
         Role::Administrator,
     ),
+    // A fixture of the tests: the state file cut inside the chain of a long value of a part, as a
+    // copy that was cut short leaves it, on a connection of its own, for the tests of a start, a
+    // restore and a backup over a cut file.
+    (
+        "crates/state/src/state_file/testing.rs",
+        "cut_inside",
+        Role::Administrator,
+    ),
     (
         "crates/state/src/state_file/check.rs",
         "parts",

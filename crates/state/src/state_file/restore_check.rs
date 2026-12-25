@@ -379,7 +379,10 @@ fn planned(
         // A page that the parts share: the start refuses it, and the restore is the way back
         // where the accounts still copy.
         Err(StateFileError::Store(error @ StoreError::NotADatabase { .. })) => {
-            // The refusal names the damage of the shared page too, which is its cause.
+            // The refusal names the damage of the shared page too, which is its cause. The file is
+            // damaged here already, so a copy of its accounts that does not even open, as a read-
+            // only attach of such a file does not, is that damage too: the way out is the
+            // passphrase of the archive.
             accounts_copy(scratch.path()).map_err(|copy| {
                 names.error(match copy {
                     StateFileError::PartDamaged {
@@ -391,7 +394,11 @@ fn planned(
                         part,
                         problem: format!("{error}, so {problem}"),
                     },
-                    copy => copy,
+                    copy => StateFileError::PartDamaged {
+                        path: scratch.path().join(part::FILE),
+                        part: part::Part::Auth,
+                        problem: format!("{error}, so {copy}"),
+                    },
                 })
             })?;
             StateFilePlan::Salvage {
@@ -406,8 +413,11 @@ fn planned(
 }
 
 /// The copy of the accounts of the state file in `scratch` that the build of a restore runs, into a
-/// new file in a folder of its own inside `scratch`, which goes with it. Each error of the copy is
-/// [`StateFileError::PartDamaged`] of the accounts, since the build would refuse on it at each run.
+/// new file in a folder of its own inside `scratch`, which goes with it. Accounts that do not read,
+/// and a file that SQLite reads as no database, are [`StateFileError::PartDamaged`] of the
+/// accounts, as in the build. Every other error, such as a read or an open that the disk or the
+/// process fails, keeps its own error, so its words never ask for the passphrase of the archive,
+/// which would replace healthy accounts.
 fn accounts_copy(scratch: &Path) -> Result<(), StateFileError> {
     let folder = scratch.join("salvage");
     std::fs::create_dir(&folder)
@@ -421,12 +431,14 @@ fn accounts_copy(scratch: &Path) -> Result<(), StateFileError> {
         crate::part_copy::Source::Whole,
     )
     .map_err(|error| match error {
-        error @ StateFileError::PartDamaged { .. } => error,
-        error => StateFileError::PartDamaged {
-            path: scratch.join(part::FILE),
-            part: part::Part::Auth,
-            problem: error.to_string(),
-        },
+        StateFileError::Store(StoreError::NotADatabase { problem, .. }) => {
+            StateFileError::PartDamaged {
+                path: scratch.join(part::FILE),
+                part: part::Part::Auth,
+                problem,
+            }
+        }
+        error => error,
     })?;
     connection
         .close()

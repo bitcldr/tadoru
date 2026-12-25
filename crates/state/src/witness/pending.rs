@@ -45,14 +45,19 @@ pub(super) fn read(connection: &Connection) -> Result<Vec<Vec<u8>>, StoreError> 
             "SELECT apex FROM rekey_pending ORDER BY apex LIMIT {}",
             MAX_WITNESS_ROWS + 1
         ))
-        .map_err(|error| StoreError::failed("reading the rekeys that wait", &error))?;
+        .map_err(|error| {
+            super::read_failed("reading the rekeys that wait", "rekey_pending", &error)
+        })?;
     let apexes = statement
         .query_map([], |row| row.get::<_, Vec<u8>>(0))
-        .map_err(|error| StoreError::failed("reading the rekeys that wait", &error))?;
+        .map_err(|error| {
+            super::read_failed("reading the rekeys that wait", "rekey_pending", &error)
+        })?;
     let mut read = Vec::new();
     for (count, apex) in apexes.enumerate() {
-        let apex =
-            apex.map_err(|error| StoreError::failed("reading the rekeys that wait", &error))?;
+        let apex = apex.map_err(|error| {
+            super::read_failed("reading the rekeys that wait", "rekey_pending", &error)
+        })?;
         if count == MAX_WITNESS_ROWS {
             return Err(StoreError::unreadable(
                 "rekey_pending",
