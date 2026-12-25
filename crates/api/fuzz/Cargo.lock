@@ -130,6 +130,9 @@ name = "arrayvec"
 version = "0.7.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
+dependencies = [
+ "zeroize",
+]
 
 [[package]]
 name = "atomic-waker"
@@ -225,6 +228,7 @@ dependencies = [
  "cfg-if",
  "constant_time_eq",
  "cpufeatures 0.3.1",
+ "zeroize",
 ]
 
 [[package]]
@@ -438,6 +442,7 @@ dependencies = [
  "serde_json",
  "settings",
  "sha2",
+ "signer",
  "state",
  "tadoru-core",
  "thiserror",
@@ -1825,6 +1830,19 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "signer"
+version = "0.1.0-alpha.6"
+dependencies = [
+ "base64",
+ "blake3",
+ "dns-proto",
+ "ring",
+ "thiserror",
+ "zeroize",
+ "zone",
+]
 
 [[package]]
 name = "simd-adler32"
