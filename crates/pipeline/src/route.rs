@@ -368,12 +368,14 @@ pub(crate) fn build_stub_routes(
     });
     // The names that answer on a route of their own: each zone that is on, of an operator or of
     // this build, each forward, and each stub that is on. A zone or a stub that is off sends its
-    // names to the next class, so it hides nothing. Review found them in the set.
+    // names to the next class, so it hides nothing. Review found them in the set. A name that the
+    // set withholds answers on its route too, with SERVFAIL.
     let private: Vec<Name<'static>> = settings
         .zones
         .iter()
         .filter(|zone| zone.enabled())
         .map(|zone| zone.apex().clone())
+        .chain(settings.zones.withheld().map(|(apex, _)| apex.clone()))
         .chain(
             settings
                 .forwards
@@ -1620,7 +1622,7 @@ impl Policy {
             true => soas().next().is_some() || all().next().is_some(),
             false => all().any(aliases),
         };
-        if !reads || self.settings.zones.iter().all(|zone| !stop::may_stop(zone)) {
+        if !reads || !stop::any_may_stop(&self.settings.zones) {
             return false;
         }
         let stopped = |name: &Name<'_>| {

@@ -129,7 +129,7 @@ impl Zone {
         if !self.enabled {
             return Err(NotSwept::Off);
         }
-        if self.stopped.is_some() {
+        if self.stopped().is_some() {
             return Err(NotSwept::Stopped);
         }
         if self.frozen.is_some() {

@@ -292,6 +292,12 @@ pub(crate) fn may_stop(zone: &zone::Zone) -> bool {
     zone.stopped().is_some() || zone.copy_deadline().is_some()
 }
 
+/// Whether a name of `zones` can be stopped at some clock: one of a zone there, or one that the set
+/// withholds, which [`zone::Zones::iter`] does not give.
+pub(crate) fn any_may_stop(zones: &zone::Zones) -> bool {
+    zones.withheld().len() > 0 || zones.iter().any(may_stop)
+}
+
 /// Whether the stop state of a secondary differs between `running` and `new`: one serves in one
 /// set and is stopped or holds no copy in the other, or a secondary is in one set alone. A change of
 /// serial alone is no change, and neither is a change of the reason of a stop: the zone holds no

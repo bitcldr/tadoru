@@ -84,6 +84,8 @@ mod secondary_key_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_tests;
+pub(crate) mod signing;
+pub use signing::{signing_in, signing_is_open};
 pub mod update_forward;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -1628,7 +1630,8 @@ fn overrides_with(
         .with_transfer(transfer)
         .with_notify(notify)
         .with_notify_key(notify_key)
-        .with_update_forward(update_forward);
+        .with_update_forward(update_forward)
+        .with_signing(signing::policy_of(raw.signing.as_ref(), meta)?);
     Ok(match default_query_from {
         true => overrides.with_default_query_from(),
         false => overrides,
@@ -1755,6 +1758,8 @@ pub fn validate_meta(raw: &raw::Zone, meta: &Path) -> Result<ZoneMeta, ConfigErr
     if word != SECONDARY {
         consumer_member::refuse_keys(raw, meta, word)?;
     }
+    signing::refuse_off_primary(raw, meta, word)?;
+    signing::policy_of(raw.signing.as_ref(), meta)?;
     let member = catalog_member::member_of(raw, meta, &kind)?;
     Ok(ZoneMeta {
         apex,

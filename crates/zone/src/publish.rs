@@ -207,7 +207,7 @@ impl Zones {
 impl Zone {
     /// Whether the zone answers: turned on and not stopped. A frozen zone serves.
     fn serves(&self) -> bool {
-        self.enabled && self.stopped.is_none()
+        self.enabled && self.stopped().is_none()
     }
 }
 

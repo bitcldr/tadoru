@@ -685,6 +685,51 @@ async fn the_state_of_a_zone_answers_an_allowed_client_alone() {
     ));
 }
 
+/// A zone with a signing policy and no signed form, and a name that the set withholds under a wider
+/// zone, answer SERVFAIL to a client that they allow: a transfer of the whole zone and of its
+/// changes, over UDP and over TCP. Nothing of the source and of the wider zone goes out. Break:
+/// `Zone::stopped` with no look at the policy.
+#[tokio::test]
+async fn a_zone_that_waits_for_its_signature_gives_no_transfer() {
+    let policy = zone::SigningPolicy::new(
+        zone::PolicyAlgorithm::EcdsaP256Sha256,
+        zone::signed_file::Denial::Nsec,
+        14,
+    );
+    let zone = zone_of("example.test.", EXAMPLE, None, None);
+    let overrides = zone.overrides().clone().with_signing(Some(policy));
+    let waits = example().with_zones(set(vec![zone.with_overrides(overrides)]));
+    let wide = "$TTL 300\n@ IN SOA ns.example.test. admin.example.test. ( 1 3600 600 604800 300 )\n\
+                @ IN NS ns.example.test.\n*.example IN A 192.0.2.77\n";
+    let apex = Name::from_text("example.test.").expect("a name");
+    let withheld =
+        set(vec![zone_of("test.", wide, None, None)]).with_withheld(&[(apex, Arc::from("a test"))]);
+    let withheld = example().with_zones(Arc::new(withheld));
+    for (case, service) in [("waits", waits), ("withheld", withheld)] {
+        for (kind, message) in [("AXFR", axfr()), ("IXFR", ixfr(SERIAL - 1))] {
+            let asked = ask(&service, &message, context("192.0.2.1", Transport::Tcp)).await;
+            assert_eq!(coded(&asked), (Rcode::SERVFAIL, vec![]), "{case}, {kind}");
+        }
+        let settings = crate::Settings {
+            ixfr: crate::Ixfr::Incremental,
+            ..service.settings()
+        };
+        let service = service.built_with(settings).open_to_every_address();
+        // A whole zone over UDP is refused before the zone is looked up.
+        for (message, code) in [
+            (axfr(), Rcode::REFUSED),
+            (ixfr(SERIAL - 1), Rcode::SERVFAIL),
+        ] {
+            let mut out = Vec::new();
+            let udp = context("192.0.2.1", Transport::Udp);
+            service.handle(&wire(&message), udp, &mut out).await;
+            let answer = Message::parse(&out).expect("an answer");
+            assert_eq!(answer.rcode(), code, "{case} over UDP");
+            assert!(answer.answers.is_empty(), "{case} over UDP");
+        }
+    }
+}
+
 /// A transfer writes one row, with qtype 252, NOERROR and no count of records, and a refusal its
 /// row with its code. Each REFUSED and NOTAUTH answer to a transfer counts under the reason
 /// `transfer`, and a FORMERR does not.

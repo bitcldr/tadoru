@@ -1573,3 +1573,60 @@ async fn a_secure_chain_into_a_stopped_zone_has_no_ad() {
         }
     }
 }
+
+/// A name that the set withholds with no zone there stops an answer from outside that leads into
+/// it, as a stopped zone does, where nothing else of the set is stopped. A CNAME into it gets
+/// SERVFAIL for the address that came beside it and for the CNAME itself, and so does the target of
+/// an HTTPS record: at once, and from the cache of the time before. The cached answer comes back
+/// once the name is no longer withheld, and it is served all along where nothing is withheld.
+/// Break: the early return of `leads_into_stopped` reads the zones of the set alone.
+#[tokio::test]
+async fn an_alias_into_a_withheld_name_is_refused() {
+    let into = "host.child.example.test";
+    let binding = binding("svc.example.com", true, 1, into, None);
+    let chain = vec![
+        alias("www.example.com", into),
+        address_of(into, [203, 0, 113, 9]),
+    ];
+    let link = vec![alias("www.example.com", into)];
+    let open = example_with("192.0.2.1", None);
+    let held = Arc::new(open.with_withheld(&[(
+        name_of("child.example.test"),
+        Arc::from("signed-before: a test"),
+    )]));
+    assert!(held.iter().all(|zone| !crate::stop::may_stop(zone)));
+    for (records, asked_for, qtype) in [
+        (chain, "www.example.com", RecordType::A),
+        (link, "www.example.com", RecordType::CNAME),
+        (vec![binding], "svc.example.com", RecordType::HTTPS),
+    ] {
+        let served = (Rcode::NOERROR, records.len());
+        let refused = (Rcode::SERVFAIL, 0);
+        let query = query_for(&wire_of(asked_for), qtype);
+        // Each step is the set in force and what the client gets under it.
+        for (case, steps) in [
+            ("fresh", vec![(&held, refused)]),
+            (
+                "from the cache",
+                vec![(&open, served), (&held, refused), (&open, served)],
+            ),
+            ("nothing withheld", vec![(&open, served), (&open, served)]),
+        ] {
+            let (upstream, asked) = answering_upstream(records.clone()).await;
+            let service = service();
+            for (step, (zones, expected)) in (1..).zip(steps) {
+                service.reload(
+                    Revision::new(step),
+                    Settings {
+                        forwarding: Forwarding::to(vec![upstream.clone()]),
+                        zones: Arc::clone(zones),
+                        ..settings()
+                    },
+                );
+                let got = answer_from(&service, &query).await;
+                assert_eq!(sized(&got), expected, "{qtype:?}, {case}, step {step}");
+            }
+            assert_eq!(asked.load(Ordering::Relaxed), 1, "{qtype:?}, {case}");
+        }
+    }
+}

@@ -242,6 +242,7 @@ fn every_key_of_an_entry_has_one_row() {
             checked::<raw::MemberSettings>("zone.toml.group", group),
             checked::<raw::ZoneTransfer>("zone.toml.group.transfer", table_rows(group, "transfer")),
             checked::<raw::TransferAllow>("zone.toml.group.transfer.allow", rules(group)),
+            checked::<raw::ZoneSigning>("zone.toml.signing", table_rows(ZONE, "signing")),
             checked::<raw::ZoneUpdate>("zone.toml.update", update),
             checked::<raw::UpdateAllow>("zone.toml.update.allow", table_rows(update, "allow")),
             checked::<raw::UpdateAging>("zone.toml.update.aging", table_rows(update, "aging")),
@@ -1062,7 +1063,15 @@ fn stand_in(text: &str) -> bool {
 
 /// Whether `text` is an address or a host as the module writes one.
 fn address(text: &str) -> bool {
-    const KNOWN: [&str; 6] = ["127.0.0.1", "::1", "[::1]", "10.0.0.0/8", "0.0.0.0", "::"];
+    const KNOWN: [&str; 7] = [
+        "127.0.0.1",
+        "::1",
+        "[::1]",
+        "10.0.0.0/8",
+        "0.0.0.0",
+        "::",
+        "[::]",
+    ];
     let text = text.strip_prefix('!').unwrap_or(text);
     let text = match text.split_once('@') {
         Some((_, device)) if !stand_in(device) => return false,

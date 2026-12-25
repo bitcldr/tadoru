@@ -90,6 +90,8 @@ struct Secondary {
     enabled: bool,
     /// Whether the primaries are encrypted, over TLS or QUIC alone.
     encrypted: bool,
+    /// Whether the set withholds the name of the secondary, and stops it for that.
+    withheld: bool,
 }
 
 impl Secondary {
@@ -107,6 +109,7 @@ impl Secondary {
             query_from: None,
             enabled: true,
             encrypted: false,
+            withheld: false,
         }
     }
 
@@ -137,7 +140,18 @@ impl Secondary {
              @ IN NS ns.primary.test.\nns IN A 192.0.2.53\n",
         )
         .expect("a zone");
-        Arc::new(zone::Zones::new(vec![secondary, primary], zone::Served::Upstream).expect("zones"))
+        let zones =
+            zone::Zones::new(vec![secondary, primary], zone::Served::Upstream).expect("zones");
+        Arc::new(match self.withheld {
+            true => {
+                let why: Arc<str> = Arc::from("signed-before: a test");
+                let id = zone::ZoneId::new("example-test").expect("an id");
+                zones
+                    .with_stopped(&[(id, Arc::clone(&why))])
+                    .with_withheld(&[(name(SECONDARY), why)])
+            }
+            false => zones,
+        })
     }
 }
 

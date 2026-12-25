@@ -270,21 +270,17 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
     )?;
     // A decision is open exactly while something of it is left. A row of the partial index names
     // each one that is.
-    let mut left: BTreeSet<String> = every(
+    let (mut left, open): (BTreeSet<String>, BTreeSet<Vec<u8>>) = every(
         connection,
         ("signing_targets", MAX_TARGETS),
-        "SELECT command FROM signing_targets WHERE state = 'owed' OR cleanup = 'left'",
+        "SELECT command, apex FROM signing_targets WHERE state = 'owed' OR cleanup = 'left'",
         |row| {
-            Cells {
-                row,
-                table: "signing_targets",
-                id: String::from("?"),
-            }
-            .command(0)
+            let (cells, apex) = Cells::of_apex(row, "signing_targets", 1)?;
+            Ok((cells.command(0)?, apex))
         },
     )?
     .into_iter()
-    .collect();
+    .unzip();
     for head in &decisions {
         let is_left = left.remove(head.command.as_str());
         let problem = match (&head.end, is_left) {
@@ -309,6 +305,7 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
             holds,
             waits,
             decisions,
+            open: open.into_iter().collect(),
         }),
     }
 }

@@ -366,6 +366,28 @@ pub(super) fn standing(manager: &ConfigManager, live: &Live) -> Standing {
     )
 }
 
+/// A copy never answers at a name that this server served signed: neither the one that a start finds
+/// on the disk, nor one that loads after it. Break: the copies ask no stop of the signing.
+#[test]
+fn a_copy_at_a_name_that_was_served_signed_answers_nothing() {
+    let (dir, manager, _live) = secondary();
+    load(&manager, copy_of(5, ""), NOW + 200).unwrap();
+    drop(manager);
+    crate::command::signing::guard::tests::serve_signed(&dir, "copy.test");
+    let (manager, live) = start(&dir, NOW + 300);
+    let stopped = || {
+        let reason = stop_in(&live, "copy-test").flatten().unwrap();
+        assert!(reason.contains("signed-before"), "{reason}");
+    };
+    stopped();
+    let loaded = load(&manager, copy_of(6, ""), NOW + 400);
+    assert!(
+        !matches!(loaded, Ok(CopyLoaded::Served { .. })),
+        "{loaded:?}"
+    );
+    stopped();
+}
+
 /// The control of the denials: the first copy of a zone with no row loads. The row starts its
 /// history at the serial of the copy, with its digest and the expire of the copy, the files hold
 /// the copy and its check, the set serves it, and the book holds it.

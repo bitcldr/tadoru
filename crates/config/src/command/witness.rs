@@ -45,6 +45,7 @@ pub(super) mod writer;
 
 use crate::command::WitnessHandle;
 use crate::command::copies::STOP_WITNESS_BEHIND;
+use crate::command::signing::guard::{Candidate, Protected};
 pub use command::{
     OpenedWitness, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
     witness_list,
@@ -105,6 +106,8 @@ pub(super) struct Held {
     /// serial lies inside the bound. The stop holds whichever zone serves the apex, for as long as
     /// the process runs, and not a zone id, which can serve another apex later.
     spent: BTreeMap<Vec<u8>, String>,
+    /// The names that this server signed, as the store says after each read of it.
+    signing: Arc<Protected>,
     /// The copy of the first and the last serial of every row, past the bound included, with the
     /// row as the judgment reads it, that a reader takes with no lock of the witness
     /// ([`WitnessHandle::witness_serials`], and the build of a catalog zone). Each change of the
@@ -202,7 +205,7 @@ fn apex_of(zone: &zone::Zone) -> Vec<u8> {
 }
 
 /// The apex `name` as the witness keys it, as [`apex_of`] keys the apex of a zone.
-fn apex_key(name: &dns_proto::Name<'_>) -> Vec<u8> {
+pub(super) fn apex_key(name: &dns_proto::Name<'_>) -> Vec<u8> {
     name.wire().to_ascii_lowercase()
 }
 
@@ -399,6 +402,9 @@ enum Stop {
     /// A journal writer found the history of the apex spent: it lasts until the process ends, by
     /// the apex.
     Spent(String),
+    /// This server signed the apex, and what stands there does not answer signed. It is worked
+    /// out at each publish by the apex, as a spent history, and ends with its cause.
+    Signing(String),
     /// It waits for the seed of the start, and lifts at its publish.
     Waits(String),
 }
@@ -449,7 +455,7 @@ impl Held {
     ///
     /// A row that the failed write committed after all can bring its history past the line of
     /// [`ARC_WARNING`], so each row read is held to the row before it, as a write is.
-    fn reload(&mut self) -> Result<(), state::StoreError> {
+    pub(super) fn reload(&mut self) -> Result<(), state::StoreError> {
         let rows = self.store.read_all()?;
         let before = std::mem::take(&mut self.rows);
         self.rows = rows
@@ -466,6 +472,7 @@ impl Held {
             .map(|row| (row.apex.clone(), row))
             .collect();
         self.rekey_pending = rows.rekey_pending.into_iter().collect();
+        self.signing = Arc::new(Protected::of(&rows.signing));
         self.publish_serials();
         Ok(())
     }
@@ -478,12 +485,30 @@ impl Held {
 
     /// The stop of `zone` that its row gives, with its reason, or `None`.
     fn stop_of(&self, zone: &zone::Zone) -> Option<Stop> {
-        self.stop_at(zone.apex())
+        self.stop_at(zone.apex(), Candidate::Zone(zone))
     }
 
-    /// The stop that the row of the apex `name` gives, with its reason, or `None`: what
-    /// [`Held::stop_of`] gives a zone at that apex, and the copy of a local root at the root.
-    fn stop_at(&self, name: &dns_proto::Name<'static>) -> Option<Stop> {
+    /// The stop of `candidate` at the apex `name`, with its reason, or `None`. A stop that the row
+    /// gives comes before the one of an apex that this server signed, and that one before the wait
+    /// for the seed.
+    fn stop_at(&self, name: &dns_proto::Name<'static>, candidate: Candidate<'_>) -> Option<Stop> {
+        let row = self.row_stop_at(name);
+        match row {
+            None | Some(Stop::Waits(_)) => {
+                let signing = self.signing.stop(name, candidate);
+                signing.map(Stop::Signing).or(row)
+            }
+            Some(Stop::Lasting(_) | Stop::Spent(_) | Stop::Signing(_)) => row,
+        }
+    }
+
+    /// The names that this server signed, as the store says.
+    pub(super) fn protected(&self) -> Arc<Protected> {
+        Arc::clone(&self.signing)
+    }
+
+    /// The stop that the row of the apex `name` gives, with its reason, or `None`.
+    fn row_stop_at(&self, name: &dns_proto::Name<'static>) -> Option<Stop> {
         let apex = apex_key(name);
         if let Some(past) = self.past_bound.get(&apex) {
             return Some(Stop::Lasting(past_bound_reason(
@@ -747,6 +772,7 @@ impl WitnessHandle<'_> {
             waits_published: false,
             waits: BTreeMap::new(),
             spent: BTreeMap::new(),
+            signing: Arc::new(Protected::of(&start.rows.signing)),
             serials: Arc::clone(&self.manager.witness_serials),
             hooks: hooks::seed(),
         };
@@ -768,7 +794,7 @@ impl ConfigManager {
     pub(super) fn witness_stops_of(&self, zones: &zone::Zones) -> Vec<(zone::ZoneId, Arc<str>)> {
         let mut stops = self.witness_stops(zones, |stop| match stop {
             Stop::Lasting(reason) => Some(reason),
-            Stop::Spent(_) | Stop::Waits(_) => None,
+            Stop::Spent(_) | Stop::Signing(_) | Stop::Waits(_) => None,
         });
         // A zone whose freeze state is not certain stops too, for as long as the process runs.
         // Where a row stops it as well, the row's reason comes first.
@@ -855,10 +881,10 @@ impl ConfigManager {
     /// The stop of each zone of `zones` at an apex whose history a journal writer found spent, for
     /// every publish of this process. It is kept by the apex, and never by the id of the zone, so a
     /// zone made again at the apex under another id stops too, and an id that serves another apex
-    /// does not.
+    /// does not. The stop of an apex that this server signed goes the same way.
     pub(super) fn witness_spent_of(&self, zones: &zone::Zones) -> Vec<(zone::ZoneId, Arc<str>)> {
         self.witness_stops(zones, |stop| match stop {
-            Stop::Spent(reason) => Some(reason),
+            Stop::Spent(reason) | Stop::Signing(reason) => Some(reason),
             Stop::Lasting(_) | Stop::Waits(_) => None,
         })
     }
@@ -870,7 +896,7 @@ impl ConfigManager {
     pub(super) fn witness_waits_of(&self, zones: &zone::Zones) -> Vec<(zone::ZoneId, Arc<str>)> {
         let waits = self.witness_stops(zones, |stop| match stop {
             Stop::Waits(reason) => Some(reason),
-            Stop::Lasting(_) | Stop::Spent(_) => None,
+            Stop::Lasting(_) | Stop::Spent(_) | Stop::Signing(_) => None,
         });
         if !waits.is_empty()
             && let Some(held) = self.witness_lock().as_mut()
@@ -1239,4 +1265,4 @@ pub(super) mod hooks {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests;
+pub(in crate::command) mod tests;

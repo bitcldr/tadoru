@@ -14,6 +14,7 @@ use zone::ContentDigest;
 
 use super::{STOP_BOUND, Stop};
 use crate::command::copies::LoadRefused;
+use crate::command::signing::guard::Candidate;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -203,8 +204,11 @@ impl crate::command::Locked<'_> {
         let Some(held) = witness.as_ref() else {
             return Ok(CopyJudged::Unjudged);
         };
-        if let Some(stop) = held.stop_at(&copy.apex) {
-            let (Stop::Lasting(reason) | Stop::Spent(reason) | Stop::Waits(reason)) = stop;
+        if let Some(stop) = held.stop_at(&copy.apex, Candidate::Copy) {
+            let (Stop::Lasting(reason)
+            | Stop::Spent(reason)
+            | Stop::Signing(reason)
+            | Stop::Waits(reason)) = stop;
             return Err(LoadRefused::Witness { reason });
         }
         let key = super::apex_key(&copy.apex);
@@ -294,8 +298,10 @@ impl crate::command::Locked<'_> {
         apex: &dns_proto::Name<'static>,
     ) -> Option<String> {
         let witness = self.witness_lock();
-        let (Stop::Lasting(reason) | Stop::Spent(reason) | Stop::Waits(reason)) =
-            witness.as_ref()?.stop_at(apex)?;
+        let (Stop::Lasting(reason)
+        | Stop::Spent(reason)
+        | Stop::Signing(reason)
+        | Stop::Waits(reason)) = witness.as_ref()?.stop_at(apex, Candidate::Copy)?;
         Some(reason)
     }
 

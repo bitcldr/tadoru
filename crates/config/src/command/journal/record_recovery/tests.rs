@@ -28,6 +28,7 @@ use zone_store::journal::{Journal, new_id};
 mod held_place;
 mod pending;
 mod replay;
+mod signed;
 // Its tests draw the ids of a change through a hook that a release build does not hold.
 #[cfg(debug_assertions)]
 mod twin;

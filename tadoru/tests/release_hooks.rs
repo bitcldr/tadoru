@@ -14,6 +14,8 @@ use std::time::{Duration, Instant};
 mod common;
 #[path = "common/free_locks.rs"]
 mod free_locks;
+#[path = "common/signed_zone.rs"]
+mod signed_zone;
 
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
@@ -122,6 +124,24 @@ fn a_release_rewrite_ignores_the_user_of_a_test() {
     );
 }
 
+/// `tadoru config validate` with `TADORU_TEST_SIGNING` refuses a zone that turns signing on: a
+/// release binary signs no zone, whatever a test asks. `signing_switch.rs` is the pair of this test
+/// in a debug build, where the variable opens signing.
+/// Break: the fallback `open` of the switch in `settings` that reads the variable takes the zone.
+#[test]
+fn a_release_binary_opens_no_signing() {
+    let dir = tempfile::tempdir().unwrap();
+    let zone = signed_zone::write(dir.path());
+    let args = ["config", "validate", zone.to_str().unwrap()];
+    let output = run(dir.path(), &args, &[("TADORU_TEST_SIGNING", "1")]);
+    assert!(!output.status.success(), "{}", said(&output));
+    assert!(
+        said(&output).contains(signed_zone::REFUSED),
+        "{}",
+        said(&output)
+    );
+}
+
 /// `tadoru accounts remove` with `TADORU_TEST_AUTH_STOP_BEFORE_CUT` naming a file removes the
 /// account and cuts the log: a release binary never stops before a cut, and writes no such file.
 /// Break: the fallback `stop_before_cut` of `state::auth` that reads the variable and waits makes
@@ -219,7 +239,9 @@ fn a_release_server_ignores_the_routes_of_a_test() {
 
 /// The texts that only a hook of a test holds: the variables that a hook reads, and the words of
 /// a fault, a stop or a panic of a hook. A release binary holds none of them.
-const HOOK_TEXTS: [&str; 60] = [
+const HOOK_TEXTS: [&str; 61] = [
+    // The switch that opens the signing of a zone.
+    "TADORU_TEST_SIGNING",
     "TADORU_TEST_REWRITE_FAULT",
     // The routes of the walk.
     "TADORU_TEST_WALK_ROUTES",

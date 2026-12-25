@@ -10,6 +10,7 @@ use tadoru_core::CommandId;
 
 use super::super::hooks;
 use super::check::{Check, Settled, check};
+use crate::command::signing::guard::StartBars;
 use crate::command::{ConfigManager, Owed, Until};
 
 /// What the recovery of the rows of the changes of records did at a start.
@@ -59,12 +60,15 @@ impl crate::command::Locked<'_> {
     ///   of its zone did not stop it ([`ConfigManager::decide_pending`]). Else it holds its zone.
     ///
     /// `decides` is false where the start could not tell which commands rows name: every command at
-    /// `received` then waits, so the start decides and repairs nothing.
+    /// `received` then waits, so the start decides and repairs nothing. The rows of a zone of `bars`
+    /// wait for the next start too: a change of a signed zone is served only with its signature, so
+    /// its answer and its command say so only after the publication.
     pub(super) fn recover_records(
         &self,
         now: i64,
         unfinished: &BTreeMap<zone::ZoneId, String>,
         decides: bool,
+        bars: &StartBars<'_>,
     ) -> RecordsRecovered {
         let mut recovered = RecordsRecovered::default();
         let rows = match self.control.placed_record_changes() {
@@ -107,6 +111,7 @@ impl crate::command::Locked<'_> {
                 running: running.as_ref(),
                 unfinished,
                 decides,
+                bars,
             };
             self.recover_zone(now, &at, &mut recovered, &mut repair);
         }
@@ -115,7 +120,7 @@ impl crate::command::Locked<'_> {
         let mut held = Vec::new();
         let mut repaired = Vec::new();
         for Repair { zone, key, command } in repair {
-            if !decides || every || stopped(&zone) {
+            if !decides || every || stopped(&zone) || bars.of(&zone).is_some() {
                 held.push((Some(zone), command));
                 continue;
             }
@@ -233,7 +238,7 @@ impl crate::command::Locked<'_> {
                 }
             }
         }
-        match (zone.decides, stops) {
+        match (zone.decides && zone.bars.of(&id).is_none(), stops) {
             (true, false) => self.decide_pending(now, &id, &pending, &reading, recovered),
             (false, _) => self.hold_rows(Some(&id), pending, recovered),
             (true, true) => {
@@ -320,4 +325,5 @@ struct Zone<'a> {
     running: Option<&'a (u64, crate::ConfigGeneration)>,
     unfinished: &'a BTreeMap<zone::ZoneId, String>,
     decides: bool,
+    bars: &'a StartBars<'a>,
 }

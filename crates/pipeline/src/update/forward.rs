@@ -20,6 +20,9 @@
 //! [`book::MAX_FORWARDS`] and its place in the book. Then the charge of the table of strangers, and
 //! a place of the socket budget. No answer within the deadline of the query is SERVFAIL.
 //!
+//! A secondary at a name that this server served signed before forwards no update, because it gives
+//! no answer that says so. The two checks below hold that rule too.
+//!
 //! A secondary whose primaries are encrypted, over TLS or QUIC alone, forwards no update: a forward
 //! over plain DNS would send in clear text what the zone keeps encrypted. Its updates take the
 //! path of a zone with no forward, until a forward over TLS or QUIC comes. Two checks hold it. The
@@ -632,7 +635,7 @@ fn gates(
     let Some(zone) = zones.covering_in(&section.name, Origin::Operator) else {
         return no();
     };
-    let Some(notifiers) = forward_primaries(zone) else {
+    let Some(notifiers) = forward_primaries(zones, zone) else {
         return no();
     };
     if zone.apex() != &section.name {
@@ -731,25 +734,26 @@ fn gates(
 
 /// The primaries of a secondary that a forward of its updates goes to, with the key that signs a
 /// held update, or `None` where the zone forwards no update to them: also where they are encrypted,
-/// as no update goes to them over plain DNS. Every gate of the forward reads the primaries here
-/// alone.
-fn forward_primaries(zone: &zone::Zone) -> Option<&zone::Notifiers> {
+/// as no update goes to them over plain DNS. A secondary at a name that `zones` withholds forwards
+/// none either: this server signed the name before, so no answer of it says that a change was made.
+/// A secondary that is stopped for any other reason forwards. Every gate of the forward reads the
+/// primaries here alone.
+fn forward_primaries<'z>(zones: &zone::Zones, zone: &'z zone::Zone) -> Option<&'z zone::Notifiers> {
     zone.overrides()
         .notifiers()
-        .filter(|notifiers| !notifiers.encrypted())
+        .filter(|notifiers| !notifiers.encrypted() && !zones.withholds(zone.apex()))
 }
 
 /// Whether the settings that the pipeline serves now still forward the updates of the secondary at
 /// `apex` over plain DNS: the zone of an operator at the apex, with primaries that are not
-/// encrypted. The gate of each send of a forward in flight.
+/// encrypted, at a name that is not withheld. The gate of each send of a forward in flight.
 fn still_plain(policy: &arc_swap::ArcSwap<Policy>, apex: &dns_proto::Name<'_>) -> bool {
     let policy = policy.load();
-    policy
-        .settings
-        .zones
+    let zones = &policy.settings.zones;
+    zones
         .covering_in(apex, Origin::Operator)
         .filter(|zone| zone.apex() == apex)
-        .and_then(forward_primaries)
+        .and_then(|zone| forward_primaries(zones, zone))
         .is_some()
 }
 

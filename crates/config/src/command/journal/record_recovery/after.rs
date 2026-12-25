@@ -111,6 +111,10 @@ impl crate::command::Locked<'_> {
             Ok(None) | Err(_) => None,
         };
         for row in rows {
+            if let Some(reason) = self.signing_bar(&row.zone) {
+                self.wait_again(&row, &reason);
+                continue;
+            }
             let settled = match (row.waits, &running) {
                 (Waits::Torn, _) => self.settle_torn(&row, replayed, now),
                 (Waits::Candidate { checksum }, Some(running)) => {

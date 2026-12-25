@@ -78,7 +78,9 @@ impl ConfigManager {
         let row = held.rows.get(&apex);
         // A stop of the witness at the apex, as an edit of the frozen zone to another apex meets
         // it: the thaw would commit and publish the zone stopped.
-        if let Some(Stop::Lasting(reason) | Stop::Spent(reason)) = held.stop_of(candidate) {
+        if let Some(Stop::Lasting(reason) | Stop::Spent(reason) | Stop::Signing(reason)) =
+            held.stop_of(candidate)
+        {
             return ThawJudged::Held { reason };
         }
         if held.seed_owed && row.is_none() {

@@ -210,6 +210,8 @@ pub(super) fn local_root_of(
         member_of: _,
         member_label: _,
         member_groups: _,
+        // The table of a signed primary, refused by the caller through `signing::refuse_off_primary`.
+        signing: _,
         transfer,
     } = raw;
     if !apex.is_root() {

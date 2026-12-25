@@ -127,6 +127,7 @@ impl UncheckedZones {
         Zones::check_count(&held)?;
         let mut set = Zones::named(held, self.0.served)?;
         set.reserve = self.0.reserve.clone();
+        set.withhold(self.0.withheld.clone());
         Ok(Self(set))
     }
 }
@@ -137,7 +138,7 @@ impl Zones {
     /// one zone.
     pub fn with_shared_zones(&self, zones: Vec<Arc<Zone>>) -> Result<Self, ZoneError> {
         let ids: HashSet<ZoneId> = zones.iter().map(|zone| zone.id.clone()).collect();
-        let mut set = Self::from_shared(self.replaced(zones)?, self.served, &self.reserve)?;
+        let mut set = self.derived(self.replaced(zones)?)?;
         set.lists = self.lists.without(|held| ids.contains(held));
         Ok(set)
     }

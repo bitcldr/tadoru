@@ -353,7 +353,9 @@ pub(in crate::command) fn other_command(name: &str, last: u8) -> Command {
 }
 
 /// Every file under `dir`, with its bytes, so a test sees that nothing was written.
-fn tree(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+pub(in crate::command) fn tree(
+    dir: &std::path::Path,
+) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
     let mut files = std::collections::BTreeMap::new();
     let mut walk = vec![dir.to_path_buf()];
     while let Some(at) = walk.pop() {
@@ -372,7 +374,9 @@ fn tree(dir: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf,
 /// What the ledger holds, by its rows: each command with its state and its revision, and the
 /// highest place of each journal. A test compares it before and after a step that must
 /// record nothing.
-fn ledger(dir: &tempfile::TempDir) -> (Vec<String>, Vec<String>, Vec<String>) {
+pub(in crate::command) fn ledger(
+    dir: &tempfile::TempDir,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
     let control = state::ControlStore::open(&dir.path().join("state")).unwrap();
     let commands = control
         .audit(UnixSeconds::new(0), 100_000)

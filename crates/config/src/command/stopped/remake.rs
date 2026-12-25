@@ -296,6 +296,10 @@ impl ConfigManager {
         if let Some(kind) = Journalless::in_unserved(&unserved, id) {
             return refused(kind.reason(id));
         }
+        let signed = served.overrides().signing().is_some();
+        if let Some(reason) = self.bar_at(id, served.apex(), signed) {
+            return refused(reason);
+        }
         // The work of this command that the finish put in place or recorded in place, which
         // leaves nothing to do where the start does not stop the zone.
         let is_work = |journal: [u8; 16]| -> Result<bool, JournalCommandError> {

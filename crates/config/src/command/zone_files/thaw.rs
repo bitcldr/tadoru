@@ -17,6 +17,7 @@ use super::hooks;
 use crate::command::StoppedHandle;
 use crate::command::ZonesHandle;
 use crate::command::journal::updates::{Head, ZoneRecord};
+use crate::command::signing::guard::StartBars;
 use crate::command::witness::{ThawCause, ThawJudged};
 use crate::command::{
     Applied, Command, CommandError, CommandId, ConfigManager, Payload, UpdateFailed,
@@ -104,6 +105,7 @@ impl ConfigManager {
         // Every owed result is tried with the lock, as for every generation. A zone that
         // still owes one is in the way, so the refusal is kept under no key.
         let mut tried = self.hold_applying_tried()?;
+        self.signing_refusal(zone)?;
         self.owed_refusal(zone)?;
         let summary = format!("zone thaw {zone}, refused");
         match self.thaw_locked(
@@ -894,7 +896,10 @@ impl ConfigManager {
     /// the journals. Empty where no generation runs, or where its pointer or its record does not
     /// read: the scan then reads the marks as not known, and keeps every waiting command. The
     /// recovery tries the thaws again after its loop, where the generation reads again.
-    pub(in crate::command) fn finish_running_thaws(&self) -> Vec<zone::ZoneId> {
+    pub(in crate::command) fn finish_running_thaws(
+        &self,
+        bars: &StartBars<'_>,
+    ) -> Vec<zone::ZoneId> {
         if hooks::running_thaws_fail() {
             return Vec::new();
         }
@@ -904,7 +909,7 @@ impl ConfigManager {
         let Ok(Some(generation)) = self.recorded_generation(revision) else {
             return Vec::new();
         };
-        self.finish_thaws(&generation)
+        self.finish_thaws(&generation, bars)
     }
 
     /// Append each thaw that the running generation `generation` commits and that the journal of
@@ -913,16 +918,20 @@ impl ConfigManager {
     /// the thaw is left alone. A journal that is not the one the marks name, that does not end in
     /// the freeze of the thaw, or past which the ledger knows a transaction, is left to the
     /// replay, which stops the zone for its reason. A torn frame after the freeze is the torn
-    /// append of the thaw, and is cut first.
+    /// append of the thaw, and is cut first. The journal of a zone of `bars` is left as it is.
     pub(in crate::command) fn finish_thaws(
         &self,
         generation: &crate::generation::ConfigGeneration,
+        bars: &StartBars<'_>,
     ) -> Vec<zone::ZoneId> {
         let mut appended = Vec::new();
         for thaw in &generation.thaws {
             let Ok(zone) = zone::ZoneId::new(&thaw.zone) else {
                 continue;
             };
+            if bars.of(&zone).is_some() {
+                continue;
+            }
             match self.append_waiting_thaw(&zone, thaw, generation) {
                 Ok(Waits::Appended(..)) => {
                     tracing::warn!(
@@ -1275,20 +1284,28 @@ impl ConfigManager {
         Ok(!unheld.is_empty() && unheld.iter().all(|(zone, _, _)| !self.journal_here(zone)))
     }
 
-    /// Refuse a change while a thaw waits for the start ([`ZonesHandle::waiting_thaw`]).
+    /// Refuse a change while a thaw waits for the start ([`ZonesHandle::waiting_thaw`]). No start
+    /// appends the thaw of a zone that the guard of the signed zones bars, so the refusal gives that
+    /// reason and asks for no restart.
     pub(in crate::command) fn no_waiting_thaw(&self) -> Result<(), CommandError> {
-        match self.zones().waiting_thaw()? {
-            Some((zone, why)) => Err(CommandError::Invalid(ConfigError::invalid(
-                &self.roots.config.path,
-                "configuration",
-                format!(
-                    "a thaw of zone {zone} waits for the start to append it ({why}), so no \
-                     change of the configuration comes before it. Restart the server: the start \
-                     appends the thaw"
-                ),
-            ))),
-            None => Ok(()),
-        }
+        let Some((zone, why)) = self.zones().waiting_thaw()? else {
+            return Ok(());
+        };
+        let problem = match self.signing_bar(&zone) {
+            Some(barred) => format!(
+                "a thaw of zone {zone} waits ({why}), and no start appends it: {barred}. No change \
+                 of the configuration comes before the thaw"
+            ),
+            None => format!(
+                "a thaw of zone {zone} waits for the start to append it ({why}), so no change of the \
+                 configuration comes before it. Restart the server: the start appends the thaw"
+            ),
+        };
+        Err(CommandError::Invalid(ConfigError::invalid(
+            &self.roots.config.path,
+            "configuration",
+            problem,
+        )))
     }
 }
 

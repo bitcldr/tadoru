@@ -1126,7 +1126,7 @@ const AGING_KEYS: [&str; 2] = [
 /// Whether `setting` is a table or an array of tables of the file at `path`, whatever the file
 /// holds: a setting whose rule is `Limit::Tables`, such as `forward`, or one whose rules name keys
 /// under it, such as `zones` of `server.toml`. In `zone.toml`, `update` and `update.aging` are
-/// tables, and so is any other name under `update`, but the two intervals of aging
+/// tables, `signing` is one, and so is any other name under `update`, but the two intervals of aging
 /// ([`AGING_KEYS`]), which are keys that an `Unset` takes out. `edit_text` takes `update.aging`
 /// out whole before it asks this, and sends an `Unset` of an array of tables, `update.allow`
 /// among them, to `blocks`.
@@ -1147,6 +1147,7 @@ fn names_a_table(path: &Path, setting: &str) -> bool {
         // The `[update]` table of `raw::Zone`, with its `[update.aging]`.
         Some(crate::zones::META) => {
             return name == "update"
+                || name == crate::zones::signing::TABLE
                 || (name.starts_with("update.") && !AGING_KEYS.contains(&name.as_str()));
         }
         _ => return false,

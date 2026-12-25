@@ -4348,6 +4348,32 @@ server does not write a zone that `tadoru health` names as `stopped`, or as `at_
 nothing says which updates its files hold. See
 [A zone that answers SERVFAIL, or takes no update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update).
 
+### Signing: `[signing]`
+
+The table says how the server signs a primary zone with DNSSEC. **This release signs no zone.** It
+checks the table and refuses `enabled = true` with "signing a zone is not open in this build".
+
+```toml
+# zones/home-arpa/zone.toml
+[signing]
+enabled = false
+```
+
+| Key              | Default             | Range                                         | What it does                                 |
+| ---------------- | ------------------- | --------------------------------------------- | -------------------------------------------- |
+| `signing`        |                     | A table                                       | How the server signs the zone                |
+| `enabled`        | `false`             | `false` in this release                       | Whether the zone is signed                   |
+| `algorithm`      | `"ecdsap256sha256"` | `ecdsap256sha256`, `ed25519` or `rsasha256`   | The algorithm of the key of the zone         |
+| `split_keys`     | `false`             | `false` in this release                       | Whether the zone has two keys and not one    |
+| `denial`         | `"nsec"`            | `nsec` or `nsec3`                             | How the zone proves that a name is not there |
+| `signature_days` | `30`                | 14 to 90                                      | How many days a signature holds              |
+| `zsk_days`       |                     | Refused in this release                       | How many days the second key stays           |
+
+- Only a primary zone takes the table. Every other kind refuses it, also with `enabled = false`.
+- The server checks each value, also where `enabled` is `false`.
+- Before you install an older build, remove `[signing]` from each zone. An older build refuses the
+  table, so it refuses the zone.
+
 ## Changing a file by hand
 
 Edit it, save it, and the watcher notices. A file that validates becomes the next

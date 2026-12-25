@@ -67,6 +67,8 @@ pub use node::{Node, TlsFiles, Workers};
 pub use server::{Ipv6, Minimization, RatePrefix, Resolving, Server, Sha1};
 pub use tadoru_core::Clients;
 pub use tadoru_core::{ChangeOrigin, CommandId, Forwarder};
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub use zones::signing::hooks::{SigningOpen, open_signing_for_tests};
 
 /// How large one configuration file may be.
 ///

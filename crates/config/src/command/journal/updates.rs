@@ -214,7 +214,11 @@ impl ConfigManager {
     /// replacement of a journal. A copy that cannot be deleted, or a listing of the zones that does
     /// not read, is warned, and the next start or prune of the zone deletes the copy. Review found
     /// the copy of a zone that the start left at its files kept, and the errors not warned.
-    fn remove_prune_copies(&self) {
+    ///
+    /// The copy of a zone of `barred` stays, as each file of its journal does. A directory whose zone
+    /// is in no set asks the generations which name the zone had.
+    fn remove_prune_copies(&self, barred: &BTreeMap<ZoneId, String>) {
+        let bars = self.start_bars();
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let entries = match std::fs::read_dir(&zones_dir) {
             Ok(entries) => entries,
@@ -239,6 +243,9 @@ impl ConfigManager {
             else {
                 continue;
             };
+            if barred.contains_key(&id) || bars.of(&id).is_some() {
+                continue;
+            }
             if let Err(error) = zone_store::journal::rewrite::remove_stray(&zones_dir, &id) {
                 tracing::warn!(zone = %id, %error, "the copy of a prune cannot be deleted");
             }
@@ -1788,8 +1795,9 @@ impl ConfigManager {
     fn replay_journals(
         &self,
         unserved: settings::Unserved,
+        barred: &BTreeMap<ZoneId, String>,
     ) -> Result<(Snapshot, Replayed), CommandError> {
-        self.replay_journals_as(unserved, ReadFor::Start)
+        self.replay_journals_with(unserved, ReadFor::Start, barred)
     }
 
     /// [`ConfigManager::replay_journals`] with the journals read by `reader`. The export of a
@@ -1799,6 +1807,18 @@ impl ConfigManager {
         &self,
         unserved: settings::Unserved,
         reader: ReadFor,
+    ) -> Result<(Snapshot, Replayed), CommandError> {
+        self.replay_journals_with(unserved, reader, &BTreeMap::new())
+    }
+
+    /// [`ConfigManager::replay_journals_as`], where the journal of each zone of `barred` is read
+    /// with no write whoever reads: a torn append and a header cut short stay for the build that
+    /// signs the zone, and the ledger takes no base of its file. Another stop holds such a zone.
+    fn replay_journals_with(
+        &self,
+        unserved: settings::Unserved,
+        reader: ReadFor,
+        barred: &BTreeMap<ZoneId, String>,
     ) -> Result<(Snapshot, Replayed), CommandError> {
         let unserved = settings::live::reserved(self.live.as_deref(), unserved);
         let revision = unserved.revision;
@@ -1833,6 +1853,10 @@ impl ConfigManager {
             if reader == ReadFor::Start {
                 replayed.read.push(id.clone());
             }
+            let reader = match barred.contains_key(&id) {
+                true => ReadFor::Generation,
+                false => reader,
+            };
             match self.replay_one(&zones_dir, served, recorded, revision.value(), reader) {
                 Ok(one) => {
                     // A journal that is gone, or one that a cut or a remake made and did not read
@@ -2317,6 +2341,7 @@ impl crate::command::Locked<'_> {
         if !stops.is_empty() {
             snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
         }
+        self.withhold_signed(snapshot);
     }
 
     /// Forget the stop and the reason at its files of each zone that `snapshot` no longer holds,
@@ -2629,9 +2654,18 @@ impl ZonesHandle<'_> {
         publish: impl FnOnce(Snapshot) -> Result<(), E>,
     ) -> Result<Replayed, E> {
         let applying = self.manager.hold_applying().map_err(CommandError::from)?;
-        self.manager.remove_prune_copies();
+        // The zones that no step below writes for, known before the first one.
+        let barred = self.manager.barred_of(&unserved.zones);
+        for (id, reason) in &barred {
+            tracing::warn!(
+                zone = id.as_str(),
+                reason,
+                "the start leaves the journal of a zone as it is"
+            );
+        }
+        self.manager.remove_prune_copies(&barred);
         let revision = unserved.revision;
-        let (mut snapshot, mut replayed) = self.manager.replay_journals(unserved)?;
+        let (mut snapshot, mut replayed) = self.manager.replay_journals(unserved, &barred)?;
         // What the reading found of the freeze state of each zone, kept for the process before
         // the stops of the witness read it.
         self.manager.note_freeze_doubts(
@@ -2696,6 +2730,7 @@ impl ZonesHandle<'_> {
         snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
         // Each zone whose journal ends in a freeze answers frozen. A stopped zone stays thawed.
         snapshot.zones = Arc::new(snapshot.zones.with_frozen(&replayed.frozen));
+        self.manager.withhold_signed(&mut snapshot);
         // The checks across the files, on the set that the start serves, whatever it replayed. The
         // passes above kept no replay that breaks one, so a refusal here does not come from a
         // journal. A zone at its files, or a name, breaks it with every replayed zone stopped. The
@@ -2727,8 +2762,9 @@ impl ZonesHandle<'_> {
         // zone serves before its row. A generation of the start that
         // published a zone waiting for its row is published away here.
         let waited = self.manager.witness_waits_published();
-        self.manager
-            .seed_witness(&replayed_zones, &replayed.stopped)?;
+        // A zone at a name that was served signed gets no row either: it is not served.
+        let unseeded = [held_back, gate.stops.clone()].concat();
+        self.manager.seed_witness(&replayed_zones, &unseeded)?;
         // The rows of the zones that the gate judged ahead, before the publish, and its waits.
         self.manager.commit_start_gate(&gate)?;
         // The copy of each secondary, judged once the seed is written (`command/copies/start.rs`).

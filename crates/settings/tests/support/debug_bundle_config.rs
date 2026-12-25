@@ -61,6 +61,8 @@ const WORDS: &[&str] = &[
     "disabled",
     "disk",
     "dns-01",
+    "ecdsap256sha256",
+    "ed25519",
     "enabled",
     "error",
     "forward",
@@ -78,6 +80,8 @@ const WORDS: &[&str] = &[
     "memory",
     "nodata",
     "not set",
+    "nsec",
+    "nsec3",
     "nxdomain",
     "off",
     "other",
@@ -86,6 +90,7 @@ const WORDS: &[&str] = &[
     "recurse",
     "relaxed",
     "require",
+    "rsasha256",
     "secondary",
     "secondary_catalog",
     "set",
@@ -152,14 +157,14 @@ const KNOWN: [&str; 16] = [
 /// Every key that an answer can hold: those of the raw types and those of the answers themselves.
 const KEYS: &str = "\
     acme_challenge acme_contact acme_directory acme_dns01_skip acme_http_listen acme_names \
-    acme_terms_agreed action addresses advertise_encrypted aggressive_nsec aging allow \
+    acme_terms_agreed action addresses advertise_encrypted aggressive_nsec aging algorithm allow \
     allow_recursion answer_ttl_seconds api_client_header api_listen api_trust arrived_on block \
     block_report block_v4 block_v6 blocking bypass cache_bytes cache_snapshot_minutes canary \
     case_randomization catalog catalog_epoch catalog_groups catalog_leaving client \
     client_certificate clock_grace_minutes clock_grace_names clock_synchronized_file \
-    cname_blocking console_http3 console_listen default_ttl delegation_bytes \
-    denial_without_soa_ttl dnssec dnssec_sha1 dnssec_validation ecs_accept ecs_exclude \
-    ecs_network ecs_send ecs_trust edns_answer_payload edns_upstream_payload enabled encrypted \
+    cname_blocking console_http3 console_listen default_ttl delegation_bytes denial \
+    denial_without_soa_ttl dnssec dnssec_sha1 dnssec_validation ecs_accept ecs_exclude ecs_network \
+    ecs_send ecs_trust edns_answer_payload edns_upstream_payload enabled encrypted \
     encrypted_allow_recursion exceptions exclude_ports expire failure_ttl file format forward \
     forwarder_concurrency forwarder_retries forwarder_timeout_ms forwarders from group groups \
     hedge http3_listen http_client_header http_help_page http_listen http_path http_socket \
@@ -169,25 +174,25 @@ const KEYS: &str = "\
     max_count_drift_percent max_invalid_percent max_members max_refresh max_retries max_retry \
     max_source_bytes maximum_ttl member member_groups member_label member_names member_of \
     metrics_listen min_refresh min_refresh_minutes min_retry min_rules min_share_percent minimum \
-    minimum_ttl mode name name_server names negative_trust_anchor no_refresh_interval note \
-    notify notify_from notify_key ns_ttl outbound_addresses outbound_proxy outbound_proxy_bypass \
+    minimum_ttl mode name name_server names negative_trust_anchor no_refresh_interval note notify \
+    notify_from notify_key ns_ttl outbound_addresses outbound_proxy outbound_proxy_bypass \
     outbound_proxy_for outbound_proxy_user path pattern prefetch_minimum_ttl \
-    prefetch_trigger_percent primaries primary_client_certificate primary_key primary_pins \
-    private private_relay probe proxy_protocol_from qname_minimization qtype query_from \
-    quic_backlog quic_idle_timeout_seconds quic_listen quic_max_streams rate_bypass \
-    rate_connections rate_prefix rate_queries_per_minute rate_resolutions_in_flight \
-    rate_resolutions_per_minute rate_stranger_answers_per_minute \
-    rate_stranger_answers_per_second rate_udp_queries_per_minute rate_window_minutes \
-    rebind_allow rebind_inside rebind_nat64 rebind_protection record_expiry recursion_parallel \
-    recursion_private_on_global refresh refresh_hours refresh_interval refused regex resolution \
-    resolution_deadline_ms responsible retention_days retention_mib retry root_hints rule serial \
-    setting settings soa_ttl source sources stale_answer_ttl stale_max_wait_ms stale_reset_ttl \
-    stale_ttl stats_retention_days store_clients store_names subnets subtree suffix take \
-    tcp_backlog tcp_idle_timeout_seconds tcp_read_timeout_seconds tcp_write_timeout_seconds \
-    telemetry_memory_mib telemetry_storage tls_certificate_file tls_listen tls_pkcs12_file \
-    tls_private_key_file tls_self_signed tls_server_name to transfer types udp \
-    udp_receive_buffer_kib udp_send_buffer_kib udp_workers unlisted until update update_check \
-    update_prereleases upstream_timeout_ms url zone zonemd zones";
+    prefetch_trigger_percent primaries primary_client_certificate primary_key primary_pins private \
+    private_relay probe proxy_protocol_from qname_minimization qtype query_from quic_backlog \
+    quic_idle_timeout_seconds quic_listen quic_max_streams rate_bypass rate_connections \
+    rate_prefix rate_queries_per_minute rate_resolutions_in_flight rate_resolutions_per_minute \
+    rate_stranger_answers_per_minute rate_stranger_answers_per_second rate_udp_queries_per_minute \
+    rate_window_minutes rebind_allow rebind_inside rebind_nat64 rebind_protection record_expiry \
+    recursion_parallel recursion_private_on_global refresh refresh_hours refresh_interval refused \
+    regex resolution resolution_deadline_ms responsible retention_days retention_mib retry \
+    root_hints rule serial setting settings signature_days signing soa_ttl source sources \
+    split_keys stale_answer_ttl stale_max_wait_ms stale_reset_ttl stale_ttl stats_retention_days \
+    store_clients store_names subnets subtree suffix take tcp_backlog tcp_idle_timeout_seconds \
+    tcp_read_timeout_seconds tcp_write_timeout_seconds telemetry_memory_mib telemetry_storage \
+    tls_certificate_file tls_listen tls_pkcs12_file tls_private_key_file tls_self_signed \
+    tls_server_name to transfer types udp udp_receive_buffer_kib udp_send_buffer_kib udp_workers \
+    unlisted until update update_check update_prereleases upstream_timeout_ms url zone zonemd \
+    zones zsk_days";
 
 const SCHEMES: [&str; 8] = [
     "tcp", "tls", "https", "quic", "h3", "http", "socks5", "other",

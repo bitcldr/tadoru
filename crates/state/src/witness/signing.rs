@@ -563,6 +563,8 @@ pub struct SigningRows {
     pub waits: Vec<SigningWait>,
     /// Each decision, open or ended, in the order of its command.
     pub decisions: Vec<DecisionHead>,
+    /// Each apex with a target that is owed or whose cleanup is left, in order and each once.
+    pub open: Vec<Vec<u8>>,
 }
 
 /// `problem` cut to [`MAX_PROBLEM`] octets, at the end of a character.

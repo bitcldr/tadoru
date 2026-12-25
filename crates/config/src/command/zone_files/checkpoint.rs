@@ -159,6 +159,7 @@ impl ConfigManager {
         // still owes one is in the way, so the refusal is kept under no key. A
         // zone that the try stopped goes on to the answer for a stopped zone.
         let mut tried = self.hold_applying_tried()?;
+        self.signing_refusal(zone)?;
         self.owed_refusal(zone)?;
         if keyed
             && let Some(id) = &id
@@ -303,6 +304,7 @@ impl StoppedHandle<'_> {
         // for the lock is seen before anything is tried, then a zone that owes the result of a
         // change of records, and then the try of every other result.
         let mut tried = self.manager.hold_applying_tried_for(zone, live)?;
+        self.manager.signing_refusal(zone)?;
         self.manager
             .nothing_unfinished(zone, ". Start the server once, stop it, and run this again")?;
         let current = self.manager.verified_current()?;
@@ -1900,6 +1902,9 @@ impl ZonesHandle<'_> {
         if let Some(stopped) = self.manager.drop_stopped_due(tried.stopped(), at) {
             return Some(stopped);
         }
+        // A zone that this server signs takes no checkpoint. It leaves the queue before anything is
+        // chosen, and that is no failure of a checkpoint.
+        self.manager.drop_signed_due();
         // A due zone that still owes the result of a change of records is chosen from the queue
         // alone, the one due longest first, and refused before anything is read: the generation,
         // the policy, the snapshot or the journal.
@@ -2112,6 +2117,29 @@ impl ZonesHandle<'_> {
 }
 
 impl ConfigManager {
+    /// Drop every entry of the queue of the checkpoints of each zone that this server signs.
+    fn drop_signed_due(&self) {
+        let queued: std::collections::BTreeSet<zone::ZoneId> = {
+            let checkpoints = self
+                .checkpoints
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let failed = checkpoints.failed.keys();
+            checkpoints.due.keys().chain(failed).cloned().collect()
+        };
+        for zone in queued
+            .iter()
+            .filter(|zone| self.signing_bar(zone).is_some())
+        {
+            let mut checkpoints = self
+                .checkpoints
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            checkpoints.due.remove(zone);
+            checkpoints.failed.remove(zone);
+        }
+    }
+
     /// Drop every entry of the queue of the checkpoints of each zone of `stopped`, which the try
     /// of the tick stopped, and give the stop of the one due longest, as the tick answers it. No
     /// state of such a zone and nothing of its journal is read.

@@ -67,6 +67,7 @@ pub mod served;
 pub mod sign;
 mod signed;
 pub mod signed_file;
+mod signing_policy;
 mod stopped;
 mod stub;
 mod stub_learn;
@@ -77,6 +78,7 @@ mod transfer;
 mod unloaded;
 mod update;
 mod warning;
+mod withheld;
 mod witness;
 pub mod zonemd;
 
@@ -118,6 +120,7 @@ pub use replay::ReplayError;
 pub use reserve::RecordReserve;
 pub use serial::SerialScheme;
 pub use signed::{DenialProof, ProofError, Proven, Signed, SignedError};
+pub use signing_policy::{PolicyAlgorithm, SigningPolicy};
 pub use stub::{
     MAX_STUB_ADDRESSES, MAX_STUB_SERVERS, StubError, StubServer, StubServers, StubWarning,
 };
@@ -1539,6 +1542,8 @@ pub struct Overrides {
     primary_key_taken: bool,
     /// Who can have the zone forward a signed update to its primaries, on a secondary alone.
     update_forward: Option<UpdateForward>,
+    /// What a primary asks of its signature.
+    signing: Option<Arc<SigningPolicy>>,
 }
 
 impl Overrides {
@@ -2996,7 +3001,7 @@ impl Zone {
 
     /// Why the zone answers SERVFAIL for every name in it, or `None` where it answers.
     pub fn stopped(&self) -> Option<&str> {
-        self.stopped.as_deref()
+        self.explicit_stop().or_else(|| self.signature_wait())
     }
 
     /// The zone with `frozen` as the freeze that stands, or thawed with `None`. A stopped zone is
@@ -3462,6 +3467,8 @@ pub struct Zones {
     /// has none. Each setter below that replaces or stops a zone drops its list and keeps the
     /// others, and `Zones::with_published` alone sets one.
     lists: differences::Lists,
+    /// The zones of the names that the set withholds ([`Zones::with_withheld`]), in the index alone.
+    withheld: Vec<Arc<Zone>>,
     /// The records that the set leaves free for the copy of a local root, a cell that each set
     /// that derives from this one shares ([`RecordReserve`]).
     reserve: RecordReserve,
@@ -3513,7 +3520,7 @@ impl Zones {
             (Origin::Operator, Some(held)) => *held = zone,
             _ => return Err(ZoneError::NotHeld { id }),
         }
-        let mut set = Self::from_shared(zones, self.served, &self.reserve)?;
+        let mut set = self.derived(zones)?;
         set.lists = self.lists.without(|held| *held == id);
         Ok(set)
     }
@@ -3587,7 +3594,7 @@ impl Zones {
                 _ => return Err(ZoneError::NotHeld { id: id.clone() }),
             }
         }
-        let mut set = Self::from_shared(held, self.served, &self.reserve)?;
+        let mut set = self.derived(held)?;
         set.lists = self.lists.without(|held| ids.contains(held));
         Ok(set)
     }
@@ -3754,13 +3761,13 @@ impl Zones {
         // is then told from a name of no zone by the zone that covers it.
         let served = |at: &Name<'_>| {
             self.covering_query(at)
-                .filter(|zone| zone.stopped.is_none())
+                .filter(|zone| zone.stopped().is_none())
         };
         match follow(name, served) {
             Followed::Leaves(at)
                 if self
                     .covering_query(&at)
-                    .is_some_and(|zone| zone.stopped.is_some()) =>
+                    .is_some_and(|zone| zone.stopped().is_some()) =>
             {
                 None
             }
@@ -3795,9 +3802,9 @@ impl Zones {
             }
             self.covering_in(at, Origin::BuiltIn)
         };
-        let served = |at: &Name<'_>| answering(at).filter(|zone| zone.stopped.is_none());
+        let served = |at: &Name<'_>| answering(at).filter(|zone| zone.stopped().is_none());
         match follow(name, served) {
-            Followed::Leaves(at) if answering(&at).is_some_and(|zone| zone.stopped.is_some()) => {
+            Followed::Leaves(at) if answering(&at).is_some_and(|zone| zone.stopped().is_some()) => {
                 None
             }
             Followed::Leaves(at) => Some(at),
@@ -3815,7 +3822,7 @@ impl Zones {
         let served = |at: &Name<'_>| {
             let zone = self
                 .covering_query(at)
-                .filter(|zone| zone.stopped.is_none());
+                .filter(|zone| zone.stopped().is_none());
             if let Some(zone) = zone {
                 let mut reached = reached.borrow_mut();
                 if !reached.iter().any(|seen| std::ptr::eq(*seen, zone)) {
@@ -4193,26 +4200,20 @@ impl Zones {
     /// The zone that answers at exactly the apex `suffix`, of either class: one probe of the index,
     /// which holds one zone for each apex and no zone that is off.
     pub fn at_suffix(&self, suffix: LowercaseSuffix<'_>) -> Option<&Zone> {
-        self.by_apex
-            .get(suffix.bytes())
-            .and_then(|at| self.zones.get(*at))
-            .map(|zone| &**zone)
+        self.at_key(suffix.bytes()).map(AsRef::as_ref)
     }
 
-    /// The set, with its index built from it.
-    fn indexed(zones: Vec<Arc<Zone>>, served: Served) -> Self {
+    /// The index of `zones`, with no name withheld.
+    fn index_of(zones: &[Arc<Zone>]) -> HashMap<Vec<u8>, usize> {
         let mut by_apex = HashMap::with_capacity(zones.len());
         // A zone turned off is in the set and out of the index, so no lookup reaches it.
         for (at, zone) in zones.iter().enumerate().filter(|(_, zone)| zone.enabled) {
-            let mut key = Vec::with_capacity(zone.apex.wire_len());
-            key.extend_from_slice(zone.apex.wire());
-            key.make_ascii_lowercase();
             // The insert is its own statement, and the assertion reads its result. Writing it
             // inside `debug_assert!` put the whole insert behind the assertion: a release build
             // evaluates nothing there, so the index came out empty and every lookup answered
             // `None`. Every test passed, because a test build does evaluate it. The benchmark's
             // equivalence assertion is what caught it, on the first release run.
-            let taken = by_apex.insert(key, at);
+            let taken = by_apex.insert(withheld::index_key(&zone.apex), at);
             // One zone per apex, which `from_shared` refuses two of before this runs. A duplicate here would
             // hide the second zone rather than answer with it.
             debug_assert!(
@@ -4221,11 +4222,17 @@ impl Zones {
                 zone.apex
             );
         }
+        by_apex
+    }
+
+    /// The set, with its index built from it.
+    fn indexed(zones: Vec<Arc<Zone>>, served: Served) -> Self {
         Self {
+            by_apex: Self::index_of(&zones),
             zones,
             served,
-            by_apex,
             lists: differences::Lists::default(),
+            withheld: Vec::new(),
             reserve: RecordReserve::new(),
         }
     }

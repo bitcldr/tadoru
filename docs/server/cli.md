@@ -1326,10 +1326,13 @@ edit that turns the zone off, and a directory without a `zone.toml` or a `record
 what the freeze refuses too. A refused thaw leaves the zone frozen and its edit in the configuration
 root, so you can correct the edit and run it again. Where the new revision is made and the thaw
 cannot be written to the journal, the command says so and fails. The zone does not serve. No other
-change of the configuration is taken until the next start, which writes the thaw. While the server
-runs, the command goes to it over the socket. A thaw of a zone that is not frozen is refused there,
-because a thaw whose answer was lost can have landed. With the server stopped, the command takes the
-state root itself.
+change of the configuration is taken until the next start, which writes the thaw. No start of this
+release writes it for a zone that the server guards for its signing: its name was served signed, a
+step of its signing did not end, or a restore holds the name because nothing says which key its
+parent has. The refusal of the next change gives the reason, and each change waits for the build
+that signed the zone. While the server runs, the command goes to it over the socket. A thaw of a
+zone that is not frozen is refused there, because a thaw whose answer was lost can have landed. With
+the server stopped, the command takes the state root itself.
 
 ```bash
 # Edit the records and raise the serial, then:

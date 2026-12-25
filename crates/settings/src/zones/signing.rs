@@ -1,0 +1,147 @@
+//! `[signing]` of the `zone.toml` of a primary: how this server signs the zone. Its refusals on
+//! every other kind, its values with their defaults, and the refusal of `enabled = true`, because
+//! signing is not open in this build.
+//!
+//! `[signing]` with `enabled = false`, or with no `enabled`, is checked and signs nothing.
+
+use std::path::Path;
+
+use zone::signed_file::Denial;
+use zone::{PolicyAlgorithm, SigningPolicy};
+
+use super::KIND;
+use crate::error::ConfigError;
+use crate::raw;
+
+/// The table, and the start of the name of each of its keys.
+pub(crate) const TABLE: &str = "signing";
+
+/// How many days a signature holds, at least and at most.
+const SIGNATURE_DAYS: (u16, u16) = (14, 90);
+
+/// The refusal of `[signing]` on a zone of the kind `word`, which this build never signs.
+pub(super) fn refuse_off_primary(
+    raw: &raw::Zone,
+    meta: &Path,
+    word: &str,
+) -> Result<(), ConfigError> {
+    if raw.signing.is_none() || word == KIND {
+        return Ok(());
+    }
+    Err(ConfigError::invalid(
+        meta,
+        TABLE,
+        format!("is a table of a primary zone, and this zone is {word:?}. Delete it"),
+    ))
+}
+
+/// What the `zone.toml` with the text `text` at `meta` says of signing: the apex of the zone, and
+/// its policy, or `None` for a zone that is not signed.
+///
+/// # Errors
+///
+/// A text that does not read, or a value that [`super::validate_meta`] refuses.
+pub fn signing_in(
+    text: &str,
+    meta: &Path,
+) -> Result<(dns_proto::Name<'static>, Option<SigningPolicy>), ConfigError> {
+    let raw: raw::Zone =
+        toml::from_str(text).map_err(|error| ConfigError::unparsable(meta, &error, text))?;
+    let checked = super::validate_meta(&raw, meta)?;
+    let policy = policy_of(raw.signing.as_ref(), meta)?;
+    Ok((checked.apex().clone(), policy))
+}
+
+/// Whether this build takes `enabled = true`. Where it does not, no `zone.toml` that it reads gives a
+/// policy.
+pub fn signing_is_open() -> bool {
+    hooks::open()
+}
+
+/// The policy that `[signing]` asks for, with each default filled in, or `None` for a zone that is
+/// not signed. Each value is checked, also where `enabled` is `false`.
+pub(super) fn policy_of(
+    raw: Option<&raw::ZoneSigning>,
+    meta: &Path,
+) -> Result<Option<SigningPolicy>, ConfigError> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let algorithm = match raw.algorithm.as_deref() {
+        None | Some("ecdsap256sha256") => PolicyAlgorithm::EcdsaP256Sha256,
+        Some("ed25519") => PolicyAlgorithm::Ed25519,
+        Some("rsasha256") => PolicyAlgorithm::RsaSha256,
+        Some(other) => {
+            return Err(ConfigError::invalid(
+                meta,
+                "signing.algorithm",
+                format!(
+                    "{other:?} is no algorithm that this server signs with. Use \
+                     \"ecdsap256sha256\", \"ed25519\" or \"rsasha256\""
+                ),
+            ));
+        }
+    };
+    let denial = match raw.denial.as_deref() {
+        None | Some("nsec") => Denial::Nsec,
+        Some("nsec3") => Denial::Nsec3,
+        Some(other) => {
+            return Err(ConfigError::invalid(
+                meta,
+                "signing.denial",
+                format!("{other:?} is not \"nsec\" or \"nsec3\""),
+            ));
+        }
+    };
+    let signature_days = crate::check::in_range(
+        meta,
+        "signing.signature_days",
+        raw.signature_days.unwrap_or(SigningPolicy::SIGNATURE_DAYS),
+        SIGNATURE_DAYS,
+        " days",
+    )?;
+    if raw.split_keys == Some(true) {
+        return Err(ConfigError::invalid(
+            meta,
+            "signing.split_keys",
+            "is true, and this build signs a zone with one key alone. Delete it",
+        ));
+    }
+    if raw.zsk_days.is_some() {
+        return Err(ConfigError::invalid(
+            meta,
+            "signing.zsk_days",
+            "is a setting of a zone with two keys, and this zone has one. Delete it",
+        ));
+    }
+    if raw.enabled != Some(true) {
+        return Ok(None);
+    }
+    if !hooks::open() {
+        return Err(ConfigError::invalid(
+            meta,
+            "signing.enabled",
+            "is true, and signing a zone is not open in this build. Set it to false",
+        ));
+    }
+    Ok(Some(SigningPolicy::new(algorithm, denial, signature_days)))
+}
+
+// The switch that opens signing for a test. Only a test build with debug assertions holds it, so
+// the release binary has no way past the refusal. A build that has both modules, or none, does not
+// compile, so neither gate can go alone.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub(crate) mod hooks;
+
+/// A build without the switch: signing is never open.
+#[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn open() -> bool {
+        false
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

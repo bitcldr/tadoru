@@ -302,9 +302,7 @@ impl Zones {
     pub fn at_apex(&self, name: &Name<'_>) -> Option<&Arc<Zone>> {
         let lowercase = dns_proto::LowercaseName::of(name);
         let suffix = lowercase.suffixes().next()?;
-        self.by_apex
-            .get(suffix.bytes())
-            .and_then(|at| self.zones.get(*at))
+        self.at_key(suffix.bytes())
             .filter(|zone| zone.origin == Origin::Operator)
     }
 

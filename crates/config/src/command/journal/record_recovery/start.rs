@@ -10,6 +10,7 @@ use super::super::hooks;
 use super::reading::{FileOf, Reading};
 use super::rows::RecordsRecovered;
 use crate::command::ConfigManager;
+use crate::command::signing::guard::StartBars;
 
 impl crate::command::Locked<'_> {
     /// The steps between the commands with a revision and the rest, which `recover` runs once at
@@ -19,16 +20,17 @@ impl crate::command::Locked<'_> {
     /// ([`ConfigManager::recover_records`]). Each reads the pointer and the record of the running
     /// generation again, after the commands with a revision moved it. `decides` says whether the
     /// start decides pending rows and moves the commands of settled rows on: not where it could not
-    /// tell which commands rows name. Gives the zones whose thaw went in, and what the recovery of
-    /// the rows did.
+    /// tell which commands rows name. Each step leaves a zone of `bars` as it is. Gives the zones
+    /// whose thaw went in, and what the recovery of the rows did.
     pub(in crate::command) fn between_passes(
         &self,
         now: i64,
         decides: bool,
+        bars: &StartBars<'_>,
     ) -> (Vec<zone::ZoneId>, RecordsRecovered) {
-        let thawed = self.finish_running_thaws();
-        let unfinished = self.finish_row_journals();
-        let records = self.recover_records(now, &unfinished, decides);
+        let thawed = self.finish_running_thaws(bars);
+        let unfinished = self.finish_row_journals(bars);
+        let records = self.recover_records(now, &unfinished, decides, bars);
         (thawed, records)
     }
 }
@@ -48,8 +50,9 @@ impl ConfigManager {
     /// writer back, and the replay of the start finishes no journal. So the start finishes it
     /// before it reads the rows. The zones come from a first read of the rows, and the rows are
     /// read again for their decisions after it. A zone of a row that does not read is not known.
-    /// Gives each zone whose finish failed, with the reason, for the recovery of its rows.
-    fn finish_row_journals(&self) -> BTreeMap<zone::ZoneId, String> {
+    /// Gives each zone whose finish failed, with the reason, for the recovery of its rows. A zone of
+    /// `bars` keeps its two files, and its rows wait.
+    fn finish_row_journals(&self, bars: &StartBars<'_>) -> BTreeMap<zone::ZoneId, String> {
         let mut failed = BTreeMap::new();
         let Some((revision, record)) = self.running_record() else {
             return failed;
@@ -65,7 +68,7 @@ impl ConfigManager {
             .iter()
             .flatten()
             .filter_map(|row| zone::ZoneId::new(row.zone()).ok())
-            .filter(|id| holds_zone(&record, id))
+            .filter(|id| holds_zone(&record, id) && bars.of(id).is_none())
             .collect();
         for id in zones {
             let finished =

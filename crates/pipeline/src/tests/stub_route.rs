@@ -581,25 +581,29 @@ async fn a_zone_or_a_stub_that_is_off_hides_no_server() {
 
 /// A zone that this build serves is a private name as well: a server of a stub named under
 /// `test.` takes the route of that zone, which holds no address for it, so the server is
-/// passed over, and the forwarders never hear it.
+/// passed over, and the forwarders never hear it. A name that the set withholds is private in the
+/// same way. Break: the list of private names reads the zones of the set alone.
 #[tokio::test]
 async fn a_server_under_a_zone_of_this_build_is_passed_over() {
-    let (server, asked) = dc1().await;
-    let (forwarder, forwarded) = answering_with(DC1).await;
-    let zones = Arc::new(zone::Zones::new(Vec::new(), zone::Served::Upstream).expect("a set"));
-    let service = DnsService::new().built_with(Settings {
-        forwarding: Forwarding::to(vec![Upstream::udp([forwarder])]),
-        ..with_stubs(
-            server,
-            vec![stub_served_by("corp.example", "ns.lab.test", true)],
-            zones,
-        )
-    });
-    let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
-    let message = answer_from(&service, &query).await;
-    assert_eq!(message.rcode(), Rcode::SERVFAIL);
-    assert_eq!(forwarded.load(Ordering::SeqCst), 0);
-    assert_eq!(asked.load(Ordering::SeqCst), 0);
+    for named in ["ns.lab.test", "ns.held.example.net"] {
+        let (server, asked) = dc1().await;
+        let (forwarder, forwarded) = answering_with(DC1).await;
+        let zones = zone::Zones::new(Vec::new(), zone::Served::Upstream).expect("a set");
+        let held = (name("held.example.net"), Arc::from("signed-before: a test"));
+        let service = DnsService::new().built_with(Settings {
+            forwarding: Forwarding::to(vec![Upstream::udp([forwarder])]),
+            ..with_stubs(
+                server,
+                vec![stub_served_by("corp.example", named, true)],
+                Arc::new(zones.with_withheld(&[held])),
+            )
+        });
+        let query = query_for(b"\x03www\x04corp\x07example\x00", RecordType::A);
+        let message = answer_from(&service, &query).await;
+        assert_eq!(message.rcode(), Rcode::SERVFAIL, "{named}");
+        assert_eq!(forwarded.load(Ordering::SeqCst), 0, "{named}");
+        assert_eq!(asked.load(Ordering::SeqCst), 0, "{named}");
+    }
 }
 
 /// A server of a stub named under a private name of this server takes the route of that

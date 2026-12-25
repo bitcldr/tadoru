@@ -123,6 +123,14 @@ impl crate::command::Locked<'_> {
         let Some((own, entry)) = entry else {
             return Tried::Clear;
         };
+        // Before any call of the ledger and any read of the clock. A settlement says that the
+        // change is served, and nothing serves the change of a signed zone before its signature.
+        if let Some(reason) = self.signing_bar(id) {
+            return Tried::Held {
+                command: entry.command().cloned(),
+                reason,
+            };
+        }
         let held = || {
             let (command, reason) = self.owed_barrier(id).unwrap_or_else(|| {
                 (
@@ -199,12 +207,16 @@ impl crate::command::Locked<'_> {
     /// the barrier of each is [`Barrier::Kind`] before any try: an update, a change of records,
     /// the record of a challenge, the expiry sweep and a move of its serial each write nothing.
     /// Where its kind
-    /// cannot be read, the barrier is closed as for a stopped zone.
+    /// cannot be read, the barrier is closed as for a stopped zone. It is closed the same way, before
+    /// anything else, for a zone that this server signs.
     pub(in crate::command) fn tried_barrier(
         &self,
         id: &zone::ZoneId,
         clock: &dyn Fn() -> i64,
     ) -> Barrier {
+        if let Some(reason) = self.signing_bar(id) {
+            return Barrier::Stopped { reason };
+        }
         match self.journalless(id) {
             Ok(None) => {}
             Ok(Some(kind)) => {

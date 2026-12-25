@@ -281,6 +281,127 @@ fn each_writer_answers_a_zone_that_its_try_stops() {
     }
 }
 
+/// Each writer of the journal of a zone that this server signs, or that it served signed, is refused
+/// before anything runs: no frame, no call of the ledger, and the row and its result stay. The
+/// refusal is no stop of the zone.
+#[test]
+fn no_writer_runs_for_a_signed_zone() {
+    use crate::command::signing::guard::tests::{serve_signed, sign_live};
+    for case in ["a policy", "served signed"] {
+        for writer in WRITERS {
+            let owing = owing(false);
+            let what = format!("{case}, {writer}");
+            match case {
+                "a policy" => sign_live(&owing.live, &example()),
+                _ => serve_signed(&owing._dir, "example.test"),
+            }
+            let file = crate::command::journal::updates::tests::journal(&owing._dir);
+            let journal = std::fs::read(&file).unwrap();
+            let revision = owing.manager.generations.current().unwrap();
+            LEDGER_CALLS.with(|calls| calls.set(0));
+            let wrote = write(&owing, writer);
+            if writer != "prune" {
+                let words = wrote.expect_err(&what);
+                assert!(
+                    words.contains("cannot change a signed zone"),
+                    "{what}: {words}"
+                );
+            }
+            assert_eq!(LEDGER_CALLS.with(std::cell::Cell::get), 0, "{what}");
+            assert!(owing.owed(), "{what}");
+            assert_eq!(owing.settled_at(), None, "{what}");
+            assert!(!owing.stopped(), "{what}");
+            assert_eq!(std::fs::read(&file).unwrap(), journal, "{what}");
+            assert_eq!(
+                owing.manager.generations.current().unwrap(),
+                revision,
+                "{what}"
+            );
+        }
+    }
+}
+
+/// The same holds where the zone owes nothing, so the refusal does not come from an owed result:
+/// each writer names the signing, and the journal and the revision stay.
+#[test]
+fn no_writer_runs_for_a_signed_zone_that_owes_nothing() {
+    use crate::command::signing::guard::tests::sign_live;
+    for writer in WRITERS {
+        let owing = owing(false);
+        drop(owing.manager.hold_applying_tried().unwrap());
+        assert!(!owing.owed(), "{writer}");
+        sign_live(&owing.live, &example());
+        let file = crate::command::journal::updates::tests::journal(&owing._dir);
+        let journal = std::fs::read(&file).unwrap();
+        let revision = owing.manager.generations.current().unwrap();
+        let wrote = write(&owing, writer);
+        if writer != "prune" {
+            let words = wrote.expect_err(writer);
+            assert!(
+                words.contains("cannot change a signed zone"),
+                "{writer}: {words}"
+            );
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), journal, "{writer}");
+        assert_eq!(
+            owing.manager.generations.current().unwrap(),
+            revision,
+            "{writer}"
+        );
+    }
+}
+
+/// The try of every owed result, as a generation runs it, reads no clock for a signed zone.
+#[test]
+fn the_try_of_a_signed_zone_reads_no_clock() {
+    let owing = owing(false);
+    crate::command::signing::guard::tests::sign_live(&owing.live, &example());
+    owing
+        .manager
+        .set_wall_clock_for_tests(|| panic!("the try read the clock"));
+    LEDGER_CALLS.with(|calls| calls.set(0));
+    let tried = owing.manager.hold_applying_tried().unwrap();
+    assert!(tried.stopped().is_empty());
+    drop(tried);
+    assert_eq!(LEDGER_CALLS.with(std::cell::Cell::get), 0);
+    assert!(owing.owed());
+}
+
+/// The tick takes a signed zone that is due off its queue, with no failure noted, and the zone
+/// that is due after it takes its checkpoint in the same tick.
+#[test]
+fn the_tick_passes_over_a_signed_zone() {
+    let (_dir, manager, live) = crate::command::journal::updates::tests::serving();
+    crate::command::journal::updates::tests::add_room_zone(&manager);
+    for change in [
+        update("u0", add("z", 9)),
+        crate::command::journal::updates::tests::other_command("o0", 6),
+    ] {
+        manager
+            .zones()
+            .submit_update(change, UnixSeconds::new(100))
+            .unwrap();
+    }
+    let other = zone::ZoneId::new("other-test").unwrap();
+    due_for_room(&manager, &example());
+    due_for_room(&manager, &other);
+    crate::command::signing::guard::tests::sign_live(&live, &example());
+    let ticked = manager.zones().run_one_due_checkpoint(
+        UnixSeconds::new(130),
+        std::time::Instant::now(),
+        false,
+    );
+    // The generation of the other zone is refused by the served policy, which its file does not
+    // hold. That it was chosen is what this test asks.
+    assert!(
+        matches!(&ticked, Some((zone, _)) if *zone == other),
+        "{ticked:?}"
+    );
+    let checkpoints = manager.checkpoints.lock().unwrap();
+    assert!(!checkpoints.due.contains_key(&example()));
+    assert!(!checkpoints.failed.contains_key(&example()));
+}
+
 /// A client update tries the owed result before `wanted`: the entry is gone when `wanted` runs.
 #[test]
 fn a_client_update_tries_before_wanted() {

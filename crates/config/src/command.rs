@@ -447,6 +447,7 @@ mod row_changes;
 mod seams;
 mod secondaries;
 mod set_names;
+mod signing;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod skipped_names;
@@ -5255,9 +5256,16 @@ impl ConfigManager {
             Vec<zone::ZoneId>,
             crate::command::journal::record_recovery::RecordsRecovered,
         )> = None;
+        // The zones that every later step leaves as they are. The commands with a revision come
+        // first and ask for none, so each answer reads the generation that runs after them.
+        let bars = self.start_bars();
         for command in unfinished {
             if command.revision.is_none() && between.is_none() {
-                between = Some(applying.locked().between_passes(now.value(), decides));
+                between = Some(
+                    applying
+                        .locked()
+                        .between_passes(now.value(), decides, &bars),
+                );
             }
             match command.state {
                 CommandState::Staged => match applying.locked().finish(&command) {
@@ -5427,7 +5435,26 @@ impl ConfigManager {
                         recovered.waiting.push(command.id);
                         continue;
                     }
-                    if let places @ [_, ..] = &scan.places_in(&digest, &zones)[..] {
+                    // The change of a signed zone is served only with its signature, so its command
+                    // stays as it is. A command that no journal holds changed nothing, and ends
+                    // below as that of any other zone.
+                    let places = scan.places_in(&digest, &zones);
+                    let barred = zones
+                        .iter()
+                        .chain(&found)
+                        .filter(|_| !places.is_empty())
+                        .filter_map(|zone| zone::ZoneId::new(zone).ok())
+                        .find_map(|zone| bars.of(&zone));
+                    if let Some(reason) = barred {
+                        tracing::warn!(
+                            command = command.id.as_str(),
+                            reason,
+                            "a command waits for the next start"
+                        );
+                        recovered.waiting.push(command.id);
+                        continue;
+                    }
+                    if let places @ [_, ..] = &places[..] {
                         match self.control.finish_in_journals(
                             &command.id,
                             CommandState::Activated,
@@ -5515,7 +5542,9 @@ impl ConfigManager {
 
         let (thawed, rows) = match between {
             Some(between) => between,
-            None => applying.locked().between_passes(now.value(), decides),
+            None => applying
+                .locked()
+                .between_passes(now.value(), decides, &bars),
         };
         recovered.thawed = thawed;
         recovered.repaired = rows.repaired;
@@ -5547,7 +5576,9 @@ impl ConfigManager {
             // same: a thaw in the journal is left alone, so a second try changes nothing, and a
             // read of the generation that failed before does not skip the append. Review found the
             // second try skipped.
-            recovered.thawed.extend(self.finish_thaws(&generation));
+            recovered
+                .thawed
+                .extend(self.finish_thaws(&generation, &bars));
 
             // No usable record with a generation running means the record was
             // lost. Every file that is there then looks like somebody's and
@@ -6001,6 +6032,10 @@ impl crate::command::Locked<'_> {
             Some(parent) => self.recorded_generation(parent)?,
             None => None,
         };
+        // Before the flip, because a pointer that moved cannot be refused any more.
+        let named = generation.parent_revision.is_some();
+        let before = signing::guard::Parent::of(named, parent.as_ref());
+        self.guard_signing(before, &checked.zones, &files)?;
         let changed_zones: std::collections::BTreeSet<zone::ZoneId> = checked
             .zones
             .iter()

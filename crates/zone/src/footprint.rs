@@ -176,8 +176,11 @@ fn overrides(overrides: &Overrides) -> usize {
         .update_forward
         .as_ref()
         .map_or(0, crate::UpdateForward::heap_bound);
+    let signing = overrides.signing.as_ref().map_or(0, |_| {
+        heap_block(2 * size_of::<usize>() + size_of::<crate::SigningPolicy>())
+    });
     sum([
-        networks, transfer, notify, notify_key, notifiers, member, consumer, forward,
+        networks, transfer, notify, notify_key, notifiers, member, consumer, forward, signing,
     ])
 }
 

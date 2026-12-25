@@ -44,9 +44,20 @@ async fn counting_tcp() -> (SocketAddr, Arc<AtomicUsize>) {
     (address, octets)
 }
 
-/// A held and a foreign update of a secondary whose primaries are encrypted get the answer of a
-/// zone with no forward, over UDP and over TCP, and no primary hears them. The control: the same
-/// secondary with plain primaries forwards both. Break: drop the guard.
+/// The two secondaries that forward no update to `primary`: one whose primaries are encrypted, and
+/// one at a name that was served signed before.
+fn guarded(primary: SocketAddr) -> [(&'static str, Secondary); 2] {
+    let mut encrypted = Secondary::of(vec![primary]);
+    encrypted.encrypted = true;
+    let mut withheld = Secondary::of(vec![primary]);
+    withheld.withheld = true;
+    [("encrypted", encrypted), ("withheld", withheld)]
+}
+
+/// A held and a foreign update of a secondary whose primaries are encrypted, or whose name is
+/// withheld, get the answer of a zone with no forward, over UDP and over TCP, and no primary hears
+/// them. The control: the same secondary with plain primaries forwards, though it holds no copy.
+/// Breaks: drop the guard of the encrypted primaries, or the guard of the withheld name.
 #[tokio::test]
 async fn an_update_of_an_encrypted_secondary_is_not_forwarded() {
     for transport in [Transport::Udp, Transport::Tcp] {
@@ -59,18 +70,19 @@ async fn an_update_of_an_encrypted_secondary_is_not_forwarded() {
                 .await
             }
         };
-        let mut encrypted = Secondary::of(vec![primary.address]);
-        encrypted.encrypted = true;
-        let guarded = service(&encrypted);
-        let mut none = Secondary::of(vec![primary.address]);
-        none.rules = None;
-        let today = service(&none);
-        for key in [HELD, FOREIGN] {
-            let (wire, _) = signed(update(), key);
-            let (_, out) = ask(&guarded, &wire, ctx(transport)).await;
-            let (_, before) = ask(&today, &signed(update(), key).0, ctx(transport)).await;
-            assert_eq!(rcode(&out), rcode(&before), "{transport:?} {key}");
-            assert_eq!(tsig_error(&out), tsig_error(&before), "{transport:?} {key}");
+        for (what, secondary) in guarded(primary.address) {
+            let guarded = service(&secondary);
+            let mut none = secondary;
+            none.rules = None;
+            let today = service(&none);
+            for key in [HELD, FOREIGN] {
+                let case = format!("{what} {transport:?} {key}");
+                let (wire, _) = signed(update(), key);
+                let (_, out) = ask(&guarded, &wire, ctx(transport)).await;
+                let (_, before) = ask(&today, &signed(update(), key).0, ctx(transport)).await;
+                assert_eq!(rcode(&out), rcode(&before), "{case}");
+                assert_eq!(tsig_error(&out), tsig_error(&before), "{case}");
+            }
         }
         assert!(
             primary.got().is_empty(),
@@ -88,8 +100,8 @@ async fn an_update_of_an_encrypted_secondary_is_not_forwarded() {
 }
 
 /// An update that passed every gate while its secondary was plain, and waits right before its
-/// forward while a revision makes the zone encrypted at the same primaries, sends no octet once the
-/// pipeline takes that revision: the gate of each send reads the settings that the pipeline serves.
+/// forward while a revision makes the zone encrypted at the same primaries, or its name withheld,
+/// sends no octet once the pipeline takes that revision: the gate of each send reads the settings that the pipeline serves.
 /// Over TCP the primary counts each octet that comes, so a part of a frame counts too.
 /// The answer is a SERVFAIL that says nothing went. The control: a reload that keeps the zone plain
 /// lets the forward go. Breaks: drop the guard; drop the gate of each send and keep the choice to
@@ -97,7 +109,7 @@ async fn an_update_of_an_encrypted_secondary_is_not_forwarded() {
 #[tokio::test]
 async fn a_forward_held_across_a_switch_sends_nothing_after_it() {
     for transport in [Transport::Udp, Transport::Tcp] {
-        for switch in [false, true] {
+        for switch in ["none", "encrypted", "withheld"] {
             let (address, heard): (SocketAddr, Box<dyn Fn() -> usize>) = match transport {
                 Transport::Udp => {
                     let primary = answering(0).await;
@@ -110,25 +122,27 @@ async fn a_forward_held_across_a_switch_sends_nothing_after_it() {
             };
             let plain = Secondary::of(vec![address]);
             let service = service(&plain);
-            let mut encrypted = Secondary::of(vec![address]);
-            encrypted.encrypted = switch;
+            let after = guarded(address)
+                .into_iter()
+                .find(|(what, _)| *what == switch)
+                .map_or_else(|| Secondary::of(vec![address]), |(_, after)| after);
             let barrier = Arc::new(Barrier::new(2));
             hooks::BEFORE_FORWARD.with(|held| *held.borrow_mut() = Some(Arc::clone(&barrier)));
             let (wire, _) = signed(update(), FOREIGN);
             let revision = async {
                 barrier.wait().await;
-                service.reload_zones(encrypted.zones(), None);
+                service.reload_zones(after.zones(), None);
                 barrier.wait().await;
             };
             let ((_, out), ()) = tokio::join!(ask(&service, &wire, ctx(transport)), revision);
             hooks::BEFORE_FORWARD.with(|held| *held.borrow_mut() = None);
             tokio::time::sleep(Duration::from_millis(100)).await;
             match switch {
-                true => {
-                    assert_eq!(heard(), 0, "{transport:?}: an octet went after the switch");
-                    assert_eq!(rcode(&out), Rcode::SERVFAIL, "{transport:?}");
+                "encrypted" | "withheld" => {
+                    assert_eq!(heard(), 0, "{transport:?}: an octet went after {switch}");
+                    assert_eq!(rcode(&out), Rcode::SERVFAIL, "{transport:?} {switch}");
                 }
-                false => {
+                _ => {
                     assert!(heard() > 0, "{transport:?}: the control");
                     assert_eq!(
                         tsig_error(&out),

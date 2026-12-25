@@ -12,7 +12,7 @@ use crate::command::tests::{ZONE_RECORDS, roots_of};
 use crate::command::{Payload, Replayed};
 use settings::live::Live;
 
-const NOW: i64 = 1_791_374_400;
+pub(in crate::command) const NOW: i64 = 1_791_374_400;
 
 /// A restore with a fixed id that puts the ledger of the archive in place and no key file.
 #[cfg(debug_assertions)]
@@ -64,13 +64,13 @@ fn holds_fields(line: &str, fields: &[&str]) {
 }
 
 /// The state root of `dir`.
-fn state_root(dir: &tempfile::TempDir) -> std::path::PathBuf {
+pub(in crate::command) fn state_root(dir: &tempfile::TempDir) -> std::path::PathBuf {
     dir.path().join("state")
 }
 
 /// What a start gives a test: the manager, where it publishes, what the witness found, and the
 /// replay.
-type Started = (
+pub(in crate::command) type Started = (
     ConfigManager,
     Arc<Live>,
     WitnessStarted,
@@ -79,7 +79,11 @@ type Started = (
 
 /// A start over `dir` at `now` in the order of the binary: the witness, the recovery, `before`
 /// as the reconcile of the start, then the replay and its publish into `live`.
-fn started(dir: &tempfile::TempDir, now: i64, before: impl FnOnce(&ConfigManager)) -> Started {
+pub(in crate::command) fn started(
+    dir: &tempfile::TempDir,
+    now: i64,
+    before: impl FnOnce(&ConfigManager),
+) -> Started {
     let live = Arc::new(Live::starting());
     let manager = ConfigManager::open(&roots_of(dir))
         .unwrap()
@@ -97,7 +101,11 @@ fn started(dir: &tempfile::TempDir, now: i64, before: impl FnOnce(&ConfigManager
 /// A generation that a process with no witness writes over `dir` at `now`, as a command of the
 /// command line with the server stopped. The generation path judges nothing there, so the next
 /// start meets what `write` left, and its serve gate judges it.
-fn offline(dir: &tempfile::TempDir, now: i64, write: impl FnOnce(&ConfigManager)) {
+pub(in crate::command) fn offline(
+    dir: &tempfile::TempDir,
+    now: i64,
+    write: impl FnOnce(&ConfigManager),
+) {
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
     manager.recover(UnixSeconds::new(now)).unwrap();
     write(&manager);
@@ -105,7 +113,7 @@ fn offline(dir: &tempfile::TempDir, now: i64, write: impl FnOnce(&ConfigManager)
 
 /// The replay of the start on the running revision, with a publish into `live` that lands where
 /// `lands`, and fails as a crash before the publish where it does not.
-fn replay(
+pub(in crate::command) fn replay(
     manager: &ConfigManager,
     live: &Arc<Live>,
     lands: bool,
@@ -127,7 +135,7 @@ fn replay(
 
 /// Add the zone `label.test` at serial `serial` through a generation, as an edit of the
 /// configuration root does.
-fn add_zone(manager: &ConfigManager, label: &str, serial: u32, now: i64) {
+pub(in crate::command) fn add_zone(manager: &ConfigManager, label: &str, serial: u32, now: i64) {
     let files = |name: &str, content: String| Payload::CreateFile {
         path: std::path::PathBuf::from(format!("zones/{label}-test/{name}")),
         content,
@@ -154,7 +162,7 @@ fn add_zone(manager: &ConfigManager, label: &str, serial: u32, now: i64) {
 }
 
 /// The lowercased wire form of `text`.
-fn wire(text: &str) -> Vec<u8> {
+pub(in crate::command) fn wire(text: &str) -> Vec<u8> {
     dns_proto::Name::from_text(text)
         .unwrap()
         .wire()
@@ -174,7 +182,7 @@ fn row<'a>(rows: &'a state::WitnessRows, apex: &str) -> Option<&'a WitnessRow> {
 
 /// The stop of the zone `id` as `live` serves it: `None` where it is not in the set, and
 /// `Some(None)` where it serves.
-fn stop_in(live: &Live, id: &str) -> Option<Option<String>> {
+pub(in crate::command) fn stop_in(live: &Live, id: &str) -> Option<Option<String>> {
     live.load()
         .zones
         .iter()

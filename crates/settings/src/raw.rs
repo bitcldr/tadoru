@@ -1450,6 +1450,9 @@ pub struct Zone {
     /// whole. A `[transfer]` table with no rule, or `allow = []`, closes the zone. On a primary, a
     /// secondary, a catalog zone or a secondary catalog zone.
     pub transfer: Option<ZoneTransfer>,
+    /// How this server signs the zone, `[signing]`. On a primary alone. This build checks the table
+    /// and signs no zone yet, so it refuses `enabled = true`.
+    pub signing: Option<ZoneSigning>,
     /// `[member]`: the settings that each member of a secondary catalog zone takes where its own
     /// `zone.toml` and its first `[[group]]` write none. On a secondary catalog zone alone.
     pub member: Option<MemberSettings>,
@@ -1540,6 +1543,27 @@ pub struct MemberSettings {
     /// Who can transfer a member, as `[[member.transfer.allow]]` or `[[group.transfer.allow]]`
     /// rules, in the form of `[[transfer.allow]]` of `zone.toml`.
     pub transfer: Option<ZoneTransfer>,
+}
+
+/// `[signing]` of `zone.toml`: how this server signs a primary with DNSSEC.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ZoneSigning {
+    /// Whether the zone is signed. Off unless set, and this build refuses `true`.
+    pub enabled: Option<bool>,
+    /// The algorithm of the key: `ecdsap256sha256`, which is the default, `ed25519`, or
+    /// `rsasha256` for a key that was made elsewhere.
+    pub algorithm: Option<String>,
+    /// Whether the zone has two keys, one that signs the zone and one that signs the keys. Off
+    /// unless set, and this build refuses `true`.
+    pub split_keys: Option<bool>,
+    /// How the zone proves that a name is not there: `nsec`, which is the default, or `nsec3`.
+    pub denial: Option<String>,
+    /// How many days a signature holds, 14 to 90, and 30 by default.
+    pub signature_days: Option<u16>,
+    /// How many days the key that signs the zone stays, on a zone with two keys alone. This build
+    /// has no such zone, so it refuses the key.
+    pub zsk_days: Option<u16>,
 }
 
 /// `[update]` of `zone.toml`: the rules of the update policy of a primary, or the rules of the
@@ -1950,6 +1974,7 @@ mod tests {
             member_names: Some(vec![String::from("example.com")]),
             max_members: Some(50),
             transfer: Some(ZoneTransfer { allow: None }),
+            signing: Some(ZoneSigning::default()),
             member: Some(MemberSettings::default()),
             group: Some(Vec::new()),
             member_of: Some(String::from("catalog-example")),
@@ -1988,6 +2013,7 @@ mod tests {
         out.push(String::from("take"));
         out.push(String::from("update.allow"));
         out.extend(settings(&rule));
+        out.extend(settings(&ZoneSigning::default()));
         out.push(String::from("update.aging"));
         out.extend(settings(&aging));
         out.push(String::from("update.forward"));

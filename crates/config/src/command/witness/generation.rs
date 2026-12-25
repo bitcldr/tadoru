@@ -355,8 +355,14 @@ impl crate::command::Locked<'_> {
                 gate.stops.push((id.clone(), doubt.reason(id)));
                 continue;
             }
-            if held.past_bound.contains_key(&apex)
-                || matches!(held.stop_of(zone), Some(Stop::Lasting(_) | Stop::Spent(_)))
+            // A zone with a signing policy serves the serial of its signed form, and no zone of
+            // this set has the form yet.
+            if zone.overrides().signing().is_some()
+                || held.past_bound.contains_key(&apex)
+                || matches!(
+                    held.stop_of(zone),
+                    Some(Stop::Lasting(_) | Stop::Spent(_) | Stop::Signing(_))
+                )
                 || (held.seed_owed && row.is_none())
                 || doubted.contains(id)
             {

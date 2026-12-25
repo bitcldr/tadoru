@@ -110,6 +110,7 @@ pub(super) const ZONE: &[Row] = &[
     row("dnssec", DNSSEC),
     row("rebind_protection", Rule::Value),
     row("update", Rule::Table(UPDATE)),
+    row("signing", Rule::Table(SIGNING)),
     row("default_ttl", Rule::Value),
     row("ns_ttl", Rule::Value),
     row("record_expiry", Rule::Value),
@@ -167,6 +168,19 @@ const MEMBER: &[Row] = &[
     row("record_expiry", Rule::Value),
     row("serial", SERIAL),
     row("transfer", Rule::Table(ZONE_TRANSFER)),
+];
+
+/// `[signing]` of `zone.toml`.
+const SIGNING: &[Row] = &[
+    row("enabled", Rule::Value),
+    row(
+        "algorithm",
+        Rule::Word(&["ecdsap256sha256", "ed25519", "rsasha256"]),
+    ),
+    row("split_keys", Rule::Value),
+    row("denial", Rule::Word(&["nsec", "nsec3"])),
+    row("signature_days", Rule::Value),
+    row("zsk_days", Rule::Value),
 ];
 
 /// `[update]` of `zone.toml`.

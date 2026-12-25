@@ -425,7 +425,7 @@ impl Zone {
                 apex: self.apex.clone(),
             });
         }
-        if let Some(reason) = self.stopped() {
+        if let Some(reason) = self.explicit_stop() {
             return Err(ReplayError::Stopped {
                 apex: self.apex.clone(),
                 reason: reason.to_owned(),

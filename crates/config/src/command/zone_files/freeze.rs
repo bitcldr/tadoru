@@ -94,6 +94,7 @@ impl ConfigManager {
             let applying = self.hold_applying()?;
             // A zone that owes the result of a change of records tries it first, and is in the
             // way where it stays owed, so the refusal is kept under no key.
+            self.signing_refusal(zone)?;
             applying.locked().tried_refusal(zone)?;
             if let Err(error) = applying.locked().refused_at_once(zone) {
                 return Err(self.kept_refusal(keyed, &id, &origin, &summary, error, now));
@@ -105,6 +106,7 @@ impl ConfigManager {
         // Every owed result is tried again with the lock, as for every generation, a result that
         // the zone came to owe between the two locks included.
         let mut tried = self.hold_applying_tried()?;
+        self.signing_refusal(zone)?;
         self.owed_refusal(zone)?;
         let answer = tried.locked().refused_at_once(zone).and_then(|revision| {
             self.freeze_locked(

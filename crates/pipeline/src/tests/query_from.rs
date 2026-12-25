@@ -1018,3 +1018,50 @@ async fn the_list_reads_the_address_that_a_proxy_names() {
         assert_eq!(message.rcode(), rcode, "{peer} naming {claimed}");
     }
 }
+
+/// A withheld name gives SERVFAIL to every client that this server resolves for, also to one that
+/// the `query_from` of `[zones]` leaves out. Such a client goes past a zone to the forward or to
+/// the zone of this build at the name, and neither may answer for a name that was served signed.
+/// The control: with nothing withheld, the forward and the built-in zone answer that client.
+/// Break: a withheld name with no list of its own.
+#[tokio::test]
+async fn a_withheld_name_answers_no_client_outside_the_list() {
+    for (case, apex, asked_for) in [
+        ("a forward", "lab.example.net", "www.lab.example.net"),
+        (
+            "a zone of this build",
+            "10.in-addr.arpa",
+            "1.0.0.10.in-addr.arpa",
+        ),
+    ] {
+        for withheld in [true, false] {
+            let (router, routed) =
+                answering_upstream(vec![address_of(asked_for, [203, 0, 113, 11])]).await;
+            let names = [(name_of(apex), Arc::from("signed-before: a test"))];
+            let bare = served_zones_from(&[("home-test", "home.test.", HOME)]);
+            let zones = match withheld {
+                true => Arc::new(bare.with_withheld(&names)),
+                false => bare,
+            };
+            let forwards = match case {
+                "a forward" => vec![forward_to(apex, socket_at(&router.addresses()[0]))],
+                _ => Vec::new(),
+            };
+            let service = DnsService::new().built_with(Settings {
+                zones,
+                forwards: tadoru_core::Forwards::of(forwards),
+                zone_query_from: ranges(&["192.168.1.0/24"]),
+                ..settings()
+            });
+            for client in [INSIDE, OUTSIDE] {
+                let name = wire_of(asked_for);
+                let from = (client, Transport::Udp);
+                let (message, ..) = asked(&service, &name, RecordType::A, true, from).await;
+                let is_failure = message.rcode() == Rcode::SERVFAIL;
+                assert_eq!(is_failure, withheld, "{case}, {client}: {message:?}");
+            }
+            let heard = routed.load(Ordering::Relaxed) > 0;
+            assert_eq!(heard, case == "a forward" && !withheld, "{case}");
+        }
+    }
+}

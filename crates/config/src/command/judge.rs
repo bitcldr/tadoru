@@ -3,7 +3,7 @@
 
 use crate::command::{
     Command, CommandError, Judged, NextSet, Payload, Run, UnverifiedParent, escapes, is_hand_edit,
-    validate, zone_files,
+    signing, validate, zone_files,
 };
 use settings::error::ConfigError;
 use tadoru_core::Revision;
@@ -139,6 +139,16 @@ impl crate::command::Locked<'_> {
                 parent
             }
             None => None,
+        };
+        // No generation changes a zone that this server signs. An adoption takes what a start or a
+        // restore finds, because a refusal there ends the start: the stop of the names that the
+        // store protects holds such a zone.
+        let signed = match command.payload {
+            Payload::Adopt => Vec::new(),
+            _ => {
+                let before = signing::guard::Parent::of(current.is_some(), parent.as_ref());
+                self.guard_signing(before, &checked.zones, files)?
+            }
         };
         // A hand edit of a dynamic zone is refused.
         self.check_hand_edit(&command.payload, parent.as_ref(), files)?;
@@ -304,6 +314,9 @@ impl crate::command::Locked<'_> {
         let salted = checked.salted.clone();
         let (mut snapshot, replay) =
             self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone), run)?;
+        if let Some(zones) = self.carry_signed(&snapshot.zones, &signed)? {
+            snapshot.zones = std::sync::Arc::new(zones);
+        }
         // The verdict of the clock gate, for a turn on that judges a time against `now`, as the
         // check of the negative trust anchors above reads it.
         let clock = self.clock.as_ref().map(|gate| {

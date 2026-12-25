@@ -1356,3 +1356,26 @@ fn a_failed_write_leaves_the_decision_to_a_second_call() {
     assert!(store.settles(&new.command, &at_a, AT).unwrap().is_ended());
     assert_eq!(at(&store, "a.test"), Some((1, 8, 2)));
 }
+
+/// The list of the open apexes holds each apex with a target that is owed or a cleanup that is
+/// left, once, and it is empty after the last of them. The applier lets no unsigned zone answer
+/// there. Break: read the owed targets alone, and the apex of the old key file goes out too early.
+#[test]
+fn the_open_apexes_last_until_the_cleanup() {
+    let (_dir, store) = store();
+    let g = command("g");
+    let (a, b) = (apex("a.test"), apex("b.test"));
+    let targets = vec![leaves("a.test", None, None), signed("b.test", None, 3)];
+    store
+        .decides(&decision("g", GENERATION, targets), AT)
+        .unwrap();
+    let mut both = vec![a.clone(), b.clone()];
+    both.sort();
+    assert_eq!(rows(&store).open, both);
+    store.settles(&g, &[b], AT).unwrap();
+    assert_eq!(rows(&store).open, vec![a.clone()], "the target is owed");
+    store.settles(&g, std::slice::from_ref(&a), AT).unwrap();
+    assert_eq!(rows(&store).open, vec![a.clone()], "the cleanup is left");
+    assert!(store.cleans(&g, &a, Some([5; 32])).unwrap().is_ended());
+    assert_eq!(rows(&store).open, Vec::<Vec<u8>>::new());
+}

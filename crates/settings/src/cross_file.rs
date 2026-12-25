@@ -138,7 +138,8 @@ pub fn check_groups(
 ///
 /// A stopped zone takes part by its name alone. It answers SERVFAIL for every name in it. Its files
 /// can lack what its journal holds, so what it delegates and what its ANAMEs ask for are not known.
-/// So stopping a zone never adds a refusal.
+/// So stopping a zone never adds a refusal. A name that the set withholds with no zone there adds
+/// none either: the files stand as if it were not withheld ([`Zones::as_configured`]).
 ///
 /// The stub zones `stubs` are checked against the zones here too ([`zone::Stubs::check_against`]),
 /// on every set as it is served: an update that removes the cut above a stub is refused, and one
@@ -162,6 +163,8 @@ fn zones_read_as(
     stubs: &zone::Stubs,
     cuts: Cuts,
 ) -> Result<(), ConfigError> {
+    let configured = zones.as_configured();
+    let zones = configured.as_ref();
     no_forward_lands_in_a_zone(root, server, zones, cuts)?;
     stubs
         .check_against(zones)
