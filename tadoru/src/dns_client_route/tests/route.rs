@@ -69,9 +69,8 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
         checking: Arc::new(tokio::sync::Semaphore::new(api::CHECKING_AT_ONCE)),
         looking: Arc::new(tokio::sync::Semaphore::new(api::LOOKING_AT_ONCE)),
         hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
-        comparing: Arc::new(tokio::sync::Semaphore::new(
-            api::difference::COMPARING_AT_ONCE,
-        )),
+        comparing: api::difference::places(),
+        narrowing: api::difference::places(),
         scanning: Arc::new(tokio::sync::Semaphore::new(api::SCANNING_AT_ONCE)),
         bodies: Arc::default(),
         queries: None,

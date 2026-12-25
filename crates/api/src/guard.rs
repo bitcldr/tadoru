@@ -1753,3 +1753,7 @@ mod zone_tests;
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod zone_kind_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod history_tests;

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use settings::changes::{Change, SettingValues};
 use tadoru_core::Revision;
 
-use super::{BUDGET, DifferencePage, Pair, after_a_failed_read, compared, listing, page};
+use super::{BUDGET, DifferencePage, Pair, Reader, after_a_failed_read, compared, listing, page};
 use crate::problem::Problem;
 use crate::{ApiState, auth};
 
@@ -35,6 +35,12 @@ pub struct MadeChange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, value_type = Option<String>)]
     pub next: Option<PathBuf>,
+    /// `true` where the revision also changed a file that the account cannot view, on this page or on
+    /// another one. Absent where it did not, and for an account that can view each part of the
+    /// configuration.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schema(value_type = Option<bool>, nullable = false)]
+    pub hidden: bool,
 }
 
 /// What a revision changed in one file.
@@ -62,7 +68,8 @@ pub struct ChangedSetting {
     /// list, a table as an object. Absent where the file did not hold it: the default applied.
     /// Inside a setting of transfers over TLS, a pin, a network and a flag show where each
     /// decodes, and fixed words show in place of every other value and of each TSIG key name of a
-    /// rule.
+    /// rule. In `catalog`, `catalog_leaving` and `member_of`, fixed words stand for a zone that the
+    /// account cannot view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Value)]
     pub before: Option<serde_json::Value>,
@@ -101,7 +108,8 @@ impl ChangedFile {
 /// server keeps the 10 configurations before the one that runs. For an older revision, read the
 /// names in the `changed` of its row.
 ///
-/// Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `history`. The answer holds the parts of
+/// the configuration that the account can view, and says where something else changed.
 #[utoipa::path(
     get,
     path = "/api/revisions/{revision}/changes",
@@ -129,7 +137,7 @@ pub(crate) async fn changes(
     client: crate::guard::Client,
     asked: Result<axum::extract::Query<DifferencePage>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(
+    let caller = match auth::reader_or_socket(
         &state,
         &headers,
         local,
@@ -139,25 +147,27 @@ pub(crate) async fn changes(
     )
     .await
     {
-        return problem.into_response();
-    }
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
     let (target, after, limit) = match super::asked(&revision, asked) {
         Ok(asked) => asked,
         Err(problem) => return problem.into_response(),
     };
+    let reader = Reader::of(&state, &caller);
     compared(&state, move |config| {
-        made(config, target, after.as_deref(), limit)
+        made(config, target, (after.as_deref(), limit), reader.as_ref())
     })
     .await
 }
 
 /// The body of one page: `target` against the revision that ran before it, past `after`, at most
-/// `limit` files.
+/// `limit` files, and of them what `reader` can view.
 fn made(
     config: &config::ConfigManager,
     target: u64,
-    after: Option<&Path>,
-    limit: usize,
+    (after, limit): (Option<&Path>, usize),
+    reader: Option<&Reader>,
 ) -> Result<Vec<u8>, Problem> {
     let not_kept = || Problem::not_found(format!("revision {target} is not kept"));
     let none_before =
@@ -184,23 +194,22 @@ fn made(
             .recorded_digests(Revision::new(revision))
             .map_err(|error| Problem::storage("The history could not be read", error))
     };
-    let pair = Pair {
+    let mut pair = Pair {
         running: before,
         target,
         before: digests(before)?,
         after: digests(target)?,
     };
     let mut body = format!("{{\"revision\":{target},\"before\":{before},\"files\":[").into_bytes();
+    let hidden = reader.is_some_and(|reader| reader.narrow(config, &mut pair));
     let read = |revision: u64, path: &Path| config.file_of(Revision::new(revision), path);
-    let next = match page(
-        &pair,
-        after,
-        limit,
-        BUDGET,
-        &mut body,
-        read,
-        ChangedFile::of,
-    ) {
+    let shown = |file, change, mut settings: Option<Vec<SettingValues>>| {
+        if let (Some(reader), Some(settings)) = (reader, &mut settings) {
+            reader.withhold(settings);
+        }
+        ChangedFile::of(file, change, settings)
+    };
+    let next = match page(&pair, after, limit, BUDGET, &mut body, read, shown) {
         Ok(page) => page.next,
         Err(failed) => {
             // A prune between the listing and the read took the older one first.
@@ -217,6 +226,9 @@ fn made(
         body.extend_from_slice(b",\"next\":");
         serde_json::to_writer(&mut body, next)
             .map_err(|error| Problem::storage("The changes could not be written", error))?;
+    }
+    if hidden {
+        body.extend_from_slice(b",\"hidden\":true");
     }
     body.push(b'}');
     Ok(body)

@@ -3253,7 +3253,8 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 The generation history, newest first, one page at a time.
 
-Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
+Role: `admin`, `operator` or `viewer`, or the right `view` on `history`. The answer holds the parts of
+the configuration that the account can view, and says where something else changed.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -3268,7 +3269,7 @@ Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | For an account that cannot view each part of the configuration: two such pages are made already and none ended within 5 seconds (`busy-comparing`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
 
 ```bash
 curl -s --unix-socket $S -H "$A" \
@@ -3313,7 +3314,8 @@ values. It needs the configuration of the revision and of the one that ran befor
 server keeps the 10 configurations before the one that runs. For an older revision, read the
 names in the `changed` of its row.
 
-Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
+Role: `admin`, `operator` or `viewer`, or the right `view` on `history`. The answer holds the parts of
+the configuration that the account can view, and says where something else changed.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -3376,7 +3378,8 @@ The same comparison as the `changed` of a row, with the running revision before 
 revision of the path after, with no bound of files or settings and with the values. A
 revision whose change failed answers the 422 that a rollback to it answers.
 
-Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
+Role: `admin`, `operator` or `viewer`, or the right `view` on `history`. The answer holds the parts of
+the configuration that the account can view, and says where something else changed.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -5831,7 +5834,7 @@ One setting that a revision changed, with the value before it and the value afte
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `after` | object | no | The value of the revision, as JSON as `before` is. Absent where its file does not hold it: the default applies. |
-| `before` | object | no | The value before the revision, as JSON of the type of the setting: a number, a string, a list, a table as an object. Absent where the file did not hold it: the default applied. Inside a setting of transfers over TLS, a pin, a network and a flag show where each decodes, and fixed words show in place of every other value and of each TSIG key name of a rule. |
+| `before` | object | no | The value before the revision, as JSON of the type of the setting: a number, a string, a list, a table as an object. Absent where the file did not hold it: the default applied. Inside a setting of transfers over TLS, a pin, a network and a flag show where each decodes, and fixed words show in place of every other value and of each TSIG key name of a rule. In `catalog`, `catalog_leaving` and `member_of`, fixed words stand for a zone that the account cannot view. |
 | `setting` | string | yes | The dotted name, as `changed` of a revision gives it. |
 
 <a id="schema-changes"></a>
@@ -6347,6 +6350,7 @@ What a rollback to `revision` changes now, one page of files in the order of the
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `files` | array of [`FileDifference`](#schema-filedifference) | yes | The files whose digests differ, each with every setting that differs and its two values. Empty for the running revision. |
+| `hidden` | boolean | no | `true` where the rollback also changes a file that the account cannot view, on this page or on another one. Absent where it does not, and for an account that can view each part of the configuration. It speaks of files: a rollback also changes the state of each zone that has a journal, and it needs the right on those zones too. |
 | `next` | string | no | The `after` of the next page: the last file of this page. Absent on the last page. |
 | `revision` | integer | yes | The revision of the path, whose content a rollback brings back. |
 | `running` | integer | yes | The revision that runs, which the files are compared with. A later page can name another one where a change landed in between, and then the reader starts again. |
@@ -7610,6 +7614,7 @@ What one revision changed, one page of files in the order of their paths.
 | --- | --- | --- | --- |
 | `before` | integer | yes | The revision that ran before it, which the files are compared with. |
 | `files` | array of [`ChangedFile`](#schema-changedfile) | yes | The files that the revision changed, each with every setting that differs and its two values. |
+| `hidden` | boolean | no | `true` where the revision also changed a file that the account cannot view, on this page or on another one. Absent where it did not, and for an account that can view each part of the configuration. |
 | `next` | string | no | The `after` of the next page: the last file of this page. Absent on the last page. |
 | `revision` | integer | yes | The revision that made the change. |
 
@@ -8709,6 +8714,7 @@ One revision, as the history shows it.
 | `at` | integer | yes | When it was recorded, in seconds since the Unix epoch. |
 | `changed` | [`Changes`](#schema-changes) | no | The files that the revision changed, and the settings of each, by name and with no value. A refused change has it too: what it tried to change. Absent for a row recorded before the ledger recorded what a revision changed, for a change refused before it built a set of files (such as a stale `If-Match`), and where the server could not record it, which it logs as a warning. |
 | `command` | string | yes | The command that asked for it. A client whose change timed out with no key to retry with looks for this. |
+| `hidden` | boolean | no | `true` where the revision changed a file or thawed a zone that the account cannot view, or where nobody can tell what it changed. `changed` then holds what the account can view, `command` is `hidden`, and `actor` is absent. Absent for every other row. An account that cannot view each part of the configuration reads a `summary` made from the files that it can view, and fixed words in `problem`, on every row, because the words of a change can name something else. It reads an `actor` and a `command` for the origin `api` alone. |
 | `origin` | [`RevisionOrigin`](#schema-revisionorigin) | yes | Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`, `expiry` or `catalog`. An expiry sweep makes no revision, so no row of the history has `expiry`. A sync of a secondary catalog zone is `catalog`, with the catalog as the actor. |
 | `problem` | string | no | Why it was refused. Absent for a change that was applied. |
 | `restorable` | boolean | yes | `true` where a rollback to this revision can find its content now: the row holds a record that names the revision, `generations/<revision>/` is on disk, the revision does not run, and the row does not say `failed`. A fact of the moment of the read, not a promise: a prune can delete the directory before the rollback, which then answers 422. |
@@ -9204,7 +9210,7 @@ One setting that a rollback changes, with the value that runs and the value that
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `restored` | object | no | The value that the rollback brings back, as JSON as `running` is. Absent where that file does not hold it: the default applies after the rollback. |
-| `running` | object | no | The value that runs, as JSON of the type of the setting: a number, a string, a list, a table as an object. Absent where the running file does not hold it: the default applies. Inside a setting of transfers over TLS, a pin, a network and a flag show where each decodes, and fixed words show in place of every other value and of each TSIG key name of a rule. |
+| `running` | object | no | The value that runs, as JSON of the type of the setting: a number, a string, a list, a table as an object. Absent where the running file does not hold it: the default applies. Inside a setting of transfers over TLS, a pin, a network and a flag show where each decodes, and fixed words show in place of every other value and of each TSIG key name of a rule. In `catalog`, `catalog_leaving` and `member_of`, fixed words stand for a zone that the account cannot view. |
 | `setting` | string | yes | The dotted name, as `changed` of a revision gives it. |
 
 <a id="schema-setup"></a>

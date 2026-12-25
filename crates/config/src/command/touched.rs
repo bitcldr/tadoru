@@ -184,7 +184,7 @@ pub fn apex_in(snapshot: &settings::Snapshot, id: &ZoneId) -> Option<Name<'stati
 }
 
 /// The files of one side of a comparison: their digests, and a way to read one.
-struct Side<'a> {
+pub(super) struct Side<'a> {
     digests: BTreeMap<PathBuf, [u8; 32]>,
     source: Source<'a>,
 }
@@ -196,18 +196,18 @@ enum Source<'a> {
 }
 
 /// A file that is there and does not read.
-struct Unread;
+pub(super) struct Unread;
 
 /// The files that a source of the block lists reads.
 #[derive(Default)]
-struct Lists {
+pub(super) struct Lists {
     named: BTreeSet<PathBuf>,
     /// A `blocking.toml` did not read, so each file can be one of them.
     unread: bool,
 }
 
 impl Lists {
-    fn of(sides: &[&Side<'_>]) -> Self {
+    pub(super) fn of(sides: &[&Side<'_>]) -> Self {
         let mut lists = Self::default();
         for side in sides {
             match side.read(Path::new(settings::blocking::FILE)) {
@@ -221,7 +221,12 @@ impl Lists {
         lists
     }
 
-    fn hold(&self, path: &Path) -> bool {
+    /// Whether each `blocking.toml` read.
+    pub(super) fn read(&self) -> bool {
+        !self.unread
+    }
+
+    pub(super) fn hold(&self, path: &Path) -> bool {
         self.named.contains(path)
     }
 
@@ -272,12 +277,41 @@ impl<'a> Side<'a> {
         }
     }
 
+    /// The digest of the file at `path`, where this side holds one.
+    pub(super) fn digest(&self, path: &Path) -> Option<&[u8; 32]> {
+        self.digests.get(path)
+    }
+
+    /// The digest of each file.
+    pub(super) fn digests(&self) -> &BTreeMap<PathBuf, [u8; 32]> {
+        &self.digests
+    }
+
+    /// The zones that the revision thawed, though no file of them has to differ. The moves of serials in
+    /// the record say nothing here: a record also holds the moves of an earlier revision that are not in
+    /// the configuration root yet, and a row names the `records.zone` of each move of its own.
+    pub(super) fn thawed(&self) -> BTreeSet<ZoneId> {
+        let Source::Record(record, _) = &self.source else {
+            return BTreeSet::new();
+        };
+        let ids = record.thaws.iter().map(|thaw| &thaw.zone);
+        ids.filter_map(|id| ZoneId::new(id).ok()).collect()
+    }
+
+    /// The revision that this one was made from.
+    pub(super) fn parent(&self) -> Option<Revision> {
+        match &self.source {
+            Source::Record(record, _) => record.parent_revision,
+            Source::Set(_) => None,
+        }
+    }
+
     fn holds(&self, path: &Path) -> bool {
         self.digests.contains_key(path)
     }
 
     /// The apex of zone `id`, or `None` where this side holds no such zone.
-    fn apex(&self, id: &ZoneId) -> Option<Result<Name<'static>, Unread>> {
+    pub(super) fn apex(&self, id: &ZoneId) -> Option<Result<Name<'static>, Unread>> {
         let meta = meta_of(id);
         let bytes = match self.read(&meta) {
             Ok(bytes) => bytes?,
@@ -302,7 +336,7 @@ impl<'a> Side<'a> {
     }
 }
 
-fn meta_of(id: &ZoneId) -> PathBuf {
+pub(super) fn meta_of(id: &ZoneId) -> PathBuf {
     Path::new(crate::ZONES_DIR).join(id.as_str()).join(META)
 }
 
@@ -507,7 +541,7 @@ impl ConfigManager {
     }
 
     /// The files of `revision`, by its record in the ledger.
-    fn recorded_side(&self, revision: Revision) -> Option<Side<'static>> {
+    pub(super) fn recorded_side(&self, revision: Revision) -> Option<Side<'static>> {
         let record = self.recorded_generation(revision).ok().flatten()?;
         Some(Side::of_record(
             record,

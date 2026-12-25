@@ -66,6 +66,94 @@ pub struct RevisionRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub changed: Option<settings::changes::Changes>,
+    /// `true` where the revision changed a file or thawed a zone that the account cannot view, or where
+    /// nobody can tell what it changed. `changed` then holds what the account can view, `command` is `hidden`, and
+    /// `actor` is absent. Absent for every other row. An account that cannot view each part of the
+    /// configuration reads a `summary` made from the files that it can view, and fixed words in
+    /// `problem`, on every row, because the words of a change can name something else. It reads an
+    /// `actor` and a `command` for the origin `api` alone.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(value_type = Option<bool>, nullable = false)]
+    pub hidden: bool,
+}
+
+/// The `problem` of a refused change for an account that cannot view each part of the configuration.
+const REFUSED: &str =
+    "it was refused, and the reason can name something that this account cannot view";
+
+/// The most files that a summary names.
+const NAMED: usize = 3;
+
+impl RevisionRow {
+    /// Leave in this row what `caller`, who cannot view each part of the configuration, can view of what
+    /// the revision changed. The words that the ledger holds go in each case: a summary quotes a value or
+    /// names a file that did not change, and a reason names whatever a check met.
+    fn shown_to(&mut self, caller: &auth::Caller, parts: &mut config::command::parts::Parts<'_>) {
+        use config::command::parts::Before;
+        let revision = self.revision;
+        let views = |needed: Vec<tadoru_core::rights::Touched>| {
+            needed.iter().all(|part| caller.rights.allows(part))
+        };
+        let mut files = Vec::new();
+        self.hidden = true;
+        if let Some(changed) = &mut self.changed {
+            let all = changed.files.len();
+            changed
+                .files
+                .retain(|file| views(parts.needed(&file.file, Before::Parent, revision)));
+            // The records of the ledger know the files that the row only counts.
+            let counted = changed.more == 0
+                || parts.changed(revision).is_some_and(|paths| {
+                    let mut paths = paths.iter();
+                    paths.all(|path| views(parts.needed(path, Before::Parent, revision)))
+                });
+            let mut whole = changed.files.len() == all && counted;
+            if !whole {
+                changed.more = 0;
+            }
+            // A change with no file changed the state of a zone, or repeated what ran.
+            let refused = self.state == RevisionState::Failed;
+            if whole && !refused {
+                let beside = parts.needed_for_thaws(revision);
+                whole = views(beside.clone()) && !(changed.files.is_empty() && beside.is_empty());
+            }
+            whole &= !(refused && changed.files.is_empty());
+            self.hidden = !whole;
+            files = changed
+                .files
+                .iter()
+                .map(|file| file.file.display().to_string())
+                .collect();
+            files.extend(
+                (0..changed.more)
+                    .take(1)
+                    .map(|_| String::from("more files")),
+            );
+        }
+        self.summary = summary_of(&files, self.hidden);
+        self.problem = self.problem.take().map(|_| String::from(REFUSED));
+        if self.hidden || self.origin != RevisionOrigin::Api {
+            self.command = String::from("hidden");
+            self.actor = None;
+        }
+    }
+}
+
+/// The summary of a row from the files that the account can view.
+fn summary_of(files: &[String], hidden: bool) -> String {
+    let mut named: Vec<String> = files.iter().take(NAMED).cloned().collect();
+    if files.len() > NAMED {
+        named.push(String::from("more files"));
+    }
+    match (named.is_empty(), hidden) {
+        (true, true) => String::from("a change of something that this account cannot view"),
+        (true, false) => String::from("a change of the state of a zone"),
+        (false, true) => format!(
+            "a change of {}, and of something that this account cannot view",
+            named.join(", ")
+        ),
+        (false, false) => format!("a change of {}", named.join(", ")),
+    }
 }
 
 /// What `GET /api/revisions` asks for: one page of the history.
@@ -115,7 +203,8 @@ impl RevisionPage {
 
 /// The generation history, newest first, one page at a time.
 ///
-/// Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `history`. The answer holds the parts of
+/// the configuration that the account can view, and says where something else changed.
 #[utoipa::path(
     get,
     path = "/api/revisions",
@@ -127,6 +216,7 @@ impl RevisionPage {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the history failed, or the listing of the kept configurations did not read (`storage`). A listing that fails is never a page where every row reads `restorable` false"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "For an account that cannot view each part of the configuration: two such pages are made already and none ended within 5 seconds (`busy-comparing`). Try again"),
     ),
 )]
 pub(super) async fn revisions(
@@ -136,7 +226,7 @@ pub(super) async fn revisions(
     client: crate::guard::Client,
     asked: Result<axum::extract::Query<RevisionPage>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(
+    let caller = match auth::reader_or_socket(
         &state,
         &headers,
         local,
@@ -146,8 +236,9 @@ pub(super) async fn revisions(
     )
     .await
     {
-        return problem.into_response();
-    }
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
     // A query that does not read at all, such as `limit` sent twice, is a problem document too,
     // and it comes after the credentials, as every other bad page does.
     let Ok(axum::extract::Query(asked)) = asked else {
@@ -222,10 +313,38 @@ pub(super) async fn revisions(
                         running: revision == running,
                         restorable,
                         changed,
+                        hidden: false,
                     })
                 })
                 .collect();
-            Json(history).into_response()
+            if caller.views_every_file() {
+                return Json(history).into_response();
+            }
+            // On a blocking thread again: what a file belongs to is in the record of its revision. It
+            // reads the records of the page, so a few pages at once take a place. The comparisons have
+            // places of their own, so no page keeps another account from one.
+            let permit = match crate::difference::place(&state.narrowing).await {
+                Ok(permit) => permit,
+                Err(problem) => return problem.into_response(),
+            };
+            let config = std::sync::Arc::clone(&state.config);
+            let shown = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let mut parts = config::command::parts::Parts::of(&config);
+                let mut history = history;
+                for row in &mut history {
+                    row.shown_to(&caller, &mut parts);
+                }
+                history
+            });
+            match shown.await {
+                Ok(history) => Json(history).into_response(),
+                Err(error) => Problem::storage(
+                    "The history could not be read",
+                    crate::problem::ended(&error),
+                )
+                .into_response(),
+            }
         }
         Ok(Err(error)) => Problem::new(
             StatusCode::INTERNAL_SERVER_ERROR,

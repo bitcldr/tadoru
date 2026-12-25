@@ -489,6 +489,7 @@ mod late_save_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod list_digests;
 mod pair;
+pub mod parts;
 mod payload;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

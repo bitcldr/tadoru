@@ -135,6 +135,9 @@ pub struct ApiState {
     /// How many comparisons of two revisions may read at once, `difference::COMPARING_AT_ONCE`.
     /// Each holds the texts of one file at a time.
     pub comparing: Arc<tokio::sync::Semaphore>,
+    /// The places for the pages of the history that are narrowed to what an account can view, as many as
+    /// for the comparisons.
+    pub narrowing: Arc<tokio::sync::Semaphore>,
     /// How many reads of the query log that its indexes do not answer alone may run at once:
     /// [`SCANNING_AT_ONCE`]. `query_log::Filter::scans` names them. Each one can read every
     /// row of the bound of a page. One that gets no place within [`SCANNING_WAIT`] is refused
@@ -1482,7 +1485,8 @@ pub(crate) mod testing {
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
             looking: Arc::new(tokio::sync::Semaphore::new(LOOKING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
-            comparing: Arc::new(tokio::sync::Semaphore::new(difference::COMPARING_AT_ONCE)),
+            comparing: difference::places(),
+            narrowing: difference::places(),
             scanning: Arc::new(tokio::sync::Semaphore::new(SCANNING_AT_ONCE)),
             bodies: Arc::default(),
             queries: None,
@@ -1836,7 +1840,8 @@ pub(crate) mod testing {
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
             looking: Arc::new(tokio::sync::Semaphore::new(LOOKING_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
-            comparing: Arc::new(tokio::sync::Semaphore::new(difference::COMPARING_AT_ONCE)),
+            comparing: difference::places(),
+            narrowing: difference::places(),
             scanning: Arc::new(tokio::sync::Semaphore::new(SCANNING_AT_ONCE)),
             bodies: Arc::default(),
             _log_hold: Some(Arc::clone(&writer)),

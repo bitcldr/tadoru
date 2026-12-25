@@ -1039,7 +1039,8 @@ export const redact = <ThrowOnError extends boolean = false>(options: Options<Re
 /**
  * The generation history, newest first, one page at a time.
  *
- * Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `history`. The answer holds the parts of
+ * the configuration that the account can view, and says where something else changed.
  */
 export const revisions = <ThrowOnError extends boolean = false>(options?: Options<RevisionsData, ThrowOnError>): RequestResult<RevisionsResponses, RevisionsErrors, ThrowOnError> => (options?.client ?? client).get<RevisionsResponses, RevisionsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1060,7 +1061,8 @@ export const revisions = <ThrowOnError extends boolean = false>(options?: Option
  * server keeps the 10 configurations before the one that runs. For an older revision, read the
  * names in the `changed` of its row.
  *
- * Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `history`. The answer holds the parts of
+ * the configuration that the account can view, and says where something else changed.
  */
 export const changes = <ThrowOnError extends boolean = false>(options: Options<ChangesData, ThrowOnError>): RequestResult<ChangesResponses, ChangesErrors, ThrowOnError> => (options.client ?? client).get<ChangesResponses, ChangesErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1080,7 +1082,8 @@ export const changes = <ThrowOnError extends boolean = false>(options: Options<C
  * revision of the path after, with no bound of files or settings and with the values. A
  * revision whose change failed answers the 422 that a rollback to it answers.
  *
- * Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `history`. The answer holds the parts of
+ * the configuration that the account can view, and says where something else changed.
  */
 export const difference = <ThrowOnError extends boolean = false>(options: Options<DifferenceData, ThrowOnError>): RequestResult<DifferenceResponses, DifferenceErrors, ThrowOnError> => (options.client ?? client).get<DifferenceResponses, DifferenceErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {

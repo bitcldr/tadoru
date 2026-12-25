@@ -33,6 +33,11 @@ pub mod changes;
 /// so all of them together hold the texts of two files.
 pub const COMPARING_AT_ONCE: usize = 2;
 
+/// The places of [`COMPARING_AT_ONCE`] readers.
+pub fn places() -> Arc<tokio::sync::Semaphore> {
+    Arc::new(tokio::sync::Semaphore::new(COMPARING_AT_ONCE))
+}
+
 /// How long a request waits for its permit before it answers 503 `busy-comparing`.
 const COMPARING_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -77,6 +82,13 @@ pub struct Difference {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false, value_type = Option<String>)]
     pub next: Option<PathBuf>,
+    /// `true` where the rollback also changes a file that the account cannot view, on this page or on
+    /// another one. Absent where it does not, and for an account that can view each part of the
+    /// configuration. It speaks of files: a rollback also changes the state of each zone that has a
+    /// journal, and it needs the right on those zones too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[schema(value_type = Option<bool>, nullable = false)]
+    pub hidden: bool,
 }
 
 /// What a rollback changes in one file.
@@ -106,7 +118,8 @@ pub struct SettingDifference {
     /// table as an object. Absent where the running file does not hold it: the default applies.
     /// Inside a setting of transfers over TLS, a pin, a network and a flag show where each
     /// decodes, and fixed words show in place of every other value and of each TSIG key name of a
-    /// rule.
+    /// rule. In `catalog`, `catalog_leaving` and `member_of`, fixed words stand for a zone that the
+    /// account cannot view.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Value)]
     pub running: Option<serde_json::Value>,
@@ -196,7 +209,8 @@ impl DifferencePage {
 /// revision of the path after, with no bound of files or settings and with the values. A
 /// revision whose change failed answers the 422 that a rollback to it answers.
 ///
-/// Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `history`. The answer holds the parts of
+/// the configuration that the account can view, and says where something else changed.
 #[utoipa::path(
     get,
     path = "/api/revisions/{revision}/difference",
@@ -225,7 +239,7 @@ pub(crate) async fn difference(
     client: crate::guard::Client,
     asked: Result<axum::extract::Query<DifferencePage>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(
+    let caller = match auth::reader_or_socket(
         &state,
         &headers,
         local,
@@ -235,16 +249,19 @@ pub(crate) async fn difference(
     )
     .await
     {
-        return problem.into_response();
-    }
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
     let (target, after, limit) = match self::asked(&revision, asked) {
         Ok(asked) => asked,
         Err(problem) => return problem.into_response(),
     };
     // Once, so every running text of the request is of one revision.
     let running = state.live.revision();
+    let reader = Reader::of(&state, &caller);
     compared(&state, move |config| {
-        compare(config, running.value(), target, after.as_deref(), limit)
+        let page = (after.as_deref(), limit);
+        compare(config, running.value(), target, page, reader.as_ref())
     })
     .await
 }
@@ -266,21 +283,31 @@ fn asked(
     Ok((target, after, limit))
 }
 
-/// The answer of `compare`, which gives the body, on a blocking thread and under a permit.
-async fn compared(
-    state: &ApiState,
-    compare: impl FnOnce(&config::ConfigManager) -> Result<Vec<u8>, Problem> + Send + 'static,
-) -> axum::response::Response {
-    let waited = tokio::time::timeout(COMPARING_WAIT, Arc::clone(&state.comparing).acquire_owned());
-    let Ok(Ok(permit)) = waited.await else {
-        return Problem::new(
+/// A place of `places`, or the `503` where none is free in time.
+pub(crate) async fn place(
+    places: &Arc<tokio::sync::Semaphore>,
+) -> Result<tokio::sync::OwnedSemaphorePermit, Problem> {
+    let waited = tokio::time::timeout(COMPARING_WAIT, Arc::clone(places).acquire_owned());
+    match waited.await {
+        Ok(Ok(permit)) => Ok(permit),
+        _ => Err(Problem::new(
             StatusCode::SERVICE_UNAVAILABLE,
             "busy-comparing",
             "Too many comparisons run at once",
             "this server compares two revisions at a time, so that what it reads stays bounded. \
              Try again in a moment",
-        )
-        .into_response();
+        )),
+    }
+}
+
+/// The answer of `compare`, which gives the body, on a blocking thread and under a permit.
+async fn compared(
+    state: &ApiState,
+    compare: impl FnOnce(&config::ConfigManager) -> Result<Vec<u8>, Problem> + Send + 'static,
+) -> axum::response::Response {
+    let permit = match place(&state.comparing).await {
+        Ok(permit) => permit,
+        Err(problem) => return problem.into_response(),
     };
     let config = Arc::clone(&state.config);
     // The permit goes with the reads, so a client that hangs up frees it when they end.
@@ -300,13 +327,86 @@ async fn compared(
     }
 }
 
-/// The body of one page: `target` against `running`, past `after`, at most `limit` files.
+/// A caller who cannot view each part of the configuration, with the zones that run.
+pub(crate) struct Reader {
+    caller: auth::Caller,
+    zones: Option<Arc<config::command::view::ZoneView>>,
+}
+
+impl Reader {
+    /// The reader where something can be hidden from `caller`, and `None` for every other caller, who
+    /// gets each file and each value.
+    pub(crate) fn of(state: &ApiState, caller: &auth::Caller) -> Option<Self> {
+        (!caller.views_every_file()).then(|| Self {
+            caller: caller.clone(),
+            zones: state.config.zones().zone_view(),
+        })
+    }
+
+    /// Take the files that the caller cannot view out of `pair`, before anything of a file is read, and
+    /// say whether one went.
+    fn narrow(&self, config: &config::ConfigManager, pair: &mut Pair) -> bool {
+        let mut parts = config::command::parts::Parts::of(config);
+        let (before, after) = (Revision::new(pair.running), Revision::new(pair.target));
+        let differs = |path: &PathBuf| pair.before.get(path) != pair.after.get(path);
+        let paths: std::collections::BTreeSet<PathBuf> = pair
+            .before
+            .keys()
+            .chain(pair.after.keys())
+            .filter(|path| differs(path))
+            .cloned()
+            .collect();
+        let mut hidden = false;
+        for path in paths {
+            let before = config::command::parts::Before::Revision(before);
+            let needed = parts.needed(&path, before, after);
+            if !needed.iter().all(|part| self.caller.rights.allows(part)) {
+                pair.before.remove(&path);
+                pair.after.remove(&path);
+                hidden = true;
+            }
+        }
+        hidden
+    }
+
+    /// Whether the value `value` of `setting` names a zone that the caller cannot view. A `zone.toml`
+    /// names another zone of this server by its id in these three settings alone.
+    pub(crate) fn withholds(&self, setting: &str, value: &serde_json::Value) -> bool {
+        const NAMES_A_ZONE: [&str; 3] = ["catalog", "catalog_leaving", "member_of"];
+        if !NAMES_A_ZONE.contains(&setting) || self.caller.views_every_zone() {
+            return false;
+        }
+        let id = value.as_str().and_then(|id| zone::ZoneId::new(id).ok());
+        let seen = |id: &zone::ZoneId| {
+            let zones = self.zones.as_ref();
+            zones.is_some_and(|view| self.caller.sees(&view.snapshot, id))
+        };
+        !id.as_ref().is_some_and(seen)
+    }
+
+    /// Put fixed words in the place of each value of `settings` that names a hidden zone.
+    fn withhold(&self, settings: &mut [SettingValues]) {
+        for one in settings {
+            for value in [&mut one.before, &mut one.after].into_iter().flatten() {
+                if self.withholds(&one.setting, value) {
+                    *value = serde_json::Value::from(WITHHELD_ZONE);
+                }
+            }
+        }
+    }
+}
+
+/// The value of a setting that names a zone that the account cannot view.
+const WITHHELD_ZONE: &str = "a zone that this account cannot view";
+
+/// The body of one page: `target` against `running`, past `after`, at most `limit` files, and of them
+/// what `reader` can view.
 fn compare(
     config: &config::ConfigManager,
     running: u64,
     target: u64,
-    after: Option<&Path>,
-    limit: usize,
+    (after, limit): (Option<&Path>, usize),
+    reader: Option<&Reader>,
 ) -> Result<Vec<u8>, Problem> {
     let row = config
         .revisions(target.checked_add(1).map(Revision::new), 1)
@@ -329,7 +429,16 @@ fn compare(
     // compares anything: the same answer here, rather than a difference that lists the file as one
     // the rollback would add.
     if let Some(refused) = row.as_ref().and_then(config::skipped_record_refusal) {
-        return Err(Problem::invalid(&refused));
+        // The refusal names the file, which can be one that the caller cannot view.
+        return Err(match reader {
+            None => Problem::invalid(&refused),
+            Some(_) => Problem::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid-configuration",
+                "The configuration does not validate",
+                format!("revision {target} holds a file under a name that no revision takes"),
+            ),
+        });
     }
     let unread = |error: Option<CommandError>| {
         // The summary, which quotes no value.
@@ -364,9 +473,9 @@ fn compare(
         serde_json::to_string(&tag).map_err(written)?
     )
     .into_bytes();
-    let mut next = None;
+    let (mut next, mut hidden) = (None, false);
     if target != running {
-        let pair = Pair {
+        let mut pair = Pair {
             running,
             target,
             before: config
@@ -381,16 +490,15 @@ fn compare(
                     other => Problem::storage("The history could not be read", other),
                 })?,
         };
+        hidden = reader.is_some_and(|reader| reader.narrow(config, &mut pair));
         let read = |revision: u64, path: &Path| config.file_of(Revision::new(revision), path);
-        match page(
-            &pair,
-            after,
-            limit,
-            BUDGET,
-            &mut body,
-            read,
-            FileDifference::of,
-        ) {
+        let shown = |file, change, mut settings: Option<Vec<SettingValues>>| {
+            if let (Some(reader), Some(settings)) = (reader, &mut settings) {
+                reader.withhold(settings);
+            }
+            FileDifference::of(file, change, settings)
+        };
+        match page(&pair, after, limit, BUDGET, &mut body, read, shown) {
             Ok(page) => next = page.next,
             Err(failed) => return Err(after_a_failed_read(config, &pair, failed)),
         }
@@ -399,6 +507,9 @@ fn compare(
     if let Some(next) = &next {
         body.extend_from_slice(b",\"next\":");
         serde_json::to_writer(&mut body, next).map_err(written)?;
+    }
+    if hidden {
+        body.extend_from_slice(b",\"hidden\":true");
     }
     body.push(b'}');
     Ok(body)

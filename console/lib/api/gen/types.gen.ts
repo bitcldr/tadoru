@@ -1269,7 +1269,8 @@ export type ChangedSetting = {
      * list, a table as an object. Absent where the file did not hold it: the default applied.
      * Inside a setting of transfers over TLS, a pin, a network and a flag show where each
      * decodes, and fixed words show in place of every other value and of each TSIG key name of a
-     * rule.
+     * rule. In `catalog`, `catalog_leaving` and `member_of`, fixed words stand for a zone that the
+     * account cannot view.
      */
     before?: unknown;
     /**
@@ -2223,6 +2224,13 @@ export type Difference = {
      * Empty for the running revision.
      */
     files: Array<FileDifference>;
+    /**
+     * `true` where the rollback also changes a file that the account cannot view, on this page or on
+     * another one. Absent where it does not, and for an account that can view each part of the
+     * configuration. It speaks of files: a rollback also changes the state of each zone that has a
+     * journal, and it needs the right on those zones too.
+     */
+    hidden?: boolean;
     /**
      * The `after` of the next page: the last file of this page. Absent on the last page.
      */
@@ -4489,6 +4497,12 @@ export type MadeChange = {
      * values.
      */
     files: Array<ChangedFile>;
+    /**
+     * `true` where the revision also changed a file that the account cannot view, on this page or on
+     * another one. Absent where it did not, and for an account that can view each part of the
+     * configuration.
+     */
+    hidden?: boolean;
     /**
      * The `after` of the next page: the last file of this page. Absent on the last page.
      */
@@ -7077,6 +7091,15 @@ export type Revision = {
      */
     command: string;
     /**
+     * `true` where the revision changed a file or thawed a zone that the account cannot view, or where
+     * nobody can tell what it changed. `changed` then holds what the account can view, `command` is `hidden`, and
+     * `actor` is absent. Absent for every other row. An account that cannot view each part of the
+     * configuration reads a `summary` made from the files that it can view, and fixed words in
+     * `problem`, on every row, because the words of a change can name something else. It reads an
+     * `actor` and a `command` for the origin `api` alone.
+     */
+    hidden?: boolean;
+    /**
      * Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`,
      * `expiry` or `catalog`. An expiry sweep makes no revision, so no row of the history has
      * `expiry`. A sync of a secondary catalog zone is `catalog`, with the catalog as the actor.
@@ -8637,7 +8660,8 @@ export type SettingDifference = {
      * table as an object. Absent where the running file does not hold it: the default applies.
      * Inside a setting of transfers over TLS, a pin, a network and a flag show where each
      * decodes, and fixed words show in place of every other value and of each TSIG key name of a
-     * rule.
+     * rule. In `catalog`, `catalog_leaving` and `member_of`, fixed words stand for a zone that the
+     * account cannot view.
      */
     running?: unknown;
     /**
@@ -14107,7 +14131,7 @@ export type RevisionsErrors = {
      */
     500: Problem;
     /**
-     * A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * For an account that cannot view each part of the configuration: two such pages are made already and none ended within 5 seconds (`busy-comparing`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };

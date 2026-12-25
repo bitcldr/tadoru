@@ -171,6 +171,13 @@ impl Caller {
         !self.views_every_zone() && self.rights.on_a_zone(Level::View)
     }
 
+    /// Whether this caller can view each part of the configuration that has a file, so nothing of the
+    /// history is hidden from it.
+    pub(crate) fn views_every_file(&self) -> bool {
+        let mut parts = config::command::parts::WITH_FILES.into_iter();
+        parts.all(|section| self.on_section(section, Level::View))
+    }
+
     /// Whether this caller can view the zone `id` of `snapshot`.
     pub(crate) fn sees(&self, snapshot: &settings::Snapshot, id: &zone::ZoneId) -> bool {
         self.views_every_zone()

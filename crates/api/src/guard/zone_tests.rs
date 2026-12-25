@@ -39,12 +39,17 @@ fn served(grants: &Grants) -> Served {
 
 /// A token of a new `limited` account with `grants`, and the identifier of the account.
 pub(super) fn limited_with(state: &ApiState, grants: &Grants) -> (String, String) {
+    token_of(state, Role::Limited, grants)
+}
+
+/// A token of a new account with `role` and `grants`, and the identifier of the account.
+pub(super) fn token_of(state: &ApiState, role: Role, grants: &Grants) -> (String, String) {
     let by = Actor::nobody("test");
     let now = UnixSeconds::new(100);
     let (presented, whole) = tadoru_core::Presented::generate();
     let made = state
         .auth
-        .create_account(&presented.id, Role::Limited, None, None, &by, now)
+        .create_account(&presented.id, role, None, None, &by, now)
         .unwrap();
     let set = state
         .auth
