@@ -294,6 +294,13 @@ fn unasked(error: &crate::CommandError) -> RecordChangeAnswer {
         crate::CommandError::NotAllowed { missing } => RecordChangeAnswer::NotAllowed {
             missing: missing.clone(),
         },
+        crate::CommandError::TooLate => RecordChangeAnswer::Again {
+            status: 503,
+            rule: Some("out-of-time"),
+            detail: error.to_string(),
+            retry_after: None,
+            command: None,
+        },
         // An origin that does not fit its word is a fault of the code of this server.
         other => RecordChangeAnswer::Internal {
             rule: "internal",
@@ -733,6 +740,8 @@ impl ConfigManager {
                 });
             }
         };
+        // The age of the rights at the lock. It counts for a new change alone, below.
+        let in_time = crate::command::touched::in_time(&by.1);
         // The zone again, now that nothing moves: its id can have another name since. Before the try of
         // what the zone owes, so a refused request settles nothing.
         if let Err(refused) = self.ask_zone(&by, change.zone()) {
@@ -786,6 +795,10 @@ impl ConfigManager {
                     return answered(answer);
                 }
             }
+        }
+        // A new change whose rights got too old in the wait. A repeat had its answer above.
+        if let Err(late) = in_time {
+            return answered(unasked(&late));
         }
         // Step 4.
         let Some(published) = self.live.as_ref().map(|live| live.snapshot()) else {

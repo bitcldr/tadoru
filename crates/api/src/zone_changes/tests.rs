@@ -417,6 +417,7 @@ async fn a_try_with_no_time_left_records_nothing() {
     let before = manager.generations().current().unwrap();
     let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
     let caller = crate::auth::Caller {
+        read: std::time::Instant::now(),
         id: String::from("test"),
         name: String::from("test"),
         role: Role::Operator,

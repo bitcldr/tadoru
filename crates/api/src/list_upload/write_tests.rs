@@ -20,6 +20,7 @@ fn later() -> Instant {
 
 fn caller() -> auth::Caller {
     auth::Caller {
+        read: std::time::Instant::now(),
         id: String::from("1"),
         name: String::from("ana"),
         role: tadoru_core::Role::Operator,

@@ -11358,7 +11358,7 @@ export type PatchBlockingErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -11436,7 +11436,7 @@ export type ReplaceBlockingErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -12676,7 +12676,7 @@ export type PatchClientsErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -12754,7 +12754,7 @@ export type ReplaceClientsErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -13299,7 +13299,7 @@ export type PatchNodeErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -13377,7 +13377,7 @@ export type ReplaceNodeErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -13529,7 +13529,7 @@ export type ChangeNodePkcs12Errors = {
      */
     429: Problem;
     /**
-     * `secret-unwritten`: nothing changed, as where `prune.lock` is missing. `secret-uncertain`: whether the change is in force is not known; read `GET /api/node` and `GET /api/node/secrets`, or send the same file and password again. `configuration-moving`: a revision landed after the check, and nothing changed. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * `secret-unwritten`: nothing changed, as where `prune.lock` is missing. `secret-uncertain`: whether the change is in force is not known; read `GET /api/node` and `GET /api/node/secrets`, or send the same file and password again. `configuration-moving`: a revision landed after the check, and nothing changed. `out-of-time`: the change waited 20 seconds for its turn, and nothing changed. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -14314,7 +14314,7 @@ export type RollbackErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -14451,7 +14451,7 @@ export type PatchServerErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -14529,7 +14529,7 @@ export type ReplaceServerErrors = {
      */
     500: Problem;
     /**
-     * Not settled inside the write timeout, and the outcome is unknown. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * Not settled inside the write timeout, and the outcome is unknown. Or the change waited 20 seconds for its turn (`out-of-time`): it was refused and changed nothing, so send it again. Or the server is stopping (`stopping`): that change was refused and changed nothing, and the same change can be sent again once the server is back. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -16006,7 +16006,7 @@ export type ReleaseErrors = {
      */
     429: Problem;
     /**
-     * The zones are not published yet. No refresh task runs (`refresh-not-running`), or too many releases wait (`refresh-busy`, with `Retry-After`): nothing ran, so send it again. The release did not run (`catalog-release-failed`), with why: nothing changed. Or its outcome is not known (`catalog-release-unknown`): the revision can run or not, or the release still waits in the queue of the task, so read the zone before you send it again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The zones are not published yet. No refresh task runs (`refresh-not-running`), or too many releases wait (`refresh-busy`, with `Retry-After`): nothing ran, so send it again. The release waited 20 seconds for its turn (`out-of-time`): nothing changed, so send it again. The release did not run (`catalog-release-failed`), with why: nothing changed. Or its outcome is not known (`catalog-release-unknown`): the revision can run or not, or the release still waits in the queue of the task, so read the zone before you send it again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: Problem;
 };
@@ -16770,7 +16770,7 @@ export type ChangeErrors = {
      */
     500: RecordProblem;
     /**
-     * The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     * The change cannot go in now, and nothing is kept: an earlier change has not settled (`unsettled`, with its `command`), a change under this key waits for a start (`recovery-owed`), the audit is full (`audit-full`), too many changes wait or are being read (`too-many-changes`), the change waited 20 seconds for its turn (`out-of-time`), the change did not settle in the write timeout (`still-writing`), no command id was free (`ids-taken`), the server is stopping (`stopping`), or the zone or the server cannot take it now (`unavailable`). Send it again with the same key. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
      */
     503: RecordProblem;
 };

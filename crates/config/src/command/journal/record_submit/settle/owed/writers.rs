@@ -254,6 +254,7 @@ fn a_refused_command_leaves_nothing_of_its_own_beside_an_owed_result() {
     let few = Authority::Account {
         rights: Rights::on_section(Section::Zones, Level::Modify).unwrap(),
         proved: false,
+        read: std::time::Instant::now(),
     };
     let rename = crate::Payload::ReplaceFile {
         path: std::path::PathBuf::from("zones/example-test/zone.toml"),
@@ -293,6 +294,7 @@ fn a_refused_change_of_records_settles_nothing() {
     let word = |zone: &str| Authority::Account {
         rights: Rights::on_zone(dns_proto::Name::from_text(zone).unwrap(), Level::Modify),
         proved: false,
+        read: std::time::Instant::now(),
     };
     let sent = |zone: &str, word| {
         RecordSubmission::new(

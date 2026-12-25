@@ -581,6 +581,9 @@ pub const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 /// 503 that says nothing.
 pub const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
+// Rights hold for a change as long as its request waits for it.
+const _: () = assert!(config::RIGHTS_LAST.as_nanos() == WRITE_TIMEOUT.as_nanos());
+
 /// A caller the kernel vouches for, on the other end of this socket.
 ///
 /// The uid comes from `SO_PEERCRED`, which the kernel fills in at connect time. A

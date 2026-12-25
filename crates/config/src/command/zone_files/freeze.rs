@@ -96,7 +96,7 @@ impl ConfigManager {
         // answered only as the journal reads, below. Its zone takes no update in the query path,
         // so its queue is empty and the wait returns at once.
         {
-            let applying = self.hold_for(Purpose::Write)?;
+            let applying = self.hold_applying_by(Purpose::Write, &by.1, None)?;
             // The word of the freeze covers all that it does: the checkpoint that it makes first is a
             // command of the server.
             self.ask_zone_held(&by, zone)?;
@@ -117,7 +117,7 @@ impl ConfigManager {
         // Every owed result is tried again with the lock, as for every generation, a result that
         // the zone came to owe between the two locks included. The zone can have another name by
         // now, so its word is asked again.
-        let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Write)?;
+        let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Write, None)?;
         tried.locked().nothing_open()?;
         self.signing_refusal(zone)?;
         self.owed_refusal(zone)?;

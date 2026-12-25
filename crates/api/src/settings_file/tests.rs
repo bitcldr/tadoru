@@ -44,6 +44,7 @@ fn route(file: SettingsFile) -> &'static str {
 
 fn caller() -> crate::auth::Caller {
     crate::auth::Caller {
+        read: std::time::Instant::now(),
         id: String::from("tester"),
         name: String::from("tester"),
         role: Role::Admin,

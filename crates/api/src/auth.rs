@@ -90,6 +90,8 @@ pub struct Caller {
     pub role: Role,
     /// What this caller can do, read from the store for this request.
     pub rights: Rights,
+    /// A moment before the store was asked for `rights`.
+    pub read: std::time::Instant,
     /// How they proved it, which decides whether a forgery token is needed.
     pub how: How,
 }
@@ -115,6 +117,7 @@ impl Caller {
             name: local.actor(),
             role: Role::Operator,
             rights: Rights::of_role(Role::Operator),
+            read: std::time::Instant::now(),
             how: How::Local,
         }
     }
@@ -154,6 +157,7 @@ impl Caller {
             How::Token | How::Session => config::Authority::Account {
                 rights: self.rights.clone(),
                 proved: false,
+                read: self.read,
             },
         }
     }
@@ -643,6 +647,7 @@ pub(crate) async fn prove(
     };
     let id = proof.account().to_string();
     let asked = id.clone();
+    let before = std::time::Instant::now();
     let account = match read(state, move |store| store.account_rights(&asked)).await? {
         Ok(account) => account,
         Err(error) => return Err(rights_unread(state, &id, &error)),
@@ -653,7 +658,7 @@ pub(crate) async fn prove(
     {
         return Err(no_session());
     }
-    answered(proof, account)
+    answered(proof, account, before)
 }
 
 /// The answer where the account or what gives it a right does not read. It has no word of the store,
@@ -733,6 +738,7 @@ fn no_credentials() -> Problem {
 fn answered(
     proof: Proof,
     account: Option<state::AccountRights>,
+    read: std::time::Instant,
 ) -> Result<(Caller, Option<state::Session>), Problem> {
     // One read. The name, the role, the groups and the rights are of one moment, so this cannot see
     // the old role with the new groups. The earlier design read the role from the published
@@ -753,6 +759,7 @@ fn answered(
     Ok((
         Caller {
             rights: account.rights(),
+            read,
             id: account.account.id,
             name: account.account.name,
             role: account.account.role,
@@ -2024,6 +2031,7 @@ mod tests {
         let refusals = Refusals::default();
         for account in 0..500 {
             let caller = Caller {
+                read: std::time::Instant::now(),
                 id: format!("account-{account}"),
                 name: String::from("v"),
                 role: Role::Limited,

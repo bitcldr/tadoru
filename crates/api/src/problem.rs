@@ -437,6 +437,12 @@ impl From<&CommandError> for Problem {
                 "This account may not make this change",
                 error.to_string(),
             ),
+            CommandError::TooLate => Self::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "out-of-time",
+                "The request ran out of time",
+                error.to_string(),
+            ),
             // A command of a route that carries the wrong word is a fault of this server.
             CommandError::NotFit { .. } => Self::new(
                 StatusCode::INTERNAL_SERVER_ERROR,

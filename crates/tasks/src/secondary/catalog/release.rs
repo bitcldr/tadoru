@@ -223,6 +223,10 @@ pub(super) fn run(
                 pending.began = false;
                 return (pending, CatalogReleased::NotAllowed(missing), None);
             }
+            Err(CommandError::TooLate) => {
+                pending.began = false;
+                return (pending, CatalogReleased::TooLate, None);
+            }
             Err(error @ (CommandError::ZoneState(_) | CommandError::NotSettled { .. })) => {
                 pace.failed(&catalog, after);
                 let words = error.to_string();

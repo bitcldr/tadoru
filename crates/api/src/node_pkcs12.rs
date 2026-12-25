@@ -97,7 +97,7 @@ pub enum Pkcs12Reload {
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "`invalid-secret`: the password is empty, or holds a NUL or a line break. `invalid-configuration`: the file is no regular file, or does not open with the password, or the change refuses another setting. Nothing changed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "`busy`: another change of a secret runs, or `prune.lock` stayed held, as by a backup. `Retry-After: 1`"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "`secret-unwritten`: nothing changed, as where `prune.lock` is missing. `secret-uncertain`: whether the change is in force is not known; read `GET /api/node` and `GET /api/node/secrets`, or send the same file and password again. `configuration-moving`: a revision landed after the check, and nothing changed. `unavailable`: nothing answers the routes of the secrets"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "`secret-unwritten`: nothing changed, as where `prune.lock` is missing. `secret-uncertain`: whether the change is in force is not known; read `GET /api/node` and `GET /api/node/secrets`, or send the same file and password again. `configuration-moving`: a revision landed after the check, and nothing changed. `out-of-time`: the change waited 20 seconds for its turn, and nothing changed. `unavailable`: nothing answers the routes of the secrets"),
     ),
 )]
 pub(crate) async fn change_node_pkcs12(

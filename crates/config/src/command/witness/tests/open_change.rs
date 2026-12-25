@@ -350,7 +350,13 @@ fn the_staged_row_of_the_open_change_refuses_nothing() {
         let none = || {
             let rights = Rights::default();
             let proved = false;
-            (by_hand(), Authority::Account { rights, proved })
+            let read = Instant::now();
+            let word = Authority::Account {
+                rights,
+                proved,
+                read,
+            };
+            (by_hand(), word)
         };
         let hidden = |refused: Option<CommandError>| {
             let right = matches!(refused, Some(CommandError::NotAllowed { .. }));

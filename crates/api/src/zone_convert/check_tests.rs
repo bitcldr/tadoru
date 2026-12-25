@@ -259,6 +259,7 @@ async fn a_check_on_a_view_behind_checks_again() {
 async fn a_failed_read_of_the_revision_keeps_the_refusal() {
     let (_dir, state, _manager) = crate::zones::tests::four_zones_state(Role::Operator);
     let caller = crate::auth::Caller {
+        read: std::time::Instant::now(),
         id: String::from("operator"),
         name: String::from("operator"),
         role: Role::Operator,

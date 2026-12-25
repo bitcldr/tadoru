@@ -102,7 +102,7 @@ pub use command::catalog_sync::{
     fail_catalog_reads_for_tests, refuse_catalog_syncs_for_tests, seed_witness_rows_for_tests,
 };
 // The question for one zone, which a route asks for the snapshot that its answer comes from.
-pub use command::{apex_in, ask_in};
+pub use command::{RIGHTS_LAST, apex_in, ask_in};
 // The deletion of the files of a copy, which the task of a secondary calls.
 pub use command::copies::CopyFiles;
 // The load and the check that the refresh task of a secondary asks for.

@@ -225,6 +225,8 @@ pub enum CatalogReleased {
     Busy,
     /// The word of the release does not allow this part of the plan. Nothing changed.
     NotAllowed(Touched),
+    /// The release waited too long for its turn ([`crate::RIGHTS_LAST`]). Nothing changed.
+    TooLate,
     /// The release did not run, for this reason.
     Failed(String),
     /// The release ran, and its outcome is not known: the revision can run or not.
@@ -422,7 +424,9 @@ impl ZonesHandle<'_> {
             None => (None, Authority::Server),
         };
         hooks::before_sync_lock(manager);
-        let mut tried = manager.hold_for_tried(Purpose::Command)?;
+        let mut tried = manager
+            .hold_applying_by(Purpose::Command, &authority, None)?
+            .tried();
         let now = clock();
         let locked = tried.locked();
         // While a change of signed zones is not at its end, no plan of now counts: the pointer can

@@ -30,6 +30,7 @@ fn account(sections: &[(Section, Level)], zones: &[(&str, Level)]) -> Authority 
     Authority::Account {
         rights,
         proved: false,
+        read: std::time::Instant::now(),
     }
 }
 
@@ -37,6 +38,20 @@ fn role(role: Role) -> Authority {
     Authority::Account {
         rights: Rights::of_role(role),
         proved: false,
+        read: std::time::Instant::now(),
+    }
+}
+
+/// `authority` as it is `seconds` after the read of its rights.
+fn aged(authority: &Authority, seconds: u64) -> Authority {
+    let Authority::Account { rights, proved, .. } = authority.clone() else {
+        panic!("the word of an account");
+    };
+    let age = std::time::Duration::from_secs(seconds);
+    Authority::Account {
+        rights,
+        proved,
+        read: std::time::Instant::now().checked_sub(age).unwrap(),
     }
 }
 
@@ -195,6 +210,74 @@ fn a_rollback_needs_the_right_on_each_part_that_it_changes() {
         &[("a.test", Level::Modify)],
     );
     passes(&manager, on(&both, "back-2", back(first)));
+}
+
+/// A change whose rights are 20 seconds old is refused on each way to the lock, and nothing is kept, so
+/// the same id lands with the rights of now. Break: leave one way out, or keep the refusal.
+#[test]
+fn a_change_that_waited_too_long_is_refused() {
+    let (_dir, manager) = two_zones();
+    let first = manager.generations.current().unwrap().unwrap();
+    submit(&manager, "edit", edited("a", 2));
+    let base = manager.generations.current().unwrap().unwrap();
+    let admin = role(Role::Admin);
+    let old = aged(&admin, 20);
+    let before = state_of(&manager);
+    let late = |answer: Result<(), CommandError>| {
+        assert!(matches!(answer, Err(CommandError::TooLate)), "{answer:?}");
+        assert_eq!(state_of(&manager), before);
+    };
+    let change = |word| on(word, "late", edited("b", 2));
+    late(manager.submit(change(&old), NOW).map(drop));
+    late(manager.submit_if_changed(change(&old), NOW).map(drop));
+    late(manager.submit_on(change(&old), base, false, NOW).map(drop));
+    let back = on(&old, "back", Payload::Rollback { to: first });
+    late(manager.submit(back, NOW).map(drop));
+    // A caller without the right hears no more of it.
+    let none = aged(&account(&[], &[]), 20);
+    late(manager.submit(change(&none), NOW).map(drop));
+    late(manager.refuse_on(Some(&change(&old)), None, None, "no", base, NOW));
+    let young = aged(&admin, 15);
+    let landed = passes(&manager, change(&young));
+    // A repeat of the change that landed gets its first answer, however old its rights are, and only
+    // with the right that it takes.
+    let first_answer = |answer: Result<crate::Applied, CommandError>| match answer {
+        Err(CommandError::AlreadyApplied(applied)) => assert_eq!(applied.revision, landed),
+        other => panic!("the first answer, and not {other:?}"),
+    };
+    first_answer(manager.submit(change(&old), NOW));
+    first_answer(manager.submit_if_changed(change(&old), NOW));
+    first_answer(manager.submit_on(change(&old), base, false, NOW));
+    let refused = manager.refuse_on(Some(&change(&old)), None, None, "no", base, NOW);
+    assert!(
+        matches!(refused, Err(CommandError::AlreadyApplied(_))),
+        "{refused:?}"
+    );
+    let refused = manager.submit(change(&none), NOW);
+    assert!(
+        matches!(refused, Err(CommandError::NotAllowed { .. })),
+        "{refused:?}"
+    );
+}
+
+/// The age counts from the read of the rights until the change has the lock, and not until it asks for
+/// it. Break: compare before the lock.
+#[test]
+fn the_wait_for_the_lock_counts() {
+    let (_dir, manager) = two_zones();
+    let word = aged(&role(Role::Admin), 18);
+    let (held, holds) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let manager = &manager;
+        scope.spawn(move || {
+            let _applying = manager.hold_applying().unwrap();
+            held.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2100));
+        });
+        holds.recv().unwrap();
+        let answer = manager.submit(on(&word, "waits", edited("a", 2)), NOW);
+        assert!(matches!(answer, Err(CommandError::TooLate)), "{answer:?}");
+    });
 }
 
 /// One refused thing of a batch refuses all of it. Break: ask for the first member alone.

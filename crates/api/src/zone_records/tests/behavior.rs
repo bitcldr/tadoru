@@ -161,6 +161,7 @@ fn pending_of_another_writer(
     body: &str,
 ) -> tadoru_core::CommandId {
     let caller = crate::auth::Caller {
+        read: std::time::Instant::now(),
         id: String::from("uid:998"),
         name: String::from("uid:998"),
         role: Role::Operator,

@@ -123,6 +123,13 @@ async fn each_answer_has_its_type_and_its_wait() {
             None,
         ),
         (
+            again(503, Some("out-of-time"), None),
+            503,
+            "out-of-time",
+            true,
+            None,
+        ),
+        (
             again(503, Some("ids-taken"), None),
             503,
             "ids-taken",
@@ -142,6 +149,11 @@ async fn each_answer_has_its_type_and_its_wait() {
         assert_eq!(got, status, "{kind}");
         assert_eq!(value["type"], format!("/problems/{kind}"), "{kind}");
         assert_eq!(value["title"], title_of(kind), "{kind}");
+        // The routes send this type with this title too.
+        if kind == "out-of-time" {
+            let route = crate::routes::out_of_time();
+            assert_eq!(value["title"], route.title);
+        }
         assert_eq!(value.get("rule").is_some(), rule, "{kind}");
         assert_eq!(header(&headers, header::RETRY_AFTER), wait, "{kind}");
     }

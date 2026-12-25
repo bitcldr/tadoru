@@ -161,6 +161,14 @@ async fn froze(
             caller.heard(state, &error);
             return Problem::from(&error).into_response();
         }
+        // Whatever the ledger says of the first try of the key is truer than that nothing changed.
+        Ok(Err(error @ config::CommandError::TooLate)) => {
+            let first = first_answer(state, caller, &asked, Verb::Freeze, id).await;
+            return first.map_or_else(
+                || Problem::from(&error).into_response(),
+                |(_, answer)| answer,
+            );
+        }
         Ok(Err(error)) => Problem::from(&error).into_response(),
         Err(answer) => return answer,
     };
@@ -279,6 +287,14 @@ async fn thawed(
             caller.heard(state, &error);
             return Problem::from(&error).into_response();
         }
+        // Whatever the ledger says of the first try of the key is truer than that nothing changed.
+        Ok(Err(error @ config::CommandError::TooLate)) => {
+            let first = first_answer(state, caller, &asked, Verb::Thaw, id).await;
+            return first.map_or_else(
+                || Problem::from(&error).into_response(),
+                |(_, answer)| answer,
+            );
+        }
         Ok(Err(error)) => Problem::from(&error).into_response(),
         Err(answer) => return answer,
     };
@@ -324,6 +340,20 @@ async fn landed_first(
     verb: Verb,
     id: &zone::ZoneId,
 ) -> Option<axum::response::Response> {
+    let (landed, answer) = first_answer(state, caller, asked, verb, id).await?;
+    landed.then_some(answer)
+}
+
+/// What the ledger says of the key of `asked`, and whether it is an answer to give in place of the
+/// refusal of this try: a try that landed, or a read that did not finish. `None` where `asked` has no
+/// key, or the ledger holds no row of it.
+async fn first_answer(
+    state: &ApiState,
+    caller: &auth::Caller,
+    asked: &Asked,
+    verb: Verb,
+    id: &zone::ZoneId,
+) -> Option<(bool, axum::response::Response)> {
     if !asked.keyed {
         return None;
     }
@@ -335,10 +365,11 @@ async fn landed_first(
     )
     .await
     else {
-        return Some(crate::routes::ledger_unread().into_response());
+        return Some((true, crate::routes::ledger_unread().into_response()));
     };
     let (row_state, answer) = replay?;
-    (row_state == Some(tadoru_core::CommandState::Activated)).then_some(answer)
+    let landed = row_state == Some(tadoru_core::CommandState::Activated);
+    Some((landed, answer))
 }
 
 /// The two changes of these routes.
@@ -1222,6 +1253,59 @@ mod tests {
             let answer = super::first_check(&state, &none, &identity, &caller, verb, &id);
             assert_eq!(answer.await.err().unwrap().status().as_u16(), status);
         }
+    }
+
+    /// A freeze and a thaw that waited too long for the write path answer `503` `out-of-time` and keep
+    /// nothing. The twin with the rights of now freezes. Break: answer it as a storage error, or lose
+    /// the moment of the read on the way to the applier.
+    #[tokio::test]
+    async fn a_freeze_that_waited_too_long_is_out_of_time() {
+        use tadoru_core::rights::{Level, Rights};
+        let (_dir, state, manager) = crate::zones::tests::four_zones_state(Role::Operator);
+        let zone = zone::ZoneId::new("static-zone").unwrap();
+        let caller = |age| crate::auth::Caller {
+            rights: Rights::on_zone(
+                dns_proto::Name::from_text("static.test").unwrap(),
+                Level::Modify,
+            ),
+            read: std::time::Instant::now().checked_sub(age).unwrap(),
+            how: crate::auth::How::Token,
+            role: Role::Limited,
+            ..kernel()
+        };
+        let asked = || super::Asked {
+            command: config::CommandId::new("k-late").unwrap(),
+            keyed: true,
+            deadline: tokio::time::Instant::now() + crate::WRITE_TIMEOUT,
+        };
+        let rows = || manager.audit(UnixSeconds::new(0), 1000).unwrap().len();
+        let (before, old) = (rows(), caller(crate::WRITE_TIMEOUT));
+        for answer in [
+            super::froze(&state, &zone, asked(), &old).await,
+            super::thawed(&state, &zone, asked(), &old, config::ThawSerial::AsWritten).await,
+        ] {
+            assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+            let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+            let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
+            assert!(body.contains("/problems/out-of-time"), "{body}");
+            assert!(body.contains("Nothing changed"), "{body}");
+        }
+        assert_eq!(rows(), before);
+        let now = caller(std::time::Duration::ZERO);
+        let answer = super::froze(&state, &zone, asked(), &now).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        // The repeat gets the first answer, however old its rights are.
+        let answer = super::froze(&state, &zone, asked(), &old).await;
+        assert_eq!(answer.status(), StatusCode::OK);
+        // So does the repeat of a refused one: this zone is frozen, which the key keeps.
+        let again = || super::Asked {
+            command: config::CommandId::new("k-again").unwrap(),
+            ..asked()
+        };
+        let first = super::froze(&state, &zone, again(), &now).await;
+        assert_eq!(first.status(), StatusCode::CONFLICT);
+        let repeat = super::froze(&state, &zone, again(), &old).await;
+        assert_eq!(repeat.status(), StatusCode::CONFLICT);
     }
 
     /// Two tries of one key sent at once both find no row: the first lands, and the second meets

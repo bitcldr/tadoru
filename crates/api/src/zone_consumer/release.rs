@@ -109,7 +109,7 @@ const PATH: &str = "/api/zones/{id}/catalog/release";
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A body without the JSON content type"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The body holds a key other than `digest`, or `digest` is not 64 hex characters (`unreadable-body`, with `setting` `digest`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
-        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet. No refresh task runs (`refresh-not-running`), or too many releases wait (`refresh-busy`, with `Retry-After`): nothing ran, so send it again. The release did not run (`catalog-release-failed`), with why: nothing changed. Or its outcome is not known (`catalog-release-unknown`): the revision can run or not, or the release still waits in the queue of the task, so read the zone before you send it again"),
+        (status = 503, body = Problem, content_type = "application/problem+json", description = "The zones are not published yet. No refresh task runs (`refresh-not-running`), or too many releases wait (`refresh-busy`, with `Retry-After`): nothing ran, so send it again. The release waited 20 seconds for its turn (`out-of-time`): nothing changed, so send it again. The release did not run (`catalog-release-failed`), with why: nothing changed. Or its outcome is not known (`catalog-release-unknown`): the revision can run or not, or the release still waits in the queue of the task, so read the zone before you send it again"),
     ),
 )]
 pub async fn release(
@@ -296,7 +296,7 @@ fn late(id: &zone::ZoneId) -> Problem {
         "The outcome of the release is not known",
         format!(
             "the refresh task did not answer the release of catalog zone {id} in time. The \
-             release is still in its queue and can still apply for this digest. Read the zone: \
+             release can have applied, or it can still apply for this digest. Read the zone: \
              catalog.last_sync says what happened. Send it again only where a plan still waits"
         ),
     )
@@ -312,6 +312,7 @@ fn answer_of(id: &zone::ZoneId, released: CatalogReleased) -> Result<LastSyncRow
         CatalogReleased::NotAllowed(missing) => {
             Problem::from(&config::CommandError::NotAllowed { missing })
         }
+        CatalogReleased::TooLate => Problem::from(&config::CommandError::TooLate),
         CatalogReleased::NotHeld => conflict(
             "catalog-not-held",
             "No plan of the catalog zone waits",

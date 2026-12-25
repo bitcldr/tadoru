@@ -76,6 +76,19 @@ fn fitting(
     }
 }
 
+/// How long the rights of an account hold for a change, from the read of them until the change has the
+/// lock of the applier. It is the time that a request waits for a change.
+pub const RIGHTS_LAST: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Refuse a word whose rights were read too long ago ([`RIGHTS_LAST`]). A writer asks it once, right
+/// after it takes the lock, so a change that is under way does not end half way.
+pub(in crate::command) fn in_time(authority: &Authority) -> Result<(), CommandError> {
+    match authority.is_past(RIGHTS_LAST, std::time::Instant::now()) {
+        true => Err(CommandError::TooLate),
+        false => Ok(()),
+    }
+}
+
 /// The first thing of `touched` that `authority` does not allow, or `Ok`. A section goes before a
 /// zone, so a refusal names the part that everybody knows where it can.
 fn ask(authority: &Authority, touched: &[Touched]) -> Result<(), CommandError> {

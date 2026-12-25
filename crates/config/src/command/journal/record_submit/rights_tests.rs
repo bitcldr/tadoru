@@ -24,6 +24,7 @@ fn on(zones: &[(&str, Level)]) -> Authority {
     Authority::Account {
         rights,
         proved: false,
+        read: std::time::Instant::now(),
     }
 }
 
@@ -31,6 +32,7 @@ fn section() -> Authority {
     Authority::Account {
         rights: Rights::on_section(Section::Zones, Level::Modify).unwrap(),
         proved: false,
+        read: std::time::Instant::now(),
     }
 }
 
@@ -464,4 +466,77 @@ fn the_server_and_the_kernel_change_records_as_before() {
     assert_eq!(status(&answer(&manager, &kernel, 110)), 200);
     let operator = lines("example-test", "k2", section());
     assert_eq!(status(&answer(&manager, &operator, 120)), 200);
+}
+
+/// A change of records whose rights are 20 seconds old writes nothing, and its key is free after it. One
+/// that has the lock in time lands, though its rights get older than that under the lock. Break: leave
+/// the comparison out, or compare again at a later step.
+#[test]
+fn a_change_of_records_can_come_too_late() {
+    let (dir, manager, _live) = serving();
+    let word = |seconds| {
+        let apex = Name::from_text("example.test").unwrap();
+        let age = std::time::Duration::from_secs(seconds);
+        Authority::Account {
+            rights: Rights::on_zone(apex, Level::Modify),
+            proved: false,
+            read: std::time::Instant::now().checked_sub(age).unwrap(),
+        }
+    };
+    let before = state_of(&dir, &manager);
+    let late = answer(&manager, &lines("example-test", "k1", word(20)), 200);
+    let RecordChangeAnswer::Again {
+        status: 503, rule, ..
+    } = late
+    else {
+        panic!("{late:?}");
+    };
+    assert_eq!(rule, Some("out-of-time"));
+    assert_eq!(state_of(&dir, &manager), before);
+    // The wait for the lock counts.
+    let (held, holds) = std::sync::mpsc::channel();
+    let waited = std::thread::scope(|scope| {
+        let manager = &manager;
+        scope.spawn(move || {
+            let _applying = manager.hold_applying().unwrap();
+            held.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2100));
+        });
+        holds.recv().unwrap();
+        answer(manager, &lines("example-test", "k1", word(18)), 200)
+    });
+    assert!(
+        matches!(
+            waited,
+            RecordChangeAnswer::Again {
+                rule: Some("out-of-time"),
+                ..
+            }
+        ),
+        "{waited:?}"
+    );
+    assert_eq!(state_of(&dir, &manager), before);
+
+    let slow = lines("example-test", "k1", word(18));
+    // The second read of the clock is the first one under the lock, before anything of the change.
+    let reads = std::cell::Cell::new(0);
+    let clock = || {
+        reads.set(reads.get() + 1);
+        if reads.get() == 2 {
+            std::thread::sleep(std::time::Duration::from_millis(2100));
+        }
+        UnixSeconds::new(210)
+    };
+    let zones = manager.zones();
+    let outcome = zones.submit_record_change(&slow, &clock, &|| true, &clock);
+    let RecordChangeOutcome::Answered(landed) = outcome else {
+        panic!("abandoned");
+    };
+    let now = std::time::Instant::now();
+    assert!(slow.by().1.is_past(crate::RIGHTS_LAST, now));
+    assert!(reads.get() >= 2);
+    assert_eq!(self::status(&landed), 200);
+    // The repeat gets the first answer, however old its rights are.
+    let again = answer(&manager, &lines("example-test", "k1", word(20)), 220);
+    assert_eq!(self::status(&again), 200);
 }

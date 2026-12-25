@@ -97,6 +97,7 @@ fn if_match_reads_as_a_list_of_tags() {
 #[test]
 fn the_scope_and_the_id_of_a_caller() {
     let caller = |role, how| auth::Caller {
+        read: std::time::Instant::now(),
         id: String::from("acct-7"),
         name: String::from("alice"),
         role,
@@ -216,6 +217,7 @@ fn a_problem_goes_out_with_its_members() {
 
 fn operator() -> auth::Caller {
     auth::Caller {
+        read: std::time::Instant::now(),
         id: String::from("acct-7"),
         name: String::from("alice"),
         role: Role::Operator,

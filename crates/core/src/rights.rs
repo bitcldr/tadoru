@@ -302,7 +302,12 @@ impl Rights {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Authority {
     /// An account. `proved` says that a fresh proof of the person was used up for this request.
-    Account { rights: Rights, proved: bool },
+    /// `read` is a moment before the store was asked for the rights.
+    Account {
+        rights: Rights,
+        proved: bool,
+        read: std::time::Instant,
+    },
     /// The word of the kernel on the socket, for the two users who can write the files already.
     Socket,
     /// No person: the file watcher, a dynamic update, an expiry sweep. Its commands have rules of
@@ -311,10 +316,19 @@ pub enum Authority {
 }
 
 impl Authority {
+    /// Whether the rights of an account were read `limit` or longer before `now`, so the account can
+    /// have lost one since. The two other words hold no rights that somebody can take away.
+    pub fn is_past(&self, limit: std::time::Duration, now: std::time::Instant) -> bool {
+        match self {
+            Self::Account { read, .. } => now.saturating_duration_since(*read) >= limit,
+            Self::Socket | Self::Server => false,
+        }
+    }
+
     /// Whether a change on this word can touch `touched`.
     pub fn allows(&self, touched: &Touched) -> bool {
         match (self, touched) {
-            (Self::Account { rights, proved }, Touched::AdminOnly { proof }) => {
+            (Self::Account { rights, proved, .. }, Touched::AdminOnly { proof }) => {
                 rights.admin && (*proved || !*proof)
             }
             (Self::Account { rights, .. }, Touched::Section(..) | Touched::Zone(..)) => {

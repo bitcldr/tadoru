@@ -23,6 +23,7 @@ fn title_of(token: &str) -> &'static str {
         "over-quota" => "The quota of changes of records is full",
         "unavailable" => "That part of the server is not running",
         "stopping" => "The server is stopping",
+        "out-of-time" => "The request ran out of time",
         "unsettled" => "A change of records has not settled",
         // Neutral: the detail says what decides it, the next start or a later build, and a title
         // that named a start sent a client to restart for a change that a restart does not clear.

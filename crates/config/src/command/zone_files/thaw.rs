@@ -106,7 +106,7 @@ impl ConfigManager {
     ) -> Result<Thaw, CommandError> {
         // Every owed result is tried with the lock, as for every generation. A zone that
         // still owes one is in the way, so the refusal is kept under no key.
-        let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Command)?;
+        let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Command, None)?;
         tried.clear(&id, tadoru_core::Again::Never, |row| {
             self.ask_stored(&by.1, row, false)
         })?;

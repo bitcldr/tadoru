@@ -20,6 +20,7 @@ fn account(sections: &[(Section, Level)], zones: &[(&str, Level)]) -> Authority 
     Authority::Account {
         rights,
         proved: false,
+        read: std::time::Instant::now(),
     }
 }
 
@@ -153,6 +154,118 @@ fn a_freeze_of_a_stopped_zone_asks_for_the_zone_first() {
     assert_eq!(state_of(&dir, &manager), before);
     let stopped = freeze(own(Level::Modify)).unwrap_err().to_string();
     assert!(stopped.contains("the zone is stopped"), "{stopped}");
+}
+
+/// A freeze, a checkpoint and a thaw whose rights are 20 seconds old are refused, with a key and without,
+/// and the same key lands with the rights of now. A repeat of a checkpoint that landed gets its first
+/// answer. Break: compare on one of the ways alone, or before the row of the key.
+#[test]
+fn a_change_of_the_state_of_a_zone_can_come_too_late() {
+    let (dir, manager, _live) = serving();
+    update_n(&manager, 0, 200);
+    let (zone, zones) = (example_test(), manager.zones());
+    let old = || {
+        let Authority::Account { rights, proved, .. } = own(Level::Modify) else {
+            panic!("the word of an account");
+        };
+        let age = std::time::Duration::from_secs(20);
+        let read = std::time::Instant::now().checked_sub(age).unwrap();
+        by(Authority::Account {
+            rights,
+            proved,
+            read,
+        })
+    };
+    let as_written = ThawSerial::AsWritten;
+    let before = state_of(&dir, &manager);
+    for refused in [
+        zones.freeze(&zone, id("f0"), old(), at(300)).err(),
+        zones.freeze_keyed(&zone, id("f"), old(), at(300)).err(),
+        zones.checkpoint(&zone, old(), at(300)).err(),
+        zones.checkpoint_keyed(&zone, id("c"), old(), at(300)).err(),
+        zones
+            .thaw(&zone, id("t0"), old(), at(300), as_written)
+            .err(),
+        zones
+            .thaw_keyed(&zone, id("t"), old(), at(300), as_written)
+            .err(),
+    ] {
+        assert!(
+            matches!(refused, Some(CommandError::TooLate)),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(state_of(&dir, &manager), before);
+    let now = || by(own(Level::Modify));
+    let made = zones
+        .checkpoint_keyed(&zone, id("c"), now(), at(310))
+        .unwrap();
+    let again = zones
+        .checkpoint_keyed(&zone, id("c"), old(), at(315))
+        .unwrap();
+    let (Checkpointed::Made(made), Checkpointed::Made(again)) =
+        (made.checkpointed, again.checkpointed)
+    else {
+        panic!("a checkpoint and its repeat");
+    };
+    assert_eq!(made.revision, again.revision);
+    let frozen = zones.freeze_keyed(&zone, id("f"), now(), at(320));
+    assert!(matches!(frozen, Ok(Freeze::Made(_))), "{frozen:?}");
+    let thawed = zones.thaw_keyed(&zone, id("t"), now(), at(330), as_written);
+    assert!(matches!(thawed, Ok(Thaw::Made(_))), "{thawed:?}");
+}
+
+/// A freeze that comes too late closes no queue of updates. One whose rights get too old between its two
+/// locks opens the queue again and leaves the zone as it was. Break: leave out the first comparison or
+/// the second.
+#[test]
+fn a_late_freeze_leaves_the_queue_open() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let (shut, opened) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (dir, manager, _live) = serving_with({
+        let (shut, opened) = (Arc::clone(&shut), Arc::clone(&opened));
+        move |manager| {
+            manager.with_updates_waiting(Box::new(Queue {
+                waiting: Box::new(|_: &zone::ZoneId| 0),
+                longest: Box::new(|_: &zone::ZoneId| std::time::Duration::ZERO),
+                close: Box::new(move |_: &zone::ZoneId| {
+                    shut.fetch_add(1, SeqCst);
+                }),
+                open: Box::new(move |_: &zone::ZoneId| {
+                    opened.fetch_add(1, SeqCst);
+                }),
+            }))
+        }
+    });
+    let aged = |seconds| {
+        let Authority::Account { rights, proved, .. } = own(Level::Modify) else {
+            panic!("the word of an account");
+        };
+        let age = std::time::Duration::from_secs(seconds);
+        by(Authority::Account {
+            rights,
+            proved,
+            read: std::time::Instant::now().checked_sub(age).unwrap(),
+        })
+    };
+    let (zone, zones) = (example_test(), manager.zones());
+    let before = state_of(&dir, &manager);
+    let late = |seconds| {
+        let refused = zones.freeze_keyed(&zone, id("f"), aged(seconds), at(300));
+        assert!(matches!(refused, Err(CommandError::TooLate)), "{refused:?}");
+        assert_eq!(state_of(&dir, &manager), before);
+    };
+    late(20);
+    assert_eq!((shut.load(SeqCst), opened.load(SeqCst)), (0, 0));
+    crate::command::zone_files::freeze::BETWEEN_LOCKS.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(|_: &ConfigManager| {
+            std::thread::sleep(std::time::Duration::from_millis(2100));
+        }));
+    });
+    late(18);
+    assert_eq!((shut.load(SeqCst), opened.load(SeqCst)), (1, 1));
+    let frozen = zones.freeze_keyed(&zone, id("f"), aged(0), at(320));
+    assert!(matches!(frozen, Ok(Freeze::Made(_))), "{frozen:?}");
 }
 
 /// The pointer names a revision that was not published, in which the id has another name. A checkpoint

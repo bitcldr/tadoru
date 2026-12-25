@@ -518,6 +518,7 @@ async fn patch(
     body: String,
 ) -> axum::response::Response {
     let caller = crate::auth::Caller {
+        read: std::time::Instant::now(),
         id: String::from("tester"),
         name: String::from("tester"),
         role: Role::Admin,

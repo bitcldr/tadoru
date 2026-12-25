@@ -90,6 +90,7 @@ async fn a_release_takes_the_rights_of_its_person() {
     let word = |level| config::Authority::Account {
         rights: Rights::on_section(Section::Zones, level).unwrap(),
         proved: false,
+        read: std::time::Instant::now(),
     };
     let (server, members) = four().await;
     tokio::time::advance(Duration::from_secs(5)).await;
@@ -104,6 +105,27 @@ async fn a_release_takes_the_rights_of_its_person() {
             panic!("{answer:?}");
         };
         assert!(apex.to_string().contains(".f."), "{apex}");
+        assert_eq!((of(&server, "f"), server.syncs().len()), (4, count));
+    }
+    // A release that waited too long for its turn changes nothing and spends no try either.
+    let config::Authority::Account {
+        rights,
+        proved,
+        read,
+    } = word(Level::Delete)
+    else {
+        unreachable!()
+    };
+    let read = read.checked_sub(config::RIGHTS_LAST).unwrap();
+    let old = config::Authority::Account {
+        rights,
+        proved,
+        read,
+    };
+    for _ in 0..2 {
+        let sent = server.send_release_on(old.clone(), X, digest);
+        let answer = server.released(sent, Duration::from_secs(3)).await;
+        assert!(matches!(answer, CatalogReleased::TooLate), "{answer:?}");
         assert_eq!((of(&server, "f"), server.syncs().len()), (4, count));
     }
     let sent = server.send_release_on(word(Level::Delete), X, digest);

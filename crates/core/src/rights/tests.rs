@@ -213,6 +213,7 @@ fn an_account_needs_the_right_and_the_proof() {
         let account = Authority::Account {
             rights: Rights::of_role(role),
             proved,
+            read: std::time::Instant::now(),
         };
         assert_eq!(
             account.allows(&Touched::AdminOnly { proof }),
@@ -223,6 +224,7 @@ fn an_account_needs_the_right_and_the_proof() {
     let viewer = Authority::Account {
         rights: Rights::of_role(Role::Viewer),
         proved: true,
+        read: std::time::Instant::now(),
     };
     assert!(viewer.allows(&section(Section::Zones, Level::View)));
     assert!(!viewer.allows(&section(Section::Zones, Level::Modify)));
@@ -236,6 +238,7 @@ fn an_account_with_one_zone_changes_that_zone_alone() {
     let account = Authority::Account {
         rights: Rights::on_zone(apex("home.lan"), Level::Modify),
         proved: false,
+        read: std::time::Instant::now(),
     };
     for level in [Level::View, Level::Modify] {
         assert!(account.allows(&Touched::Zone(apex("home.lan"), level)));
@@ -260,6 +263,7 @@ fn the_socket_and_the_server_have_their_own_rules() {
     let operator = Authority::Account {
         rights: Rights::of_role(Role::Operator),
         proved: true,
+        read: std::time::Instant::now(),
     };
     for on in Section::ALL.iter().copied() {
         for level in Level::ALL.iter().copied() {
@@ -320,4 +324,30 @@ fn each_label_is_its_word_and_an_unknown_one_is_refused() {
     for word in ["", "View", "write", "none", "*"] {
         assert_eq!(Level::from_label(word), None, "{word:?}");
     }
+}
+
+/// The rights of an account hold for less than the limit after their read. The two other words get no
+/// older. Break: take the limit itself for in time, or judge the socket by a time.
+#[test]
+fn the_rights_of_an_account_get_too_old() {
+    use std::time::{Duration, Instant};
+    let (read, limit) = (Instant::now(), Duration::from_secs(20));
+    let account = Authority::Account {
+        rights: Rights::of_role(Role::Admin),
+        proved: true,
+        read,
+    };
+    let step = Duration::from_nanos(1);
+    for (after, past) in [
+        (Duration::ZERO, false),
+        (limit - step, false),
+        (limit, true),
+        (limit + step, true),
+    ] {
+        assert_eq!(account.is_past(limit, read + after), past, "{after:?}");
+        assert!(!Authority::Socket.is_past(limit, read + after));
+        assert!(!Authority::Server.is_past(limit, read + after));
+    }
+    // A moment before the read is no age.
+    assert!(!account.is_past(limit, read.checked_sub(step).unwrap()));
 }

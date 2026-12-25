@@ -764,6 +764,30 @@ async fn a_session_that_ends_during_the_read_of_its_account_is_refused() {
     }
 }
 
+/// The age of the rights counts from before their read. Break: take the moment once the store answered.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_age_of_the_rights_counts_from_before_their_read() {
+    let (_dir, state, _manager, _token) = crate::testing::served();
+    let cookie = on_the_socket(&session_of_tester(&state, 1000));
+    let asked = headers(&[("cookie", &cookie)]);
+    let (arrived, go) = state.auth_reads.stop_at(started(&state) + 2);
+    let proof = {
+        let state = state.clone();
+        tokio::spawn(async move {
+            crate::auth::prove(&state, &asked, None, || 999, crate::auth::Changes::No)
+                .await
+                .map(|(caller, _)| caller.read)
+        })
+    };
+    tokio::task::spawn_blocking(move || arrived.recv_timeout(Duration::from_secs(5)))
+        .await
+        .unwrap()
+        .expect("the read of the account reached its gate");
+    let reading = std::time::Instant::now();
+    go.send(()).unwrap();
+    assert!(proof.await.unwrap().unwrap() <= reading);
+}
+
 /// A wrong token of its own identifier, numbered `at`.
 #[cfg(debug_assertions)]
 fn wrong_token_numbered(at: usize) -> String {

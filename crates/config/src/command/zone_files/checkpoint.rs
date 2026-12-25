@@ -160,7 +160,8 @@ impl ConfigManager {
         // Every owed result is tried with the lock, as for every generation. A zone that
         // still owes one is in the way, so the refusal is kept under no key. A
         // zone that the try stopped goes on to the answer for a stopped zone.
-        let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Command)?;
+        let repeat = id.as_ref().filter(|_| keyed);
+        let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Command, repeat)?;
         let origin = by.0.clone();
         // What the checkpoint of the first try did is asked before its answer.
         let answered = || {

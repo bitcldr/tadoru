@@ -286,6 +286,16 @@ pub enum CommandError {
     #[error("{}", not_allowed(missing))]
     NotAllowed { missing: Touched },
 
+    /// The change waited so long for the lock of the applier that its account can have lost a right
+    /// since ([`RIGHTS_LAST`]). Nothing was recorded, and no key keeps the refusal, so the same
+    /// change can come again with the rights of then.
+    #[error(
+        "the change waited {} seconds or longer for the write path, and the rights of its account \
+         can be others by now. Nothing changed. Send it again",
+        RIGHTS_LAST.as_secs()
+    )]
+    TooLate,
+
     /// The origin of the command does not come on the word that it carries, or no account sends a
     /// command of its kind: a fault of the code that made it. Nothing was recorded.
     #[error("a command of the origin {origin} does not come on this word")]
@@ -395,6 +405,7 @@ impl CommandError {
             }
             Self::Moved { .. }
             | Self::NotAllowed { .. }
+            | Self::TooLate
             | Self::NotFit { .. }
             | Self::AlreadyApplied(_)
             | Self::Unfinished { .. }
@@ -502,7 +513,7 @@ mod taken;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod telemetry_place;
 mod touched;
-pub use touched::{apex_in, ask_in};
+pub use touched::{RIGHTS_LAST, apex_in, ask_in};
 pub mod view;
 mod withheld;
 mod witness;
@@ -1357,8 +1368,14 @@ impl ConfigManager {
             refuse_no_revision(&command.payload, &self.roots)?;
             self.refuse_any_sync(&command.payload)?;
         }
-        let applying = self.hold_for(Purpose::Command)?;
         // Without a key nothing is recorded and no answer of before goes out.
+        let applying = match keyed {
+            Some(command) => {
+                let repeat = Some((&command.id, Again::Never));
+                self.hold_applying_by(Purpose::Command, &command.authority, repeat)?
+            }
+            None => self.hold_for(Purpose::Command)?,
+        };
         if let Some(command) = keyed {
             self.ask_names(command)?;
             if let Some(recorded) = self.control.newest_attempt(&command.id)? {

@@ -6,6 +6,7 @@ use zone::ZoneId;
 
 use crate::command::applying::owner::Owner;
 use crate::command::journal::book::ZoneBook;
+use crate::command::touched::in_time;
 use crate::command::witness::book::WitnessBook;
 use crate::command::{CommandError, ConfigManager, Shut, repeat_answer};
 use crate::gate::{GateGuard, Turn};
@@ -154,10 +155,10 @@ impl<'a> Applying<'a> {
 
     /// Try every result that this process owes, under this lock: one that settles goes, and one
     /// that stays owed holds its zone through the generation, which goes on and does not wait.
-    /// Private, so only the ways to take the lock with the try call it. Nothing is tried while
-    /// a generation that changes signed zones is not at its end: the try writes, and each caller
+    /// Only a way to take the lock calls it, right after the lock. Nothing is tried while a
+    /// generation that changes signed zones is not at its end: the try writes, and each caller
     /// makes a generation, which that one refuses.
-    fn tried(self) -> AfterTry<'a> {
+    pub(in crate::command) fn tried(self) -> AfterTry<'a> {
         let open = self.locked().owner().open().is_some();
         let stopped = match open {
             true => Vec::new(),
@@ -317,6 +318,26 @@ impl ConfigManager {
         self.hold_for_tried(Purpose::Memory)
     }
 
+    /// [`ConfigManager::hold_for`] for a change on the word `authority`, whose rights can have got
+    /// too old in the wait for the lock ([`crate::RIGHTS_LAST`]). `repeat` is the id of the change where
+    /// an earlier try can have left a row of it. A repeat that such a row answers goes on to that answer,
+    /// because it changes nothing, and to be told that nothing changed would be wrong.
+    pub(in crate::command) fn hold_applying_by(
+        &self,
+        purpose: Purpose,
+        authority: &tadoru_core::rights::Authority,
+        repeat: Option<(&CommandId, Again)>,
+    ) -> Result<Applying<'_>, CommandError> {
+        let applying = self.hold_for(purpose)?;
+        let Err(late) = in_time(authority) else {
+            return Ok(applying);
+        };
+        match repeat {
+            Some((id, again)) if self.control.answer_of(id, again)?.is_some() => Ok(applying),
+            _ => Err(late),
+        }
+    }
+
     /// [`ConfigManager::hold_for_tried`] for `command`: its word is asked for what the names in its
     /// payload touch, right after the lock and before anything is tried. A refusal of the second step
     /// of that check comes after the try. What the try writes then is the result of an earlier
@@ -328,7 +349,8 @@ impl ConfigManager {
         command: &crate::command::Command,
         again: Again,
     ) -> Result<AfterTry<'_>, CommandError> {
-        let applying = self.hold_for(Purpose::Command)?;
+        let repeat = Some((&command.id, again));
+        let applying = self.hold_applying_by(Purpose::Command, &command.authority, repeat)?;
         self.ask_names(command)?;
         let tried = applying.tried();
         tried.clear(&command.id, again, |row| {
@@ -339,14 +361,16 @@ impl ConfigManager {
     }
 
     /// [`ConfigManager::hold_for_tried`] for a change of the state of zone `id` on the word of `by`,
-    /// which is asked right after the lock.
+    /// which is asked right after the lock. `repeat` is as in [`ConfigManager::hold_applying_by`].
     pub(in crate::command) fn hold_applying_asked_for(
         &self,
         by: &(tadoru_core::ChangeOrigin, tadoru_core::rights::Authority),
         id: &ZoneId,
         purpose: Purpose,
+        repeat: Option<&CommandId>,
     ) -> Result<AfterTry<'_>, CommandError> {
-        let applying = self.hold_for(purpose)?;
+        let repeat = repeat.map(|id| (id, Again::Never));
+        let applying = self.hold_applying_by(purpose, &by.1, repeat)?;
         self.ask_zone_held(by, id)?;
         Ok(applying.tried())
     }
