@@ -117,7 +117,7 @@ impl SerialWitness {
     }
 }
 
-fn refused(apex: &[u8], problem: &str) -> StoreError {
+pub(super) fn refused(apex: &[u8], problem: &str) -> StoreError {
     StoreError::SignedServeRefused {
         apex: apex_text(apex).unwrap_or_default(),
         problem: problem.to_owned(),
@@ -132,15 +132,6 @@ fn served(
     now: UnixSeconds,
 ) -> Result<(), StoreError> {
     let apex = serve.apex.as_slice();
-    if apex_text(apex).is_none() {
-        return Err(refused(apex, "the apex is no name in lowercased wire form"));
-    }
-    if serve.zone_id.is_empty() || serve.zone_id.len() > MAX_ZONE_ID {
-        return Err(refused(
-            apex,
-            "the id of the zone is empty or past its limit",
-        ));
-    }
     if read::hold(transaction, apex)?.is_some() {
         return Err(refused(
             apex,
@@ -166,6 +157,27 @@ fn served(
                 "this node never signed the apex with a key, so only a decision serves it",
             ));
         }
+    }
+    moves(transaction, serve, lost, now)
+}
+
+/// Move the row of `serve` and set "served signed" with its key, by the rule of a serve. The caller
+/// looked at the hold, the decisions and the key that stands.
+pub(super) fn moves(
+    transaction: &Transaction<'_>,
+    serve: &SignedServe,
+    lost: bool,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    let apex = serve.apex.as_slice();
+    if apex_text(apex).is_none() {
+        return Err(refused(apex, "the apex is no name in lowercased wire form"));
+    }
+    if serve.zone_id.is_empty() || serve.zone_id.len() > MAX_ZONE_ID {
+        return Err(refused(
+            apex,
+            "the id of the zone is empty or past its limit",
+        ));
     }
     let old = stored(transaction, apex)?;
     if !decide::is_base_or_new(old.as_ref(), serve.base, Some(serve.row)) {

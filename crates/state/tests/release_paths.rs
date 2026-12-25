@@ -679,7 +679,6 @@ fn the_writes_of_the_serial_witness_go_through_every_fallback_of_the_witness() {
     let restore = state::RestoreSigning {
         id: state::RestoreId::new([9; 16]),
         keeps_ledger: true,
-        audits: &|_| false,
         word: &|_, _| state::HoldWord::None,
         unproved: &[],
     };

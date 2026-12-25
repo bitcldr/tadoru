@@ -466,6 +466,19 @@ pub(super) fn head(
     rows.next().map_err(failed)?.map(head_of).transpose()
 }
 
+/// Each void decision of the kinds that no generation and no change of keys makes.
+pub(super) fn voided(connection: &Connection) -> Result<Vec<DecisionHead>, StoreError> {
+    every(
+        connection,
+        ("signing_decisions", MAX_DECISIONS),
+        &format!(
+            "SELECT {DECISIONS} FROM signing_decisions
+             WHERE result = 'void' AND kind IN ('release', 'leave') ORDER BY command"
+        ),
+        head_of,
+    )
+}
+
 /// The target of `apex` in the decision `command`, or `None`.
 pub(super) fn target(
     connection: &Connection,

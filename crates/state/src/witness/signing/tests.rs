@@ -9,6 +9,7 @@ use crate::witness::{SerialWitness, WitnessRow, WitnessWrite};
 mod cuts;
 mod decide;
 mod model;
+mod release;
 mod restore;
 mod serve;
 
@@ -74,14 +75,15 @@ fn unsigned(name: &str, base: Option<BaseRow>, serial: u32, fact: SignedFact) ->
     }
 }
 
-/// The end of signing of an apex whose zone is gone, with a key file to retire.
+/// The end of signing of an apex whose zone is gone, with a key file to retire. The first letter of
+/// `name` is the audit id.
 fn leaves(name: &str, base: Option<BaseRow>, hold: Option<RestoreId>) -> SigningTarget {
     SigningTarget {
         fact: SignedFact::End,
         ends_hold: hold.map(Some),
         source: None,
         key_before: Some([5; 32]),
-        permission: Some(Permission::Override([6; 16])),
+        permission: Some(Permission::Override([name.as_bytes()[0]; 16])),
         retired_name: Some(String::from("keys.retired-3.toml")),
         ..stays(name, base)
     }
@@ -292,11 +294,7 @@ fn conflict<T: std::fmt::Debug>(result: Result<T, StoreError>) -> String {
     }
 }
 
-/// The id of an audit row that no ledger holds.
-const NO_AUDIT: [u8; 16] = [0xee; 16];
-
-/// A restore with the id `id` that gives each held zone `word`. The ledger that it puts in place holds
-/// each audit row but [`NO_AUDIT`].
+/// A restore with the id `id` that gives each held zone `word`.
 fn restore_of<'a>(
     id: RestoreId,
     keeps_ledger: bool,
@@ -305,7 +303,6 @@ fn restore_of<'a>(
     RestoreSigning {
         id,
         keeps_ledger,
-        audits: &|audit| *audit != NO_AUDIT,
         word,
         unproved: &[],
     }

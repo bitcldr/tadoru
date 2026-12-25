@@ -65,8 +65,8 @@ pub use control::{
     FreezeStatement, FreezeStating, HeldAdd, JournalCommand, JournalPlace, JournalRow,
     LEDGER_BATCH, LEDGER_DELETES, LEDGER_HOLD, LEDGER_KEEP_SECONDS, LEDGER_MARGIN_SECONDS,
     LedgerCounts, LedgerFrame, MAX_AUDIT_ROWS, MAX_CHANGES_BYTES, MAX_GENERATION_BYTES, MAX_TEXT,
-    NodeCopy, NodeLedger, NodeMark, Outcome, Recorded, Replacement, Stated, StatedOn,
-    UnmatchedJournal, ZoneJournal,
+    NewOverride, NodeCopy, NodeLedger, NodeMark, Outcome, OverrideEnd, OverrideRow, OverrideWay,
+    Recorded, Replacement, Stated, StatedOn, UnmatchedJournal, ZoneJournal,
 };
 pub use control::{
     AnswerBody, Excerpt, JournalBases, JournalSpan, LinePlace, MAX_ANSWER, MAX_EXCERPT,
@@ -98,7 +98,7 @@ pub use witness::{
 pub use witness::{
     BaseRow, Cleanup, DECISIONS_SINCE, DecisionEnd, DecisionHead, DecisionKind, DecisionResult,
     DecisionSide, EndedDecision, Frames, FramesOf, HoldCause, HoldWord, NewDecision, NewHold,
-    NewRow, Permission, RestoreId, RestoreSigning, RestoredSigning, ServedSigned, Settled,
-    SignedFact, SignedServe, SigningBasis, SigningDecision, SigningHold, SigningRows,
-    SigningTarget, SigningWait, StoredTarget, TargetRow, TargetState, WaitKind,
+    NewRow, Permission, RestoreId, RestoreSigning, RestoredSigning, ServedKey, ServedSigned,
+    Settled, SignedFact, SignedServe, SigningBasis, SigningDecision, SigningHold, SigningRelease,
+    SigningRows, SigningTarget, SigningWait, StoredTarget, TargetRow, TargetState, WaitKind,
 };

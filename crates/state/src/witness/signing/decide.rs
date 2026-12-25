@@ -432,6 +432,14 @@ fn whole(new: &NewDecision) -> Result<(), StoreError> {
     if new.kind == DecisionKind::Keys && new.targets.len() > 1 {
         return refused(&[], "a change of keys is about one zone");
     }
+    // A command has one audit row, and that row names one apex. A generation touches other zones too.
+    if new.kind == DecisionKind::Leave
+        && new.targets.len() > 1
+        && (new.targets.iter())
+            .any(|target| matches!(target.permission, Some(Permission::Override(_))))
+    {
+        return refused(&[], "an end of signing by an override is about one zone");
+    }
     let mut apexes = BTreeSet::new();
     let mut octets = 0_usize;
     for target in &new.targets {

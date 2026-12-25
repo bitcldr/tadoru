@@ -27,6 +27,7 @@ use super::MAX_WITNESS_ROWS;
 mod decide;
 mod holds;
 mod read;
+mod release;
 mod restore;
 mod serve;
 
@@ -34,6 +35,7 @@ pub use decide::Settled;
 pub(super) use decide::{not_owed, owes, reserved_rows, still_settles};
 pub use holds::{HoldCause, NewHold};
 pub(super) use read::{check, read};
+pub use release::{ServedKey, SigningRelease};
 pub(super) use restore::restored;
 pub use restore::{DecisionSide, EndedDecision, RestoreSigning, RestoredSigning};
 pub use serve::SignedServe;

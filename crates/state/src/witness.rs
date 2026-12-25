@@ -80,9 +80,9 @@ pub use signing::{
     EndedDecision, Frames, FramesOf, HoldCause, HoldWord, MAX_ALL_FRAMES, MAX_DECISIONS,
     MAX_EVIDENCE, MAX_FRAMES, MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SIGNED_ROWS, MAX_TARGETS,
     MAX_WAITS, MAX_ZONE_ID, NewDecision, NewHold, NewRow, Permission, RestoreId, RestoreSigning,
-    RestoredSigning, ServedSigned, Settled, SignedFact, SignedServe, SigningBasis, SigningDecision,
-    SigningHold, SigningRows, SigningTarget, SigningWait, StoredTarget, TargetRow, TargetState,
-    WaitKind,
+    RestoredSigning, ServedKey, ServedSigned, Settled, SignedFact, SignedServe, SigningBasis,
+    SigningDecision, SigningHold, SigningRelease, SigningRows, SigningTarget, SigningWait,
+    StoredTarget, TargetRow, TargetState, WaitKind,
 };
 pub(crate) use start::schema_stands;
 pub use start::{WitnessFound, WitnessLook, WitnessStart};
@@ -1212,7 +1212,7 @@ fn hex(octets: &[u8]) -> String {
 /// The apex as text with its root dot, or `None` where `apex` is no name in lowercased wire
 /// form: labels of 1 to 63 octets, each after its length, the root octet last, 255 octets at most,
 /// and no capital letter.
-fn apex_text(apex: &[u8]) -> Option<String> {
+pub(crate) fn apex_text(apex: &[u8]) -> Option<String> {
     if apex.len() > 255 || apex.iter().any(u8::is_ascii_uppercase) {
         return None;
     }

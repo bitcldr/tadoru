@@ -1,0 +1,317 @@
+use rusqlite::Connection;
+use tadoru_core::{CommandId, UnixSeconds};
+
+use super::super::{Durability, MIGRATIONS, open};
+use super::*;
+use crate::state_file::STATE_FILE as FILE;
+
+const AT: UnixSeconds = UnixSeconds::new(1_800_000_000);
+const LATER: UnixSeconds = UnixSeconds::new(1_800_000_100);
+const APEX: &[u8] = b"\x04home\x04arpa\x00";
+const OTHER: &[u8] = b"\x04test\x00";
+
+fn ledger() -> (tempfile::TempDir, ControlStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
+    (dir, store)
+}
+
+fn command(text: &str) -> CommandId {
+    CommandId::new(text).unwrap()
+}
+
+fn new<'a>(command: &'a CommandId, audit: u8, apex: &'a [u8]) -> NewOverride<'a> {
+    NewOverride {
+        audit: [audit; 16],
+        command,
+        apex,
+        asked: OverrideWay::Serve,
+        actor: "uid:0",
+        shown: "held since the restore",
+        said: "the parent shows no DS",
+    }
+}
+
+/// The octets of the log of the file in `dir`.
+fn log(dir: &tempfile::TempDir) -> Vec<u8> {
+    std::fs::read(dir.path().join(format!("{FILE}-wal"))).unwrap_or_default()
+}
+
+fn taken<T: std::fmt::Debug>(result: Result<T, StoreError>) -> bool {
+    matches!(result, Err(StoreError::OverrideTaken { .. }))
+}
+
+/// A row goes in at `received` with what the person saw, and its end has columns of its own. The
+/// words of a later call change nothing.
+/// Break: the end writes the words of its caller.
+#[test]
+fn an_override_keeps_what_the_person_saw() {
+    for asked in [OverrideWay::Serve, OverrideWay::Leave, OverrideWay::Delete] {
+        let (_dir, ledger) = ledger();
+        let name = command("c");
+        let first = NewOverride {
+            asked,
+            ..new(&name, 1, APEX)
+        };
+        ledger.record_override(&first, AT).unwrap();
+        let row = ledger.signing_override(&name).unwrap().unwrap();
+        assert_eq!(row.recorded(), first);
+        assert_eq!((row.state, &row.result), (AuditState::Received, &None));
+        assert_eq!((row.received_at, row.settled_at), (AT, None));
+        assert_eq!(ledger.received_overrides().unwrap(), [row]);
+        let changed = NewOverride {
+            actor: "uid:7",
+            shown: "not held",
+            said: "the parent shows a DS",
+            ..first
+        };
+        let ended = ledger
+            .end_override(&changed, OverrideEnd::Applied("serial 8"), LATER)
+            .unwrap();
+        assert_eq!(ended.recorded(), first);
+        assert_eq!(ended.state, AuditState::Applied);
+        assert_eq!(ended.result.as_deref(), Some("serial 8"));
+        assert_eq!((ended.received_at, ended.settled_at), (AT, Some(LATER)));
+        assert_eq!(ledger.signing_override(&name).unwrap(), Some(ended));
+        assert_eq!(ledger.received_overrides().unwrap(), []);
+    }
+}
+
+/// The first end of a row stays, and each call writes to the log, because the sync of its commit is
+/// what proves the row. Where the first write left no row, the end makes it.
+/// Breaks: a later end changes the row. An end that is there already writes nothing.
+#[test]
+fn an_end_stays_and_each_call_is_a_real_write() {
+    let ends = [
+        OverrideEnd::Applied("a"),
+        OverrideEnd::Failed("f"),
+        OverrideEnd::Unknown,
+    ];
+    for first in ends {
+        for is_recorded in [true, false] {
+            let (dir, ledger) = ledger();
+            let name = command("c");
+            let new = new(&name, 1, APEX);
+            if is_recorded {
+                ledger.record_override(&new, AT).unwrap();
+            }
+            let row = ledger.end_override(&new, first, AT).unwrap();
+            assert_eq!((row.state, row.result.as_deref()), first.parts());
+            for end in ends.into_iter().chain(ends) {
+                let before = log(&dir);
+                assert_eq!(ledger.end_override(&new, end, LATER).unwrap(), row);
+                assert_ne!(log(&dir), before, "{first:?} {end:?}");
+            }
+        }
+    }
+}
+
+/// An apex has one override at `received` at a time. Another apex, and the same one after the end,
+/// take a new one.
+/// Break: the look at the open row left out, and the index gives an error that names no apex.
+#[test]
+fn an_apex_has_one_open_override() {
+    let (_dir, ledger) = ledger();
+    let names = ["a", "b", "c", "d"].map(command);
+    ledger
+        .record_override(&new(&names[0], 1, APEX), AT)
+        .unwrap();
+    let refused = ledger.record_override(&new(&names[1], 2, APEX), AT);
+    assert!(
+        matches!(&refused, Err(StoreError::OverrideOpen { apex }) if apex == "home.arpa."),
+        "{refused:?}"
+    );
+    ledger
+        .record_override(&new(&names[2], 3, OTHER), LATER)
+        .unwrap();
+    let open = ledger.received_overrides().unwrap();
+    let found: Vec<_> = open.iter().map(|row| row.command.as_str()).collect();
+    assert_eq!(found, ["a", "c"]);
+    let failed = OverrideEnd::Failed("p");
+    ledger
+        .end_override(&open[0].recorded(), failed, LATER)
+        .unwrap();
+    ledger
+        .record_override(&new(&names[3], 4, APEX), AT)
+        .unwrap();
+}
+
+/// A command and an audit id name one override. An end for another apex, way or audit id of the same
+/// command is refused, and the row stays.
+/// Breaks: each of the three left out of the comparison. An end with a stray audit id makes a row.
+#[test]
+fn a_command_names_one_override() {
+    let (_dir, ledger) = ledger();
+    let (name, other) = (command("c"), command("d"));
+    let first = new(&name, 1, APEX);
+    ledger.record_override(&first, AT).unwrap();
+    let row = ledger.signing_override(&name).unwrap();
+    for new in [
+        new(&name, 2, OTHER),
+        new(&name, 1, OTHER),
+        new(&other, 1, OTHER),
+    ] {
+        assert!(taken(ledger.record_override(&new, AT)), "{new:?}");
+    }
+    for new in [
+        new(&name, 2, APEX),
+        new(&name, 1, OTHER),
+        new(&other, 1, APEX),
+        NewOverride {
+            asked: OverrideWay::Leave,
+            ..first
+        },
+    ] {
+        let end = ledger.end_override(&new, OverrideEnd::Applied("x"), AT);
+        assert!(taken(end), "{new:?}");
+    }
+    assert_eq!(ledger.signing_override(&name).unwrap(), row);
+    assert_eq!(ledger.signing_override(&other).unwrap(), None);
+}
+
+/// A text at its limit goes in, and one octet more is refused, counted in octets. A result is cut,
+/// because the end of an override must never fail for its words.
+/// Breaks: the limits count characters. A long problem is refused.
+#[test]
+fn the_texts_have_a_limit() {
+    let (_dir, ledger) = ledger();
+    let (name, at_limit) = (command("c"), "\u{e9}".repeat(MAX_TEXT / 2));
+    let long = format!("{at_limit}x");
+    let good = NewOverride {
+        actor: &at_limit,
+        shown: &at_limit,
+        said: &at_limit,
+        ..new(&name, 1, APEX)
+    };
+    let bad = [
+        NewOverride {
+            actor: &long,
+            ..good
+        },
+        NewOverride {
+            shown: &long,
+            ..good
+        },
+        NewOverride {
+            said: &long,
+            ..good
+        },
+        NewOverride { actor: "", ..good },
+        NewOverride {
+            apex: b"\x04HOME\x00",
+            ..good
+        },
+        NewOverride { apex: b"", ..good },
+    ];
+    for new in bad {
+        let recorded = ledger.record_override(&new, AT);
+        assert!(
+            matches!(recorded, Err(StoreError::Refused { .. })),
+            "{recorded:?}"
+        );
+        let ended = ledger.end_override(&new, OverrideEnd::Unknown, AT);
+        assert!(
+            matches!(ended, Err(StoreError::Refused { .. })),
+            "{ended:?}"
+        );
+    }
+    assert_eq!(ledger.signing_override(&name).unwrap(), None);
+    ledger.record_override(&good, AT).unwrap();
+    let row = ledger
+        .end_override(&good, OverrideEnd::Failed(&format!("x{at_limit}")), AT)
+        .unwrap();
+    assert_eq!(row.result.unwrap().len(), MAX_TEXT - 1);
+    assert_eq!(row.said, at_limit);
+}
+
+/// A value that no build of this version writes does not read, for one row and for the open ones.
+/// Break: the read passes over the value.
+#[test]
+fn a_damaged_row_does_not_read() {
+    for change in [
+        "state = 'other'",
+        "asked = 'other'",
+        "apex = x'0441'",
+        "audit = x'01'",
+        "command = ''",
+        "settled_at = 5",
+        "result = 'r'",
+        "said = CAST(x'ff' AS TEXT)",
+    ] {
+        let (_dir, ledger) = ledger();
+        let name = command("c");
+        ledger.record_override(&new(&name, 1, APEX), AT).unwrap();
+        ledger
+            .lock_for_tests()
+            .execute_batch(&format!(
+                "PRAGMA ignore_check_constraints = ON;
+                 UPDATE signing_overrides SET {change};"
+            ))
+            .unwrap();
+        let read = match change {
+            "command = ''" | "state = 'other'" => {
+                ledger
+                    .lock_for_tests()
+                    .execute_batch("DROP INDEX signing_overrides_received")
+                    .unwrap();
+                let connection = ledger.lock_for_tests();
+                connection
+                    .query_row(
+                        &format!("SELECT {COLUMNS} FROM signing_overrides"),
+                        [],
+                        |row| Ok(super::read(row)),
+                    )
+                    .unwrap()
+                    .map(drop)
+            }
+            _ => ledger.received_overrides().map(drop),
+        };
+        assert!(
+            matches!(read, Err(StoreError::Unreadable { .. })),
+            "{change}: {read:?}"
+        );
+    }
+}
+
+/// A ledger at version 24 gets the table, empty, and keeps its rows. A build that knows 24 refuses
+/// the ledger after it.
+/// Break: the table goes into step 24.
+#[test]
+fn a_ledger_of_version_24_gets_the_table() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    let connection = open(&path, Durability::Flush, &MIGRATIONS[..24]).unwrap();
+    connection
+        .execute(
+            "INSERT INTO journal_highest (journal, sequence) VALUES (zeroblob(16), 9)",
+            [],
+        )
+        .unwrap();
+    drop(connection);
+    let ledger = crate::state_file::testing::control(dir.path()).unwrap();
+    assert_eq!(ledger.received_overrides().unwrap(), []);
+    let name = command("c");
+    ledger.record_override(&new(&name, 1, APEX), AT).unwrap();
+    drop(ledger);
+    let read = |sql: &str| -> i64 {
+        Connection::open(&path)
+            .unwrap()
+            .query_row(sql, [], |row| row.get(0))
+            .unwrap()
+    };
+    assert_eq!(read("SELECT sequence FROM journal_highest"), 9);
+    assert_eq!(read("SELECT COUNT(*) FROM signing_overrides"), 1);
+    let refused = open(&path, Durability::Flush, &MIGRATIONS[..24]).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            StoreError::PartFromTheFuture {
+                part: "control",
+                found: 25,
+                known: 24,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+}

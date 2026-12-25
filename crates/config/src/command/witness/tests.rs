@@ -19,7 +19,6 @@ pub(in crate::command) const NOW: i64 = 1_791_374_400;
 pub(in crate::command) const RESTORE: state::RestoreSigning<'static> = state::RestoreSigning {
     id: state::RestoreId::new([0xa7; 16]),
     keeps_ledger: false,
-    audits: &|_| false,
     word: &|_, _| state::HoldWord::None,
     unproved: &[],
 };

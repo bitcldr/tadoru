@@ -10,15 +10,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::{Transaction, params};
 use tadoru_core::{CommandId, UnixSeconds};
 
-use super::decide::{drop_what_is_left, end, insert_head, insert_target};
+use super::decide::{self, drop_what_is_left, end, insert_head, insert_target};
 use super::{
     DecisionEnd, DecisionHead, DecisionKind, DecisionResult, HoldWord, MAX_DECISIONS,
-    MAX_SIGNED_ROWS, MAX_TARGETS, Permission, RestoreId, SigningHold, SigningRows, StoredTarget,
-    holds, read,
+    MAX_SIGNED_ROWS, MAX_TARGETS, Permission, RestoreId, SigningBasis, SigningHold, SigningRows,
+    StoredTarget, holds, read,
 };
-use crate::ControlStore;
 use crate::error::StoreError;
 use crate::witness::{Length, SerialWitness, rolled_back};
+use crate::{ControlStore, OverrideWay};
 
 /// Why a decision that a restore ended did not go on.
 const ENDED: &str = "a restore ended it";
@@ -37,9 +37,6 @@ pub struct RestoreSigning<'a> {
     /// archive goes in, each receipt of the archive with a row in it does, in place of one of this node
     /// with the same command, and no other receipt of this node counts as applied.
     pub keeps_ledger: bool,
-    /// Whether the ledger that the restore puts in place holds the audit row of an override with
-    /// this id. A receipt that names one comes in only with it.
-    pub audits: &'a dyn Fn(&[u8; 16]) -> bool,
     /// The key file that the zone of an apex, in lowercased wire form, gets. The second value is
     /// [`ServedSigned::key`] of this node there: a key file with another identity, or one beside no
     /// value, is not known to be of this node.
@@ -151,43 +148,127 @@ impl SerialWitness {
             return Ok(archived);
         }
         archived.receipts = read::receipts(&self.lock())?;
-        let mut audits: BTreeMap<&str, Vec<[u8; 16]>> = BTreeMap::new();
-        for (command, target) in &archived.receipts {
-            if let Some(Permission::Override(audit)) = target.target.permission {
-                audits.entry(command).or_default().push(audit);
-            }
-        }
+        let overrides = overrides_of(&archived.receipts);
+        let mut one = BTreeMap::new();
         for head in &archived.rows.decisions {
-            let named = audits.get(head.command.as_str());
-            if in_ledger(head, named, ledger, restore)? {
-                archived.in_ledger.insert(head.command.to_string());
+            match waits_for(head, overrides.get(head.command.as_str()), ledger)? {
+                Waits::No => continue,
+                Waits::ForAll => {}
+                Waits::For(apex) => {
+                    one.insert(head.command.to_string(), apex);
+                }
+            }
+            archived.in_ledger.insert(head.command.to_string());
+        }
+        archived
+            .receipts
+            .retain(|(command, stored)| match one.get(command) {
+                Some(apex) => stored.target.apex == *apex,
+                None => true,
+            });
+        Ok(archived)
+    }
+
+    /// Delete each void decision of the kinds [`DecisionKind::Release`] and [`DecisionKind::Leave`]
+    /// for which `ledger` has no audit row, and say how many went. A restore that brought another
+    /// ledger left them, no row waits for their result, and each one keeps a place of
+    /// [`MAX_DECISIONS`].
+    ///
+    /// `ledger` is the one that stands, durable in its place. Before that, a second run of the
+    /// restore can still keep the ledger of this node, which has their rows. The ledger is read
+    /// before this store locks.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningStale`] where `basis` is not what stands, and each error of a read or a
+    /// write. Each deletes nothing.
+    pub fn forget_voided(
+        &self,
+        ledger: &ControlStore,
+        basis: &SigningBasis,
+    ) -> Result<usize, StoreError> {
+        let (heads, receipts) = {
+            let connection = self.lock();
+            (read::voided(&connection)?, read::receipts(&connection)?)
+        };
+        let overrides = overrides_of(&receipts);
+        let mut gone = Vec::new();
+        for head in &heads {
+            let waits = waits_for(head, overrides.get(head.command.as_str()), ledger)?;
+            if waits == Waits::No {
+                gone.push(head.command.as_str());
             }
         }
-        Ok(archived)
+        self.signing_write(Length::Long, |transaction| {
+            decide::stands(transaction, basis)?;
+            let mut count = 0;
+            for command in gone {
+                count += transaction
+                    .execute(
+                        "DELETE FROM signing_decisions WHERE command = ?1 AND result = 'void'",
+                        [command],
+                    )
+                    .map_err(|error| StoreError::failed("deleting a void decision", &error))?;
+            }
+            Ok(count)
+        })
     }
 }
 
-/// Whether `ledger` waits for the result of the decision `head`, by the row that it has: the command
-/// with the same revision, one of the audit rows `audits` that an override names, or a command with
-/// no revision. A backup copies the ledger before the witness, so a decision that began between the
-/// two has no row there. Its receipt would wait for ever, and a new change with the same command
-/// would meet it.
-fn in_ledger(
-    head: &DecisionHead,
-    audits: Option<&Vec<[u8; 16]>>,
-    ledger: &ControlStore,
-    restore: &RestoreSigning<'_>,
-) -> Result<bool, StoreError> {
-    let row = ledger.get(&head.command)?;
-    if let DecisionKind::Generation { revision, .. } = head.kind {
-        return Ok(row
-            .and_then(|row| row.revision)
-            .is_some_and(|found| found.value() == revision));
+/// The apex and the id of the audit row of each override that a decision names, by its command.
+type Overrides<'a> = BTreeMap<&'a str, Vec<(&'a [u8], [u8; 16])>>;
+
+fn overrides_of(receipts: &[(String, StoredTarget)]) -> Overrides<'_> {
+    let mut overrides = Overrides::new();
+    for (command, StoredTarget { target, .. }) in receipts {
+        if let Some(Permission::Override(audit)) = target.permission {
+            let named = (target.apex.as_slice(), audit);
+            overrides.entry(command).or_default().push(named);
+        }
     }
-    Ok(match audits {
-        Some(audits) => audits.iter().any(|audit| (restore.audits)(audit)),
-        None => row.is_some_and(|row| row.revision.is_none()),
-    })
+    overrides
+}
+
+/// What a ledger waits for of a decision.
+#[derive(Debug, PartialEq, Eq)]
+enum Waits {
+    No,
+    /// The decision whole.
+    ForAll,
+    /// Its target of this apex alone, which an audit row names.
+    For(Vec<u8>),
+}
+
+/// What `ledger` waits for of the decision `head`, by the row that it has. For a
+/// generation that is the command with the same revision. For another decision with an override it
+/// is an audit row with the same command, audit id, apex and way, which `overrides` names. For the
+/// rest it is a command with no revision. A backup copies the ledger before the witness, so a
+/// decision that began between the two has no row there. Its receipt would wait for ever, and a new
+/// change with the same command would meet it.
+fn waits_for(
+    head: &DecisionHead,
+    overrides: Option<&Vec<(&[u8], [u8; 16])>>,
+    ledger: &ControlStore,
+) -> Result<Waits, StoreError> {
+    let whole = |waits| if waits { Waits::ForAll } else { Waits::No };
+    let revision =
+        || -> Result<_, StoreError> { Ok(ledger.get(&head.command)?.map(|row| row.revision)) };
+    let way = match head.kind {
+        DecisionKind::Generation { revision: own, .. } => {
+            let found = revision()?.flatten();
+            return Ok(whole(found.is_some_and(|found| found.value() == own)));
+        }
+        DecisionKind::Release => Some(OverrideWay::Serve),
+        DecisionKind::Leave => Some(OverrideWay::Leave),
+        DecisionKind::Keys => None,
+    };
+    let Some(overrides) = overrides else {
+        return Ok(whole(revision()? == Some(None)));
+    };
+    let row = ledger.signing_override(&head.command)?.filter(|row| {
+        Some(row.asked) == way && overrides.contains(&(row.apex.as_slice(), row.audit))
+    });
+    Ok(row.map_or(Waits::No, |row| Waits::For(row.apex)))
 }
 
 /// The step of a restore in `transaction`, with what the copy of the archive holds, or `None` for an

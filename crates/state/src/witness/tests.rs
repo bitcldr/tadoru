@@ -7,7 +7,6 @@ use super::*;
 pub(super) const RESTORE: RestoreSigning<'static> = RestoreSigning {
     id: RestoreId::new([0xa7; 16]),
     keeps_ledger: false,
-    audits: &|_| false,
     word: &|_, _| HoldWord::None,
     unproved: &[],
 };

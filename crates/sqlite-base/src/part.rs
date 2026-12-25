@@ -112,6 +112,7 @@ impl Part {
                 "witness_commands_next",
                 "witness_since",
                 "freeze_statements",
+                "signing_overrides",
             ],
             Self::Serials => &[
                 "store",

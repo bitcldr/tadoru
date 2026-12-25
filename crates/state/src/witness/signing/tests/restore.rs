@@ -1,8 +1,8 @@
 //! What a restore does with the facts of the signing.
 
 use super::*;
-use crate::ControlStore;
 use crate::witness::{FreezeHead, WitnessMerge, WitnessState};
+use crate::{ControlStore, NewOverride, OverrideWay};
 
 const LATER: UnixSeconds = UnixSeconds::new(NOW + 100);
 
@@ -33,8 +33,28 @@ fn ledger_with<'a>(
     (dir, ledger)
 }
 
-/// Merge `copy` into `local` with a ledger that has a row for each decision of `copy`:
-/// [`merged_with`].
+/// Put the audit row of an override into `ledger`.
+pub(super) fn asks(
+    ledger: &ControlStore,
+    name: &str,
+    at: &[u8],
+    asked: OverrideWay,
+    audit: [u8; 16],
+) {
+    let new = NewOverride {
+        audit,
+        command: &command(name),
+        apex: at,
+        asked,
+        actor: "uid:0",
+        shown: "held",
+        said: "serve it",
+    };
+    ledger.record_override(&new, AT).unwrap();
+}
+
+/// Merge `copy` into `local` with a ledger that has a row for each decision of `copy`, and an audit
+/// row for each end of signing: [`merged_with`].
 fn merged(
     local: &SerialWitness,
     copy: &SerialWitness,
@@ -49,6 +69,21 @@ fn merged(
         };
         (head.command.as_str(), revision)
     }));
+    for head in decisions
+        .iter()
+        .filter(|head| head.kind == DecisionKind::Leave)
+    {
+        let target = &copy.decision(&head.command).unwrap().unwrap().targets[0].target;
+        if let Some(Permission::Override(audit)) = target.permission {
+            asks(
+                &ledger,
+                head.command.as_str(),
+                &target.apex,
+                OverrideWay::Leave,
+                audit,
+            );
+        }
+    }
     merged_with(local, copy, &ledger, restore, now)
 }
 
@@ -305,7 +340,7 @@ fn the_decisions_of_an_archive_come_in_as_receipts_with_its_ledger() {
     assert_eq!(ended.targets[0].cleanup, Cleanup::Missing);
     assert_eq!(
         ended.targets[0].target.permission,
-        Some(Permission::Override([6; 16]))
+        Some(Permission::Override([b'c'; 16]))
     );
     let leave = local.decision(&command("leave")).unwrap().unwrap();
     assert_eq!(
@@ -316,7 +351,7 @@ fn the_decisions_of_an_archive_come_in_as_receipts_with_its_ledger() {
     assert_eq!(leave.targets[0].cleanup, Cleanup::None);
     assert_eq!(
         leave.targets[0].target.permission,
-        Some(Permission::Override([6; 16]))
+        Some(Permission::Override([b'a'; 16]))
     );
     let generation = local.decision(&command("g")).unwrap().unwrap();
     assert_eq!(generation.head.kind, GENERATION);
@@ -390,27 +425,36 @@ fn a_receipt_goes_with_its_ledger() {
 /// A backup copies the ledger before the witness. A change that ended between the two has its row in
 /// the ledger, still open, so its receipt comes in. A change that began between the two has none, so
 /// its receipt stays out, and a new change with its command goes in. A row with another revision, and
-/// an audit row that is not there, are of another change. Break: take each receipt of the archive.
+/// an audit row with another command, id, apex or way, are of another change. So is a command with no
+/// revision beside an override. Breaks: take each receipt of the archive. Leave one of the four parts
+/// of the audit row out.
 #[test]
 fn a_receipt_comes_in_only_with_its_row_in_the_ledger() {
-    let leave_of = |audit: [u8; 16]| SigningTarget {
-        permission: Some(Permission::Override(audit)),
-        ..leaves("b.test", None, None)
-    };
+    let leave = leaves("b.test", None, None);
     let generation = signed("a.test", None, 3);
     let keys = stays("c.test", None);
     let cases = [
         (GENERATION, generation.clone(), Some(AFTER), true),
         (GENERATION, generation.clone(), Some(Some(10)), false),
         (GENERATION, generation, None, false),
-        (DecisionKind::Leave, leave_of([6; 16]), None, true),
-        (DecisionKind::Leave, leave_of(NO_AUDIT), None, false),
-        (DecisionKind::Leave, leave_of(NO_AUDIT), Some(None), false),
+        (DecisionKind::Leave, leave.clone(), None, false),
+        (DecisionKind::Leave, leave.clone(), Some(None), false),
         (DecisionKind::Keys, keys.clone(), Some(None), true),
         (DecisionKind::Keys, keys.clone(), Some(AFTER), false),
         (DecisionKind::Keys, keys, None, false),
-    ];
-    for (kind, target, row, comes) in cases {
+    ]
+    .map(|(kind, target, row, comes)| (kind, target, row, None, comes));
+    let asked = |name: &'static str, at: &str, asked, audit| Some((name, apex(at), asked, audit));
+    let of_an_override = [
+        (asked("c", "b.test", OverrideWay::Leave, [b'b'; 16]), true),
+        (asked("d", "b.test", OverrideWay::Leave, [b'b'; 16]), false),
+        (asked("c", "c.test", OverrideWay::Leave, [b'b'; 16]), false),
+        (asked("c", "b.test", OverrideWay::Serve, [b'b'; 16]), false),
+        (asked("c", "b.test", OverrideWay::Delete, [b'b'; 16]), false),
+        (asked("c", "b.test", OverrideWay::Leave, [7; 16]), false),
+    ]
+    .map(|(row, comes)| (DecisionKind::Leave, leave.clone(), None, row, comes));
+    for (kind, target, row, audit, comes) in cases.into_iter().chain(of_an_override) {
         for ends in [true, false] {
             let (_dir, local) = store();
             let (_copy_dir, copy) = store();
@@ -424,9 +468,12 @@ fn a_receipt_comes_in_only_with_its_row_in_the_ledger() {
             }
             assert_eq!(states(&copy, "c").1.is_some(), ends);
             let (_ledger_dir, ledger) = ledger_with(row.map(|revision| ("c", revision)));
+            if let Some((name, at, asked, audit)) = &audit {
+                asks(&ledger, name, at, *asked, *audit);
+            }
             let restore = restore_of(ID, false, &|_, _| HoldWord::None);
             let merge = merged_with(&local, &copy, &ledger, &restore, LATER);
-            let case = format!("{kind:?} {row:?} {ends}");
+            let case = format!("{kind:?} {row:?} {audit:?} {ends}");
             let result = match ends {
                 true => DecisionResult::Applied,
                 false => DecisionResult::Void,
@@ -632,7 +679,14 @@ fn the_facts_outlive_the_row_of_the_witness() {
 fn a_restore_past_a_limit_is_refused_and_changes_nothing() {
     let (dir, local) = store();
     let (_copy_dir, copy) = store();
-    let (_ledger_dir, ledger) = ledger_with([("leave", None)]);
+    let (_ledger_dir, ledger) = ledger();
+    asks(
+        &ledger,
+        "leave",
+        &apex("b.test"),
+        OverrideWay::Leave,
+        [b'b'; 16],
+    );
     sign(&copy, "a.test");
     open_leave(&copy, "leave", "b.test");
     by_hand(&dir)

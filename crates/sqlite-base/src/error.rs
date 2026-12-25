@@ -291,6 +291,14 @@ pub enum StoreError {
     #[error("the serial witness holds an entry of command {command} already")]
     WitnessCommandTaken { command: String },
 
+    /// An override of the signing whose command or audit id the ledger holds for another one.
+    #[error("the ledger holds an override of command {command}, or of its audit id, already")]
+    OverrideTaken { command: String },
+
+    /// An override of the signing at an apex whose last one has no end yet.
+    #[error("the last override of the signing of {apex} is not settled")]
+    OverrideOpen { apex: String },
+
     /// A decision of the signing, or a write on it, whose parts do not hold together or that the
     /// rows of the store do not allow. It writes nothing. The apex is empty where the whole
     /// decision is refused.

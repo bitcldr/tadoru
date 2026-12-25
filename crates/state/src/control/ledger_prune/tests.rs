@@ -285,6 +285,14 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 25 {
+        connection
+            .execute_batch(
+                "DROP TABLE signing_overrides;
+                 UPDATE schema_parts SET version = 24 WHERE part = 'control';",
+            )
+            .unwrap();
+    }
     if version < 24 {
         connection
             .execute_batch(&format!(
@@ -818,10 +826,10 @@ fn migration_24_adds_the_origin_expiry_to_the_two_indexes_alone() {
     assert_eq!(versions(&connection), (1..=24).collect::<Vec<i64>>());
 }
 
-/// A build that knows migration 23 alone refuses a ledger at 24, and changes nothing of it: no row
+/// A build that knows migration 23 alone refuses a ledger of this build, and changes nothing of it: no row
 /// and no object of its schema.
 #[test]
-fn a_build_before_24_refuses_a_ledger_at_24_and_changes_nothing() {
+fn a_build_before_24_refuses_a_ledger_of_this_build_and_changes_nothing() {
     let dir = tempfile::tempdir().unwrap();
     let (rows, objects) = {
         let store = used(dir.path());
@@ -837,7 +845,7 @@ fn a_build_before_24_refuses_a_ledger_at_24_and_changes_nothing() {
         matches!(
             refused,
             Err(StoreError::PartFromTheFuture {
-                found: 24,
+                found: 25,
                 known: 23,
                 ..
             })
@@ -865,7 +873,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::PartFromTheFuture {
-                found: 24,
+                found: 25,
                 known: 13,
                 ..
             })

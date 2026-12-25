@@ -34,6 +34,7 @@ pub const TABLES: [(Part, &[&str]); 5] = [
             "witness_commands_next",
             "witness_since",
             "freeze_statements",
+            "signing_overrides",
         ],
     ),
     (

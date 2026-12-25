@@ -21,8 +21,8 @@ impl Draw {
 }
 
 /// How often each act runs: the ones that carry a decision on more than those that end it.
-const ACTS: [usize; 25] = [
-    0, 0, 1, 1, 2, 2, 2, 3, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7, 8, 9, 9, 9, 10, 11,
+const ACTS: [usize; 27] = [
+    0, 0, 1, 1, 2, 2, 2, 3, 3, 4, 4, 5, 5, 5, 5, 6, 6, 6, 7, 8, 9, 9, 9, 10, 11, 12, 12,
 ];
 const NAMES: [&str; 4] = ["a.test", "b.test", "c.test", "d.test"];
 
@@ -211,14 +211,14 @@ fn each_decision_ends(dir: &std::path::Path, model: &Model, moves: bool) {
 }
 
 /// Random decisions, moves of the pointer, settles, failures, cleanups, serves, audited commands,
-/// holds, restores and opens: the store holds what the model holds after each call, and each call
+/// holds, ends of a hold, restores and opens: the store holds what the model holds after each call, and each call
 /// passes or is refused as the model says. After each one, a call ends each open decision, whether
 /// its pointer moves or not. Breaks: any write of a settle left out, a restore that keeps a
 /// decision, a hold that does not go into an end of signing that is owed, an audited command or a
 /// serve that moves a row that is owed, and a second generation beside one that owes a target.
 #[test]
 fn random_calls_leave_the_store_as_the_model() {
-    let mut counts = [0_usize; 12];
+    let mut counts = [0_usize; 13];
     for seed in 1..=12_u64 {
         let (dir, mut store) = store();
         let mut draw = Draw(seed * 0x9e37_79b9);
@@ -524,6 +524,52 @@ fn random_calls_leave_the_store_as_the_model() {
                         .collect();
                     model.holds = held.into_iter().map(|name| (name, Some(number))).collect();
                     true
+                }
+                // The end of a hold with the zone signed, at times for a hold that nobody saw.
+                12 => {
+                    let mut hold = rows(&store)
+                        .holds
+                        .into_iter()
+                        .find(|hold| hold.apex == apex(name));
+                    let is_seen = draw.below(4) > 0;
+                    if let Some(hold) = hold.as_mut().filter(|_| !is_seen) {
+                        hold.since = UnixSeconds::new(NOW + 1);
+                    }
+                    let command = super::command(&format!("r{step}"));
+                    let serial = model.rows.get(name).map_or(1, |row| row.0) + 1;
+                    let release = SigningRelease {
+                        serve: SignedServe {
+                            apex: apex(name),
+                            zone_id: String::from("zone"),
+                            base: model.base(name),
+                            row: new_row(serial, 2),
+                            key: [5; 32],
+                            judged_in: Some(model.active),
+                        },
+                        source: [3; 32],
+                        hold,
+                        served_key: match model.signed.contains(name) {
+                            true => ServedKey::Is([5; 32]),
+                            false => ServedKey::NotServed,
+                        },
+                        command: &command,
+                        audit: [6; 16],
+                    };
+                    let passes = is_seen
+                        && model.holds.contains_key(name)
+                        && !model.is_lost
+                        && !model.is_open(name);
+                    let result = store.release(&release, &now, AT);
+                    assert_eq!(result.is_ok(), passes, "{seed} {step}: {result:?}");
+                    if passes {
+                        model.rows.insert(name, (serial, 2));
+                        model.signed.insert(name);
+                        model.holds.remove(name);
+                        model
+                            .ended
+                            .insert(command.to_string(), DecisionResult::Applied);
+                    }
+                    passes
                 }
                 // A failure of a whole decision, a receipt that goes, and a new open of the file.
                 _ => {

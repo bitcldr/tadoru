@@ -142,7 +142,6 @@ impl Keys {
         state::RestoreSigning {
             id: state::RestoreId::random(),
             keeps_ledger: !super::restore::carries_ledger(manifest),
-            audits: &|_| false,
             word,
             unproved: &self.unproved,
         }

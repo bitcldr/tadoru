@@ -42,6 +42,7 @@ mod ledger_prune;
 pub mod node_copy;
 pub use node_copy::{NodeCopy, NodeLedger, NodeMark};
 mod record_changes;
+mod signing_overrides;
 mod witness_commands;
 mod write;
 
@@ -63,6 +64,7 @@ pub use record_changes::{
     RecordSettled, RecordSettlement, RecordStart, RecordStarted, RecordsVersion, RefusedLine,
     SettledRecordChange,
 };
+pub use signing_overrides::{NewOverride, OverrideEnd, OverrideRow, OverrideWay};
 
 /// The longest text this store keeps in a summary or a reason.
 ///
@@ -429,6 +431,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 24,
         statements: ledger_prune::MIGRATION_24,
+    },
+    // The audit rows of the overrides of the signing. An older build refuses the file after it, as
+    // after any migration.
+    Migration {
+        version: 25,
+        statements: signing_overrides::MIGRATION_25,
     },
 ];
 
