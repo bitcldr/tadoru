@@ -243,6 +243,8 @@ pub enum AccountRole {
     Admin,
     Operator,
     Viewer,
+    /// Its own account alone.
+    Limited,
 }
 
 impl From<tadoru_core::Role> for AccountRole {
@@ -251,6 +253,7 @@ impl From<tadoru_core::Role> for AccountRole {
             tadoru_core::Role::Admin => Self::Admin,
             tadoru_core::Role::Operator => Self::Operator,
             tadoru_core::Role::Viewer => Self::Viewer,
+            tadoru_core::Role::Limited => Self::Limited,
         }
     }
 }
@@ -752,6 +755,7 @@ mod tests {
             (Role::Admin, "admin"),
             (Role::Operator, "operator"),
             (Role::Viewer, "viewer"),
+            (Role::Limited, "limited"),
         ];
         assert_eq!(roles.map(|(role, _)| role).as_slice(), Role::ALL);
         for (role, literal) in roles {

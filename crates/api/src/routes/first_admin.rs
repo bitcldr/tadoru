@@ -53,7 +53,7 @@ pub struct Identity {
     pub id: String,
     /// The name that account logs in with.
     pub user: String,
-    /// `admin`, `operator` or `viewer`.
+    /// `admin`, `operator`, `viewer` or `limited`.
     pub role: AccountRole,
     /// The value a page echoes in the `x-csrf-token` header, for a session. A
     /// bearer token needs none, because a browser does not send one by itself.
@@ -89,7 +89,7 @@ pub struct Identity {
 )]
 pub(super) async fn setup(
     State(state): State<ApiState>,
-    crate::guard::Client(address): crate::guard::Client,
+    crate::guard::Client(address, _): crate::guard::Client,
     charge: Option<axum::Extension<Arc<Charge>>>,
     crate::problem::SecretBody(asked): crate::problem::SecretBody<Setup>,
 ) -> axum::response::Response {

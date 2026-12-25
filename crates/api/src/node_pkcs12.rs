@@ -10,6 +10,7 @@
 
 pub mod body;
 
+use crate::guard::Needs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -197,17 +198,17 @@ async fn changer(
     if let Some(local) = local.0
         && !auth::presented(crate::Door::Socket, headers)
     {
+        auth::kernel_for_admin(client)?;
         return Ok((local.actor(), local.actor()));
     }
-    let caller = auth::caller(
+    let caller = auth::writer(
         state,
         headers,
-        client.0,
+        client,
+        Needs::Admin,
         crate::routes::now_seconds,
-        auth::Changes::Yes,
     )
     .await?;
-    caller.may_change_secrets()?;
     Ok((caller.id, caller.name))
 }
 

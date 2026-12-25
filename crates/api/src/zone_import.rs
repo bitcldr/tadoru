@@ -14,9 +14,11 @@
 //! the route holds the text once and reads no file of a generation. Review found the text read on
 //! a worker of the runtime, up to three times, and a stale `If-Match` refused only after that.
 
+use crate::guard::Needs;
 use std::path::Path as FilePath;
 use std::sync::Arc;
 use tadoru_core::Revision;
+use tadoru_core::rights::Section;
 
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -79,7 +81,7 @@ pub struct ImportQuery {
         (status = 200, body = crate::routes::Applied, description = "Imported, with the revision it became. Without a key, the same text again changes nothing, and answers with the revision that runs. With a key, every request is recorded, so the same text again is a revision of its own, with the same files. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a query this route does not take, a `serial` that is no scheme or that comes without `name`, a body that is not UTF-8, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "With no `name`: the running revision holds no zone of an operator with this id, or the id is that of a stub zone, which an import does not change"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "With `name`: a zone or a stub zone of this id exists (`zone-exists`). The zone is frozen (`zone-frozen`): its records are then edited in the configuration root, and `tadoru zone thaw` reads them. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The text is no zone of this apex (`invalid-import`), such as a line that does not read or an `$INCLUDE` line, the name is not a domain name (`invalid-zone`), or the configuration with the zone would not be valid, such as a hand edit of a zone that takes updates, which no state of the zone lets an import make. A replace of a zone with `record_expiry` whose text leaves no NS record of the apex without an expiry time is `apex-ns-expiry`, with `setting` `zones`"),
@@ -101,7 +103,16 @@ pub async fn import(
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let charge = charge.map(|axum::Extension(charge)| charge);
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Zones),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

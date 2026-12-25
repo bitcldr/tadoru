@@ -1,5 +1,6 @@
 //! The routes of `/api/tokens`: the API tokens of the caller, a new one, and a revoke.
 
+use crate::guard::Needs;
 use std::sync::Arc;
 
 use axum::Json;
@@ -88,7 +89,7 @@ pub(super) async fn list_tokens(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    let caller = match auth::reader(&state, &headers, client, now_seconds).await {
+    let caller = match auth::reader(&state, &headers, client, Needs::Own, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -103,8 +104,7 @@ pub(super) async fn list_tokens(
                 .filter(|token| {
                     // By identifier. A name can be renamed, and a token belongs to
                     // the account rather than to whatever it is called today.
-                    caller.role.may_manage_accounts()
-                        || token.account.as_deref() == Some(caller.id.as_str())
+                    caller.administers() || token.account.as_deref() == Some(caller.id.as_str())
                 })
                 .map(|token| TokenRow {
                     id: token.id,
@@ -163,7 +163,7 @@ pub(super) async fn create_token(
 ) -> axum::response::Response {
     // A token that acts as you can do no more than you can, so making one is
     // self-service rather than a configuration change. A viewer's token reads.
-    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
+    let caller = match auth::writer(&state, &headers, client, Needs::Own, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -384,7 +384,7 @@ pub(super) async fn revoke_token(
     // Self-service, with the ownership check below. Revoking your own token is not
     // a configuration change, and somebody else's is refused whatever the role
     // says, unless it is an administrator.
-    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
+    let caller = match auth::writer(&state, &headers, client, Needs::Own, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -402,7 +402,8 @@ pub(super) async fn revoke_token(
         return Problem::not_found("there is no such token").into_response();
     }
     // Yours, or anybody's if you are an administrator.
-    if !caller.role.may_manage_accounts() && token.account.as_deref() != Some(caller.id.as_str()) {
+    if !caller.administers() && token.account.as_deref() != Some(caller.id.as_str()) {
+        caller.refused(&state, "the token of another account");
         return Problem::forbidden("that token is somebody else's").into_response();
     }
 

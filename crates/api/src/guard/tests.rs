@@ -116,6 +116,7 @@ use super::*;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use tadoru_core::Role;
+use tadoru_core::rights::Section;
 use tower::ServiceExt as _;
 
 /// A small router behind the role guard alone, so its tests see the guard without the
@@ -363,7 +364,7 @@ async fn the_socket_counts_for_a_row_that_takes_it() {
 /// never reach the handler. A viewer token on the read of the client identity is 403, and an
 /// operator token on its make is 403. Break: drop `Needs::Admin` from the match of `admit`, its
 /// check of the door, or its check of `presented`, one at a time, or `socket: true` from a row of
-/// the client identity, or give its make `Needs::Operator`.
+/// the client identity, or give its make the right to change the node.
 #[tokio::test]
 async fn the_guard_admits_the_socket_for_the_secrets_alone() {
     let routes = [
@@ -628,8 +629,8 @@ async fn the_role_of_the_row_lets_its_callers_through() {
 
 /// The rows of the writes of a zone that a local root takes refuse a viewer before the handler
 /// runs, and let an operator through: the make of a zone, its change, the check of its change and
-/// its delete, its refresh and its convert. Break: `Needs::Operator` to a row that a viewer
-/// passes, on each of them.
+/// its delete, its refresh and its convert. Break: give each of them the right to view
+/// the zones.
 #[tokio::test]
 async fn the_rows_of_the_zone_writes_refuse_a_viewer() {
     async fn ran() -> &'static str {
@@ -722,13 +723,13 @@ fn the_document_declares_the_answers_of_the_guard() {
             assert!(answer["content"].get("application/json").is_none());
         }
     }
-    // A read that a viewer may make has no 403 of the guard.
+    // An account without the right to read the settings gets the 403 of the guard.
     let read = answer("get", "/api/server", "403");
     assert!(
-        !read["description"]
+        read["description"]
             .as_str()
             .unwrap_or_default()
-            .contains(before)
+            .starts_with("An account that is not allowed to read this: the guard")
     );
     // Where the handler gives the answer for a reason of its own, the text says which reason
     // comes after the body.
@@ -756,7 +757,7 @@ fn the_document_declares_the_answers_of_the_guard() {
             "{method} {path}: {description:?}"
         );
         assert!(
-            !description.contains("role"),
+            !description.contains("not allowed"),
             "{method} {path}: {description:?}"
         );
     }
@@ -764,7 +765,7 @@ fn the_document_declares_the_answers_of_the_guard() {
         answer("get", "/api/accounts", "403")["description"]
             .as_str()
             .unwrap_or_default()
-            .starts_with("A role that is not allowed to read this: the guard")
+            .starts_with("An account that is not allowed to read this: the guard")
     );
     // Every route that reads a body declares the answers of its limits.
     for status in ["408", "413", "503"] {
@@ -789,6 +790,27 @@ fn the_document_declares_the_answers_of_the_guard() {
         answer("get", "/api/server", "413").is_null(),
         "a read takes no body"
     );
+    // A route that needs a right is not for any role, and the text of its handler says so.
+    for route in ROUTES
+        .iter()
+        .filter(|route| matches!(route.needs, Needs::Right(..)))
+    {
+        let method = route.method.as_str().to_ascii_lowercase();
+        // The whole operation, its answers too, in one case and with one space between the words.
+        let whole = document["paths"][route.path][&method].to_string();
+        let whole = whole.replace("\\n", " ").to_ascii_lowercase();
+        let whole = whole.split_whitespace().collect::<Vec<_>>().join(" ");
+        for old in ["any role", "every role", "each role"] {
+            assert!(!whole.contains(old), "{method} {}: {old}", route.path);
+        }
+        let refused = answer(&method, route.path, "403")["description"].clone();
+        let refused = refused.as_str().unwrap_or_default();
+        assert!(
+            refused.contains("An account that is not allowed"),
+            "{method} {}: {refused}",
+            route.path
+        );
+    }
     // Every protected row has the 401 of the guard.
     for route in ROUTES.iter().filter(|route| route.needs != Needs::Open) {
         let method = route.method.as_str().to_ascii_lowercase();
@@ -1260,17 +1282,17 @@ fn a_read_takes_no_body_and_a_change_has_a_limit() {
     }
 }
 
-/// The socket's word counts for a route that needs a viewer or an operator, and for the five rows
-/// of an admin: the four that change a secret of the node or a TSIG key, and the make of the client
-/// identity of transfers. Never for another row of an admin, an open route or one of an account's
+/// The socket's word counts for a route that needs a right, and for the six rows of an admin: the
+/// five that change a secret of the node or a TSIG key, and the make of the client identity of
+/// transfers. Never for another row of an admin, an open route or one of an account's
 /// own credentials. Break: give `POST /api/accounts` the socket, or take it from a row of the TSIG
 /// keys, or take it from the make of the client identity.
 #[test]
-fn the_socket_counts_for_viewer_and_operator_rows_and_the_secret_changes() {
+fn the_socket_counts_for_the_rows_of_a_right_and_the_secret_changes() {
     let mut admin = Vec::new();
     for route in ROUTES.iter().filter(|route| route.socket) {
         match route.needs {
-            Needs::Viewer | Needs::Operator => {}
+            Needs::Right(..) => {}
             Needs::Admin => admin.push((route.method.clone(), route.path)),
             Needs::Open | Needs::Own => panic!(
                 "{} {} takes the socket and needs {:?}",
@@ -1302,7 +1324,12 @@ fn the_debug_report_alone_is_on_the_socket_alone() {
         .collect();
     assert_eq!(
         alone,
-        [(&Method::GET, "/api/debug-report", Needs::Operator, true)]
+        [(
+            &Method::GET,
+            "/api/debug-report",
+            Needs::view(Section::Logs),
+            true
+        )]
     );
 }
 

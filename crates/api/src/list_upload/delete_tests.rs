@@ -101,7 +101,8 @@ async fn keyed_command(server: &Server, id: &str, key: &str) -> String {
     let caller = crate::auth::writer(
         &server.state,
         &headers,
-        crate::guard::Client(None),
+        crate::guard::Client(None, None),
+        crate::guard::Needs::modify(tadoru_core::rights::Section::Blocking),
         crate::routes::now_seconds,
     )
     .await

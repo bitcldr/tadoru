@@ -279,7 +279,10 @@ fn an_operator_reads_the_recent_lines_of_the_server() {
     let viewer = roots.log_in("vera");
     let (status, _, body) = roots.request("GET /api/logs", &viewer, "");
     assert_eq!(status, 403, "{body}");
-    assert!(body.contains("this needs admin or operator"), "{body}");
+    assert!(
+        body.contains("does not have the right `view` on `logs`"),
+        "{body}"
+    );
 }
 
 /// The lines of the ring at `info` and above, oldest first, with each `target` and `line`, once a

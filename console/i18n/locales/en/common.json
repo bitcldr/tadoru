@@ -79,6 +79,7 @@
     },
     "network": "The console cannot reach the server.",
     "unknownRole": "The server named a role that this console does not know. Update the console.",
+    "noHealth": "Your account cannot read the state of the server. Ask an administrator for the role \"viewer\".",
     "badBody": "The server sent an answer that the console cannot read.",
     "superseded": "A newer request replaced this one.",
     "commandRefused": "The History page shows that the server refused this change."
@@ -1800,7 +1801,8 @@
   "role": {
     "admin": "Administrator",
     "operator": "Operator",
-    "viewer": "Viewer"
+    "viewer": "Viewer",
+    "limited": "Limited"
   },
   "poll": {
     "readAt": "Read at <time/>",

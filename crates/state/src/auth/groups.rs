@@ -49,38 +49,6 @@ mod word {
     pub(super) const GROUP_RIGHT: &str = "group-right";
 }
 
-/// The role that a group gives. `Limited` gives nothing, so the group holds its own rights alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum GroupRole {
-    Limited,
-    Of(Role),
-}
-
-impl GroupRole {
-    /// The word that the store holds.
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Limited => "limited",
-            Self::Of(role) => role.label(),
-        }
-    }
-
-    /// The role that a word names, or `None` for one that this build does not know.
-    pub fn from_label(label: &str) -> Option<Self> {
-        match label == Self::Limited.label() {
-            true => Some(Self::Limited),
-            false => Role::from_label(label).map(Self::Of),
-        }
-    }
-
-    fn rights(self) -> Rights {
-        match self {
-            Self::Limited => Rights::default(),
-            Self::Of(role) => Rights::of_role(role),
-        }
-    }
-}
-
 /// Why a set of rights is not one that this store keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GrantProblem {
@@ -202,7 +170,7 @@ pub struct AccountGroup {
     /// Immutable, and never used again, as the identifier of an account.
     pub id: String,
     pub name: String,
-    pub role: GroupRole,
+    pub role: Role,
     pub created_at: UnixSeconds,
     pub updated_at: UnixSeconds,
 }
@@ -230,7 +198,7 @@ impl AccountRights {
         let mut rights = Rights::of_role(self.account.role);
         self.own.add_to(&mut rights);
         for (group, grants) in &self.groups {
-            rights.add(&group.role.rights());
+            rights.add(&Rights::of_role(group.role));
             grants.add_to(&mut rights);
         }
         rights
@@ -319,7 +287,7 @@ impl AuthStore {
     pub fn create_account_group(
         &self,
         name: &str,
-        role: GroupRole,
+        role: Role,
         by: &Actor,
         now: UnixSeconds,
     ) -> Result<GroupMade, StoreError> {
@@ -334,7 +302,7 @@ impl AuthStore {
     fn create_group_as(
         &self,
         name: &str,
-        role: GroupRole,
+        role: Role,
         by: &Actor,
         now: UnixSeconds,
         mut next: impl FnMut() -> String,
@@ -394,7 +362,7 @@ impl AuthStore {
         &self,
         id: &str,
         name: Option<&str>,
-        role: Option<GroupRole>,
+        role: Option<Role>,
         by: &Actor,
         now: UnixSeconds,
     ) -> Result<GroupChanged, StoreError> {
@@ -730,7 +698,7 @@ fn groups_where(
         .map_err(failed)?;
     rows.map(|row| {
         let (id, name, label, created_at, updated_at) = row.map_err(failed)?;
-        let Some(role) = GroupRole::from_label(&label) else {
+        let Some(role) = Role::from_label(&label) else {
             return Err(StoreError::unreadable(
                 "account_groups",
                 id,
@@ -842,7 +810,7 @@ fn group_changed(
     transaction: &Transaction<'_>,
     id: &str,
     name: Option<&str>,
-    role: Option<GroupRole>,
+    role: Option<Role>,
     by: &Actor,
     now: UnixSeconds,
 ) -> Result<GroupChanged, StoreError> {

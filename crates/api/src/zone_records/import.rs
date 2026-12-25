@@ -7,8 +7,10 @@
 //! the zone is now. Then the file, read against the apex of the zone that the snapshot holds. Under
 //! the lock, an apex that moved is a `503`, so the parse stays outside the lock.
 
+use crate::guard::Needs;
 use std::sync::Arc;
 use tadoru_core::UnixSeconds;
+use tadoru_core::rights::Section;
 
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -133,7 +135,16 @@ pub async fn merge(
     // Each task that holds the body, or the submission made of it, keeps its charge until it ends,
     // also past the answer.
     let charge = charge.map(|axum::Extension(charge)| charge);
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Zones),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

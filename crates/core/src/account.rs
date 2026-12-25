@@ -10,11 +10,8 @@
 //! credential, a delete depend on a later pass, and a restore able to move
 //! authority between installations.
 
-/// What somebody is allowed to do.
-///
-/// Three, and deliberately no more. A finer scheme is easy to add and hard to remove, and nothing
-/// has needed a fourth: the query log and the statistics are the two that might, and `Viewer`
-/// covers both.
+/// The part of what somebody can do that one word says. A right on a section or on a zone, and a
+/// group, give more ([`crate::rights`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Role {
     /// Anything, including changing who exists.
@@ -23,11 +20,13 @@ pub enum Role {
     Operator,
     /// Reads, including the query log. Changes nothing.
     Viewer,
+    /// Its own account alone: its session, its password and its tokens.
+    Limited,
 }
 
 impl Role {
     /// Every role, for a message that has to list them.
-    pub const ALL: &'static [Self] = &[Self::Admin, Self::Operator, Self::Viewer];
+    pub const ALL: &'static [Self] = &[Self::Admin, Self::Operator, Self::Viewer, Self::Limited];
 
     /// How a request and the store spell it.
     pub const fn label(self) -> &'static str {
@@ -35,15 +34,7 @@ impl Role {
             Self::Admin => "admin",
             Self::Operator => "operator",
             Self::Viewer => "viewer",
-        }
-    }
-
-    /// The label with its article, for a sentence such as "ada is an operator".
-    pub const fn with_article(self) -> &'static str {
-        match self {
-            Self::Admin => "an admin",
-            Self::Operator => "an operator",
-            Self::Viewer => "a viewer",
+            Self::Limited => "limited",
         }
     }
 
@@ -64,11 +55,6 @@ impl Role {
             .map(|role| role.label())
             .collect::<Vec<_>>()
             .join(", ")
-    }
-
-    /// Whether this role may change the configuration.
-    pub const fn may_write(self) -> bool {
-        matches!(self, Self::Admin | Self::Operator)
     }
 
     /// Whether this role may change who exists.
@@ -166,27 +152,12 @@ mod tests {
         assert_eq!(Role::from_label("Admin"), None);
     }
 
-    /// Each role reads with the article that its first sound takes, so a refusal says "is an
-    /// operator" and not "is a operator". Break: give every role "a".
+    /// One role alone can change who exists.
     #[test]
-    fn each_role_takes_its_article() {
-        for role in Role::ALL {
-            let article = if role.label().starts_with(['a', 'e', 'i', 'o', 'u']) {
-                "an"
-            } else {
-                "a"
-            };
-            assert_eq!(role.with_article(), format!("{article} {}", role.label()));
+    fn an_admin_alone_manages_the_accounts() {
+        for role in Role::ALL.iter().copied() {
+            assert_eq!(role.may_manage_accounts(), role == Role::Admin, "{role:?}");
         }
-    }
-
-    /// What each role may do, in one place, so a change to the table is a change
-    /// to this test.
-    #[test]
-    fn the_roles_do_what_they_say() {
-        assert!(Role::Admin.may_write() && Role::Admin.may_manage_accounts());
-        assert!(Role::Operator.may_write() && !Role::Operator.may_manage_accounts());
-        assert!(!Role::Viewer.may_write() && !Role::Viewer.may_manage_accounts());
     }
 
     /// A name is lower case letters, digits and three separators, so that one

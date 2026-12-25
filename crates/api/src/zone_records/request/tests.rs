@@ -1,4 +1,5 @@
 use axum::http::{HeaderMap, HeaderValue};
+use tadoru_core::Role;
 
 use super::*;
 use crate::zone_records::RecordList;
@@ -99,6 +100,7 @@ fn the_scope_and_the_id_of_a_caller() {
         id: String::from("acct-7"),
         name: String::from("alice"),
         role,
+        rights: tadoru_core::rights::Rights::of_role(role),
         how,
     };
     for (role, how, scope) in [
@@ -217,6 +219,7 @@ fn operator() -> auth::Caller {
         id: String::from("acct-7"),
         name: String::from("alice"),
         role: Role::Operator,
+        rights: tadoru_core::rights::Rights::of_role(Role::Operator),
         how: auth::How::Token,
     }
 }

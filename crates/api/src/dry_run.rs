@@ -21,8 +21,10 @@
 //! changes that wait. It takes a place of the checks first ([`admit`]), so the checks hold half of
 //! the places at most, and the saves keep the rest.
 
+use crate::guard::Needs;
 use std::sync::Arc;
 use tadoru_core::UnixSeconds;
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::rejection::PathRejection;
@@ -264,7 +266,7 @@ fn answer(
             if !grants.is_empty()
                 && crate::routes::Sees::of(caller) == crate::routes::Sees::Coarse =>
         {
-            return crate::routes::needs_admin(caller, &grants).into_response();
+            return crate::routes::needs_admin(state, caller, &grants).into_response();
         }
         Ok(config::CheckedChange::Passed {
             revision,
@@ -413,7 +415,7 @@ pub(crate) async fn judged_in_view(state: &ApiState, judging: Judging, problem: 
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
@@ -429,7 +431,16 @@ pub(crate) async fn check_server(
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Resolver),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -461,7 +472,7 @@ pub(crate) async fn check_server(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting the server cannot use, with its file, setting and line, as the save refuses it. Where a zone owes a result of a change of records that the save tries first, this and a 409 of the state of a zone carry `\"results_owed\": true`, because the save can answer otherwise"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
@@ -477,7 +488,16 @@ pub(crate) async fn check_node(
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Node),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -509,7 +529,7 @@ pub(crate) async fn check_node(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A setting or a list the server cannot use, with its file, setting and line, as the save refuses it. A rule of `regex` and an entry of `source` are named by their place, such as `regex[1].pattern` and `source[2].url`, and an entry of `block` or `allow` by its list. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `\"results_owed\": true`"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
@@ -525,7 +545,16 @@ pub(crate) async fn check_blocking(
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Blocking),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -567,7 +596,7 @@ pub(crate) async fn check_blocking(
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body or a header this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A content type other than `application/json` and `text/plain`"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The save answers the same"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A client, a group or a list the server cannot use, a key that `clients.toml` does not take, or a file that disagrees with `blocking.toml`, with its file, setting and line, as the save refuses it. A group naming a source that `blocking.toml` does not define names the group, such as `group.kids.sources`. A group gone that a `[[regex]]` rule names names the rule in `blocking.toml`, such as `regex[0].groups`. The line of a JSON change is a line of the file that the change makes. Where a zone owes a result of a change of records that the save tries first, a refusal carries `\"results_owed\": true`"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The check did not finish inside the write timeout (`still-checking`), and it wrote nothing. Or too many changes or checks wait (`too-many-changes`): at most four checks wait at once, and past that a check answers this at once, so a save keeps at least four places. Or the server is stopping (`stopping`)"),
@@ -583,7 +612,16 @@ pub(crate) async fn check_clients(
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Clients),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -630,7 +668,7 @@ pub(crate) async fn check_clients(
         (status = 200, body = CheckedChange, description = "The change passed every check of its `PATCH`, or its `PATCH` would make no new revision (`unchanged`). A change of `zone.toml` waits for no restart, so `waits_for_restart` holds only what an earlier change of `node.toml` or `server.toml` left waiting", example = json!({"revision": 41, "unchanged": false, "waits_for_restart": [], "results_owed": false, "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not a JSON object of settings, a member or a setting that the body names twice, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`), a revision that moved or an If-Match that does not match, a change that was refused before (`already-refused`) by its key, a change that has not settled, or a key that names a change of the records of a zone. The `PATCH` answers the same"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
@@ -651,7 +689,15 @@ pub(crate) async fn check_zone(
 ) -> axum::response::Response {
     // The payload is made of the body, so each task that holds it keeps its charge until it ends.
     let keep = charge.map(|axum::Extension(charge)| charge);
-    let caller = match auth::writer(&state, &headers, client, now_seconds).await {
+    let caller = match auth::writer(
+        &state,
+        &headers,
+        client,
+        Needs::modify(Section::Zones),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

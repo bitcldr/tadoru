@@ -45,6 +45,11 @@ fn the_roles_have_the_rights_of_the_table() {
     for (on, limited, viewer, operator) in table {
         assert_eq!(letters(&Rights::default(), on), limited, "{on:?}");
         assert_eq!(
+            letters(&Rights::of_role(Role::Limited), on),
+            limited,
+            "{on:?}"
+        );
+        assert_eq!(
             letters(&Rights::of_role(Role::Viewer), on),
             viewer,
             "{on:?}"
@@ -66,7 +71,7 @@ fn only_the_role_admin_gives_what_no_right_gives() {
         let touched = Touched::AdminOnly { proof };
         assert_eq!(Rights::of_role(Role::Admin).allows(&touched), !proof);
         for rights in [
-            Rights::default(),
+            Rights::of_role(Role::Limited),
             Rights::of_role(Role::Viewer),
             Rights::of_role(Role::Operator),
             every.clone(),

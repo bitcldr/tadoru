@@ -1039,7 +1039,7 @@ fn a_stop_of_the_witness_names_its_cause_in_the_health() {
 }
 
 /// On a TCP door, `/api/health` with no credential is `Liveness` alone, a credential that
-/// proves nobody is 401 and clears a dead cookie, and a credential of any role gets the whole
+/// proves nobody is 401 and clears a dead cookie, and a credential of a viewer gets the whole
 /// report. The socket gives the whole report to every caller.
 #[tokio::test]
 async fn health_on_a_tcp_door_reads_the_credential() {

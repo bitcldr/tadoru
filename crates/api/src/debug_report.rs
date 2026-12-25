@@ -8,8 +8,10 @@
 //! One read runs at a time. Its permit goes back with the last chunk of the answer, when the body
 //! drops, or at the deadline of the [`Watch`] of the connection.
 
+use crate::guard::Needs;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
+use tadoru_core::rights::Section;
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
@@ -174,7 +176,7 @@ impl AsRef<[u8]> for Answer {
         (status = 200, body = DebugReport, description = "What runs, on the socket alone. `counters` is absent where `metrics_listen` is off since the start, or where its address did not bind"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A query parameter that is not `log_text`, `log_text` given twice, or a value of it that is not `true` or `false`. Or two session cookies (`two-session-cookies`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to read this"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to read this"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Another read of the report runs (`debug-report-busy`), with `Retry-After: 1`"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "The read of the report failed, and the log says why"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Nothing handed the API what the report reads, or this connection cannot watch the delivery of an answer (`debug-report-unavailable`)"),
@@ -189,10 +191,16 @@ pub(crate) async fn read(
     asked: Result<Query<ReportQuery>, QueryRejection>,
 ) -> Response {
     // The guard proved the caller already. The handler does it again, so a route that a later
-    // change takes out of the guard still needs an operator.
-    if let Err(problem) =
-        crate::auth::operator_or_socket(&state, &headers, local, client, crate::routes::now_seconds)
-            .await
+    // change takes out of the guard still needs the right to view the logs.
+    if let Err(problem) = crate::auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::view(Section::Logs),
+        crate::routes::now_seconds,
+    )
+    .await
     {
         return problem.into_response();
     }

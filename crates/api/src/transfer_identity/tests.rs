@@ -402,7 +402,7 @@ async fn a_change_that_is_not_settled_is_busy_and_names_no_pin() {
 /// The route needs an operator, and takes the socket's word. Through the guard: a viewer token is
 /// 403, the socket with the word and no credential reads, and the same word on a TCP door is 401.
 /// With no guard, the handler refuses the same callers on its own. Break: take the role check out
-/// of the handler, or give the row `Needs::Viewer`.
+/// of the handler, or give the row the right to view the node.
 #[tokio::test]
 async fn the_route_needs_an_operator_or_the_socket() {
     let door = Fake::new(
@@ -463,7 +463,7 @@ fn the_row_of_the_guard() {
     let route = row(&axum::http::Method::GET, PATH).unwrap();
     assert_eq!(
         (route.needs, route.socket, route.body),
-        (Needs::Operator, true, 0)
+        (Needs::modify(tadoru_core::rights::Section::Node), true, 0)
     );
     assert_eq!(PATH, "/api/node/transfer-identity");
 }

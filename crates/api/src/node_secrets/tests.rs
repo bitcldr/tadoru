@@ -268,7 +268,7 @@ fn the_rows_of_the_guard() {
     let list = row(&Method::GET, "/api/node/secrets").unwrap();
     assert_eq!(
         (list.needs, list.socket, list.body),
-        (Needs::Operator, true, 0)
+        (Needs::modify(tadoru_core::rights::Section::Node), true, 0)
     );
     for method in [Method::PUT, Method::DELETE] {
         let change = row(&method, "/api/node/secrets/{name}").unwrap();
@@ -280,15 +280,15 @@ fn the_rows_of_the_guard() {
     }
 }
 
-/// The guard's refusal of an admin row names no account work, and the handler of a secret names
-/// the secret. Break: keep `may_manage_accounts` in the guard.
+/// The refusal of an admin row names the role that is missing, and no account work.
+/// Break: the text of the accounts for each row of an admin.
 #[tokio::test]
 async fn the_refusal_of_an_operator_says_that_it_needs_an_admin() {
     let (_dir, state, token, _script) = served(Role::Operator);
     let router = crate::testing::router(state, crate::Door::Api);
     let (status, _, body) = call(&router, put(Proof::Token(&token), &body_of("pass"))).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
-    assert!(body.contains("this needs admin"), "{body}");
+    assert!(body.contains("does not have the role `admin`"), "{body}");
     assert!(!body.contains("who exists"), "{body}");
 }
 
@@ -567,7 +567,7 @@ async fn each_handler_lets_a_credential_on_the_socket_decide() {
 
 /// With no guard, an operator's change, a viewer's read, and an admin session's change with no
 /// forgery token are each refused by the handler, and nothing reaches the task. Break: drop
-/// `may_change_secrets`, the operator check of the list, or `Changes::Yes`, one at a time.
+/// the check of the need in `auth::writer`, that of the list, or `Changes::Yes`, one at a time.
 #[tokio::test]
 async fn each_handler_checks_its_caller_on_its_own() {
     let (_dir, state, token, script) = served(Role::Operator);

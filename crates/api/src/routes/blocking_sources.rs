@@ -1,12 +1,14 @@
 //! The routes of `/api/blocking/sources`: what each source of the blocklists is doing, a read now,
 //! and the accept of a body that a gate refused.
 
+use crate::guard::Needs;
 use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use serde::Serialize;
 use tadoru_core::UnixSeconds;
+use tadoru_core::rights::Section;
 
 use super::{AttemptState, SourceAction, SourceReportState, now_seconds};
 use crate::problem::Problem;
@@ -119,7 +121,7 @@ pub struct LastAttempt {
     /// words of `unreached`, which name no address.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
-    /// Why that pass reached no body, by kind, for every role: `inside` (an address inside this
+    /// Why that pass reached no body, by kind, for a viewer too: `inside` (an address inside this
     /// network, which a source reaches only with `private = true`), `redirected_inside`, `forbidden`
     /// (an address no source reaches), `unresolved`, `unconnected`, `proxy`, `status`, `redirects`,
     /// `answer`, `file` or `defect`. Absent where the pass kept a body, where a gate refused it, and
@@ -257,7 +259,16 @@ pub(super) async fn blocking_sources(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    let sees = match auth::reader_or_socket(&state, &headers, local, client, now_seconds).await {
+    let sees = match auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::view(Section::Blocking),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => Sees::of(&caller),
         Err(problem) => return problem.into_response(),
     };
@@ -388,7 +399,7 @@ pub(crate) enum Sees {
 impl Sees {
     /// The view of `caller`.
     pub(crate) fn of(caller: &auth::Caller) -> Self {
-        match caller.role.may_manage_accounts() || caller.how == auth::How::Local {
+        match caller.administers() || caller.how == auth::How::Local {
             true => Self::Full,
             false => Self::Coarse,
         }
@@ -469,7 +480,7 @@ impl From<blocklist::record::Unreached> for UnreachedKind {
         (status = 200, body = SourceReport, description = "The pass ran, and this is the source afterwards"),
         (status = 202, body = Problem, description = "The pass is taking longer than this request waits, and carries on"),
         (status = 401, body = Problem, description = "No credentials, or credentials this server does not accept"),
-        (status = 403, body = Problem, description = "A caller whose role does not include this"),
+        (status = 403, body = Problem, description = "An account that is not allowed to do this"),
         (status = 404, body = Problem, description = "The running configuration names no such source"),
         (status = 409, body = Problem, description = "A pass is already running, or the configuration moved while it ran"),
         (status = 500, body = Problem, description = "The pass ended without an answer"),
@@ -516,7 +527,7 @@ pub struct Accepting {
         (status = 202, body = Problem, description = "The pass is taking longer than this request waits, and carries on"),
         (status = 400, body = Problem, description = "No checksum, or text that is not one"),
         (status = 401, body = Problem, description = "No credentials, or credentials this server does not accept"),
-        (status = 403, body = Problem, description = "A caller whose role does not include this"),
+        (status = 403, body = Problem, description = "An account that is not allowed to do this"),
         (status = 404, body = Problem, description = "The running configuration names no such source"),
         (status = 409, body = Problem, description = "A pass is running, nothing was refused, the refused body is another one, or the configuration moved"),
         (status = 500, body = Problem, description = "The pass ended without an answer"),
@@ -572,7 +583,16 @@ async fn pass_over_one(
 ) -> axum::response::Response {
     // A change rather than a read: it fetches, it publishes, and it writes a record. So the role has
     // to be one that may write, and the kernel's word on the socket counts for that here.
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Blocking),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

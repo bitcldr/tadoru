@@ -23,8 +23,10 @@
 
 pub mod body;
 
+use crate::guard::Needs;
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::rejection::PathRejection;
@@ -459,7 +461,7 @@ thread_local! {
     responses(
         (status = 200, body = TsigKeyList, description = "Every key, with no secret, and the settings of one revision in force that name each", example = json!({"keys": [{"name": "xfr.example.com", "algorithm": "hmac-sha256", "secret_octets": 32, "made": true, "created_at": 1796032800, "used_by": []}], "fault": null})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an operator or an admin"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to read this"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "`unavailable`: nothing answers the routes of the keys, the server is stopping, or the list did not come within its wait"),
     ),
 )]
@@ -470,9 +472,15 @@ pub(crate) async fn read_tsig_keys(
     client: crate::guard::Client,
 ) -> axum::response::Response {
     // The kernel's word stands for an operator, which reads the list.
-    let read = auth::reader_or_socket(&state, &headers, local, client, now_seconds)
-        .await
-        .and_then(|caller| caller.may_read_as_operator());
+    let read = auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Node),
+        now_seconds,
+    )
+    .await;
     if let Err(problem) = read {
         return problem.into_response();
     }
@@ -815,10 +823,10 @@ async fn changer(
     if let Some(local) = local.0
         && !auth::presented(crate::Door::Socket, headers)
     {
+        auth::kernel_for_admin(client)?;
         return Ok(local.actor());
     }
-    let caller = auth::caller(state, headers, client.0, now_seconds, auth::Changes::Yes).await?;
-    caller.may_change_tsig_keys()?;
+    let caller = auth::writer(state, headers, client, Needs::Admin, now_seconds).await?;
     Ok(caller.id)
 }
 

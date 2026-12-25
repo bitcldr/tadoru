@@ -1,5 +1,6 @@
 //! The routes of `/api/session`: a login, the read of the session, and a logout.
 
+use crate::guard::Needs;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -63,7 +64,7 @@ pub(super) async fn log_in(
     State(state): State<ApiState>,
     crate::FromDoor(door): crate::FromDoor,
     crate::auth::FromPeer(from): crate::auth::FromPeer,
-    crate::guard::Client(address): crate::guard::Client,
+    crate::guard::Client(address, _): crate::guard::Client,
     crate::problem::SecretBody(asked): crate::problem::SecretBody<Login>,
 ) -> axum::response::Response {
     let now = UnixSeconds::new(now_seconds());
@@ -413,7 +414,7 @@ pub(super) async fn log_out(
     // viewer who could not log out would be a viewer who cannot stop being logged
     // in. It still needs the forgery token, because another site must not be able
     // to log somebody out. Found by review.
-    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
+    let caller = match auth::writer(&state, &headers, client, Needs::Own, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

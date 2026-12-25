@@ -7,6 +7,7 @@ import {
   type Problem,
   SUPERSEDED_PROBLEM_TYPE,
   UNKNOWN_ROLE_PROBLEM_TYPE,
+  NO_HEALTH_PROBLEM_TYPE,
 } from "../api/problem.ts"
 import type { Phrase } from "../phrase.ts"
 
@@ -29,6 +30,7 @@ const CONSOLE_PROBLEMS = new Map<string, string>([
   [NETWORK_PROBLEM_TYPE, "problem.network"],
   [BAD_BODY_PROBLEM_TYPE, "problem.badBody"],
   [UNKNOWN_ROLE_PROBLEM_TYPE, "problem.unknownRole"],
+  [NO_HEALTH_PROBLEM_TYPE, "problem.noHealth"],
   [SUPERSEDED_PROBLEM_TYPE, "problem.superseded"],
   [COMMAND_REFUSED_PROBLEM_TYPE, "problem.commandRefused"],
 ])

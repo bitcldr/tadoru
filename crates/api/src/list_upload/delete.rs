@@ -8,7 +8,9 @@
 //! key gets the same words. The route answers from [`Landed`] alone, as the upload does, and no
 //! answer names the config root or the state root.
 
+use crate::guard::Needs;
 use std::path::PathBuf;
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::rejection::PathRejection;
@@ -124,7 +126,7 @@ fn without(blocking: &Blocking, id: &SourceId) -> Result<Payload, Problem> {
         (status = 200, body = crate::routes::Applied, description = "Deleted, with the revision it became. A repeat of a request with its key gets the answer of its first try", example = json!({"revision": 14, "command": "api:6c2f80d1a94e37b5f0e2c8a1", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "An `If-Match` or an `Idempotency-Key` that this cannot read. Nothing is recorded"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The id is not an id a source can have, or the revision names no source with it and holds no file at `blocklists/<id>.txt` (`not-found`)"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The source reads a URL or another path (`source-not-uploaded`), another source reads the file (`list-shared`, with that source in `source`), the revision that the delete read no longer runs or an If-Match that does not match (`stale-revision`), or a delete already refused by its key (`already-refused`, with the words of the first refusal alone). A request with a key keeps its first refusal, so it goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The configuration without the source would not be valid, such as a group of `clients.toml` that names it in `sources`"),
@@ -171,7 +173,14 @@ async fn deleted(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> Result<Landed, Problem> {
-    let caller = crate::auth::writer(state, headers, client, now_seconds).await?;
+    let caller = crate::auth::writer(
+        state,
+        headers,
+        client,
+        Needs::modify(Section::Blocking),
+        now_seconds,
+    )
+    .await?;
     let Ok(Path(id)) = path else {
         return Err(Problem::bad_request("the path names no source"));
     };

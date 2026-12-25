@@ -943,7 +943,11 @@ enum Written {
 
 /// The 403 of a change that gives what an admin alone gives: it names each
 /// source and why, and no address.
-pub(crate) fn needs_admin(caller: &auth::Caller, grants: &settings::grants::Grants) -> Problem {
+pub(crate) fn needs_admin(
+    state: &ApiState,
+    caller: &auth::Caller,
+    grants: &settings::grants::Grants,
+) -> Problem {
     use crate::problem::{Grant, GrantedSource};
     let named = |ids: &[blocklist::SourceId]| {
         ids.iter()
@@ -951,6 +955,8 @@ pub(crate) fn needs_admin(caller: &auth::Caller, grants: &settings::grants::Gran
             .collect::<Vec<_>>()
             .join(", ")
     };
+    // The log has the account and no source, because an id is the text of a request.
+    caller.refused(state, "the role `admin`, for a grant of a list");
     let mut why = Vec::new();
     if !grants.private().is_empty() {
         why.push(format!(
@@ -993,10 +999,9 @@ pub(crate) fn needs_admin(caller: &auth::Caller, grants: &settings::grants::Gran
             "needs-admin",
             "This change needs an admin",
             format!(
-                "{} is {}, and an admin alone makes this change: {}. An admin makes it, or take \
-                 that out of the change",
+                "{} is not an admin, and an admin alone makes this change: {}. An admin makes it, \
+                 or take that out of the change",
                 caller.name,
-                caller.role.with_article(),
                 why.join("; and ")
             ),
         )
@@ -1157,7 +1162,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
 
     let submitted = match submitted {
         Ok(Written::Needs(grants)) => {
-            return Step::Answer(needs_admin(caller, &grants).into_response());
+            return Step::Answer(needs_admin(state, caller, &grants).into_response());
         }
         Ok(Written::Done(done)) => Ok(done),
         Err(error) => Err(error),

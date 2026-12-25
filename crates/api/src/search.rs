@@ -4,9 +4,11 @@
 //! search travels over a channel to a task of the binary, as the cache routes do, and this module
 //! holds the API's end: the control, the ask, and the answer as the route writes it.
 
+use crate::guard::Needs;
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::rights::Section;
 
 use blocklist::{Action, Effect};
 use dns_proto::{Name, RecordType};
@@ -380,7 +382,15 @@ pub(crate) async fn search(
     client: crate::guard::Client,
     asked: Result<Query<SearchQuery>, QueryRejection>,
 ) -> Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, crate::routes::now_seconds).await {
+    if let Err(problem) = auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Blocking),
+        crate::routes::now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     let Ok(Query(asked)) = asked else {

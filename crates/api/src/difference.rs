@@ -11,8 +11,10 @@
 //! then refuses it with its own checks, and the `tag` of the answer makes a rollback after any
 //! change a 409.
 
+use crate::guard::Needs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tadoru_core::rights::Section;
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -194,7 +196,7 @@ impl DifferencePage {
 /// revision of the path after, with no bound of files or settings and with the values. A
 /// revision whose change failed answers the 422 that a rollback to it answers.
 ///
-/// Role: any role.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
 #[utoipa::path(
     get,
     path = "/api/revisions/{revision}/difference",
@@ -207,7 +209,7 @@ impl DifferencePage {
         (status = 200, body = Difference, description = "One page of the files that a rollback changes, in the order of their paths. The running revision gives no files. Send `tag` in `If-Match` with the rollback, so a change that lands after the preview answers 409. This is what the files hold. A rollback can also move the serial of a zone, which this does not show, and it is refused where it changes the files of a frozen zone (409 `zone-frozen`) or while a thaw waits for the start (422), which this does not check", example = json!({"revision": 38, "running": 43, "tag": "\"43.4f1c09a2be57d3e8106fa9c4d2b0e771\"", "files": [{"file": "server.toml", "change": "replaced", "settings": [{"setting": "max_retries", "running": 4, "restored": 2}, {"setting": "rebind_allow", "running": ["nas.example.com"]}]}, {"file": "zones/home-arpa/records.zone", "change": "replaced"}], "next": "zones/home-arpa/records.zone"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The revision is not a number, `after` is not a path in the config root, or `limit` is not a number from 1 to 1000"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A credential that may not read"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to read this"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The revision is not kept: no record of it, or its configuration is gone. The server keeps the 10 configurations before the one that runs"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The refusal of a rollback to the revision, with the same type and fields: the row says `failed`, or its change was refused and the server could not write that, so the row still says `staged` (`revision N failed, so a rollback cannot reach it`), or the record names a file under a name that the walk of the config root skips, which an older build could write (`Revision N was recorded with the file`, whose `file` is `generations/N/<path>`)"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -223,8 +225,15 @@ pub(crate) async fn difference(
     client: crate::guard::Client,
     asked: Result<axum::extract::Query<DifferencePage>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) =
-        auth::reader_or_socket(&state, &headers, local, client, crate::routes::now_seconds).await
+    if let Err(problem) = auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::view(Section::History),
+        crate::routes::now_seconds,
+    )
+    .await
     {
         return problem.into_response();
     }

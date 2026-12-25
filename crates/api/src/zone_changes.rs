@@ -20,9 +20,11 @@
 //! operator here too, for the server's own uid and root, and a credential that arrives wins over
 //! it.
 
+use crate::guard::Needs;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use tadoru_core::Revision;
+use tadoru_core::rights::Section;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -285,7 +287,7 @@ pub struct NewStubServer {
         (status = 200, body = crate::routes::Applied, description = "Made, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body that is not JSON, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A zone of this id exists, the local root included (`zone-exists`, with `setting` `id`), a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A value of the body does not read (`unreadable-body`), with its place in `setting`, such as `addresses[1]` for the second address, `servers[0].addresses[1]`, or `max_members`. A key that this route does not know, a key that is missing and a key sent twice are refused with the same type and no `setting`, and the place never holds text of the request. Or the body names no zone this server can make (`invalid-zone`), with the key of the body in `setting`: an `id` that is not an id (`setting` `id`), a name that does not read or is not in ASCII (`name`, or `name_server`, or `servers[2].name` for the third server of a stub), a list past its bound, a key of a primary on a stub, `serial` included, or of a stub on a primary (an empty list counts as a key), or a stub with both `primaries` and `servers`, with neither, or with an empty one. A catalog zone takes `id`, `name` and `kind` alone, so any other key is refused, an empty list included, with the key in `setting`. A secondary zone takes `id`, `name`, `kind`, one to eight `primaries`, `zonemd`, `primary_key`, `primary_pins` and `primary_client_certificate`, so a key of another kind or a wrong count of primaries is refused, with the key in `setting`. The local root takes `id`, the name `.`, `kind` and one to sixteen `primaries`, or none for the built-in list: a key of another kind, `zonemd` included, or an empty list is refused with the key in `setting`. A `name` that is not `.` with `kind` `local_root`, and the name `.` with another kind, are refused with `setting` `name`. `zonemd` on a zone of another kind, or a `zonemd` that is not `off`, `verify` or `require`, is refused with `setting` `zonemd`. A secondary catalog zone takes `id`, `name`, `kind`, one to eight `primaries`, `zonemd`, `primary_key`, `primary_pins`, `primary_client_certificate`, one to 64 `member_names` and `max_members`: those of a secondary and its own two. Its `primaries` over TLS or QUIC take its copy over TLS or QUIC, with its `primary_pins` and `primary_client_certificate`. So a key of another kind, no `member_names`, an empty list, or `max_members` as `null` is refused, with the key in `setting`. `member_names` and `max_members` on another kind, `null` too, are refused with the key in `setting`. `member_of`, `member_label` and `member_groups`, which only the sync of a secondary catalog zone writes, are refused on every kind, `null` too, with the key in `setting`. `primary_key`, `primary_pins` and `primary_client_certificate` on another kind than a secondary zone or a secondary catalog zone are refused with the key in `setting`. A `primary_key` that is no name of a TSIG key is refused (`invalid-configuration`, `setting` `primary_key`), as `PATCH /api/zones/{id}` refuses it. A value of one of these three keys of a wrong shape, such as a pin that is no string, is refused (`invalid-configuration`) at its place, such as `primary_pins[1]`, with fixed words that repeat no part of it, before any key of the request is recorded. Where the text of the body names `primary_pins`, `client_certificate` or `transfer`, every refusal of this route has fixed words that repeat no part of the body, with its status and its type. Or the defaults write no zone for it (`new-zone`, with `setting` `name_server` for a missing or unusable name server, `addresses` for an address that is missing, outside the zone, given twice or past 16, and `name` for an RNAME past 255 bytes), or the configuration with the zone would not be valid (`invalid-configuration`), such as a primary that is no address, addresses given for a name server outside the zone, or a second local root (`setting` `kind`)."),
@@ -305,7 +307,16 @@ pub async fn create(
     // The identity and the payload are made of the body, so each task that holds them keeps its
     // charge until it ends, also past the answer.
     let charge = charge.map(|axum::Extension(charge)| charge);
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Zones),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -1406,7 +1417,7 @@ pub(crate) async fn repeated(
         (status = 200, body = crate::routes::Applied, description = "Deleted, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): thaw it first. Zones name this catalog zone in `catalog` or `catalog_leaving` (`catalog-in-use`, with their ids in `zones`): take the key out of each first. A secondary catalog zone lists the zone (`catalog-member`): remove it at the producer of the catalog, or remove the catalog. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The configuration without the zone would not be valid"),
@@ -1422,7 +1433,16 @@ pub async fn delete(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::delete(Section::Zones),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -1643,7 +1663,7 @@ pub(crate) fn unlisted(why: &str) -> axum::response::Response {
         (status = 200, body = crate::routes::Applied, description = "Applied, with the revision it became. A repeat of a request with its key gets this answer of its first try", example = json!({"revision": 7, "command": "api:9f31c0a7de54b18e2b7ac641", "warnings": []})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not a JSON object of settings, a member or a setting that the body names twice, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen (`zone-frozen`): edit the files in the configuration root, then thaw it. Or a revision that moved or an If-Match that does not match (a tag of another record, as from before a restore, a revision alone, a weak tag, or an empty list), or a change already refused. A request with a key keeps its first refusal, the 404, 409 and 422 of the checks of this route included, so it goes again with a new key, or with none. A `428` of a weaker channel is not kept: it records nothing, so the same key goes again with the tag of a read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
@@ -1666,7 +1686,16 @@ pub async fn patch(
     // The payload is made of the body, so each task that holds it keeps its charge until it ends,
     // also past the answer.
     let charge = charge.map(|axum::Extension(charge)| charge);
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Zones),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

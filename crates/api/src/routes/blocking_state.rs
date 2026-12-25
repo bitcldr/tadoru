@@ -1,11 +1,13 @@
 //! The route of `/api/blocking/state`: the switch that turns blocking off for a while, or until
 //! an enable.
 
+use crate::guard::Needs;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use serde::Serialize;
+use tadoru_core::rights::Section;
 
 use super::{BlockingSwitch, now_seconds};
 use crate::problem::Problem;
@@ -102,7 +104,15 @@ pub(super) async fn blocking_state(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    if let Err(problem) = auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::view(Section::Blocking),
+        now_seconds,
+    )
+    .await
     {
         return problem.into_response();
     }
@@ -157,7 +167,7 @@ const MAX_DISABLE_SECONDS: u64 = 86400;
         (status = 200, body = BlockingState, description = "The switch after this request, the setting and blocking in force. An enable while `enabled` is `false` turns the switch on and answers `in_force: off`", example = json!({"state": "off", "remaining_seconds": 600, "enabled": true, "in_force": "off"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "No body, or a body that is not JSON"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller whose role does not include this"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to do this"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A field missing, a field this body does not take, `seconds` outside 1 to 86400, or `seconds` together with `disabled: false`"),
     ),
@@ -171,7 +181,16 @@ pub(super) async fn set_blocking_state(
     // rather than about their JSON (the same order `set_password` and `create_account` use).
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Blocking),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

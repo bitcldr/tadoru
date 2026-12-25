@@ -149,14 +149,15 @@ fn tree_of(root: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
 /// command read the rights of each account.
 #[test]
 fn a_new_administrator_reads_where_a_group_does_not() {
-    use state::{GroupMade, GroupRole, MemberAdded};
+    use state::{GroupMade, MemberAdded};
+    use tadoru_core::Role;
 
     let (_dir, roots, passphrase) = two_accounts();
     let by = state::Actor::nobody("test");
     let now = UnixSeconds::new(100);
     let store = AuthStore::open(&roots.state.path).unwrap();
     let alice = store.account_named("alice").unwrap().unwrap();
-    let made = store.create_account_group("dns", GroupRole::Limited, &by, now);
+    let made = store.create_account_group("dns", Role::Limited, &by, now);
     let Ok(GroupMade::Applied(group)) = made else {
         panic!("{made:?}");
     };

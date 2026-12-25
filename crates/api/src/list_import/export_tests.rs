@@ -161,7 +161,10 @@ async fn the_export_refuses_a_query_and_a_caller_it_does_not_take() {
     }
     let row = crate::guard::row(&axum::http::Method::GET, super::PATH).unwrap();
     assert!(!row.socket, "the row of the export takes no socket");
-    assert_eq!(row.needs, crate::guard::Needs::Viewer);
+    assert_eq!(
+        row.needs,
+        crate::guard::Needs::view(tadoru_core::rights::Section::Blocking)
+    );
 }
 
 /// A revision that lands between the snapshot and the read of the tag: the text and the tag both

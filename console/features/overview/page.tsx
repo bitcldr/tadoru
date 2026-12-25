@@ -20,6 +20,7 @@ import { usePolling } from "@/hooks/use-polling"
 import { sourcesQuery } from "@/lib/api/blocklists"
 import { devicesQuery } from "@/lib/api/devices"
 import { healthQuery } from "@/lib/api/health"
+import { NO_HEALTH_PROBLEM_TYPE } from "@/lib/api/problem"
 import { infoQuery } from "@/lib/api/info"
 import { keys } from "@/lib/api/keys"
 import { latencyPanel, rulesCard } from "@/features/overview/card-data"
@@ -127,8 +128,13 @@ function OverviewPanels({ range, control }: { range: OverviewRange; control: Rea
   // them at each render, with the switch of the top bar. The query
   // of the info keeps its last answer after a failed read, so a short failure
   // does not hide a restart that still waits.
+  // An account that lost the right to read the health keeps no report of before, which says nothing
+  // about the server of now.
+  const noReport = healthRead.error?.type === NO_HEALTH_PROBLEM_TYPE
   const health: Panel<HealthRead> = panelOf({
-    data: healthRead.data && { health: healthRead.data, readAt: healthRead.dataUpdatedAt, info: info.data ?? null },
+    data: noReport
+      ? undefined
+      : healthRead.data && { health: healthRead.data, readAt: healthRead.dataUpdatedAt, info: info.data ?? null },
     error: healthRead.error,
   })
   const hoursData = hourly.data

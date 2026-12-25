@@ -6,6 +6,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use serde::Serialize;
+use tadoru_core::rights::{Level, Section, Touched};
 use tadoru_core::{Revision, UnixSeconds};
 
 use super::blocking_sources::problem_of;
@@ -980,7 +981,7 @@ pub struct EmptySource {
     /// Absent where the last pass worked, which is a source that holds nothing to serve.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
-    /// Why the last pass reached no body, by kind, for every role, as `LastAttempt.unreached` of
+    /// Why the last pass reached no body, by kind, for a viewer too, as `LastAttempt.unreached` of
     /// `GET /api/blocking/sources` gives it: the same 11 words. Absent where the list has no failed
     /// attempt with a kind, which is a list the last pass read, one a gate refused, a list nobody has
     /// read yet, and a record of a build before the kinds.
@@ -1013,8 +1014,9 @@ pub struct Liveness {
 /// Liveness, and what is running.
 ///
 /// Open: no credentials, because a monitoring system has to be able to ask whether the
-/// server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and the
-/// whole report needs a credential of any role. A credential that proves nobody is 401 there,
+/// server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an
+/// account without the right `view` on `node`, such as one with the role `limited`. Each other role
+/// gets the whole report. A credential that proves nobody is 401 there,
 /// and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
 /// socket answers the whole report to every caller.
 #[utoipa::path(
@@ -1027,12 +1029,12 @@ pub struct Liveness {
         (status = 401, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential that proves no caller. A dead session cookie is cleared with `Max-Age=0`"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "On a TCP door, too many failed attempts with this credential, or too many attempts at once"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "On a TCP door, a credential whose read of the accounts did not end within 3 seconds (`accounts-busy`). The cookie is not cleared"),
-        (status = 200, body = Health, description = "The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "dnssec": {"ok": true, "negative_trust_anchors": [{"suffix": "broken.example.", "until": 1789223816, "state": "active", "note": "ticket 7"}], "anchors": {"ok": true, "trusted": [20326, 38696], "last_success": 1789130000, "stale_at": 1789389200}}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}, "certificates": [{"ok": false, "state": "expires_soon", "file": "/etc/letsencrypt/live/dns.example.net/fullchain.pem", "expires_at": 1789900000}]}))),
+        (status = 200, body = Health, description = "The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential or without the right `view` on `node`", example = json!({"live": true, "revision": 4, "listen": ["127.0.0.1:5300"], "upstreams": 2, "last_failure": {"revision": 3, "problem": "server.toml, setting max_retries: 20 is outside 0 to 10", "at": 1789137416}, "blocking": {"ok": false, "sources": 2, "serving": 1, "empty": [{"id": "hagezi-pro", "state": "refused", "problem": "it holds 3 block rules, and the fewest this source is allowed is 100"}]}, "dnssec": {"ok": true, "negative_trust_anchors": [{"suffix": "broken.example.", "until": 1789223816, "state": "active", "note": "ticket 7"}], "anchors": {"ok": true, "trusted": [20326, 38696], "last_success": 1789130000, "stale_at": 1789389200}}, "clock": {"state": "unconfirmed", "grace": true, "witnessed": false, "now": 1789137416, "floor": 1788998400, "grace_left": 540, "graced": 3, "refused": 0}, "certificates": [{"ok": false, "state": "expires_soon", "file": "/etc/letsencrypt/live/dns.example.net/fullchain.pem", "expires_at": 1789900000}]}))),
 )]
 pub(super) async fn health(
     State(state): State<ApiState>,
     crate::FromDoor(door): crate::FromDoor,
-    crate::guard::Client(address): crate::guard::Client,
+    crate::guard::Client(address, _): crate::guard::Client,
     local: auth::FromSocket,
     headers: HeaderMap,
 ) -> axum::response::Response {
@@ -1059,6 +1061,13 @@ pub(super) async fn health(
             .map(|(caller, _)| caller);
         if let Ok(caller) = &read {
             sees = Sees::of(caller);
+            // The report names the listeners, the lists, the certificates and the zones that
+            // stopped, so it needs the right to read this machine. Everybody can learn that the
+            // server lives.
+            let node = Touched::Section(Section::Node, Level::View);
+            if !caller.rights.allows(&node) {
+                return Json(Liveness { live: true }).into_response();
+            }
         }
         if let Err(problem) = read {
             let status = problem.status;

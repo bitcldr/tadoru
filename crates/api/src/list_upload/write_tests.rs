@@ -23,6 +23,7 @@ fn caller() -> auth::Caller {
         id: String::from("1"),
         name: String::from("ana"),
         role: tadoru_core::Role::Operator,
+        rights: tadoru_core::rights::Rights::of_role(tadoru_core::Role::Operator),
         how: auth::How::Token,
     }
 }

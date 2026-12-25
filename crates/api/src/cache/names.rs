@@ -3,6 +3,7 @@
 //! It walks the whole cache, as a browse does, so the two share one permit.
 
 use super::{CacheAsk, ask, busy, name_of, nobody_answers};
+use crate::guard::Needs;
 use crate::problem::Problem;
 use crate::{ApiState, auth};
 use axum::Json;
@@ -13,6 +14,7 @@ use dns_proto::Name;
 use serde::Serialize;
 use std::sync::Arc;
 use tadoru_core::cached::{Found, Held, HeldState, Page, Search, SearchText, Trouble};
+use tadoru_core::rights::Section;
 use tokio::sync::{OwnedSemaphorePermit, oneshot};
 
 /// A search over the cached names, for the task that answers the cache routes.
@@ -151,7 +153,15 @@ pub(crate) async fn find(
     client: crate::guard::Client,
     axum::extract::Query(asked): axum::extract::Query<FindNames>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, crate::routes::now_seconds).await {
+    if let Err(problem) = auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Cache),
+        crate::routes::now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     let Some(control) = state.cache.clone() else {

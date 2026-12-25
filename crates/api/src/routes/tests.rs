@@ -1164,7 +1164,10 @@ async fn a_viewer_cannot_change_a_setting() {
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     let problem: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert!(
-        problem["detail"].as_str().unwrap().contains("viewer"),
+        problem["detail"]
+            .as_str()
+            .unwrap()
+            .contains("the right `modify` on `resolver`"),
         "{body}"
     );
     assert_eq!(

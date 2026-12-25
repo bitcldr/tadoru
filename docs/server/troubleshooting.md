@@ -408,7 +408,7 @@ A fetch that is refused is a different thing. The file is fine, so the configura
 running. The record of the source says why: an admin reads it in `GET /api/blocking/sources`, and
 `tadoru blocklist status` shows it on the machine. An operator, a viewer and the log read a short
 phrase of its kind instead, which names no address, host or port, and `last_attempt.unreached`
-gives the kind to every role:
+gives the kind to a `viewer` too:
 
 | The record says                         | What happened                                                                                                       |
 | --------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
@@ -4196,7 +4196,7 @@ With `log_local_time = true`, the log writes UTC as `+00:00` where the server fi
 | What you see | Why | What to do |
 | --- | --- | --- |
 | `401` on the socket | The route needs a token or a session there too: the word of the kernel proves nobody for it | Send a token, or log in |
-| `403`, `... is a viewer, and this needs admin or operator` | The lines hold the names of accounts, the addresses of clients and the paths of files | Read them with an operator or an admin |
+| `403`, ``... does not have the right `view` on `logs`, and this needs it`` | The lines hold the names of accounts, the addresses of clients and the paths of files | Read them with an operator or an admin |
 | `429 logs-busy`, with `Retry-After: 1` | Two reads of the log run already, for the whole server | Try again a second later |
 | `400` that names a parameter | The parameter does not read: a level, a number of seconds, a cursor or a `limit` of 1 to 1000. The problem names the parameter, and not its value | Fix that parameter. `before` and `after` cannot go together |
 | `503 logs-unavailable` | This server keeps no ring, or the connection cannot watch the delivery of a page | Read the log on standard output, or with `journalctl` |
@@ -4316,7 +4316,7 @@ Do all steps in one shell. If a command fails, do step 7, and then start again a
 | --- | --- | --- |
 | `404` | The request came over `console_listen` or `api_listen` | Ask on the API socket |
 | `401` on the socket | The caller is not root and not the user of the server, and sent no credential. Or the credential that it sent is not known | Run the command as root, or send a token |
-| `403`, `... is a viewer, and this needs admin or operator` | The counters name upstreams, zones and groups | Read it with an operator or an admin |
+| `403`, ``... does not have the right `view` on `logs`, and this needs it`` | The counters name upstreams, zones and groups | Read it with an operator or an admin |
 | `400`, `this route takes one query parameter, log_text, ...` | The query has another key, `log_text` twice, or a value that is not `true` or `false` | Send the path alone, or with `?log_text=true` |
 | `429 debug-report-busy`, with `Retry-After: 1` | Another read runs already, for the whole server | Try again a second later |
 | `503 debug-report-unavailable` | The connection cannot watch the delivery of the answer | Read `/metrics` and the log of the service |

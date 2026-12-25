@@ -25,9 +25,11 @@
 //! operator here too, for the server's own uid and root, and a credential that arrives wins over
 //! it.
 
+use crate::guard::Needs;
 use std::path::{Path as FilePath, PathBuf};
 use std::sync::Arc;
 use tadoru_core::UnixSeconds;
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::rejection::PathRejection;
@@ -133,7 +135,7 @@ const ANSWER_BYTES: usize = 64 * 1024;
         (status = 200, body = Converted, description = "Converted, with the revision it became, the id of the zone after the change, and the keys of the old `zone.toml` that went over and that were dropped. A repeat of a request with its key gets this answer of its first try, its lists from the record of the command", example = json!({"revision": 412, "command": "api:9f31c0a7de54b18e2b7ac641", "zone": "corp-example-2", "carried": ["enabled"], "dropped": ["update", "notify", "transfer"]})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no secondary and no stub zone with this id"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The kind of the zone takes no convert (`zone-kind`, with `setting` `kind`): a catalog zone, a secondary catalog zone, the local root, a member of a secondary catalog, a kind that this build does not know, or a convert into a stub of a secondary zone that a catalog zone of this server lists by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`. Between a primary and a secondary those four keys go over, so the zone stays in its catalog with its label. A record of the revision that does not read never hides the refusal of a catalog zone. A secondary that holds no copy yet, converted to a primary (`zone-unloaded`). Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
@@ -155,7 +157,16 @@ pub async fn convert(
     // The payload is made of the body, so each task that holds it keeps its charge until it ends,
     // also past the answer.
     let charge = charge.map(|axum::Extension(charge)| charge);
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Zones),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -275,7 +286,7 @@ pub struct ConvertChecked {
         (status = 200, body = ConvertChecked, description = "The convert passed every check of its save that binds nothing, with the id after it and the keys that would go over and that would be dropped. Or its save would make no new revision (`unchanged`), with the command that landed and the lists of its record", example = json!({"revision": 412, "unchanged": false, "zone": "corp-example-2", "carried": ["enabled"], "dropped": ["update", "notify", "transfer"], "results_owed": false})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, or a header this cannot read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no secondary and no stub zone with this id, as the convert answers"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-unloaded`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The body is not `application/json`"),
@@ -295,7 +306,16 @@ pub async fn check(
     body: axum::body::Bytes,
 ) -> axum::response::Response {
     let charge = charge.map(|axum::Extension(charge)| charge);
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Zones),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -512,7 +532,7 @@ pub(crate) async fn checked_of(
             if !grants.is_empty()
                 && crate::routes::Sees::of(caller) == crate::routes::Sees::Coarse =>
         {
-            crate::routes::needs_admin(caller, &grants).into_response()
+            crate::routes::needs_admin(state, caller, &grants).into_response()
         }
         Ok(config::CheckedChange::Passed {
             revision,

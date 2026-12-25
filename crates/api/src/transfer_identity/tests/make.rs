@@ -1292,7 +1292,7 @@ fn the_handlers_check_the_caller_on_their_own() {
 }
 
 /// The row of the guard of the make: an admin, the socket's word, a small body, and not wiped,
-/// because the body holds no secret. Break: give the row `Needs::Operator`, or take the socket.
+/// because the body holds no secret. Break: give the row the right to change the node, or take the socket.
 #[test]
 fn the_row_of_the_make() {
     use crate::guard::{Needs, SMALL_BODY, row};

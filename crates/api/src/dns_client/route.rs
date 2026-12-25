@@ -2,10 +2,12 @@
 //! the ask through [`DnsClientControl`], the conversion of the reply, and the answer of each
 //! refusal.
 
+use crate::guard::Needs;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
+use tadoru_core::rights::Section;
 
 use super::{Answered, DnsClientActor, DnsClientControl, DnsClientQuery, NotAsked, RefusedAddress};
 use crate::problem::Problem;
@@ -77,7 +79,15 @@ pub(crate) async fn ask_server(
     // The guard proved the caller before it read the body. The proof is made again here, after the
     // body: an account that lost its role, or a credential revoked, while the body arrived asks
     // nothing. `writer` never takes the word of the kernel.
-    let caller = match auth::writer(&state, &headers, client, now_seconds).await {
+    let caller = match auth::writer(
+        &state,
+        &headers,
+        client,
+        Needs::modify(Section::DnsClient),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

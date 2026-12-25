@@ -108,6 +108,7 @@ test("accountRows gives the word of the server for an unknown role", () => {
 test("rolePhrase names each known role", () => {
   assert.deepEqual(rolePhrase("admin"), { key: "role.admin", values: {} })
   assert.deepEqual(rolePhrase("viewer"), { key: "role.viewer", values: {} })
+  assert.deepEqual(rolePhrase("limited"), { key: "role.limited", values: {} })
   assert.deepEqual(rolePhrase(""), { key: "accounts.roleOther", values: { role: "" } })
 })
 
@@ -265,6 +266,7 @@ test("passwordProblem gives nothing for a good pair", () => {
 test("roleChoices gives the three roles, and keeps a role of the server that the console does not know", () => {
   assert.deepEqual(roleChoices(), ["admin", "operator", "viewer"])
   assert.deepEqual(roleChoices("operator"), ["admin", "operator", "viewer"])
+  assert.deepEqual(roleChoices("limited"), ["admin", "operator", "viewer", "limited"])
   assert.deepEqual(roleChoices("auditor"), ["admin", "operator", "viewer", "auditor"])
 })
 

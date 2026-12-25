@@ -444,6 +444,11 @@ const SITES: &[(&str, &str, Role)] = &[
     ),
     (
         "crates/state/src/state_file/testing.rs",
+        "unknown_role_of_a_group",
+        Role::Administrator,
+    ),
+    (
+        "crates/state/src/state_file/testing.rs",
         "command_store",
         Role::Administrator,
     ),

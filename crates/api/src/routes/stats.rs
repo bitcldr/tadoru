@@ -1,7 +1,9 @@
 //! The routes of the statistics: the hourly counts, the busiest names and clients, the most
 //! blocked names, and the bands of the time taken, all read from the buckets of the query log.
 
+use crate::guard::Needs;
 use std::collections::BTreeMap;
+use tadoru_core::rights::Section;
 
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
@@ -403,7 +405,7 @@ pub const MAX_RANKED: usize = 1000;
 /// range in parts, and start each part at the start of the hour after the hour of the `to` of
 /// the part before.
 ///
-/// Role: any role.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `queries`.
 #[utoipa::path(
     get,
     path = "/api/stats/hourly",
@@ -426,7 +428,15 @@ pub(super) async fn hourly(
     watch: Option<axum::Extension<crate::logs::Watch>>,
     asked: Result<axum::extract::Query<Hours>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
+    if let Err(problem) = auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Queries),
+        now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     // A query that does not read, such as a `from` that is not a number, is a problem document,
@@ -472,7 +482,7 @@ pub(super) async fn hourly(
 /// first, to the share of `retention_mib` that the lists may take, and keep their counts.
 /// `names_missing` says whether a later hour with questions names nothing.
 ///
-/// Role: any role.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `queries`.
 #[utoipa::path(
     get,
     path = "/api/stats/top",
@@ -495,7 +505,15 @@ pub(super) async fn top(
     watch: Option<axum::Extension<crate::logs::Watch>>,
     asked: Result<axum::extract::Query<TopOf>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
+    if let Err(problem) = auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Queries),
+        now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     // A query that does not read, such as a `limit` that is not a number, is a problem document,
@@ -662,7 +680,7 @@ pub struct TopBlocked {
 /// the whole truth, and `names_since` how far back it names anything. `names_missing` says
 /// whether a later hour with blocked questions names nothing.
 ///
-/// Role: any role.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `queries`.
 #[utoipa::path(
     get,
     path = "/api/stats/top-blocked",
@@ -685,7 +703,15 @@ pub(super) async fn top_blocked(
     watch: Option<axum::Extension<crate::logs::Watch>>,
     asked: Result<axum::extract::Query<TopBlockedOf>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
+    if let Err(problem) = auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Queries),
+        now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     // A query that does not read, such as a `limit` that is not a number, is a problem document
@@ -850,7 +876,7 @@ impl From<query_log::Latency> for Latency {
 /// keep no bands, and are left out: `answers` against `queries` says so, and `since` names the
 /// oldest hour that keeps them. The hour that holds now is counted as on `GET /api/stats/hourly`.
 ///
-/// Role: any role.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `queries`.
 #[utoipa::path(
     get,
     path = "/api/stats/latency",
@@ -873,7 +899,15 @@ pub(super) async fn latency(
     watch: Option<axum::Extension<crate::logs::Watch>>,
     asked: Result<axum::extract::Query<LatencyOf>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
+    if let Err(problem) = auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Queries),
+        now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     // A query that does not read is a problem document, and it comes after the credentials.

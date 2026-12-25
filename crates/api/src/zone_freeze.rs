@@ -20,6 +20,7 @@
 //! operator here too, for the server's own uid and root, and a credential that arrives wins over
 //! it.
 
+use crate::guard::Needs;
 use axum::Json;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -27,6 +28,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use dns_proto::Serial;
 use serde::Serialize;
+use tadoru_core::rights::Section;
 use tadoru_core::{Revision, UnixSeconds};
 
 use crate::problem::Problem;
@@ -89,7 +91,7 @@ pub struct ThawAsked {
         (status = 200, body = Frozen, description = "Frozen. The zone answers queries as before and takes no update until its thaw. A repeat with the key of the first try gets this again", example = json!({"zone": "home-arpa", "serial": 2026101901, "since": 1789137404})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the request sends `If-Match`, which this route does not take, or a key that does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is frozen already (`zone-frozen`): a retry without a key of a freeze whose answer was lost gets this, so the freeze can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The zone takes no freeze now, and the problem says why: it is stopped, its last update did not settle, a command waits for the next start"),
@@ -187,7 +189,7 @@ async fn froze(
         (status = 200, body = Thawed, description = "Thawed. The files of the zone serve, and it takes updates again. A repeat with the key of the first try gets this again", example = json!({"zone": "home-arpa", "revision": 12, "command": "api:thaw:home-arpa:1789137404.000000001"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, which this route does not take, or a key that does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The zone is not frozen (`zone-not-frozen`): a retry without a key of a thaw whose answer was lost gets this, so the thaw can have landed. Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A body that is not `application/json`"),
@@ -362,7 +364,15 @@ async fn entered(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> Result<(auth::Caller, zone::ZoneId), Problem> {
-    let caller = auth::writer_or_socket(state, headers, local, client, now_seconds).await?;
+    let caller = auth::writer_or_socket(
+        state,
+        headers,
+        local,
+        client,
+        Needs::modify(Section::Zones),
+        now_seconds,
+    )
+    .await?;
     let id = crate::zones::zone_id(path)?;
     if headers.contains_key(axum::http::header::IF_MATCH) {
         return Err(Problem::bad_request(

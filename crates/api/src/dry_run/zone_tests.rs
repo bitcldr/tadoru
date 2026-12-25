@@ -250,7 +250,10 @@ async fn a_viewer_is_refused_and_the_guard_holds_the_route() {
     };
     let check = row(&axum::http::Method::POST, "/api/zones/{id}/check");
     let patch = row(&axum::http::Method::PATCH, "/api/zones/{id}");
-    assert_eq!(check.needs, crate::guard::Needs::Operator);
+    assert_eq!(
+        check.needs,
+        crate::guard::Needs::modify(tadoru_core::rights::Section::Zones)
+    );
     assert!(!check.socket);
     assert_eq!(check.body, patch.body);
 }

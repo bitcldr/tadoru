@@ -419,6 +419,7 @@ async fn a_try_with_no_time_left_records_nothing() {
         id: String::from("test"),
         name: String::from("test"),
         role: Role::Operator,
+        rights: tadoru_core::rights::Rights::of_role(Role::Operator),
         how: crate::auth::How::Token,
     };
     let payload = config::Payload::ReplaceFile {

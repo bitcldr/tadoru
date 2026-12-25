@@ -86,6 +86,9 @@ const PROBLEM_CONTENT_TYPE = "application/problem+json"
 export const NETWORK_PROBLEM_TYPE = "console/network"
 export const BAD_BODY_PROBLEM_TYPE = "console/bad-body"
 export const UNKNOWN_ROLE_PROBLEM_TYPE = "console/unknown-role"
+// The server answers that it lives and gives no report of its health, because the account has no right
+// to read it.
+export const NO_HEALTH_PROBLEM_TYPE = "console/no-health"
 export const SUPERSEDED_PROBLEM_TYPE = "console/superseded"
 // - Command refused: the history says that the server refused a write whose
 //   outcome was not known at its answer. The detail is the reason of its row.
@@ -113,6 +116,7 @@ export type ConsoleProblemType =
   | typeof NETWORK_PROBLEM_TYPE
   | typeof BAD_BODY_PROBLEM_TYPE
   | typeof UNKNOWN_ROLE_PROBLEM_TYPE
+  | typeof NO_HEALTH_PROBLEM_TYPE
   | typeof SUPERSEDED_PROBLEM_TYPE
   | typeof COMMAND_REFUSED_PROBLEM_TYPE
 
@@ -120,6 +124,7 @@ const CONSOLE_TITLES: Record<ConsoleProblemType, string> = {
   [NETWORK_PROBLEM_TYPE]: "Network failure",
   [BAD_BODY_PROBLEM_TYPE]: "Unreadable answer",
   [UNKNOWN_ROLE_PROBLEM_TYPE]: "Unknown role",
+  [NO_HEALTH_PROBLEM_TYPE]: "No report",
   [SUPERSEDED_PROBLEM_TYPE]: "Superseded",
   [COMMAND_REFUSED_PROBLEM_TYPE]: "Refused",
 }

@@ -3,8 +3,10 @@
 //! The binary hands the API what only the binary knows, as one [`Process`] at the start. The
 //! version is read there, because `CARGO_PKG_VERSION` here is the version of this library.
 
+use crate::guard::Needs;
 use std::sync::Arc;
 use std::time::{Instant, SystemTime};
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::State;
@@ -133,8 +135,8 @@ pub struct Info {
 
 /// What runs, and since when.
 ///
-/// Role: any role. Not open, because the version and the build tell an attacker which known
-/// defects apply. The socket proves nobody here, as for `GET /api/session`. Any role also reads
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `node`. Not open, because the version and the build tell an attacker which known
+/// defects apply. The socket proves nobody here, as for `GET /api/session`. A viewer also reads
 /// `update`, by choice, so a viewer of the console learns of a release too.
 #[utoipa::path(
     get,
@@ -161,7 +163,15 @@ pub(crate) async fn read(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, crate::routes::now_seconds).await {
+    if let Err(problem) = auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Node),
+        crate::routes::now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     let Some(process) = state.info.as_deref() else {

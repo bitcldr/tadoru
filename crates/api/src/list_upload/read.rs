@@ -8,8 +8,10 @@
 //! one task, by one deadline. No answer carries a path of the state root or of the config root, or
 //! the words of a `ConfigError`, which name them.
 
+use crate::guard::Needs;
 use std::sync::Arc;
 use tadoru_core::Revision;
+use tadoru_core::rights::Section;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -103,7 +105,7 @@ impl utoipa::Modify for ListFileIsBinary {
 /// takes the one place of the large bodies while its bytes are in flight. The body has 120 seconds
 /// to reach the client from the moment it is ready, and ends with an error after them.
 ///
-/// Role: any role. No socket.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `blocking`. No socket.
 #[utoipa::path(
     get,
     path = "/api/blocking/sources/{id}/list",
@@ -137,7 +139,15 @@ pub(crate) async fn read_list_file(
     path: Result<Path<String>, PathRejection>,
 ) -> Response {
     let watch = watch.map(|axum::Extension(watch)| watch);
-    if let Err(problem) = crate::auth::reader(&state, &headers, client, now_seconds).await {
+    if let Err(problem) = crate::auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Blocking),
+        now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     let deadline = tokio::time::Instant::now() + READ_TIMEOUT;

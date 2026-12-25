@@ -96,6 +96,20 @@ impl Section {
         }
     }
 
+    /// Whether this section has `level`.
+    pub const fn has(self, level: Level) -> bool {
+        // `==` of an enum is no const fn, and its place is.
+        const fn same(one: Level, other: Level) -> bool {
+            one as u8 == other as u8
+        }
+        match self.levels() {
+            [one] => same(*one, level),
+            [one, two] => same(*one, level) || same(*two, level),
+            [one, two, three] => same(*one, level) || same(*two, level) || same(*three, level),
+            _ => false,
+        }
+    }
+
     /// The place of this section in a set.
     const fn index(self) -> usize {
         match self {
@@ -173,8 +187,8 @@ impl PartialOrd for Apex {
     }
 }
 
-/// What one caller can do, whole. The default is no right at all. An account with that has its own
-/// account and nothing else.
+/// What one caller can do, whole. The default is no right at all, as the role `limited` gives: the
+/// own account and nothing else.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Rights {
     admin: bool,
@@ -206,13 +220,14 @@ impl Rights {
                     rights.raise(section, Level::View);
                 }
             }
+            Role::Limited => {}
         }
         rights
     }
 
     /// One right on `section`, or `None` where the section has no such level.
     pub fn on_section(section: Section, level: Level) -> Option<Self> {
-        section.levels().contains(&level).then(|| {
+        section.has(level).then(|| {
             let mut rights = Self::default();
             rights.raise(section, level);
             rights
@@ -259,7 +274,7 @@ impl Rights {
     }
 
     fn allows_section(&self, section: Section, level: Level) -> bool {
-        section.levels().contains(&level) && self.held(section).is_some_and(|held| held >= level)
+        section.has(level) && self.held(section).is_some_and(|held| held >= level)
     }
 
     fn held(&self, section: Section) -> Option<Level> {
@@ -309,7 +324,7 @@ impl Authority {
             (Self::Socket, Touched::Section(..) | Touched::Zone(..)) => {
                 Rights::of_role(Role::Operator).allows(touched)
             }
-            (Self::Server, Touched::Section(section, level)) => section.levels().contains(level),
+            (Self::Server, Touched::Section(section, level)) => section.has(*level),
             (Self::Server, Touched::Zone(..) | Touched::AdminOnly { .. }) => true,
         }
     }

@@ -21,7 +21,7 @@ import {
 } from "./problem.ts"
 import type * as Gen from "./gen/types.gen.ts"
 
-const ROLES: readonly string[] = ["admin", "operator", "viewer"] satisfies Role[]
+const ROLES: readonly string[] = ["admin", "operator", "viewer", "limited"] satisfies Role[]
 
 function isRole(role: string): role is Role {
   return ROLES.includes(role)

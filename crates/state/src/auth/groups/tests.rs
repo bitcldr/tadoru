@@ -30,7 +30,7 @@ fn grants(sections: &[(Section, Level)], zones: &[(&str, Level)]) -> Grants {
     .unwrap()
 }
 
-fn group(store: &AuthStore, name: &str, role: GroupRole) -> AccountGroup {
+fn group(store: &AuthStore, name: &str, role: Role) -> AccountGroup {
     match store.create_account_group(name, role, &by(), NOW).unwrap() {
         GroupMade::Applied(group) => group,
         other => panic!("{other:?}"),
@@ -100,8 +100,8 @@ fn an_account_has_the_sum_of_its_givers() {
     let (_dir, store) = store();
     let ada = made(&store, "ada", Role::Viewer, None);
     let bob = made(&store, "bob", Role::Viewer, None);
-    let zones = group(&store, "zones", GroupRole::Limited);
-    let operators = group(&store, "operators", GroupRole::Of(Role::Operator));
+    let zones = group(&store, "zones", Role::Limited);
+    let operators = group(&store, "operators", Role::Operator);
     give(
         &store,
         Holder::Group(&zones.id),
@@ -156,7 +156,7 @@ fn a_value_that_is_not_known_refuses_each_member() {
         let (dir, store) = store();
         let ada = made(&store, "ada", Role::Admin, Some(verifier()));
         let bob = made(&store, "bob", Role::Viewer, None);
-        let broken = group(&store, "broken", GroupRole::Limited);
+        let broken = group(&store, "broken", Role::Limited);
         let set = grants(
             &[(Section::Cache, Level::View)],
             &[("home.lan", Level::View)],
@@ -201,7 +201,7 @@ fn a_row_that_the_tables_refuse_is_never_half_an_answer() {
         let ada = made(&store, "ada", Role::Viewer, None);
         let bob = made(&store, "bob", Role::Viewer, None);
         let cy = made(&store, "cy", Role::Viewer, None);
-        let dns = group(&store, "dns", GroupRole::Limited);
+        let dns = group(&store, "dns", Role::Limited);
         join(&store, &dns.id, &cy.id);
         let off = "PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;";
         plant(dir.path(), &format!("{off} {fault}"));
@@ -222,7 +222,7 @@ fn a_group_never_makes_the_last_administrator() {
     let (_dir, store) = store();
     let ada = made(&store, "ada", Role::Admin, Some(verifier()));
     let bob = made(&store, "bob", Role::Viewer, Some(verifier()));
-    let admins = group(&store, "admins", GroupRole::Of(Role::Admin));
+    let admins = group(&store, "admins", Role::Admin);
     join(&store, &admins.id, &bob.id);
     let rights = store.account_rights(&bob.id).unwrap().unwrap().rights();
     assert!(rights.allows(&Touched::AdminOnly { proof: false }));
@@ -243,7 +243,7 @@ fn a_group_never_makes_the_last_administrator() {
     let (_dir, store) = super::tests::store();
     made(&store, "ada", Role::Admin, None);
     let bob = made(&store, "bob", Role::Viewer, Some(verifier()));
-    let admins = group(&store, "admins", GroupRole::Of(Role::Admin));
+    let admins = group(&store, "admins", Role::Admin);
     join(&store, &admins.id, &bob.id);
     assert!(!store.administrator_can_log_in().unwrap());
 }
@@ -288,7 +288,7 @@ fn a_read_never_mixes_two_moments() {
     let (dir, store) = store();
     let other = command_store(dir.path()).unwrap();
     let ada = made(&store, "ada", Role::Operator, None);
-    let zones = group(&store, "zones", GroupRole::Limited);
+    let zones = group(&store, "zones", Role::Limited);
     let before = store.account_rights(&ada.id).unwrap().unwrap();
     let during = store
         .account_rights_with(&ada.id, || {
@@ -322,7 +322,7 @@ fn each_write_has_its_rows() {
     let root = dir.path();
     let ada = made(&store, "ada", Role::Viewer, None);
     let known = history(root).len();
-    let group = group(&store, "dns", GroupRole::Limited);
+    let group = group(&store, "dns", Role::Limited);
     let id = group.id.as_str();
     join(&store, id, &ada.id);
     let first = grants(
@@ -336,7 +336,7 @@ fn each_write_has_its_rows() {
     );
     assert_eq!(give(&store, Holder::Group(id), &second), 3);
     assert_eq!(own(&store, Holder::Group(id)), second);
-    let admin = Some(GroupRole::Of(Role::Admin));
+    let admin = Some(Role::Admin);
     let changed = store
         .change_account_group(id, Some("names"), admin, &by(), NOW)
         .unwrap();
@@ -374,7 +374,7 @@ fn each_write_has_its_rows() {
     );
     assert_eq!(
         store
-            .create_account_group("names", GroupRole::Limited, &by(), NOW)
+            .create_account_group("names", Role::Limited, &by(), NOW)
             .unwrap(),
         GroupMade::NameTaken
     );
@@ -450,11 +450,11 @@ fn nothing_outlives_its_holder() {
         &[(Section::Cache, Level::Modify)],
         &[("home.lan", Level::Delete)],
     );
-    let old = group(&store, "dns", GroupRole::Of(Role::Operator));
+    let old = group(&store, "dns", Role::Operator);
     give(&store, Holder::Group(&old.id), &set);
     join(&store, &old.id, &ada.id);
     assert!(store.remove_account_group(&old.id, &by(), NOW).unwrap());
-    let new = group(&store, "dns", GroupRole::Limited);
+    let new = group(&store, "dns", Role::Limited);
     assert_ne!(new.id, old.id);
     let whole = store.account_groups().unwrap();
     assert_eq!(whole.len(), 1);
@@ -483,11 +483,11 @@ fn nothing_outlives_its_holder() {
 #[test]
 fn an_identifier_of_a_group_is_never_used_again() {
     let (_dir, store) = store();
-    let old = group(&store, "dns", GroupRole::Limited);
+    let old = group(&store, "dns", Role::Limited);
     assert!(store.remove_account_group(&old.id, &by(), NOW).unwrap());
     let mut ids = vec!["00000000000000aa".to_string(), old.id.clone()];
     let made = store
-        .create_group_as("dns", GroupRole::Limited, &by(), NOW, || {
+        .create_group_as("dns", Role::Limited, &by(), NOW, || {
             ids.pop().unwrap_or_else(|| old.id.clone())
         })
         .unwrap();
@@ -497,7 +497,7 @@ fn an_identifier_of_a_group_is_never_used_again() {
     assert_eq!(new.id, "00000000000000aa");
     let id = old.id.clone();
     store
-        .create_group_as("more", GroupRole::Limited, &by(), NOW, || id.clone())
+        .create_group_as("more", Role::Limited, &by(), NOW, || id.clone())
         .unwrap_err();
 }
 
@@ -509,11 +509,11 @@ fn the_bounds_hold_at_their_edges() {
     let ada = made(&store, "ada", Role::Viewer, None);
     let mut groups = Vec::new();
     for n in 0..MAX_GROUPS {
-        groups.push(group(&store, &format!("g{n}"), GroupRole::Limited).id);
+        groups.push(group(&store, &format!("g{n}"), Role::Limited).id);
     }
     assert_eq!(
         store
-            .create_account_group("more", GroupRole::Limited, &by(), NOW)
+            .create_account_group("more", Role::Limited, &by(), NOW)
             .unwrap(),
         GroupMade::TooMany
     );
@@ -606,7 +606,7 @@ fn a_set_that_does_not_fit_is_refused() {
     ));
     let (_dir, store) = store();
     let name = "n".repeat(64);
-    let holder = group(&store, &name, GroupRole::Limited);
+    let holder = group(&store, &name, Role::Limited);
     let holder = Holder::Group(&holder.id);
     for level in [Some(Level::Delete), Some(Level::Modify), None] {
         let set = Grants::new([], level.map(|level| (longest.clone(), level))).unwrap();
@@ -627,7 +627,7 @@ fn a_text_with_a_quote_is_a_value() {
     give(&store, Holder::Account(&ada.id), &set);
     assert_eq!(own(&store, Holder::Account(&ada.id)), set);
     for name in [quote, "", "Dns", "d s"] {
-        let made = store.create_account_group(name, GroupRole::Limited, &by(), NOW);
+        let made = store.create_account_group(name, Role::Limited, &by(), NOW);
         assert!(matches!(made, Err(StoreError::Refused { .. })), "{name:?}");
     }
 }

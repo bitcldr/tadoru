@@ -12,8 +12,10 @@
 //! make at a time, within the wait of the route. A make that outlasts its wait goes on, holds its
 //! permit until it ends, and logs its audit line then.
 
+use crate::guard::Needs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::State;
@@ -563,7 +565,7 @@ pub struct TransferIdentityAsk {
     responses(
         (status = 200, body = TransferIdentity, description = "The identity in force", example = json!({"public_key_sha256": "mN2v8w1b4k5Q0G7dXJ9a2yQe6LwT3rR1uH5pZcVnPs8=", "certificate_sha256": "3F:9A:...:C1", "certificate": "-----BEGIN CERTIFICATE-----\n...\n-----END CERTIFICATE-----\n", "not_before": 1796000000, "not_after": 2111360000})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an operator or an admin"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to read this"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "`transfer-identity-absent`: the node made no client identity yet"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "`transfer-identity-unreadable`: the identity in force does not read. `transfer-identity-unopened`: the store did not open. For both, an admin or the socket of the server's own user reads the reason in `detail`, and an operator reads fixed words in its place. `transfer-identity-busy`: a backup or another change held the store, a change before did not settle and this read could not settle it, or the open did not end within 5 seconds, with `Retry-After: 5`. The read names no pin while a change is not settled. `unavailable`: nothing answers the route"),
     ),
@@ -575,13 +577,19 @@ pub(crate) async fn read_transfer_identity(
     client: crate::guard::Client,
 ) -> axum::response::Response {
     // The kernel's word stands for an operator, which reads the identity.
-    let caller = match auth::reader_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Node),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    if let Err(problem) = caller.may_read_as_operator() {
-        return problem.into_response();
-    }
     let Some(control) = state.transfer_identity.clone() else {
         return Problem::unavailable("nothing answers the client identity of transfers")
             .into_response();
@@ -729,10 +737,10 @@ async fn maker(
     if let Some(local) = local.0
         && !auth::presented(crate::Door::Socket, headers)
     {
+        auth::kernel_for_admin(client)?;
         return Ok(local.actor());
     }
-    let caller = auth::caller(state, headers, client.0, now_seconds, auth::Changes::Yes).await?;
-    caller.may_change_transfer_identity()?;
+    let caller = auth::writer(state, headers, client, Needs::Admin, now_seconds).await?;
     Ok(caller.id)
 }
 

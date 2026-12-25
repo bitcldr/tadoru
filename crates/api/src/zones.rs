@@ -4,10 +4,12 @@
 //! one zone hold the stub zones too, and one stub zone gives where its servers come from and where
 //! its last refresh stands. One zone with ANAME records gives where the set of each owner stands.
 //!
-//! A credential of any role reads them. The kernel's word on the socket proves a caller here too,
+//! A credential with the right to view the zones reads them. The kernel's word on the socket proves a caller here too,
 //! for the server's own uid and root, and a credential that arrives wins over it.
 
+use crate::guard::Needs;
 use std::sync::Arc;
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::rejection::{PathRejection, QueryRejection};
@@ -712,7 +714,7 @@ pub enum ZoneEdits {
 
 /// The zones of an operator, by id.
 ///
-/// Role: any role, or the server's own uid or root on the socket.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
 #[utoipa::path(
     get,
     path = "/api/zones",
@@ -735,7 +737,15 @@ pub async fn list(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    if let Err(problem) = auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::view(Section::Zones),
+        now_seconds,
+    )
+    .await
     {
         return problem.into_response();
     }
@@ -747,7 +757,7 @@ pub async fn list(
 
 /// One zone of an operator.
 ///
-/// Role: any role, or the server's own uid or root on the socket.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
 #[utoipa::path(
     get,
     path = "/api/zones/{id}",
@@ -778,7 +788,15 @@ pub async fn one(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    if let Err(problem) = auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::view(Section::Zones),
+        now_seconds,
+    )
+    .await
     {
         return problem.into_response();
     }
@@ -1588,7 +1606,7 @@ pub struct RecordLine {
 
 /// The records of a zone at its head, in pages.
 ///
-/// Role: any role, or the server's own uid or root on the socket.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
 #[utoipa::path(
     get,
     path = "/api/zones/{id}/records",
@@ -1621,7 +1639,15 @@ pub async fn records(
     path: Result<Path<String>, PathRejection>,
     asked: Result<axum::extract::Query<RecordsAt>, QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    if let Err(problem) = auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::view(Section::Zones),
+        now_seconds,
+    )
+    .await
     {
         return problem.into_response();
     }
@@ -1716,7 +1742,7 @@ pub async fn records(
 /// reads as a comment. ANAME lines are the exception: only this server reads them, and another
 /// server refuses them.
 ///
-/// Role: any role, or the server's own uid or root on the socket.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
 #[utoipa::path(
     get,
     path = "/api/zones/{id}/export",
@@ -1745,7 +1771,15 @@ pub async fn export(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader_or_socket(&state, &headers, local, client, now_seconds).await
+    if let Err(problem) = auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::view(Section::Zones),
+        now_seconds,
+    )
+    .await
     {
         return problem.into_response();
     }

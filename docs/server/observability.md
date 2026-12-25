@@ -669,7 +669,7 @@ These alerts catch what goes wrong most often:
 ## How each upstream does now
 
 `GET /api/stats/upstreams` shows how each upstream did in the last hour. It needs no Prometheus, no
-`metrics_listen` and no query log. Every role reads it:
+`metrics_listen` and no query log. A `viewer` reads it too:
 
 ```bash
 curl -s --unix-socket $S -H "$A" http://localhost/api/stats/upstreams

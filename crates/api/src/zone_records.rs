@@ -9,9 +9,11 @@ pub mod answer;
 pub mod import;
 pub mod request;
 
+use crate::guard::Needs;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tadoru_core::UnixSeconds;
+use tadoru_core::rights::Section;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -452,7 +454,16 @@ pub async fn change(
     // Each task that holds the body, or the submission made of it, keeps its charge until it ends,
     // also past the answer.
     let charge = charge.map(|axum::Extension(charge)| charge);
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Zones),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

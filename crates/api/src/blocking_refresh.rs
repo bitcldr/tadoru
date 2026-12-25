@@ -4,12 +4,14 @@
 //! sweep in the middle of it. The run itself is `blocklist_sources::Refresher::all`. This module
 //! asks for it, bounds the wait, and turns what it did into an answer.
 
+use crate::guard::Needs;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse as _;
 use blocklist_sources::{RefreshedAll, SourceRefresh, SourceRefreshed};
 use serde::Serialize;
+use tadoru_core::rights::Section;
 
 use crate::problem::Problem;
 use crate::routes::{LastAttempt, Sees, SourceReport, last_attempt_of, now_seconds, report_of};
@@ -80,7 +82,15 @@ pub(crate) async fn refresh_all(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    let caller = match auth::writer(&state, &headers, client, now_seconds).await {
+    let caller = match auth::writer(
+        &state,
+        &headers,
+        client,
+        Needs::modify(Section::Blocking),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -382,14 +392,24 @@ mod tests {
         let mut headers = HeaderMap::new();
         let bearer = format!("Bearer {}", crate::testing::TOKEN);
         headers.insert("authorization", bearer.parse().unwrap());
-        let answer = refresh_all(State(state.clone()), headers, crate::guard::Client(None)).await;
+        let answer = refresh_all(
+            State(state.clone()),
+            headers,
+            crate::guard::Client(None, None),
+        )
+        .await;
         assert_eq!(
             answer.status(),
             StatusCode::FORBIDDEN,
             "the handler's own check"
         );
         // And no word from the socket's own uid: the handler reads no credential but a presented one.
-        let answer = refresh_all(State(state), HeaderMap::new(), crate::guard::Client(None)).await;
+        let answer = refresh_all(
+            State(state),
+            HeaderMap::new(),
+            crate::guard::Client(None, None),
+        )
+        .await;
         assert_eq!(answer.status(), StatusCode::UNAUTHORIZED);
 
         let (_dir, mut state, manager, _token) = crate::testing::served_as(Role::Operator);
@@ -455,7 +475,7 @@ mod tests {
         let mut headers = HeaderMap::new();
         let cookie = format!("tadoru_session={}", whole.expose());
         headers.insert("cookie", cookie.parse().unwrap());
-        let answer = refresh_all(State(state), headers, crate::guard::Client(None)).await;
+        let answer = refresh_all(State(state), headers, crate::guard::Client(None, None)).await;
         assert_eq!(answer.status(), StatusCode::FORBIDDEN);
     }
 

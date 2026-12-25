@@ -215,7 +215,7 @@ show here.
 
 On the machine this needs no token: the server takes the operating system's word for who connected
 on its own socket, the same as `tadoru config apply`. From anywhere else it needs a credential of
-any role. Any role sees the addresses, the subnets and the listening addresses that pick each
+a viewer, an operator or an admin. Each of them sees the addresses, the subnets and the listening addresses that pick each
 client, in the lists and in `file`. It holds no query and no address that asked.
 [API Reference](api.md) has the answer field by field.
 

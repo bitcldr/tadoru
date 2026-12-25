@@ -1,12 +1,14 @@
 //! The routes of `/api/queries`: the rows of the query log, page by page, and the redaction of
 //! what it holds.
 
+use crate::guard::Needs;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use serde::Serialize;
 use tadoru_core::UnixMillis;
+use tadoru_core::rights::Section;
 
 #[cfg(all(test, debug_assertions))]
 use super::query_path;
@@ -334,7 +336,7 @@ pub struct Queries {
 /// `sort=duration`. A `before` walks on in the order it was made in, so send it back with the
 /// same `sort` and `order`. An `after` reads the rows written since under any order.
 ///
-/// Role: any role.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `queries`.
 #[utoipa::path(
     get,
     path = "/api/queries",
@@ -357,8 +359,16 @@ pub(super) async fn queries(
     watch: Option<axum::Extension<crate::logs::Watch>>,
     asked: Result<axum::extract::Query<Range>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    // Every role reads the log, including `viewer`. That is what `viewer` is for.
-    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
+    // A viewer reads the log too. That is what `viewer` is for.
+    if let Err(problem) = auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Queries),
+        now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     // A query that does not read at all, such as `before` sent twice or a `limit` that is not a
@@ -580,7 +590,7 @@ pub struct Redacted {
         (status = 200, body = Redacted, description = "The column is clear", example = json!({"column": "client", "rows": 2, "still_carried": 0})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A column this build does not know"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change anything, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change anything, or a session cookie without its forgery token"),
         (status = 507, body = Problem, content_type = "application/problem+json", description = "The query log has no room for the job of a redaction (`no-room`). Nothing was cleared"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "The query log is not running, or its writes stopped before it took the request (`unavailable`): nothing was cleared. Or it is still starting (`query-log-starting`), it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`), or the request has an answer that is not known yet (`still-clearing`). `privacy-not-read` cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. `still-clearing` comes where 64 requests already wait, with `Retry-After: 1`, and where the job of the request did not end within 20 seconds, or the writer was still writing the request into its job, or the writes stopped while it did: the detail names the job, and a read of `/api/queries` says whether the column is clear"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading the query log failed"),
@@ -595,7 +605,15 @@ pub(super) async fn redact(
 ) -> axum::response::Response {
     // A change to what is stored, so it needs a role that changes things. Not the administrator
     // role: removing data is what an operator does with the log they are responsible for.
-    let caller = match auth::writer(&state, &headers, client, now_seconds).await {
+    let caller = match auth::writer(
+        &state,
+        &headers,
+        client,
+        Needs::delete(Section::Queries),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

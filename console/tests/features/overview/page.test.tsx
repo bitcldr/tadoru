@@ -133,6 +133,27 @@ test("the status icon of the health sits beside the title of the page", async ()
   assert.equal(title.nextElementSibling?.contains(icon), true, "the icon is not beside the title")
 })
 
+// The account loses the right to read the health while the page is open. The report of before must
+// not stay as the state of the server.
+test("the status icon drops the last report when the account cannot read the health any more", async () => {
+  const user = userEvent.setup()
+  let limited = false
+  serve((_request, path) => {
+    if (path === "/api/openapi.json") return documentAnswer("loaded")
+    if (path !== "/api/health") return undefined
+    return json(limited ? { live: true } : { live: true, revision: 7, listen: ["0.0.0.0:53"], upstreams: 2 })
+  })
+  renderPage(Overview, { route: "/", at: "/" })
+  const unknown = words("overview.health.label").replace("{{summary}}", words("overview.health.unknown"))
+  const poll = () => screen.getByRole<HTMLButtonElement>("button", { name: words("poll.now") })
+  await waitFor(() => assert.equal(poll().disabled, false))
+  await screen.findByRole("heading", { level: 1, name: words("nav.overview") })
+  await waitFor(() => assert.equal(screen.queryByRole("button", { name: unknown }) === null, true))
+  limited = true
+  await user.click(poll())
+  await screen.findByRole("button", { name: unknown })
+})
+
 // A server that no device asks yet, with the lists that it has.
 function silentServer(lists: unknown[]) {
   return serve((_request, path) => {

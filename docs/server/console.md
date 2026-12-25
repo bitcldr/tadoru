@@ -99,7 +99,8 @@ curl -s -H "authorization: Bearer $TOK" https://dns.example.net:8453/api/health
 ```
 
 With no credential, `/api/health` answers `{"live":true}` alone, so a monitor can ask whether the server is up. With a
-token of any role, it answers the whole report. A revoked token gets 401, so a monitor with an old token fails loudly.
+token of an `admin`, an `operator` or a `viewer`, it answers the whole report. A revoked token gets 401, so a monitor with
+an old token fails loudly.
 
 ## What the door refuses
 

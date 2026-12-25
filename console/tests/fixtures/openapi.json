@@ -70,7 +70,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -183,7 +183,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -353,7 +353,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -447,7 +447,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -609,7 +609,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -872,7 +872,7 @@
       "get": {
         "tags": ["configuration"],
         "summary": "What this server blocks: `blocking.toml`.",
-        "description": "Two answers, and `Accept` picks one, the same as `/api/server`. A generation without the file\nruns every default, so the JSON is the defaults and the text is empty.\n\nRole: any role. On the socket, the server's own uid or root needs no credential.",
+        "description": "Two answers, and `Accept` picks one, the same as `/api/server`. A generation without the file\nruns every default, so the JSON is the defaults and the text is empty.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `blocking`. On the socket, the server's own uid or root needs no credential.",
         "operationId": "read_blocking",
         "parameters": [
           {
@@ -980,6 +980,16 @@
           },
           "401": {
             "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1103,7 +1113,7 @@
             }
           },
           "403": {
-            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1275,7 +1285,7 @@
             }
           },
           "403": {
-            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1371,7 +1381,7 @@
       "get": {
         "tags": ["blocking"],
         "summary": "The known blocklists, in the order that the console shows them.",
-        "description": "Role: any role, as the other reads of the blocklists. The table is fixed by the release, and\n`source` is the only field that reads the running revision. The socket proves nobody here.",
+        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `blocking`, as the other reads of the blocklists. The table is fixed by the release, and\n`source` is the only field that reads the running revision. The socket proves nobody here.",
         "operationId": "read_catalog",
         "responses": {
           "200": {
@@ -1416,6 +1426,16 @@
           },
           "401": {
             "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1555,7 +1575,7 @@
             }
           },
           "403": {
-            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1705,6 +1725,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
@@ -1823,7 +1853,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -1999,7 +2029,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2149,6 +2179,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "404": {
             "description": "`client_name` names no client of the running revision (`no-client`)",
             "content": {
@@ -2252,6 +2292,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
@@ -2345,7 +2395,7 @@
             }
           },
           "403": {
-            "description": "A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2431,7 +2481,7 @@
       "get": {
         "tags": ["blocking"],
         "summary": "Give the list file of source `id`, as the running revision holds it.",
-        "description": "A source with a `path` gives the bytes of its file in the generation of the running revision,\nat its path with each `./` step taken out. They are `text/plain; charset=utf-8` where they are\nUTF-8 and `application/octet-stream` where they are not, and never converted. The `ETag` names\nthe revision, so the answer can go back as the `If-Match` of the delete. A file larger than 1 MiB\ntakes the one place of the large bodies while its bytes are in flight. The body has 120 seconds\nto reach the client from the moment it is ready, and ends with an error after them.\n\nRole: any role. No socket.",
+        "description": "A source with a `path` gives the bytes of its file in the generation of the running revision,\nat its path with each `./` step taken out. They are `text/plain; charset=utf-8` where they are\nUTF-8 and `application/octet-stream` where they are not, and never converted. The `ETag` names\nthe revision, so the answer can go back as the `If-Match` of the delete. A file larger than 1 MiB\ntakes the one place of the large bodies while its bytes are in flight. The body has 120 seconds\nto reach the client from the moment it is ready, and ends with an error after them.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `blocking`. No socket.",
         "operationId": "read_list_file",
         "parameters": [
           {
@@ -2482,6 +2532,16 @@
           },
           "401": {
             "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2682,7 +2742,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -2867,7 +2927,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3018,7 +3078,7 @@
             }
           },
           "403": {
-            "description": "A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3143,6 +3203,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
@@ -3223,7 +3293,7 @@
             }
           },
           "403": {
-            "description": "A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3383,6 +3453,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Another browse is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
@@ -3468,7 +3548,7 @@
             }
           },
           "403": {
-            "description": "A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3638,6 +3718,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Another browse or search is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
@@ -3665,7 +3755,7 @@
       "get": {
         "tags": ["clients"],
         "summary": "The clients and the groups the server is running, and `clients.toml`.",
-        "description": "Two answers, and `Accept` picks one, the same as `/api/server`. Both read the file of the\nrunning revision from the disk, so a copy of `clients.toml` that is damaged fails both.\n\nRole: any role. On the socket, the server's own uid or root needs no credential. Any\nrole sees the addresses, the subnets and the listening addresses that pick each client, in the\nlists and in `file`. It is policy rather than content: no query and no address that asked.",
+        "description": "Two answers, and `Accept` picks one, the same as `/api/server`. Both read the file of the\nrunning revision from the disk, so a copy of `clients.toml` that is damaged fails both.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `clients`. On the socket, the server's own uid or root needs no credential. A\nviewer sees the addresses, the subnets and the listening addresses that pick each client, in the\nlists and in `file`. It is policy rather than content: no query and no address that asked.",
         "operationId": "clients",
         "parameters": [
           {
@@ -3680,7 +3770,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The clients, their selectors and the groups of the running revision, and the file as that revision holds it. Any role sees the addresses, the subnets and the listening addresses that pick each client. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `clients.toml`",
+            "description": "The clients, their selectors and the groups of the running revision, and the file as that revision holds it. A viewer sees the addresses, the subnets and the listening addresses that pick each client. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `clients.toml`",
             "headers": {
               "etag": {
                 "schema": {
@@ -3772,6 +3862,16 @@
           },
           "401": {
             "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -3895,7 +3995,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4074,7 +4174,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4266,7 +4366,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4408,7 +4508,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4515,7 +4615,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -4591,7 +4691,7 @@
       "get": {
         "tags": ["configuration"],
         "summary": "The public forwarders, in the order that the console shows them.",
-        "description": "Role: any role, as the other reads of the settings. The table is fixed by the release, and\n`in_use` and `usable` are the fields that read the running revision. The socket proves nobody here.",
+        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `resolver`, as the other reads of the settings. The table is fixed by the release, and\n`in_use` and `usable` are the fields that read the running revision. The socket proves nobody here.",
         "operationId": "read_forwarder_catalog",
         "responses": {
           "200": {
@@ -4671,6 +4771,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
@@ -4698,11 +4808,11 @@
       "get": {
         "tags": ["health"],
         "summary": "Liveness, and what is running.",
-        "description": "Open: no credentials, because a monitoring system has to be able to ask whether the\nserver is up. On a TCP door, a caller with no credential gets `Liveness` alone, and the\nwhole report needs a credential of any role. A credential that proves nobody is 401 there,\nand a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The\nsocket answers the whole report to every caller.",
+        "description": "Open: no credentials, because a monitoring system has to be able to ask whether the\nserver is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an\naccount without the right `view` on `node`, such as one with the role `limited`. Each other role\ngets the whole report. A credential that proves nobody is 401 there,\nand a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The\nsocket answers the whole report to every caller.",
         "operationId": "health",
         "responses": {
           "200": {
-            "description": "The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential",
+            "description": "The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential or without the right `view` on `node`",
             "content": {
               "application/json": {
                 "schema": {
@@ -4824,7 +4934,7 @@
       "get": {
         "tags": ["health"],
         "summary": "What runs, and since when.",
-        "description": "Role: any role. Not open, because the version and the build tell an attacker which known\ndefects apply. The socket proves nobody here, as for `GET /api/session`. Any role also reads\n`update`, by choice, so a viewer of the console learns of a release too.",
+        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `node`. Not open, because the version and the build tell an attacker which known\ndefects apply. The socket proves nobody here, as for `GET /api/session`. A viewer also reads\n`update`, by choice, so a viewer of the console learns of a release too.",
         "operationId": "read",
         "responses": {
           "200": {
@@ -4955,6 +5065,16 @@
           },
           "401": {
             "description": "No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5120,7 +5240,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5166,7 +5286,7 @@
       "get": {
         "tags": ["configuration"],
         "summary": "What this machine does.",
-        "description": "Two answers, and `Accept` picks one, the same as `/api/server`.\n\nRole: any role.",
+        "description": "Two answers, and `Accept` picks one, the same as `/api/server`.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `node`.",
         "operationId": "read_node",
         "parameters": [
           {
@@ -5226,6 +5346,16 @@
           },
           "401": {
             "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5359,7 +5489,7 @@
             }
           },
           "403": {
-            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5525,7 +5655,7 @@
             }
           },
           "403": {
-            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5711,7 +5841,7 @@
             }
           },
           "403": {
-            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -5873,7 +6003,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6007,7 +6137,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6105,7 +6235,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6236,7 +6366,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6353,7 +6483,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6454,7 +6584,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -6569,7 +6699,7 @@
       "get": {
         "tags": ["query log"],
         "summary": "What was asked, and answered, between two moments, a page at a time.",
-        "description": "A first read sends no cursor and gets the newest rows. Send the `before` of an answer for the\nnext older page, and its `after` to poll for the rows written since. Each row comes once\nacross the pages of one walk. A cursor carries no filter: change a filter, and an old cursor\nreads the new filter from its place.\n\n`sort` and `order` give another order, such as the slowest answers first with\n`sort=duration`. A `before` walks on in the order it was made in, so send it back with the\nsame `sort` and `order`. An `after` reads the rows written since under any order.\n\nRole: any role.",
+        "description": "A first read sends no cursor and gets the newest rows. Send the `before` of an answer for the\nnext older page, and its `after` to poll for the rows written since. Each row comes once\nacross the pages of one walk. A cursor carries no filter: change a filter, and an old cursor\nreads the new filter from its place.\n\n`sort` and `order` give another order, such as the slowest answers first with\n`sort=duration`. A `before` walks on in the order it was made in, so send it back with the\nsame `sort` and `order`. An `after` reads the rows written since under any order.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `queries`.",
         "operationId": "queries",
         "parameters": [
           {
@@ -6821,6 +6951,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "This read got no place within 1 second (`busy`), with `Retry-After: 1`. Two reads at once hold a place: a read with no cursor that has any filter, or `sort=duration`; every read with `before`; and a read with `after` that has any filter, a `from` above 0, or a `to` below 9223372036854775807. A read with `after`, no filter, no `from` above 0 and no lower `to` takes no place in either `sort`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
@@ -6932,7 +7072,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change anything, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change anything, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7008,7 +7148,7 @@
       "get": {
         "tags": ["revisions"],
         "summary": "The generation history, newest first, one page at a time.",
-        "description": "Role: any role.",
+        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.",
         "operationId": "revisions",
         "parameters": [
           {
@@ -7093,6 +7233,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
@@ -7130,7 +7280,7 @@
       "get": {
         "tags": ["revisions"],
         "summary": "What one revision changed: each file, each setting, and the value before the revision beside\nthe value after it.",
-        "description": "The same comparison as the `changed` of a row, with no bound of files or settings and with the\nvalues. It needs the configuration of the revision and of the one that ran before it, and the\nserver keeps the 10 configurations before the one that runs. For an older revision, read the\nnames in the `changed` of its row.\n\nRole: any role.",
+        "description": "The same comparison as the `changed` of a row, with no bound of files or settings and with the\nvalues. It needs the configuration of the revision and of the one that ran before it, and the\nserver keeps the 10 configurations before the one that runs. For an older revision, read the\nnames in the `changed` of its row.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `history`.",
         "operationId": "changes",
         "parameters": [
           {
@@ -7224,7 +7374,7 @@
             }
           },
           "403": {
-            "description": "A credential that may not read",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7280,7 +7430,7 @@
       "get": {
         "tags": ["revisions"],
         "summary": "What a rollback to an older revision changes now: each file, each setting, and the value that\nruns beside the value that comes back.",
-        "description": "The same comparison as the `changed` of a row, with the running revision before and the\nrevision of the path after, with no bound of files or settings and with the values. A\nrevision whose change failed answers the 422 that a rollback to it answers.\n\nRole: any role.",
+        "description": "The same comparison as the `changed` of a row, with the running revision before and the\nrevision of the path after, with no bound of files or settings and with the values. A\nrevision whose change failed answers the 422 that a rollback to it answers.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `history`.",
         "operationId": "difference",
         "parameters": [
           {
@@ -7376,7 +7526,7 @@
             }
           },
           "403": {
-            "description": "A credential that may not read",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7522,7 +7672,7 @@
             }
           },
           "403": {
-            "description": "A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7616,7 +7766,7 @@
       "get": {
         "tags": ["configuration"],
         "summary": "How this server resolves.",
-        "description": "Two answers, and `Accept` picks one. The settings as JSON is what a dashboard reads.\nThe file's own text is what an editor needs. `PUT` takes the text, and a JSON object\ncarries no comments.\n\nRole: any role.",
+        "description": "Two answers, and `Accept` picks one. The settings as JSON is what a dashboard reads.\nThe file's own text is what an editor needs. `PUT` takes the text, and a JSON object\ncarries no comments.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `resolver`.",
         "operationId": "read_server",
         "parameters": [
           {
@@ -7680,6 +7830,16 @@
           },
           "401": {
             "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7813,7 +7973,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -7980,7 +8140,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8166,7 +8326,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8796,7 +8956,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "What happened, hour by hour.",
-        "description": "From the counts of the hours, which the query log keeps for `stats_retention_days` after the\nhour they count, so they outlive the rows. The hour of the clock, the open hour of the log and\nthe hour after it come from what the log counted so far, which a read sees about a minute\nafter a question, and `counting` marks them. `behind` is always `false`.\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: any role.",
+        "description": "From the counts of the hours, which the query log keeps for `stats_retention_days` after the\nhour they count, so they outlive the rows. The hour of the clock, the open hour of the log and\nthe hour after it come from what the log counted so far, which a read sees about a minute\nafter a question, and `counting` marks them. `behind` is always `false`.\n\nOne answer holds 744 hours (31 days) at most, so its size has a bound. Ask for a longer\nrange in parts, and start each part at the start of the hour after the hour of the `to` of\nthe part before.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `queries`.",
         "operationId": "hourly",
         "parameters": [
           {
@@ -8900,6 +9060,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "This read got no place within 1 second, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
@@ -8947,7 +9117,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "How long the answers of a range of hours took: the 50th, 95th and 99th percentiles.",
-        "description": "Each figure is the band of time that holds it. Each hour keeps how many of its answers took\neach band of time, in 42 bands: under 0.1 ms, eight bands a decade up to 10 s, and 10 s or\nmore. The bands of the hours add up, so the exact percentile of the same answers is inside the\nband of the answer. Two edges next to each other differ by at most 34 %. The exact percentiles\nof each hour stay in `GET /api/stats/hourly`.\n\nAny range of hours, with no bound: the answer has one size. Hours that an older build counted\nkeep no bands, and are left out: `answers` against `queries` says so, and `since` names the\noldest hour that keeps them. The hour that holds now is counted as on `GET /api/stats/hourly`.\n\nRole: any role.",
+        "description": "Each figure is the band of time that holds it. Each hour keeps how many of its answers took\neach band of time, in 42 bands: under 0.1 ms, eight bands a decade up to 10 s, and 10 s or\nmore. The bands of the hours add up, so the exact percentile of the same answers is inside the\nband of the answer. Two edges next to each other differ by at most 34 %. The exact percentiles\nof each hour stay in `GET /api/stats/hourly`.\n\nAny range of hours, with no bound: the answer has one size. Hours that an older build counted\nkeep no bands, and are left out: `answers` against `queries` says so, and `since` names the\noldest hour that keeps them. The hour that holds now is counted as on `GET /api/stats/hourly`.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `queries`.",
         "operationId": "latency",
         "parameters": [
           {
@@ -9022,6 +9192,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "This read got no place within 1 second, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
@@ -9069,7 +9249,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "The busiest names or clients across a range.",
-        "description": "From the lists of the hours. The hours that `GET /api/stats/hourly` marks as `counting` come\nfrom what the log counted so far, which a read sees about a minute after a question, as\n`counting` of `GET /api/stats/hourly` says. With\n`store_names` or `store_clients` off, such an hour names nothing new, and `other` takes its\nnew questions.\n\n`names_since` says how far back the lists name anything. The oldest hours lose their lists\nfirst, to the share of `retention_mib` that the lists may take, and keep their counts.\n`names_missing` says whether a later hour with questions names nothing.\n\nRole: any role.",
+        "description": "From the lists of the hours. The hours that `GET /api/stats/hourly` marks as `counting` come\nfrom what the log counted so far, which a read sees about a minute after a question, as\n`counting` of `GET /api/stats/hourly` says. With\n`store_names` or `store_clients` off, such an hour names nothing new, and `other` takes its\nnew questions.\n\n`names_since` says how far back the lists name anything. The oldest hours lose their lists\nfirst, to the share of `retention_mib` that the lists may take, and keep their counts.\n`names_missing` says whether a later hour with questions names nothing.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `queries`.",
         "operationId": "top",
         "parameters": [
           {
@@ -9165,6 +9345,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "This read got no place within 1 second, no thread of the reads, no room in the cache of the index, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
@@ -9212,7 +9402,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "The names with the most blocked questions across a range.",
-        "description": "Ranked by the blocked questions, so a name that is blocked often and asked less than the\nbusiest names is here, and in the `other` row of `GET /api/stats/top`. The hour that holds\nnow, and the hour before it in the minutes after it ended, come from the query log where the\nlists do not hold all of it yet, as on `GET /api/stats/top`. `exact` says whether the list is\nthe whole truth, and `names_since` how far back it names anything. `names_missing` says\nwhether a later hour with blocked questions names nothing.\n\nRole: any role.",
+        "description": "Ranked by the blocked questions, so a name that is blocked often and asked less than the\nbusiest names is here, and in the `other` row of `GET /api/stats/top`. The hour that holds\nnow, and the hour before it in the minutes after it ended, come from the query log where the\nlists do not hold all of it yet, as on `GET /api/stats/top`. `exact` says whether the list is\nthe whole truth, and `names_since` how far back it names anything. `names_missing` says\nwhether a later hour with blocked questions names nothing.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `queries`.",
         "operationId": "top_blocked",
         "parameters": [
           {
@@ -9297,6 +9487,16 @@
               }
             }
           },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
           "429": {
             "description": "This read got no place within 1 second, no thread of the reads, no room in the cache of the index, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
@@ -9344,7 +9544,7 @@
       "get": {
         "tags": ["statistics"],
         "summary": "How each upstream did in the last hour: the attempts, the failures, and how long it took.",
-        "description": "Each percentile is the band of time that holds it, in the bands of `GET /api/stats/latency`.\nThe counts are in memory, so the route answers with the query log off, and a start of the\nserver empties them. With few answers the percentiles jump, and `answered` says how few.\n\nRole: any role.",
+        "description": "Each percentile is the band of time that holds it, in the bands of `GET /api/stats/latency`.\nThe counts are in memory, so the route answers with the query log off, and a start of the\nserver empties them. With few answers the percentiles jump, and `answered` says how few.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `queries`.",
         "operationId": "upstreams",
         "responses": {
           "200": {
@@ -9400,6 +9600,16 @@
           },
           "401": {
             "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9834,7 +10044,7 @@
             }
           },
           "403": {
-            "description": "A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -9925,7 +10135,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a caller who is not an admin. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "`forbidden`: a caller who is not an admin. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10059,7 +10269,7 @@
             }
           },
           "403": {
-            "description": "`forbidden`: a caller who is not an admin. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "description": "`forbidden`: a caller who is not an admin. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10184,7 +10394,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10260,7 +10470,7 @@
       "get": {
         "tags": ["zones"],
         "summary": "The zones of an operator, by id.",
-        "description": "Role: any role, or the server's own uid or root on the socket.",
+        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.",
         "operationId": "list",
         "responses": {
           "200": {
@@ -10311,6 +10521,16 @@
           },
           "401": {
             "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10430,7 +10650,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10526,7 +10746,7 @@
       "get": {
         "tags": ["zones"],
         "summary": "One zone of an operator.",
-        "description": "Role: any role, or the server's own uid or root on the socket.",
+        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.",
         "operationId": "one",
         "parameters": [
           {
@@ -10602,6 +10822,16 @@
           },
           "401": {
             "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10722,7 +10952,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10908,7 +11138,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11102,7 +11332,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11298,7 +11528,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11484,7 +11714,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11675,7 +11905,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11877,7 +12107,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -11983,7 +12213,7 @@
       "get": {
         "tags": ["zones"],
         "summary": "The zone at its head as a master file.",
-        "description": "The text is the one that BIND and Knot read, with every record turned off as its `;off` line.\nA record with a refresh time ends its line with its `;refreshed=` mark, which another server\nreads as a comment. ANAME lines are the exception: only this server reads them, and another\nserver refuses them.\n\nRole: any role, or the server's own uid or root on the socket.",
+        "description": "The text is the one that BIND and Knot read, with every record turned off as its `;off` line.\nA record with a refresh time ends its line with its `;refreshed=` mark, which another server\nreads as a comment. ANAME lines are the exception: only this server reads them, and another\nserver refuses them.\n\nRole: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.",
         "operationId": "export",
         "parameters": [
           {
@@ -12027,6 +12257,16 @@
           },
           "401": {
             "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12150,7 +12390,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12355,7 +12595,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12451,7 +12691,7 @@
       "get": {
         "tags": ["zones"],
         "summary": "The records of a zone at its head, in pages.",
-        "description": "Role: any role, or the server's own uid or root on the socket.",
+        "description": "Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.",
         "operationId": "records",
         "parameters": [
           {
@@ -12571,6 +12811,16 @@
           },
           "401": {
             "description": "No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12745,7 +12995,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -12983,7 +13233,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13178,7 +13428,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13362,7 +13612,7 @@
             }
           },
           "403": {
-            "description": "A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "description": "An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -13529,7 +13779,7 @@
       "AccountRole": {
         "type": "string",
         "description": "The role of an account.",
-        "enum": ["admin", "operator", "viewer"]
+        "enum": ["admin", "operator", "viewer", "limited"]
       },
       "AccountRow": {
         "type": "object",
@@ -13559,7 +13809,7 @@
           },
           "role": {
             "$ref": "#/components/schemas/AccountRole",
-            "description": "`admin`, `operator` or `viewer`."
+            "description": "`admin`, `operator`, `viewer` or `limited`."
           },
           "updated_at": {
             "type": "integer",
@@ -14945,7 +15195,7 @@
           },
           "role": {
             "type": ["string", "null"],
-            "description": "A new role: `admin`, `operator` or `viewer`."
+            "description": "A new role: `admin`, `operator`, `viewer` or `limited`."
           }
         }
       },
@@ -16781,7 +17031,7 @@
           },
           "unreached": {
             "$ref": "#/components/schemas/UnreachedKind",
-            "description": "Why the last pass reached no body, by kind, for every role, as `LastAttempt.unreached` of\n`GET /api/blocking/sources` gives it: the same 11 words. Absent where the list has no failed\nattempt with a kind, which is a list the last pass read, one a gate refused, a list nobody has\nread yet, and a record of a build before the kinds."
+            "description": "Why the last pass reached no body, by kind, for a viewer too, as `LastAttempt.unreached` of\n`GET /api/blocking/sources` gives it: the same 11 words. Absent where the list has no failed\nattempt with a kind, which is a list the last pass read, one a gate refused, a list nobody has\nread yet, and a record of a build before the kinds."
           }
         }
       },
@@ -17788,7 +18038,7 @@
           },
           "role": {
             "$ref": "#/components/schemas/AccountRole",
-            "description": "`admin`, `operator` or `viewer`."
+            "description": "`admin`, `operator`, `viewer` or `limited`."
           },
           "user": {
             "type": "string",
@@ -17908,7 +18158,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/UnreachedKind",
-                "description": "Why that pass reached no body, by kind, for every role: `inside` (an address inside this\nnetwork, which a source reaches only with `private = true`), `redirected_inside`, `forbidden`\n(an address no source reaches), `unresolved`, `unconnected`, `proxy`, `status`, `redirects`,\n`answer`, `file` or `defect`. Absent where the pass kept a body, where a gate refused it, and\nfor a record of a build before the kinds. The set of words is closed."
+                "description": "Why that pass reached no body, by kind, for a viewer too: `inside` (an address inside this\nnetwork, which a source reaches only with `private = true`), `redirected_inside`, `forbidden`\n(an address no source reaches), `unresolved`, `unconnected`, `proxy`, `status`, `redirects`,\n`answer`, `file` or `defect`. Absent where the pass kept a body, where a gate refused it, and\nfor a record of a build before the kinds. The set of words is closed."
               },
               {
                 "type": "null"
@@ -18973,7 +19223,7 @@
           },
           "role": {
             "type": "string",
-            "description": "`admin`, `operator` or `viewer`. Required: there is no safe one to assume."
+            "description": "`admin`, `operator`, `viewer` or `limited`. Required: there is no safe one to assume."
           }
         }
       },

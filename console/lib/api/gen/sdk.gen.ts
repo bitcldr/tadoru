@@ -135,7 +135,7 @@ export const setPassword = <ThrowOnError extends boolean = false>(options: Optio
  * Two answers, and `Accept` picks one, the same as `/api/server`. A generation without the file
  * runs every default, so the JSON is the defaults and the text is empty.
  *
- * Role: any role. On the socket, the server's own uid or root needs no credential.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `blocking`. On the socket, the server's own uid or root needs no credential.
  */
 export const readBlocking = <ThrowOnError extends boolean = false>(options?: Options<ReadBlockingData, ThrowOnError>): RequestResult<ReadBlockingResponses, ReadBlockingErrors, ThrowOnError> => (options?.client ?? client).get<ReadBlockingResponses, ReadBlockingErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -190,7 +190,7 @@ export const replaceBlocking = <ThrowOnError extends boolean = false>(options: O
 /**
  * The known blocklists, in the order that the console shows them.
  *
- * Role: any role, as the other reads of the blocklists. The table is fixed by the release, and
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `blocking`, as the other reads of the blocklists. The table is fixed by the release, and
  * `source` is the only field that reads the running revision. The socket proves nobody here.
  */
 export const readCatalog = <ThrowOnError extends boolean = false>(options?: Options<ReadCatalogData, ThrowOnError>): RequestResult<ReadCatalogResponses, ReadCatalogErrors, ThrowOnError> => (options?.client ?? client).get<ReadCatalogResponses, ReadCatalogErrors, ThrowOnError>({
@@ -384,7 +384,7 @@ export const deleteListFile = <ThrowOnError extends boolean = false>(options: Op
  * takes the one place of the large bodies while its bytes are in flight. The body has 120 seconds
  * to reach the client from the moment it is ready, and ends with an error after them.
  *
- * Role: any role. No socket.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `blocking`. No socket.
  */
 export const readListFile = <ThrowOnError extends boolean = false>(options: Options<ReadListFileData, ThrowOnError>): RequestResult<ReadListFileResponses, ReadListFileErrors, ThrowOnError> => (options.client ?? client).get<ReadListFileResponses, ReadListFileErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -559,8 +559,8 @@ export const find = <ThrowOnError extends boolean = false>(options?: Options<Fin
  * Two answers, and `Accept` picks one, the same as `/api/server`. Both read the file of the
  * running revision from the disk, so a copy of `clients.toml` that is damaged fails both.
  *
- * Role: any role. On the socket, the server's own uid or root needs no credential. Any
- * role sees the addresses, the subnets and the listening addresses that pick each client, in the
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `clients`. On the socket, the server's own uid or root needs no credential. A
+ * viewer sees the addresses, the subnets and the listening addresses that pick each client, in the
  * lists and in `file`. It is policy rather than content: no query and no address that asked.
  */
 export const clients = <ThrowOnError extends boolean = false>(options?: Options<ClientsData, ThrowOnError>): RequestResult<ClientsResponses, ClientsErrors, ThrowOnError> => (options?.client ?? client).get<ClientsResponses, ClientsErrors, ThrowOnError>({
@@ -702,7 +702,7 @@ export const askServer = <ThrowOnError extends boolean = false>(options: Options
 /**
  * The public forwarders, in the order that the console shows them.
  *
- * Role: any role, as the other reads of the settings. The table is fixed by the release, and
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `resolver`, as the other reads of the settings. The table is fixed by the release, and
  * `in_use` and `usable` are the fields that read the running revision. The socket proves nobody here.
  */
 export const readForwarderCatalog = <ThrowOnError extends boolean = false>(options?: Options<ReadForwarderCatalogData, ThrowOnError>): RequestResult<ReadForwarderCatalogResponses, ReadForwarderCatalogErrors, ThrowOnError> => (options?.client ?? client).get<ReadForwarderCatalogResponses, ReadForwarderCatalogErrors, ThrowOnError>({
@@ -719,8 +719,9 @@ export const readForwarderCatalog = <ThrowOnError extends boolean = false>(optio
  * Liveness, and what is running.
  *
  * Open: no credentials, because a monitoring system has to be able to ask whether the
- * server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and the
- * whole report needs a credential of any role. A credential that proves nobody is 401 there,
+ * server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an
+ * account without the right `view` on `node`, such as one with the role `limited`. Each other role
+ * gets the whole report. A credential that proves nobody is 401 there,
  * and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
  * socket answers the whole report to every caller.
  */
@@ -729,8 +730,8 @@ export const health = <ThrowOnError extends boolean = false>(options?: Options<H
 /**
  * What runs, and since when.
  *
- * Role: any role. Not open, because the version and the build tell an attacker which known
- * defects apply. The socket proves nobody here, as for `GET /api/session`. Any role also reads
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `node`. Not open, because the version and the build tell an attacker which known
+ * defects apply. The socket proves nobody here, as for `GET /api/session`. A viewer also reads
  * `update`, by choice, so a viewer of the console learns of a release too.
  */
 export const read = <ThrowOnError extends boolean = false>(options?: Options<ReadData, ThrowOnError>): RequestResult<ReadResponses, ReadErrors, ThrowOnError> => (options?.client ?? client).get<ReadResponses, ReadErrors, ThrowOnError>({
@@ -775,7 +776,7 @@ export const logs = <ThrowOnError extends boolean = false>(options?: Options<Log
  *
  * Two answers, and `Accept` picks one, the same as `/api/server`.
  *
- * Role: any role.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `node`.
  */
 export const readNode = <ThrowOnError extends boolean = false>(options?: Options<ReadNodeData, ThrowOnError>): RequestResult<ReadNodeResponses, ReadNodeErrors, ThrowOnError> => (options?.client ?? client).get<ReadNodeResponses, ReadNodeErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -979,7 +980,7 @@ export const openapi = <ThrowOnError extends boolean = false>(options?: Options<
  * `sort=duration`. A `before` walks on in the order it was made in, so send it back with the
  * same `sort` and `order`. An `after` reads the rows written since under any order.
  *
- * Role: any role.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `queries`.
  */
 export const queries = <ThrowOnError extends boolean = false>(options?: Options<QueriesData, ThrowOnError>): RequestResult<QueriesResponses, QueriesErrors, ThrowOnError> => (options?.client ?? client).get<QueriesResponses, QueriesErrors, ThrowOnError>({
     querySerializer: { parameters: {
@@ -1038,7 +1039,7 @@ export const redact = <ThrowOnError extends boolean = false>(options: Options<Re
 /**
  * The generation history, newest first, one page at a time.
  *
- * Role: any role.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
  */
 export const revisions = <ThrowOnError extends boolean = false>(options?: Options<RevisionsData, ThrowOnError>): RequestResult<RevisionsResponses, RevisionsErrors, ThrowOnError> => (options?.client ?? client).get<RevisionsResponses, RevisionsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1059,7 +1060,7 @@ export const revisions = <ThrowOnError extends boolean = false>(options?: Option
  * server keeps the 10 configurations before the one that runs. For an older revision, read the
  * names in the `changed` of its row.
  *
- * Role: any role.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
  */
 export const changes = <ThrowOnError extends boolean = false>(options: Options<ChangesData, ThrowOnError>): RequestResult<ChangesResponses, ChangesErrors, ThrowOnError> => (options.client ?? client).get<ChangesResponses, ChangesErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1079,7 +1080,7 @@ export const changes = <ThrowOnError extends boolean = false>(options: Options<C
  * revision of the path after, with no bound of files or settings and with the values. A
  * revision whose change failed answers the 422 that a rollback to it answers.
  *
- * Role: any role.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
  */
 export const difference = <ThrowOnError extends boolean = false>(options: Options<DifferenceData, ThrowOnError>): RequestResult<DifferenceResponses, DifferenceErrors, ThrowOnError> => (options.client ?? client).get<DifferenceResponses, DifferenceErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1118,7 +1119,7 @@ export const rollback = <ThrowOnError extends boolean = false>(options: Options<
  * The file's own text is what an editor needs. `PUT` takes the text, and a JSON object
  * carries no comments.
  *
- * Role: any role.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `resolver`.
  */
 export const readServer = <ThrowOnError extends boolean = false>(options?: Options<ReadServerData, ThrowOnError>): RequestResult<ReadServerResponses, ReadServerErrors, ThrowOnError> => (options?.client ?? client).get<ReadServerResponses, ReadServerErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1270,7 +1271,7 @@ export const setup = <ThrowOnError extends boolean = false>(options: Options<Set
  * range in parts, and start each part at the start of the hour after the hour of the `to` of
  * the part before.
  *
- * Role: any role.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `queries`.
  */
 export const hourly = <ThrowOnError extends boolean = false>(options?: Options<HourlyData, ThrowOnError>): RequestResult<HourlyResponses, HourlyErrors, ThrowOnError> => (options?.client ?? client).get<HourlyResponses, HourlyErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1295,7 +1296,7 @@ export const hourly = <ThrowOnError extends boolean = false>(options?: Options<H
  * keep no bands, and are left out: `answers` against `queries` says so, and `since` names the
  * oldest hour that keeps them. The hour that holds now is counted as on `GET /api/stats/hourly`.
  *
- * Role: any role.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `queries`.
  */
 export const latency = <ThrowOnError extends boolean = false>(options?: Options<LatencyData, ThrowOnError>): RequestResult<LatencyResponses, LatencyErrors, ThrowOnError> => (options?.client ?? client).get<LatencyResponses, LatencyErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1320,7 +1321,7 @@ export const latency = <ThrowOnError extends boolean = false>(options?: Options<
  * first, to the share of `retention_mib` that the lists may take, and keep their counts.
  * `names_missing` says whether a later hour with questions names nothing.
  *
- * Role: any role.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `queries`.
  */
 export const top = <ThrowOnError extends boolean = false>(options?: Options<TopData, ThrowOnError>): RequestResult<TopResponses, TopErrors, ThrowOnError> => (options?.client ?? client).get<TopResponses, TopErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1342,7 +1343,7 @@ export const top = <ThrowOnError extends boolean = false>(options?: Options<TopD
  * the whole truth, and `names_since` how far back it names anything. `names_missing` says
  * whether a later hour with blocked questions names nothing.
  *
- * Role: any role.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `queries`.
  */
 export const topBlocked = <ThrowOnError extends boolean = false>(options?: Options<TopBlockedData, ThrowOnError>): RequestResult<TopBlockedResponses, TopBlockedErrors, ThrowOnError> => (options?.client ?? client).get<TopBlockedResponses, TopBlockedErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1361,7 +1362,7 @@ export const topBlocked = <ThrowOnError extends boolean = false>(options?: Optio
  * The counts are in memory, so the route answers with the query log off, and a start of the
  * server empties them. With few answers the percentiles jump, and `answered` says how few.
  *
- * Role: any role.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `queries`.
  */
 export const upstreams = <ThrowOnError extends boolean = false>(options?: Options<UpstreamsData, ThrowOnError>): RequestResult<UpstreamsResponses, UpstreamsErrors, ThrowOnError> => (options?.client ?? client).get<UpstreamsResponses, UpstreamsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1493,7 +1494,7 @@ export const resume = <ThrowOnError extends boolean = false>(options?: Options<R
 /**
  * The zones of an operator, by id.
  *
- * Role: any role, or the server's own uid or root on the socket.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
  */
 export const list = <ThrowOnError extends boolean = false>(options?: Options<ListData, ThrowOnError>): RequestResult<ListResponses, ListErrors, ThrowOnError> => (options?.client ?? client).get<ListResponses, ListErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1561,7 +1562,7 @@ export const delete_ = <ThrowOnError extends boolean = false>(options: Options<D
 /**
  * One zone of an operator.
  *
- * Role: any role, or the server's own uid or root on the socket.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
  */
 export const one = <ThrowOnError extends boolean = false>(options: Options<OneData, ThrowOnError>): RequestResult<OneResponses, OneErrors, ThrowOnError> => (options.client ?? client).get<OneResponses, OneErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1713,7 +1714,7 @@ export const check = <ThrowOnError extends boolean = false>(options: Options<Che
  * reads as a comment. ANAME lines are the exception: only this server reads them, and another
  * server refuses them.
  *
- * Role: any role, or the server's own uid or root on the socket.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
  */
 export const export_ = <ThrowOnError extends boolean = false>(options: Options<ExportData, ThrowOnError>): RequestResult<ExportResponses, ExportErrors, ThrowOnError> => (options.client ?? client).get<ExportResponses, ExportErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {
@@ -1775,7 +1776,7 @@ export const import_ = <ThrowOnError extends boolean = false>(options: Options<I
 /**
  * The records of a zone at its head, in pages.
  *
- * Role: any role, or the server's own uid or root on the socket.
+ * Role: `admin`, `operator` or `viewer`, or the right `view` on `zones`, or the server's own uid or root on the socket.
  */
 export const records = <ThrowOnError extends boolean = false>(options: Options<RecordsData, ThrowOnError>): RequestResult<RecordsResponses, RecordsErrors, ThrowOnError> => (options.client ?? client).get<RecordsResponses, RecordsErrors, ThrowOnError>({
     security: [{ scheme: 'bearer', type: 'http' }, {

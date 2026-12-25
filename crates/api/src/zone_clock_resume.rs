@@ -11,7 +11,9 @@
 //! the wall again, and says that no hold ended. Its record is one line of the log at `info`, with
 //! the caller.
 
+use crate::guard::Needs;
 use std::time::UNIX_EPOCH;
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::State;
@@ -54,7 +56,7 @@ pub struct ZoneClockResumed {
     responses(
         (status = 200, body = ZoneClockResumed, description = "Resumed. The clock takes the wall time, and runs", example = json!({"resumed_at": 1794409200, "held_before": true})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The wall clock reads earlier than this build (`clock-wrong`), so the resume would trust a wrong time. Nothing changes"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "The write of aging.clock failed (`clock-unwritten`), so the clock still holds until a resume. The detail says where it failed, such as a sync of the directory of the state root that the mount refuses. Or a panic broke the clock (`clock-broken`), which holds until a restart. Or reading the credential failed"),
@@ -67,7 +69,16 @@ pub async fn resume(
     local: auth::FromSocket,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Zones),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

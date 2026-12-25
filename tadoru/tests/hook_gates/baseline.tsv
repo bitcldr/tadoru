@@ -2583,6 +2583,7 @@ item	crates/state/src/state_file/testing.rs	state_file::testing::hooks::row	fn	a
 item	crates/state/src/state_file/testing.rs	state_file::testing::hooks::rusqlite	use	all(any(test, feature = "test-support"), any(test, debug_assertions))
 item	crates/state/src/state_file/testing.rs	state_file::testing::hooks::state_file_where_none	fn	all(any(test, feature = "test-support"), any(test, debug_assertions))
 item	crates/state/src/state_file/testing.rs	state_file::testing::hooks::super	use	all(any(test, feature = "test-support"), any(test, debug_assertions))
+item	crates/state/src/state_file/testing.rs	state_file::testing::hooks::unknown_role_of_a_group	fn	all(any(test, feature = "test-support"), any(test, debug_assertions))
 item	crates/state/src/state_file/testing.rs	state_file::testing::hooks::unwatch_busy	fn	all(any(test, feature = "test-support"), any(test, debug_assertions))
 item	crates/state/src/state_file/testing.rs	state_file::testing::hooks::watch_busy	fn	all(any(test, feature = "test-support"), any(test, debug_assertions))
 item	crates/state/src/state_file/testing.rs	state_file::testing::hooks::witness_dropped	fn	all(any(test, feature = "test-support"), any(test, debug_assertions))

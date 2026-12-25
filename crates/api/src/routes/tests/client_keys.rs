@@ -1,5 +1,6 @@
 //! The keys of the failed logins by client: the trusted proxy, the client that it names, and what each failure counts under.
 
+use crate::guard::Needs;
 use axum::body::Body;
 use axum::http::Request;
 
@@ -430,21 +431,16 @@ async fn the_check_of_a_handler_counts_under_the_client() {
         "authorization",
         "Bearer guess.not-a-secret".parse().unwrap(),
     );
-    let client = crate::guard::Client(Some("198.51.100.5".parse().unwrap()));
+    let client = crate::guard::Client(Some("198.51.100.5".parse().unwrap()), None);
     assert!(
-        auth::reader(&state, &headers, client, now_seconds)
+        auth::reader(&state, &headers, client, Needs::Own, now_seconds)
             .await
             .is_err()
     );
     assert!(
-        auth::writer(&state, &headers, client, now_seconds)
+        auth::writer(&state, &headers, client, Needs::Admin, now_seconds)
             .await
             .is_err()
     );
-    assert!(
-        auth::self_service(&state, &headers, client, now_seconds)
-            .await
-            .is_err()
-    );
-    assert_eq!(state.attempts.count("cred 198.51.100.5"), (3, 0));
+    assert_eq!(state.attempts.count("cred 198.51.100.5"), (2, 0));
 }

@@ -1,11 +1,13 @@
 //! `GET /api/blocking/export`: the operator's own entries of the allow or the block list of the
 //! revision that runs, as the file that `tadoru blocklist export` writes.
 
+use crate::guard::Needs;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse as _, Response};
 use settings::list_import::{self, Which};
+use tadoru_core::rights::Section;
 
 use crate::problem::Problem;
 use crate::routes::now_seconds;
@@ -60,7 +62,15 @@ pub async fn export_entries(
     client: crate::guard::Client,
     query: Result<Query<ExportQuery>, QueryRejection>,
 ) -> Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, now_seconds).await {
+    if let Err(problem) = auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Blocking),
+        now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     let Ok(Query(asked)) = query else {

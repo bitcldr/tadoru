@@ -118,7 +118,7 @@ async fn two_held(
 /// credential `401`, a viewer `403` with the text of a read, also with a query that does not read
 /// or a key given twice, and also while both permits are held. An operator gets the `400` of the
 /// query. No refusal of the guard reads the ring. Breaks: no row (a `500`); a row of
-/// `Needs::Viewer` (the viewer reads).
+/// the right to view the node (the viewer reads).
 #[tokio::test]
 async fn the_guard_refuses_before_the_route() {
     for door in [Door::Socket, Door::Api] {
@@ -144,7 +144,7 @@ async fn the_guard_refuses_before_the_route() {
                 assert_eq!(status, StatusCode::FORBIDDEN, "{door:?} {method} {path}");
                 if method == Method::GET {
                     assert!(
-                        body.contains("is a viewer, and this needs admin or operator"),
+                        body.contains("does not have the right `view` on `logs`"),
                         "{body}"
                     );
                 }
@@ -679,8 +679,8 @@ async fn no_ring_and_no_watch_are_unavailable() {
 }
 
 /// A change keeps its refusal text, and a read of the log has its own: a viewer's `PATCH` of a
-/// setting is refused with the text of a change, and a viewer's read of the log with the text of a
-/// read. Break: the text of a read for every row of an operator.
+/// setting names the right to change the resolver, and a viewer's read of the log the right to view
+/// the log. Break: one text for both.
 #[tokio::test]
 async fn a_change_keeps_its_refusal_text() {
     let (_dir, state, viewer, _writer, _served) = served(Role::Viewer);
@@ -692,14 +692,17 @@ async fn a_change_keeps_its_refusal_text() {
     *change.body_mut() = Body::from(r#"{"cache_size":100}"#);
     let (status, _, body) = call(&router, change).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert!(body.contains("changing the configuration needs"), "{body}");
+    assert!(body.contains("the right `modify` on `resolver`"), "{body}");
     let (status, _, body) = call(
         &router,
         asked(Method::GET, "/api/logs", Some(&viewer), Some(&Watch::new())),
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    assert!(body.contains("this needs admin or operator"), "{body}");
+    assert!(
+        body.contains("does not have the right `view` on `logs`"),
+        "{body}"
+    );
     assert!(!body.contains("changing the configuration"), "{body}");
 }
 
@@ -729,7 +732,10 @@ async fn the_handler_proves_its_caller_again() {
         let (status, _, body) = call(&unguarded, request).await;
         assert_eq!(status, expected, "{role:?}: {body}");
         if role == Some(Role::Viewer) {
-            assert!(body.contains("this needs admin or operator"), "{body}");
+            assert!(
+                body.contains("does not have the right `view` on `logs`"),
+                "{body}"
+            );
         }
         let reads = usize::from(expected == StatusCode::OK);
         assert_eq!(served.reads_made(), reads, "{role:?}");

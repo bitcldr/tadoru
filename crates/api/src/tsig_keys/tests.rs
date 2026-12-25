@@ -391,7 +391,12 @@ fn the_rows_of_the_guard() {
     let list = row(&Method::GET, PATH).unwrap();
     assert_eq!(
         (list.needs, list.socket, list.body, list.wiped),
-        (Needs::Operator, true, 0, false)
+        (
+            Needs::modify(tadoru_core::rights::Section::Node),
+            true,
+            0,
+            false
+        )
     );
     let add = row(&Method::POST, PATH).unwrap();
     assert_eq!(
@@ -405,8 +410,8 @@ fn the_rows_of_the_guard() {
     );
 }
 
-/// Through the router, an operator meets the guard's refusal of an admin row, and with no guard
-/// the handler's own sentence about the keys. Break: drop `may_change_tsig_keys` from `changer`.
+/// Through the router, an operator meets the guard's refusal of an admin row, and with no guard the
+/// handler refuses too. Break: ask for no role in `changer`.
 #[tokio::test]
 async fn an_operator_meets_the_guard_then_the_handler() {
     let (_dir, state, token, script) = served(Role::Operator);
@@ -418,7 +423,7 @@ async fn an_operator_meets_the_guard_then_the_handler() {
         let (status, _, body) = call(&router, request).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(kind(&body), "/problems/forbidden");
-        assert!(body.contains("this needs admin"), "{body}");
+        assert!(body.contains("does not have the role `admin`"), "{body}");
         assert!(!body.contains("TSIG"), "{body}");
     }
     let router = unguarded_at(state, crate::Door::Api);
@@ -428,7 +433,7 @@ async fn an_operator_meets_the_guard_then_the_handler() {
     ] {
         let (status, _, body) = call(&router, request).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-        assert!(body.contains("changing a TSIG key needs admin"), "{body}");
+        assert!(body.contains("does not have the role `admin`"), "{body}");
     }
     assert!(script.seen().is_empty());
 }

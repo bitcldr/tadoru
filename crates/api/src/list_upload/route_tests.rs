@@ -1035,7 +1035,8 @@ async fn a_record_of_a_keyed_refusal_that_panics_names_its_command() {
     let caller = crate::auth::writer(
         &server.state,
         &headers,
-        crate::guard::Client(None),
+        crate::guard::Client(None, None),
+        crate::guard::Needs::modify(tadoru_core::rights::Section::Blocking),
         crate::routes::now_seconds,
     )
     .await

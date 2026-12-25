@@ -520,6 +520,7 @@ async fn patch(
         id: String::from("tester"),
         name: String::from("tester"),
         role: Role::Admin,
+        rights: tadoru_core::rights::Rights::of_role(Role::Admin),
         how: crate::auth::How::Token,
     };
     super::patch_file(

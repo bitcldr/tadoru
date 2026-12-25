@@ -4,12 +4,14 @@
 //! nothing and reads no file. The one thing it reads at the request is the running snapshot, to
 //! name the source of the running revision that reads each address.
 
+use crate::guard::Needs;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
 use serde::Serialize;
 use settings::catalog::{BLOCKLISTS, KnownList, Topic};
+use tadoru_core::rights::Section;
 
 use crate::routes::SourceAction;
 use crate::{ApiState, auth};
@@ -148,7 +150,7 @@ fn entry_of(list: &KnownList, sources: &[settings::blocking::Source]) -> Catalog
 
 /// The known blocklists, in the order that the console shows them.
 ///
-/// Role: any role, as the other reads of the blocklists. The table is fixed by the release, and
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `blocking`, as the other reads of the blocklists. The table is fixed by the release, and
 /// `source` is the only field that reads the running revision. The socket proves nobody here.
 #[utoipa::path(
     get,
@@ -165,7 +167,15 @@ pub(crate) async fn read_catalog(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, crate::routes::now_seconds).await {
+    if let Err(problem) = auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Blocking),
+        crate::routes::now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     let snapshot = state.live.snapshot();

@@ -719,6 +719,22 @@ pub(crate) mod hooks {
             .map_err(|error| StoreError::failed("breaking a table", &error))
     }
 
+    /// Give each group of accounts in the state file at `path` the role `word`, which this build does
+    /// not have to know, through a connection of its own: a file that a later build wrote. So a test
+    /// of the API has rights that do not read, with no SQLite of its own.
+    ///
+    /// # Errors
+    ///
+    /// The errors of SQLite.
+    pub fn unknown_role_of_a_group(path: &Path, word: &str) -> Result<(), StoreError> {
+        let connection =
+            Connection::open(path).map_err(|error| StoreError::unopenable(path, &error))?;
+        connection
+            .execute("UPDATE account_groups SET role = ?1", [word])
+            .map(|_| ())
+            .map_err(|error| StoreError::failed("changing the role of a group", &error))
+    }
+
     /// A connection of its own that holds the write lock of the state file, as a `tadoru accounts`
     /// command holds it in its transaction. Dropped, it gives the lock back.
     #[derive(Debug)]
@@ -848,7 +864,7 @@ pub use hooks::{
     Cut, WriteHeld, WritePoint, after_the_next_read_alone_open, at_the_next, break_table,
     cut_inside, fail_the_next_attach_of_the_accounts, fail_the_next_read_of_rows, hold_writes,
     ledger_version_read_only, query_log_dropped, query_log_logged, query_log_page_damaged,
-    query_log_read, state_file_where_none, witness_dropped,
+    query_log_read, state_file_where_none, unknown_role_of_a_group, witness_dropped,
 };
 #[cfg(test)]
 pub(crate) use hooks::{ledger_through, witness_part_at};

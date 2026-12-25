@@ -70,7 +70,7 @@ export type AccountChangeRow = {
 /**
  * The role of an account.
  */
-export type AccountRole = 'admin' | 'operator' | 'viewer';
+export type AccountRole = 'admin' | 'operator' | 'viewer' | 'limited';
 
 /**
  * One account, as a read answers it. Never a verifier.
@@ -99,7 +99,7 @@ export type AccountRow = {
      */
     name: string;
     /**
-     * `admin`, `operator` or `viewer`.
+     * `admin`, `operator`, `viewer` or `limited`.
      */
     role: AccountRole;
     /**
@@ -1225,7 +1225,7 @@ export type ChangeAccount = {
      */
     name?: string | null;
     /**
-     * A new role: `admin`, `operator` or `viewer`.
+     * A new role: `admin`, `operator`, `viewer` or `limited`.
      */
     role?: string | null;
 };
@@ -2735,7 +2735,7 @@ export type EmptySource = {
      */
     state?: AttemptState;
     /**
-     * Why the last pass reached no body, by kind, for every role, as `LastAttempt.unreached` of
+     * Why the last pass reached no body, by kind, for a viewer too, as `LastAttempt.unreached` of
      * `GET /api/blocking/sources` gives it: the same 11 words. Absent where the list has no failed
      * attempt with a kind, which is a list the last pass read, one a gate refused, a list nobody has
      * read yet, and a record of a build before the kinds.
@@ -3630,7 +3630,7 @@ export type Identity = {
      */
     id: string;
     /**
-     * `admin`, `operator` or `viewer`.
+     * `admin`, `operator`, `viewer` or `limited`.
      */
     role: AccountRole;
     /**
@@ -4686,7 +4686,7 @@ export type NewAccount = {
      */
     name: string;
     /**
-     * `admin`, `operator` or `viewer`. Required: there is no safe one to assume.
+     * `admin`, `operator`, `viewer` or `limited`. Required: there is no safe one to assume.
      */
     role: string;
 };
@@ -10867,7 +10867,7 @@ export type ReadAccountsErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -10918,7 +10918,7 @@ export type CreateAccountErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -10989,7 +10989,7 @@ export type AccountHistoryErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -11045,7 +11045,7 @@ export type DeleteAccountErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -11117,7 +11117,7 @@ export type PatchAccountErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change who exists, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -11264,6 +11264,10 @@ export type ReadBlockingErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
@@ -11322,7 +11326,7 @@ export type PatchBlockingErrors = {
      */
     401: Problem;
     /**
-     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -11404,7 +11408,7 @@ export type ReplaceBlockingErrors = {
      */
     401: Problem;
     /**
-     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -11465,6 +11469,10 @@ export type ReadCatalogErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
@@ -11523,7 +11531,7 @@ export type CheckBlockingErrors = {
      */
     401: Problem;
     /**
-     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -11593,6 +11601,10 @@ export type ExportEntriesErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
@@ -11652,7 +11664,7 @@ export type ImportEntriesErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -11719,7 +11731,7 @@ export type RefreshAllErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -11803,6 +11815,10 @@ export type SearchErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * `client_name` names no client of the running revision (`no-client`)
      */
     404: Problem;
@@ -11843,6 +11859,10 @@ export type BlockingSourcesErrors = {
      * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     401: Problem;
+    /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
     /**
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
@@ -11889,7 +11909,7 @@ export type AcceptBlocklistSourceErrors = {
      */
     401: Problem;
     /**
-     * A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -11973,7 +11993,7 @@ export type DeleteListFileErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -12042,6 +12062,10 @@ export type ReadListFileErrors = {
      * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     401: Problem;
+    /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
     /**
      * The id is not an id a source can have, the running revision names no source with it, or the revision holds no file at the path of the source (`not-found`). The detail says which
      */
@@ -12126,7 +12150,7 @@ export type UploadErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -12200,7 +12224,7 @@ export type RefreshBlocklistSourceErrors = {
      */
     401: Problem;
     /**
-     * A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -12265,6 +12289,10 @@ export type BlockingStateErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
@@ -12305,7 +12333,7 @@ export type SetBlockingStateErrors = {
      */
     401: Problem;
     /**
-     * A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -12382,6 +12410,10 @@ export type BrowseErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * Another browse is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
@@ -12422,7 +12454,7 @@ export type FlushErrors = {
      */
     401: Problem;
     /**
-     * A caller whose role does not include this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to do this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -12503,6 +12535,10 @@ export type FindErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * Another browse or search is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
@@ -12546,6 +12582,10 @@ export type ClientsErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
@@ -12563,7 +12603,7 @@ export type ClientsError = ClientsErrors[keyof ClientsErrors];
 
 export type ClientsResponses = {
     /**
-     * The clients, their selectors and the groups of the running revision, and the file as that revision holds it. Any role sees the addresses, the subnets and the listening addresses that pick each client. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `clients.toml`
+     * The clients, their selectors and the groups of the running revision, and the file as that revision holds it. A viewer sees the addresses, the subnets and the listening addresses that pick each client. With `Accept: text/plain` the answer is the file's own text instead, with the same entity tag, and empty text where the running generation has no `clients.toml`
      */
     200: ClientPolicy;
 };
@@ -12604,7 +12644,7 @@ export type PatchClientsErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -12686,7 +12726,7 @@ export type ReplaceClientsErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -12764,7 +12804,7 @@ export type CheckClientsErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -12837,7 +12877,7 @@ export type DebugReportErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -12891,7 +12931,7 @@ export type AskServerErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -12948,6 +12988,10 @@ export type ReadForwarderCatalogErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
@@ -12998,7 +13042,7 @@ export type HealthError = HealthErrors[keyof HealthErrors];
 
 export type HealthResponses = {
     /**
-     * The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential
+     * The server is answering: the whole report, or `Liveness` alone on a TCP door with no credential or without the right `view` on `node`
      */
     200: Health | Liveness;
 };
@@ -13021,6 +13065,10 @@ export type ReadErrors = {
      * No credentials, or credentials this server does not accept: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     401: Problem;
+    /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
     /**
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
@@ -13102,7 +13150,7 @@ export type LogsErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -13152,6 +13200,10 @@ export type ReadNodeErrors = {
      * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     401: Problem;
+    /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
     /**
      * Asked for the text, and the running generation has no such file
      */
@@ -13215,7 +13267,7 @@ export type PatchNodeErrors = {
      */
     401: Problem;
     /**
-     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13297,7 +13349,7 @@ export type ReplaceNodeErrors = {
      */
     401: Problem;
     /**
-     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13375,7 +13427,7 @@ export type CheckNodeErrors = {
      */
     401: Problem;
     /**
-     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13449,7 +13501,7 @@ export type ChangeNodePkcs12Errors = {
      */
     401: Problem;
     /**
-     * A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13510,7 +13562,7 @@ export type ReadNodeSecretsErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -13556,7 +13608,7 @@ export type ClearNodeSecretErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13621,7 +13673,7 @@ export type WriteNodeSecretErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13682,7 +13734,7 @@ export type ReadTransferIdentityErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -13730,7 +13782,7 @@ export type MakeTransferIdentityErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an admin, or a session with no forgery token. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * A caller who is not an admin, or a session with no forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -13916,6 +13968,10 @@ export type QueriesErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * This read got no place within 1 second (`busy`), with `Retry-After: 1`. Two reads at once hold a place: a read with no cursor that has any filter, or `sort=duration`; every read with `before`; and a read with `after` that has any filter, a `from` above 0, or a `to` below 9223372036854775807. A read with `after`, no filter, no `from` above 0 and no lower `to` takes no place in either `sort`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
@@ -13967,7 +14023,7 @@ export type RedactErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change anything, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change anything, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -14034,6 +14090,10 @@ export type RevisionsErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
@@ -14090,7 +14150,7 @@ export type ChangesErrors = {
      */
     401: Problem;
     /**
-     * A credential that may not read
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -14154,7 +14214,7 @@ export type DifferenceErrors = {
      */
     401: Problem;
     /**
-     * A credential that may not read
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -14226,7 +14286,7 @@ export type RollbackErrors = {
      */
     401: Problem;
     /**
-     * A role below admin whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is no admin, whose change gives what an admin alone gives (`needs-admin`): `private = true` on a source, a url outside the catalog of known lists through the outbound proxy, or url fetches through a proxy that no list fetch of the revision that runs went through, that the revision that runs does not hold already. Its `sources` lists each source as `id` and `grant`, which is `private`, `proxied` or `proxy`. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -14293,6 +14353,10 @@ export type ReadServerErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * Asked for the text, and the running generation has no such file
      */
     404: Problem;
@@ -14355,7 +14419,7 @@ export type PatchServerErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -14437,7 +14501,7 @@ export type ReplaceServerErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -14515,7 +14579,7 @@ export type CheckServerErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -14850,6 +14914,10 @@ export type HourlyErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * This read got no place within 1 second, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
@@ -14905,6 +14973,10 @@ export type LatencyErrors = {
      * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     401: Problem;
+    /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
     /**
      * This read got no place within 1 second, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
@@ -14971,6 +15043,10 @@ export type TopErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * This read got no place within 1 second, no thread of the reads, no room in the cache of the index, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
@@ -15031,6 +15107,10 @@ export type TopBlockedErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * This read got no place within 1 second, no thread of the reads, no room in the cache of the index, or no room in the catalog of the month files for a refresh (`busy`), with `Retry-After: 1`. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     429: Problem;
@@ -15075,6 +15155,10 @@ export type UpstreamsErrors = {
      * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     401: Problem;
+    /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
     /**
      * Another read of the upstreams is running (`busy`). The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
@@ -15292,7 +15376,7 @@ export type ReadTsigKeysErrors = {
      */
     401: Problem;
     /**
-     * A caller who is not an operator or an admin. A role that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -15336,7 +15420,7 @@ export type AddTsigKeyErrors = {
      */
     401: Problem;
     /**
-     * `forbidden`: a caller who is not an admin. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * `forbidden`: a caller who is not an admin. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -15402,7 +15486,7 @@ export type RemoveTsigKeyErrors = {
      */
     401: Problem;
     /**
-     * `forbidden`: a caller who is not an admin. A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * `forbidden`: a caller who is not an admin. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     403: Problem;
     /**
@@ -15465,7 +15549,7 @@ export type ResumeErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -15522,6 +15606,10 @@ export type ListErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     429: Problem;
@@ -15576,7 +15664,7 @@ export type CreateErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -15660,7 +15748,7 @@ export type DeleteErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -15730,6 +15818,10 @@ export type OneErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * The running revision holds no zone of an operator and no local root with this id
      */
     404: Problem;
@@ -15795,7 +15887,7 @@ export type PatchErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -15882,7 +15974,7 @@ export type ReleaseErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -15971,7 +16063,7 @@ export type CheckZoneErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -16059,7 +16151,7 @@ export type CheckpointErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -16146,7 +16238,7 @@ export type ConvertErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -16237,7 +16329,7 @@ export type CheckErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -16311,6 +16403,10 @@ export type ExportErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve
      */
     404: Problem;
@@ -16371,7 +16467,7 @@ export type FreezeErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -16470,7 +16566,7 @@ export type ImportErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -16570,6 +16666,10 @@ export type RecordsErrors = {
      */
     401: Problem;
     /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
      * The running revision holds no zone of an operator with this id, or the id is that of a stub zone, which this route does not serve
      */
     404: Problem;
@@ -16634,7 +16734,7 @@ export type ChangeErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -16732,7 +16832,7 @@ export type MergeErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -16811,7 +16911,7 @@ export type RefreshErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**
@@ -16894,7 +16994,7 @@ export type ThawErrors = {
      */
     401: Problem;
     /**
-     * A role that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     * An account that is not allowed to change the configuration, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
      */
     403: Problem;
     /**

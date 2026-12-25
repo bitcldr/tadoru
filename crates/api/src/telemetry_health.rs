@@ -5,7 +5,7 @@
 //!
 //! Words of closed sets for a program, and the text of the store for a person. A directory is a
 //! path of this machine, which the full report gives as it gives the file of a certificate: to the
-//! socket and to a caller with a credential of any role, never to the answer of liveness.
+//! socket and to a caller with a credential with the right to view the node, never to the answer of liveness.
 
 use query_log::flow::{AsideRoom, Bound, DarkBound, Evidence, Health, Stayed};
 use query_log::{Emptied, Full, Off, OldCopy, Reports, Root, Storage};

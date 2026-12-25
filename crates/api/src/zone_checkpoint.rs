@@ -19,6 +19,7 @@
 //! does: a checkpoint keeps every answer of the zone, so a revision says nothing that a retry
 //! needs. It takes no body.
 
+use crate::guard::Needs;
 use axum::Json;
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -26,6 +27,7 @@ use axum::http::HeaderMap;
 use axum::response::IntoResponse as _;
 use serde::Serialize;
 use tadoru_core::Revision;
+use tadoru_core::rights::Section;
 
 use crate::problem::Problem;
 use crate::routes::now_seconds;
@@ -89,7 +91,7 @@ pub enum CheckpointText {
         (status = 200, body = Checkpointed, description = "The zone is at its files: this request made the revision, or the running revision had it there already. A repeat with the key of the first try gets the revision of that try", example = json!({"zone": "home-arpa", "result": "made", "revision": 14, "command": "api:checkpoint:home-arpa:1789137404.000000001.0", "text": "kept"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, the request has a body, it sends `If-Match`, which this route does not take, or a key that does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator with this id, or the id is that of a stub zone"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "The zone takes no checkpoint, and the problem says why and what to do: it has no journal, its journal ends in a torn append, is damaged or belongs to another zone, or it serves its files and is not listed"),
@@ -106,7 +108,16 @@ pub async fn checkpoint(
     path: Result<Path<String>, PathRejection>,
     body: axum::body::Body,
 ) -> axum::response::Response {
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Zones),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

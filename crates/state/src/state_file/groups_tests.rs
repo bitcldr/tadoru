@@ -11,8 +11,8 @@ use tadoru_core::{Role, UnixSeconds};
 use super::*;
 use crate::state_file::testing::{break_table, command_store, state_file};
 use crate::{
-    Actor, Grants, GroupMade, GroupRole, Holder, MAX_GROUPS, MAX_GROUPS_OF_ACCOUNT,
-    MAX_ZONES_OF_HOLDER, MemberAdded, RightsSet, WholeGroup,
+    Actor, Grants, GroupMade, Holder, MAX_GROUPS, MAX_GROUPS_OF_ACCOUNT, MAX_ZONES_OF_HOLDER,
+    MemberAdded, RightsSet, WholeGroup,
 };
 
 const NOW: UnixSeconds = UnixSeconds::new(100);
@@ -78,7 +78,7 @@ fn add_a_group(root: &Path) {
     let store = command_store(root).unwrap();
     let alice = store.account_named("alice").unwrap().unwrap();
     let GroupMade::Applied(group) = store
-        .create_account_group("dns", GroupRole::Of(Role::Operator), &by(), NOW)
+        .create_account_group("dns", Role::Operator, &by(), NOW)
         .unwrap()
     else {
         panic!("no group");
@@ -105,7 +105,7 @@ fn assert_the_group(root: &Path) {
     let groups = groups_of(root);
     assert_eq!(groups.len(), 1);
     assert_eq!(groups[0].group.name, "dns");
-    assert_eq!(groups[0].group.role, GroupRole::Of(Role::Operator));
+    assert_eq!(groups[0].group.role, Role::Operator);
     assert_eq!(groups[0].grants, rights());
     assert_eq!(groups[0].members.len(), 1);
     let store = command_store(root).unwrap();

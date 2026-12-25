@@ -10,7 +10,9 @@
 //! watch hands back, so the permit goes back with the last chunk of the page, when the body drops,
 //! or at the deadline.
 
+use crate::guard::Needs;
 use std::sync::{Arc, Mutex, PoisonError};
+use tadoru_core::rights::Section;
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Query, State};
@@ -132,7 +134,7 @@ enum Built {
         (status = 200, body = super::LogPage, description = "A page of the recent lines of the log, by level and by time. `older` and `more_newer` say that more lines match"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A parameter given twice, or one that is not text: the detail is `a parameter is given twice, or is not text`. Or a value that does not read: a level, a number of seconds, a cursor, a `limit` out of 1 to 1000, `since` past `until`, or `before` with `after`, where the detail names the parameter and not its value"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to read this"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to read this"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Two reads of the log run already (`logs-busy`), with `Retry-After: 1`"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "The read of the log failed. The detail names the task, and the log says why"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "This server keeps no recent lines, or this connection cannot watch the delivery of a page (`logs-unavailable`)"),
@@ -146,9 +148,15 @@ pub(crate) async fn logs(
     asked: Result<Query<LogsQuery>, QueryRejection>,
 ) -> Response {
     // The guard proved the caller already. The handler does it again, so a route that a later
-    // change takes out of the guard still needs an operator.
-    if let Err(problem) =
-        crate::auth::operator_reader(&state, &headers, client, crate::routes::now_seconds).await
+    // change takes out of the guard still needs the right to view the logs.
+    if let Err(problem) = crate::auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Logs),
+        crate::routes::now_seconds,
+    )
+    .await
     {
         return problem.into_response();
     }

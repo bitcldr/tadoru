@@ -18,8 +18,10 @@
 
 pub mod body;
 
+use crate::guard::Needs;
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -427,7 +429,7 @@ impl From<Reload> for SecretChanged {
     responses(
         (status = 200, body = NodeSecrets, description = "Every secret of the node, set or not", example = json!({"secrets": [{"name": "tls_pkcs12_password", "set": true, "readable": true, "changed_at": 1763100000}, {"name": "outbound_proxy_password", "set": false, "readable": true}]})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an operator or an admin"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to read this"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Nothing answers the routes of the secrets, or the list did not come within its wait"),
     ),
 )]
@@ -438,9 +440,15 @@ pub(crate) async fn read_node_secrets(
     client: crate::guard::Client,
 ) -> axum::response::Response {
     // The kernel's word stands for an operator, which reads the list.
-    let read = auth::reader_or_socket(&state, &headers, local, client, now_seconds)
-        .await
-        .and_then(|caller| caller.may_read_as_operator());
+    let read = auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Node),
+        now_seconds,
+    )
+    .await;
     if let Err(problem) = read {
         return problem.into_response();
     }
@@ -580,10 +588,10 @@ async fn changer(
     if let Some(local) = local.0
         && !auth::presented(crate::Door::Socket, headers)
     {
+        auth::kernel_for_admin(client)?;
         return Ok(local.actor());
     }
-    let caller = auth::caller(state, headers, client.0, now_seconds, auth::Changes::Yes).await?;
-    caller.may_change_secrets()?;
+    let caller = auth::writer(state, headers, client, Needs::Admin, now_seconds).await?;
     Ok(caller.id)
 }
 

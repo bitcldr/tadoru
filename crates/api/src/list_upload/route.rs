@@ -7,7 +7,9 @@
 //! `409 list-shrinks`, and the same request with `accept` and its checksum lands the file and runs
 //! the pass that takes it, pinned to the revision (`Refresher::accept_after`).
 
+use crate::guard::Needs;
 use std::sync::Arc;
+use tadoru_core::rights::Section;
 
 use axum::extract::rejection::{PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -155,7 +157,7 @@ pub struct ListUploaded {
         (status = 200, body = ListUploaded, description = "Uploaded, with the revision it became. A keyed repeat gets `revision`, `command` and `source` of its first try and `repeat: true`. The same text and the same source as they run, sent with no key, change nothing and answer `unchanged: true`, with `accept` too. A 200 confirms the revision: the pass that it wakes reads the list, and `GET /api/blocking/sources` says what it did. With `accept`, `accepted` says whether the pass that takes the list published it", example = json!({"revision": 12, "command": "api:4be1c0a7de54b18e2b7ac641", "source": "ours", "created": true, "counts": {"lines": 2, "candidates": 2, "duplicates": 0, "ignored": 0, "unsupported": 0, "invalid": 0, "cancelled": 0, "cancels_unmatched": 0, "unread": {"modifier": 0, "regex": 0, "wildcard": 0, "leading_dot": 0, "cosmetic": 0, "url": 0, "other": 0}}})),
         (status = 202, body = ListUploaded, description = "With `accept`: the revision landed, or runs this text already (`unchanged: true`), and the pass that takes the list still runs at the answer (`pass_running: true`). It ends after the answer, and `GET /api/blocking/sources` says whether it published"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body that is not UTF-8 (`unreadable-body`), a query this route does not take, an `accept` that is not a checksum, or a header this cannot read. Nothing is recorded, with a key too"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The id is not one a source can have"),
         (status = 409, body = super::problem::ListShrinks, content_type = "application/problem+json", description = "The list holds less of the list that serves than the source asks for (`list-shrinks`), with the numbers of the gate and `checksum`: the same request with `accept=<checksum>` lands it and runs the pass that takes it. The source of the id reads its list from somewhere else (`source-not-uploaded`), another source reads `blocklists/<id>.txt` (`list-shared`, with that source in `source`), or a revision that moved or an If-Match that does not match (`stale-revision`). A request with a key keeps its first refusal, the 409 and 422 of the checks of this route included, and a retry answers `already-refused` with its words alone, with no `source`, so send it again with a new key, or with none, to read its numbers"),
         (status = 422, body = super::problem::ListUnusable, content_type = "application/problem+json", description = "A gate refuses the list (`list-unusable`), with the gate and its numbers. Or the configuration with the upload would not be valid, such as a 65th source (`invalid-configuration`), a problem with no `gate`. Or `accept` names another checksum than the one of the list (`accept-mismatch`)"),
@@ -177,7 +179,15 @@ pub async fn upload(
     body: axum::body::Bytes,
 ) -> Response {
     let charge = charge.map(|Extension(charge)| charge);
-    let caller = match auth::writer(&state, &headers, client, now_seconds).await {
+    let caller = match auth::writer(
+        &state,
+        &headers,
+        client,
+        Needs::modify(Section::Blocking),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

@@ -143,8 +143,8 @@ fn kind(body: &str) -> String {
 }
 
 /// An admin changes, an operator and a viewer are refused, and no credential is 401. On the
-/// socket, the kernel's word with no credential changes as `uid:N`. Break: `Needs::Operator` in the
-/// row of the guard.
+/// socket, the kernel's word with no credential changes as `uid:N`. Break: the right to change the
+/// node in the row of the guard.
 #[tokio::test]
 async fn each_role_gets_what_its_row_says() {
     for (role, expected) in [

@@ -12,7 +12,6 @@ use config::command::record_change::{
 };
 use dns_proto::{RecordType, Ttl};
 use serde::Deserialize;
-use tadoru_core::Role;
 use zone::{EditList, Line, RequestError};
 
 use super::RecordProblem;
@@ -605,9 +604,9 @@ pub fn caller_of(caller: &auth::Caller) -> Result<CallerId, RecordProblem> {
 /// Which quotas a change of `caller` counts against: a caller of the socket and an account with
 /// the role `admin` count against their own quotas alone, never against a zone or the server.
 pub fn scope_of(caller: &auth::Caller) -> QuotaScope {
-    match (caller.how, caller.role) {
-        (auth::How::Local, _) | (_, Role::Admin) => QuotaScope::CallerOnly,
-        _ => QuotaScope::Shared,
+    match caller.how == auth::How::Local || caller.administers() {
+        true => QuotaScope::CallerOnly,
+        false => QuotaScope::Shared,
     }
 }
 

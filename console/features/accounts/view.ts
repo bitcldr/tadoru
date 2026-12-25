@@ -40,8 +40,10 @@ export type TokenViewRow = { id: string; label: string | null; account: string; 
 // counts characters, not bytes (PASSWORD_LENGTH in crates/api/src/routes/first_admin.rs).
 const PASSWORD_LENGTH = 12
 
+// The roles that a form offers. "limited" is not one of them yet: no page gives an account a right,
+// so such an account can open nothing.
 const ROLE_NAMES = ["admin", "operator", "viewer"] as const
-const ROLES: ReadonlySet<string> = new Set(ROLE_NAMES)
+const ROLES: ReadonlySet<string> = new Set([...ROLE_NAMES, "limited"])
 
 // The word of a role. A role that a newer server sends shows as it comes.
 export function rolePhrase(role: string): Phrase {
@@ -52,7 +54,8 @@ export function rolePhrase(role: string): Phrase {
 // The roles of the choice box of a form. A role of the server that the console
 // does not know stays a choice, so "Edit" does not change it by mistake.
 export function roleChoices(current?: string): string[] {
-  return current === undefined || ROLES.has(current) ? [...ROLE_NAMES] : [...ROLE_NAMES, current]
+  const offered: readonly string[] = ROLE_NAMES
+  return current === undefined || offered.includes(current) ? [...offered] : [...offered, current]
 }
 
 // The fields of an account form, as the user typed them. An empty shown

@@ -436,7 +436,7 @@ Those eight fields answer "why was this name blocked for that machine". `block_g
 policy that ran. [What a query is tested against](clients.md#what-a-query-is-tested-against) says
 what each group tests against.
 
-Every role reads the log and the statistics. [API Reference](api.md) has each parameter, its
+A `viewer` reads the log and the statistics too. [API Reference](api.md) has each parameter, its
 range, and what the answer carries.
 
 Filters narrow the rows. A row has to match each filter that you send. A filter takes several
@@ -682,7 +682,7 @@ questions instead:
 curl -s --unix-socket $S -H "$A" "http://localhost/api/stats/top-blocked?limit=20"
 ```
 
-It takes `from`, `to` and `limit` as `/api/stats/top` does, and every role reads it. The answer is
+It takes `from`, `to` and `limit` as `/api/stats/top` does, and a `viewer` reads it too. The answer is
 `{ "names": [...], "exact": true, "names_since": 1789134000000, "names_missing": false }`. Each
 name has its `key` and its `blocked` count, the most blocked first. `names_since` is the oldest hour
 that names a blocked name, as on `/api/stats/top`.

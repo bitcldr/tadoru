@@ -17,7 +17,9 @@
 //! operator here too, for the server's own uid and root, and a credential that arrives wins over
 //! it.
 
+use crate::guard::Needs;
 use std::time::{Duration, SystemTime};
+use tadoru_core::rights::Section;
 
 use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
@@ -182,7 +184,7 @@ pub(crate) fn seconds_up(at: SystemTime) -> UnixSeconds {
         (status = 202, body = RefreshAsked, description = "The refresh task took the ask. `started` says whether it started a refresh, `running` whether one runs, and `queued` whether the zone waits for a free place", example = json!({"zone": "corp-example", "started": true, "running": true, "queued": false, "next_refresh_at": 1795680060})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone (`bad-request`), or the body is not JSON (`unreadable-body`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change the configuration, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change the configuration, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The running revision holds no zone of an operator, no stub zone and no local root with this id"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "A primary zone, a catalog zone or a static stub, which has nothing to refresh (`zone-kind`). Or a stub zone that learns its servers with `{\"full\": true}`, which only a secondary zone and the local root take (`zone-kind` with the setting `kind`). Or `zone.toml` turns the zone off, so the task does not refresh it (`zone-off`). Or a local root while the resolver forwards or does not check its answers by DNSSEC, so it takes no copy (`zone-idle`). Or the refresh task does not follow the zone yet, as for a moment after a revision, or waits to forget it (`zone-pending`): ask again"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "A body without the JSON content type"),
@@ -215,7 +217,15 @@ async fn refreshed(
     path: Result<Path<String>, PathRejection>,
     body: &[u8],
 ) -> Result<RefreshAsked, Problem> {
-    let caller = auth::writer_or_socket(state, headers, local, client, now_seconds).await?;
+    let caller = auth::writer_or_socket(
+        state,
+        headers,
+        local,
+        client,
+        Needs::modify(Section::Zones),
+        now_seconds,
+    )
+    .await?;
     let id = crate::zones::zone_id(path)?;
     let full = full_of(headers, body)?;
     let (kind, root) = kind_of(state, &id, full)?;

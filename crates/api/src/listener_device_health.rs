@@ -6,7 +6,7 @@
 //! the read, not a history of the device. Beside what `listen` shows, it gives the index of the
 //! device that the sockets hold, the index of the device that has the name now, and the name that
 //! a renamed device has now. The full report gives it to the socket and to a caller with a
-//! credential of any role, never to the answer of liveness.
+//! credential with the right to view the node, never to the answer of liveness.
 
 use serde::Serialize;
 use tadoru_core::{DeviceFault, DeviceHeld, ListenList, SocketCounts};

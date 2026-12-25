@@ -6,8 +6,10 @@
 //! `pipeline`, and the delegation store in force is one only the policy knows, so a pointer the API
 //! held would name a store nothing reads after a reload.
 
+use crate::guard::Needs;
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::State;
@@ -413,8 +415,15 @@ pub(crate) async fn browse(
     client: crate::guard::Client,
     axum::extract::Query(asked): axum::extract::Query<Browse>,
 ) -> axum::response::Response {
-    if let Err(problem) =
-        auth::reader_or_socket(&state, &headers, local, client, crate::routes::now_seconds).await
+    if let Err(problem) = auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::view(Section::Cache),
+        crate::routes::now_seconds,
+    )
+    .await
     {
         return problem.into_response();
     }
@@ -507,7 +516,7 @@ fn limit_of(limit: Option<&str>) -> Result<usize, String> {
         (status = 200, body = CacheFlushed, description = "The flush ran, and the answer counts what it removed", example = json!({"flushed": {"answers": 3, "tailored": 1, "delegations": 1, "links": 2, "spans": 1}})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "No body, or a body that is not JSON"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or credentials this server does not accept"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller whose role does not include this"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to do this"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "An unknown field, `name` and `all` together, neither, `all: false`, `below` with `all`, or a bad `name`"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Another flush is running. The answer carries `Retry-After: 1`"),
@@ -524,13 +533,19 @@ pub(crate) async fn flush(
     // about their JSON.
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller =
-        match auth::writer_or_socket(&state, &headers, local, client, crate::routes::now_seconds)
-            .await
-        {
-            Ok(caller) => caller,
-            Err(problem) => return problem.into_response(),
-        };
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Cache),
+        crate::routes::now_seconds,
+    )
+    .await
+    {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
     if body.is_empty() {
         return Problem::bad_request("the body is empty. Send a `name`, or `all: true`")
             .into_response();

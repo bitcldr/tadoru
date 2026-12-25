@@ -4,8 +4,10 @@
 //! reads the counts of the query path and answers on a oneshot, because `api` must not depend on
 //! `pipeline`. A pointer that the API held would name counts that nothing writes after a reload.
 
+use crate::guard::Needs;
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::State;
@@ -217,7 +219,7 @@ impl From<&AttemptCounts> for Attempts {
 /// The counts are in memory, so the route answers with the query log off, and a start of the
 /// server empties them. With few answers the percentiles jump, and `answered` says how few.
 ///
-/// Role: any role.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `queries`.
 #[utoipa::path(
     get,
     path = "/api/stats/upstreams",
@@ -234,7 +236,15 @@ pub(crate) async fn upstreams(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, crate::routes::now_seconds).await {
+    if let Err(problem) = auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Queries),
+        crate::routes::now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     let Some(control) = state.upstreams.clone() else {

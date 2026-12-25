@@ -20,9 +20,11 @@ use tadoru_core::UnixSeconds;
 
 use axum::http::{HeaderMap, StatusCode, header};
 use state::TokenKind;
+use tadoru_core::rights::{Rights, Touched};
 use tadoru_core::{Presented, Role, Secret, token_matches};
 
 use crate::ApiState;
+use crate::guard::Needs;
 use crate::problem::Problem;
 
 mod guessed;
@@ -83,7 +85,11 @@ pub struct Caller {
     pub id: String,
     /// The name the account has right now, for a message and for the audit row.
     pub name: String,
+    /// The role of the account itself, to show it. No check reads it: the rights hold what the role
+    /// gives, and what the groups give too.
     pub role: Role,
+    /// What this caller can do, read from the store for this request.
+    pub rights: Rights,
     /// How they proved it, which decides whether a forgery token is needed.
     pub how: How,
 }
@@ -101,99 +107,48 @@ pub enum How {
 }
 
 impl Caller {
-    /// Refuse unless this caller may change the configuration.
-    pub fn may_write(&self) -> Result<(), Problem> {
-        if self.role.may_write() {
+    /// The caller that the kernel names on the socket. It has each right of an operator: enough to
+    /// change the configuration and to roll back, and not enough to touch who exists.
+    fn local(local: crate::Local) -> Self {
+        Self {
+            id: local.actor(),
+            name: local.actor(),
+            role: Role::Operator,
+            rights: Rights::of_role(Role::Operator),
+            how: How::Local,
+        }
+    }
+
+    /// Refuse unless this caller has what `need` names, and say in the log who lacked what. A right
+    /// on one zone opens no route here, because a need names a section.
+    pub(crate) fn has(&self, state: &ApiState, need: Needs) -> Result<(), Problem> {
+        let allowed = match need {
+            Needs::Open | Needs::Own => true,
+            Needs::Admin => self.administers(),
+            Needs::Right(section, level) => self.rights.allows(&Touched::Section(section, level)),
+        };
+        if allowed {
+            hooks::passed(need);
             return Ok(());
         }
+        let missing = need.missing();
+        self.refused(state, &missing);
         Err(Problem::forbidden(format!(
-            "{} is {} and changing the configuration needs {} or {}",
-            self.name,
-            self.role.with_article(),
-            Role::Admin.label(),
-            Role::Operator.label()
+            "{} does not have {missing}, and this needs it",
+            self.name
         )))
     }
 
-    /// Refuse unless this caller may read what needs an operator, such as the recent lines of the
-    /// log. The check is that of a change, and the text says that a read is asked for.
-    pub fn may_read_as_operator(&self) -> Result<(), Problem> {
-        if self.role.may_write() {
-            return Ok(());
-        }
-        Err(Problem::forbidden(format!(
-            "{} is {}, and this needs {} or {}",
-            self.name,
-            self.role.with_article(),
-            Role::Admin.label(),
-            Role::Operator.label()
-        )))
+    /// Whether this caller has the role `admin`, of its own or from a group. The word of the kernel
+    /// does not.
+    pub(crate) fn administers(&self) -> bool {
+        self.rights.allows(&Touched::AdminOnly { proof: false })
     }
 
-    /// Refuse unless this caller is an admin, for the guard of a row that needs one. Each handler of
-    /// such a row keeps its own check, which says what the role is needed for.
-    pub fn may_act_as_admin(&self) -> Result<(), Problem> {
-        if self.role.may_manage_accounts() {
-            return Ok(());
-        }
-        Err(Problem::forbidden(format!(
-            "{} is {}, and this needs {}",
-            self.name,
-            self.role.with_article(),
-            Role::Admin.label()
-        )))
-    }
-
-    /// Refuse unless this caller may write or clear a secret of the node.
-    pub fn may_change_secrets(&self) -> Result<(), Problem> {
-        if self.role.may_manage_accounts() {
-            return Ok(());
-        }
-        Err(Problem::forbidden(format!(
-            "{} is {} and changing a secret of the node needs {}",
-            self.name,
-            self.role.with_article(),
-            Role::Admin.label()
-        )))
-    }
-
-    /// Refuse unless this caller may make or replace the client identity of transfers.
-    pub fn may_change_transfer_identity(&self) -> Result<(), Problem> {
-        if self.role.may_manage_accounts() {
-            return Ok(());
-        }
-        Err(Problem::forbidden(format!(
-            "{} is {} and making the client identity of transfers needs {}",
-            self.name,
-            self.role.with_article(),
-            Role::Admin.label()
-        )))
-    }
-
-    /// Refuse unless this caller may add or remove a TSIG key.
-    pub fn may_change_tsig_keys(&self) -> Result<(), Problem> {
-        if self.role.may_manage_accounts() {
-            return Ok(());
-        }
-        Err(Problem::forbidden(format!(
-            "{} is {} and changing a TSIG key needs {}",
-            self.name,
-            self.role.with_article(),
-            Role::Admin.label()
-        )))
-    }
-
-    /// Refuse unless this caller may change who exists.
-    pub fn may_manage_accounts(&self) -> Result<(), Problem> {
-        if self.role.may_manage_accounts() {
-            return Ok(());
-        }
-        Err(Problem::forbidden(format!(
-            "{} is {} and changing who exists needs {}",
-            self.name,
-            self.role.with_article(),
-            Role::Admin.label()
-        )))
+    /// Say in the log that this caller was refused for `missing`, which is fixed words and nothing of
+    /// a request.
+    pub(crate) fn refused(&self, state: &ApiState, missing: &str) {
+        state.attempts.refusals.say(self, missing);
     }
 }
 
@@ -339,16 +294,17 @@ pub async fn writer_or_socket(
     headers: &HeaderMap,
     local: FromSocket,
     client: crate::guard::Client,
+    need: Needs,
     now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
     match local.0 {
-        Some(local) if !presented(crate::Door::Socket, headers) => Ok(Caller {
-            id: local.actor(),
-            name: local.actor(),
-            role: Role::Operator,
-            how: How::Local,
-        }),
-        _ => writer(state, headers, client, now).await,
+        Some(local) if !presented(crate::Door::Socket, headers) => {
+            asked(client, need)?;
+            let caller = Caller::local(local);
+            caller.has(state, need)?;
+            Ok(caller)
+        }
+        _ => writer(state, headers, client, need, now).await,
     }
 }
 
@@ -358,30 +314,18 @@ pub async fn reader_or_socket(
     headers: &HeaderMap,
     local: FromSocket,
     client: crate::guard::Client,
+    need: Needs,
     now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
     match local.0 {
-        Some(local) if !presented(crate::Door::Socket, headers) => Ok(Caller {
-            id: local.actor(),
-            name: local.actor(),
-            role: Role::Operator,
-            how: How::Local,
-        }),
-        _ => reader(state, headers, client, now).await,
+        Some(local) if !presented(crate::Door::Socket, headers) => {
+            asked(client, need)?;
+            let caller = Caller::local(local);
+            caller.has(state, need)?;
+            Ok(caller)
+        }
+        _ => reader(state, headers, client, need, now).await,
     }
-}
-
-/// Who is calling, for a read that needs an operator and that may come from the socket.
-pub(crate) async fn operator_or_socket(
-    state: &ApiState,
-    headers: &HeaderMap,
-    local: FromSocket,
-    client: crate::guard::Client,
-    now: impl Fn() -> i64,
-) -> Result<Caller, Problem> {
-    let caller = reader_or_socket(state, headers, local, client, now).await?;
-    caller.may_read_as_operator()?;
-    Ok(caller)
 }
 
 /// Whether this request carries a credential at all, readable or not.
@@ -445,55 +389,93 @@ pub async fn reader(
     state: &ApiState,
     headers: &HeaderMap,
     client: crate::guard::Client,
+    need: Needs,
     now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
-    caller(state, headers, client.0, now, Changes::No).await
-}
-
-/// Who is calling, for a read that needs an operator or an admin, such as the recent lines of the
-/// log. The word of the kernel on the socket proves nobody here.
-pub async fn operator_reader(
-    state: &ApiState,
-    headers: &HeaderMap,
-    client: crate::guard::Client,
-    now: impl Fn() -> i64,
-) -> Result<Caller, Problem> {
-    let caller = reader(state, headers, client, now).await?;
-    caller.may_read_as_operator()?;
+    asked(client, need)?;
+    let caller = caller(state, headers, client.0, now, Changes::No).await?;
+    caller.has(state, need)?;
     Ok(caller)
 }
 
 /// Who is calling, for a request that changes something.
 ///
 /// Two things follow from changing something: a session has to echo its forgery
-/// token, and the role has to be one that may write. Both are here rather than in
+/// token, and the caller has to have what `need` names. Both are here rather than in
 /// each handler, because a handler that forgets one of them looks exactly like a
-/// handler that does not need it.
+/// handler that does not need it. A change of one's own credentials needs [`Needs::Own`], so a
+/// person with no right at all can still log out.
 pub async fn writer(
     state: &ApiState,
     headers: &HeaderMap,
     client: crate::guard::Client,
+    need: Needs,
     now: impl Fn() -> i64,
 ) -> Result<Caller, Problem> {
+    asked(client, need)?;
     let caller = caller(state, headers, client.0, now, Changes::Yes).await?;
-    caller.may_write()?;
+    caller.has(state, need)?;
     Ok(caller)
 }
 
-/// Who is calling, for a request that changes only their own credentials.
-///
-/// Logging out, making a token that acts as you, revoking one of yours. None of
-/// these is a configuration change, so none of them needs a role that may write: a
-/// viewer who could not log out would be a viewer who cannot stop being logged in.
-/// A session still has to echo its forgery token, because another site must not be
-/// able to log somebody out. Found by review.
-pub async fn self_service(
-    state: &ApiState,
-    headers: &HeaderMap,
-    client: crate::guard::Client,
-    now: impl Fn() -> i64,
-) -> Result<Caller, Problem> {
-    caller(state, headers, client.0, now, Changes::Yes).await
+/// Refuse where the row of the route needs something else than `need`, which the handler asks for: the
+/// guard let the request in for another right than the one that the handler means. It is a fault of
+/// the table or of the handler, so nobody passes.
+fn asked(client: crate::guard::Client, need: Needs) -> Result<(), Problem> {
+    match client.1 {
+        Some(row) if row != need => {
+            tracing::error!(
+                row = row.missing(),
+                handler = need.missing(),
+                "a route asks for one right and its handler for another, so the request is refused"
+            );
+            Err(Problem::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "The request could not be checked",
+                "the server asks for two different rights on this route, which is a fault of the \
+                 server",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The word of the kernel on the socket for a change that is else of an admin alone: the need of the row
+/// is compared, as [`reader`] and [`writer`] compare it, and nothing of an account is asked.
+pub(crate) fn kernel_for_admin(client: crate::guard::Client) -> Result<(), Problem> {
+    asked(client, Needs::Admin)?;
+    hooks::passed(Needs::Admin);
+    Ok(())
+}
+
+/// The needs that a check let pass on this thread, for the walk of the routes in the tests.
+#[cfg(test)]
+pub(crate) mod hooks {
+    use crate::guard::Needs;
+
+    thread_local! {
+        static PASSED: std::cell::RefCell<Vec<Needs>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn passed(need: Needs) {
+        PASSED.with_borrow_mut(|passed| passed.push(need));
+    }
+
+    pub(crate) fn forget() {
+        PASSED.with_borrow_mut(Vec::clear);
+    }
+
+    pub(crate) fn since() -> Vec<Needs> {
+        PASSED.with_borrow(Clone::clone)
+    }
+}
+
+/// Outside the tests, nothing keeps what a check let pass.
+#[cfg(not(test))]
+pub(crate) mod hooks {
+    #[inline(always)]
+    pub(crate) fn passed(_: crate::guard::Needs) {}
 }
 
 /// Whether the request being authenticated changes something.
@@ -527,8 +509,12 @@ pub async fn current_session(
     client: crate::guard::Client,
     now: impl Fn() -> i64,
 ) -> Result<(Caller, state::Session), Problem> {
+    asked(client, Needs::Own)?;
     match prove(state, headers, client.0, now, Changes::No).await? {
-        (caller, Some(session)) => Ok((caller, session)),
+        (caller, Some(session)) => {
+            caller.has(state, Needs::Own)?;
+            Ok((caller, session))
+        }
         (_, None) => Err(not_a_session()),
     }
 }
@@ -566,9 +552,10 @@ pub(crate) async fn prove(
         return Err(no_credentials());
     };
     let id = proof.account().to_string();
-    let account = match read(state, move |store| store.account(&id)).await? {
+    let asked = id.clone();
+    let account = match read(state, move |store| store.account_rights(&asked)).await? {
         Ok(account) => account,
-        Err(error) => return Err(Problem::storage("The account could not be read", error)),
+        Err(error) => return Err(rights_unread(state, &id, &error)),
     };
     // The read of the account can wait too, and a session can end while it does.
     if let Proof::Session(session) = &proof
@@ -577,6 +564,38 @@ pub(crate) async fn prove(
         return Err(no_session());
     }
     answered(proof, account)
+}
+
+/// The answer where the account or what gives it a right does not read. It has no word of the store,
+/// which names a group and the text of its row, because the caller has no right to see them.
+/// Each request of the account comes here, so the log has one line a minute for it.
+fn rights_unread(state: &ApiState, account: &str, error: &state::StoreError) -> Problem {
+    if let Some(left_out) = state
+        .attempts
+        .refusals
+        .place(account, "its rights do not read")
+    {
+        // An operator reads the log and does not see the groups, so the text of the row stays out. Its
+        // place is what a person needs to mend it.
+        // Any other error can hold the words of the store about a query, so its line says that alone.
+        let (table, row) = match error {
+            state::StoreError::Unreadable { table, id, .. } => (*table, id.as_str()),
+            _ => ("the state file", "the store gave no answer"),
+        };
+        tracing::error!(
+            account,
+            table,
+            row,
+            left_out,
+            "the rights of an account do not read, so its request is refused"
+        );
+    }
+    Problem::new(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "storage",
+        "The account could not be read",
+        "the server cannot read what this account can do. The log of the server says why",
+    )
 }
 
 /// The one answer to a session that proves nobody: not known, ended, or a wrong secret.
@@ -623,11 +642,10 @@ fn no_credentials() -> Problem {
 /// The caller that `proof` and the row of its account make.
 fn answered(
     proof: Proof,
-    account: Option<state::Account>,
+    account: Option<state::AccountRights>,
 ) -> Result<(Caller, Option<state::Session>), Problem> {
-    // One read, of one row. The name, the role and what proved the identity are one
-    // object now, so this cannot see a role from one place and a
-    // credential from another. The earlier design read the role from the published
+    // One read. The name, the role, the groups and the rights are of one moment, so this cannot see
+    // the old role with the new groups. The earlier design read the role from the published
     // configuration and the credential from the store, and a token whose account had
     // been renamed in between named nobody.
     let Some(account) = account else {
@@ -644,9 +662,10 @@ fn answered(
     };
     Ok((
         Caller {
-            id: account.id,
-            name: account.name,
-            role: account.role,
+            rights: account.rights(),
+            id: account.account.id,
+            name: account.account.name,
+            role: account.account.role,
             how,
         },
         session,
@@ -1130,6 +1149,61 @@ pub struct Attempts {
     /// each account lately. Past its count of an hour, an account takes a login from those
     /// prefixes alone.
     accounts: guessed::Accounts,
+    /// The lines of the log about callers without a right.
+    refusals: Refusals,
+}
+
+/// The lines of the log about refused callers, one a minute for each account and each thing that it
+/// lacked, and [`Refusals::LINES`] a minute for all of them, so no account fills the log.
+#[derive(Debug, Default)]
+struct Refusals(Mutex<Said>);
+
+/// What the log said in the minute that runs.
+#[derive(Debug, Default)]
+struct Said {
+    since: Option<Instant>,
+    /// The identifier of the account and what it lacked, for each line. At most
+    /// [`Refusals::LINES`].
+    lines: std::collections::HashSet<(String, String)>,
+    /// The refusals with no line since the last one.
+    left_out: u64,
+}
+
+impl Refusals {
+    /// The most lines of one minute.
+    const LINES: usize = 60;
+
+    /// Whether the log has room for a line of `account` about `what`, and then how many had none
+    /// since the last line.
+    fn place(&self, account: &str, what: &str) -> Option<u64> {
+        let mut said = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let over = |since: Instant| since.elapsed() >= Duration::from_secs(60);
+        if said.since.is_none_or(over) {
+            said.since = Some(Instant::now());
+            said.lines.clear();
+        }
+        let line = (account.to_string(), what.to_string());
+        if said.lines.len() >= Self::LINES || !said.lines.insert(line) {
+            said.left_out = said.left_out.saturating_add(1);
+            return None;
+        }
+        Some(std::mem::take(&mut said.left_out))
+    }
+
+    fn say(&self, caller: &Caller, missing: &str) {
+        if let Some(left_out) = self.place(&caller.id, missing) {
+            tracing::warn!(
+                account = caller.id,
+                name = caller.name,
+                missing,
+                left_out,
+                "a request was refused, because the account lacks a right"
+            );
+        }
+    }
 }
 
 /// What one key holds in its window.
@@ -1639,8 +1713,14 @@ mod tests {
         );
         let cookie = format!("{COOKIE}={}", whole.expose());
         let headers = headers(&[("cookie", &cookie)]);
-        let read =
-            |now: i64| current_session(&state, &headers, crate::guard::Client(None), move || now);
+        let read = |now: i64| {
+            current_session(
+                &state,
+                &headers,
+                crate::guard::Client(None, None),
+                move || now,
+            )
+        };
         for now in [login, login + 3600] {
             let (caller, session) = read(now).await.unwrap();
             assert_eq!(
@@ -1846,36 +1926,25 @@ mod tests {
         assert_eq!(read.expect("a session").id, "sid");
     }
 
-    /// A role that cannot write is refused with 403, which says the caller is
-    /// known and not allowed. A 404 would hide that difference and a 401 would ask
-    /// them to log in again.
+    /// A flood of refusals leaves at most [`Refusals::LINES`] lines in a minute, however many accounts
+    /// and rights it names. Break: bound the lines of one account alone.
     #[test]
-    fn a_viewer_cannot_change_anything() {
-        let viewer = Caller {
-            id: String::from("account-1"),
-            name: String::from("v"),
-            role: Role::Viewer,
-            how: How::Token,
-        };
-        let problem = viewer.may_write().expect_err("a viewer changes nothing");
-        assert_eq!(problem.status, StatusCode::FORBIDDEN.as_u16());
-        assert!(problem.detail.contains("viewer"), "{}", problem.detail);
-
-        let operator = Caller {
-            role: Role::Operator,
-            ..viewer.clone()
-        };
-        operator.may_write().expect("an operator changes settings");
-        operator
-            .may_manage_accounts()
-            .expect_err("and not who exists");
-
-        let admin = Caller {
-            role: Role::Admin,
-            ..viewer
-        };
-        admin.may_write().unwrap();
-        admin.may_manage_accounts().unwrap();
+    fn many_refused_accounts_do_not_fill_the_log() {
+        let (kept, guard) = crate::testing::capture();
+        let refusals = Refusals::default();
+        for account in 0..500 {
+            let caller = Caller {
+                id: format!("account-{account}"),
+                name: String::from("v"),
+                role: Role::Limited,
+                rights: Rights::default(),
+                how: How::Token,
+            };
+            refusals.say(&caller, "the right `view` on `zones`");
+        }
+        drop(guard);
+        let lines = kept.text().matches("lacks a right").count();
+        assert_eq!(lines, Refusals::LINES);
     }
 
     /// One wrong try: reserve, then fail.

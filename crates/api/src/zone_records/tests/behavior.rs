@@ -164,6 +164,7 @@ fn pending_of_another_writer(
         id: String::from("uid:998"),
         name: String::from("uid:998"),
         role: Role::Operator,
+        rights: tadoru_core::rights::Rights::of_role(Role::Operator),
         how: crate::auth::How::Local,
     };
     let zone = zone::ZoneId::new("static-zone").unwrap();

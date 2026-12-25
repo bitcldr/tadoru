@@ -368,8 +368,8 @@ curl -s -X POST -H "Authorization: Bearer $TOKEN" -H "Idempotency-Key: $(uuidgen
 `GET /api/blocking/export?list=block` gives your own entries of one list, as
 `tadoru blocklist export block` writes them. It writes one name a line, sorted, with each note as
 `# ` lines above its name. Only those entries: no name of a source, no pattern, and nothing of the other list.
-It reads the revision that runs, not the config root, and its `ETag` names that revision. Any role
-can read it. The socket takes no word of the kernel for it: on the machine,
+It reads the revision that runs, not the config root, and its `ETag` names that revision. An
+account that can view the block lists can read it. The socket takes no word of the kernel for it: on the machine,
 `tadoru blocklist export` reads the config root.
 
 ```bash
@@ -528,7 +528,7 @@ monitoring system can read it.
 A list whose last pass reached no body also has `unreached`, the kind of that failure. It is one of
 the 11 words that `last_attempt.unreached` gives in `GET /api/blocking/sources`: `inside`,
 `redirected_inside`, `forbidden`, `unresolved`, `unconnected`, `proxy`, `status`, `redirects`,
-`answer`, `file` or `defect`. Every role reads it. The field is absent where the list has no failed
+`answer`, `file` or `defect`. A `viewer` reads it too. The field is absent where the list has no failed
 attempt with a kind. The `problem` text keeps its rule: an admin and a caller on the socket read the
 full text, and every other role reads the words of the kind.
 
@@ -712,7 +712,7 @@ the server's own user and root do both with no token.
 ## The lists that the server knows
 
 The server carries a short table of published lists, so you do not have to look up an address.
-It is built into the server and changes with a release. Asking for it fetches nothing. `$API` is the address of the API and `$TOKEN` is a token of any role (see [Accounts](accounts.md)):
+It is built into the server and changes with a release. Asking for it fetches nothing. `$API` is the address of the API and `$TOKEN` is a token of an `admin`, an `operator` or a `viewer` (see [Accounts](accounts.md)):
 
 ```bash
 curl -s -H "Authorization: Bearer $TOKEN" \
@@ -728,7 +728,7 @@ names the list held on the day `as_of`. It is not the size of the list today.
 An entry that the running revision already reads has a `source`. It is the id of the first source
 with the same address, which may not be the `id` that the entry proposes. An entry that no source
 reads has no `source`. The match of the address ignores the case of the scheme and the host, and
-takes the rest byte for byte. Any role can read the catalog. The route is on the socket too, but
+takes the rest byte for byte. An account that can view the block lists can read the catalog. The route is on the socket too, but
 the word of the socket does not count here: a token or a session is needed.
 
 ## Uploading a list file
@@ -793,7 +793,7 @@ with no key, change nothing, and the answer says `unchanged: true` with the revi
 ## Reading and deleting an uploaded list
 
 The list file of a source with a `path` reads back as the running revision holds it, byte for
-byte. Any role can read it:
+byte. An account that can view the block lists can read it:
 
 ```bash
 curl -s -D headers.txt -H "Authorization: Bearer $TOKEN" -o ours.txt \
@@ -1231,7 +1231,7 @@ disable. `enabled` is the setting `enabled` of `blocking.toml` in the running re
 changes the switch alone. `GET /api/health` gives the same object as `blocking_disabled` while
 blocking is not in force, and leaves the field out while it is.
 
-Reading needs any role's credentials, and changing it needs an operator's, the same as a
+Reading needs the credentials of a viewer, an operator or an admin, and changing it needs an operator's, the same as a
 blocklist refresh. On the machine itself the server takes the operating system's word for who
 connected, for the account it runs as and for root.
 

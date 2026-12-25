@@ -4,11 +4,12 @@
 
 import type { Problem } from "../api/problem.ts"
 
-export type Role = "admin" | "operator" | "viewer"
+// A limited account has its own account and nothing else, but for the rights that an admin gives it.
+export type Role = "admin" | "operator" | "viewer" | "limited"
 
 // The server lets an operator and an admin change what it serves, such as
 // the blocking switch, a refresh of a blocklist or a flush of the cache. It
-// refuses a viewer, so a page shows those controls to the first two only.
+// refuses the other roles, so a page shows those controls to these two only.
 export function canWrite(role: Role): boolean {
   return role === "operator" || role === "admin"
 }

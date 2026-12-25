@@ -2072,6 +2072,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "crates/api/src/dns_client/route/tests.rs",
                 "through ApiState::auth",
             ),
+            (
+                "crates/api/src/guard/rights_tests.rs",
+                "through ApiState::auth",
+            ),
             ("crates/api/src/guard/tests.rs", "through ApiState::auth"),
             (
                 "crates/api/src/lib.rs",

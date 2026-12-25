@@ -516,7 +516,8 @@ async fn a_write_that_panics_names_its_command() {
     let caller = crate::auth::writer(
         &server.state,
         &headers,
-        crate::guard::Client(None),
+        crate::guard::Client(None, None),
+        crate::guard::Needs::modify(tadoru_core::rights::Section::Blocking),
         crate::routes::now_seconds,
     )
     .await
@@ -903,7 +904,10 @@ async fn a_tcp_door_takes_no_word_of_the_kernel() {
 #[test]
 fn the_row_of_the_guard_takes_the_socket_and_four_mebibytes() {
     let row = crate::guard::row(&axum::http::Method::POST, super::PATH).unwrap();
-    assert_eq!(row.needs, crate::guard::Needs::Operator);
+    assert_eq!(
+        row.needs,
+        crate::guard::Needs::modify(tadoru_core::rights::Section::Blocking)
+    );
     assert!(row.socket);
     assert_eq!(row.body as u64, settings::MAX_FILE_BYTES);
 }

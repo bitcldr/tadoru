@@ -350,7 +350,7 @@ async fn an_operator_gets_the_reply_of_the_task() {
 /// (the control, `GET /api/server`) and not here. The guard and the handler each refuse, so a break
 /// of one alone passes here: `the_handler_proves_the_caller_after_the_body` holds the handler, and
 /// `the_routes_that_refuse_the_socket_have_the_flag_false` the row. Break: give the row
-/// `Needs::Viewer` and take `auth::reader` in the handler.
+/// the right to view the node, and ask for that right in the handler.
 #[tokio::test]
 async fn each_role_and_proof_gets_its_status() {
     for (role, want) in [

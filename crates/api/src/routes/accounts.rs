@@ -1,6 +1,7 @@
 //! The routes of `/api/accounts`: who can log in, with which role, the history of those changes,
 //! and the password of an account.
 
+use crate::guard::Needs;
 use std::sync::Arc;
 
 use axum::Json;
@@ -28,7 +29,7 @@ use crate::{ApiState, auth};
     responses(
         (status = 200, body = Vec<AccountRow>, description = "The accounts, by name", example = json!([{"id": "b470dfe3a6d01b92", "name": "alice", "role": "admin", "can_log_in": true, "created_at": 1789137404, "updated_at": 1789137404}, {"id": "7de6046c6554b95c", "name": "bob", "role": "operator", "display": "Bob Smith", "can_log_in": false, "created_at": 1789137404, "updated_at": 1789137404}])),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to read this"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to read this"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
@@ -41,11 +42,7 @@ pub(super) async fn read_accounts(
 ) -> axum::response::Response {
     // Never a verifier. The rows carry who exists and what they may do, and nothing
     // that proves an identity: no endpoint reads a verifier out.
-    let caller = match auth::reader(&state, &headers, client, now_seconds).await {
-        Ok(caller) => caller,
-        Err(problem) => return problem.into_response(),
-    };
-    if let Err(problem) = caller.may_manage_accounts() {
+    if let Err(problem) = auth::reader(&state, &headers, client, Needs::Admin, now_seconds).await {
         return problem.into_response();
     }
 
@@ -72,7 +69,7 @@ pub(super) async fn read_accounts(
     responses(
         (status = 201, body = AccountRow, description = "The account now exists, and has no password", example = json!({"id": "7de6046c6554b95c", "name": "bob", "role": "operator", "display": "Bob Smith", "can_log_in": false, "created_at": 1789137404, "updated_at": 1789137404})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change who exists, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, or a session cookie without its forgery token"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "That name is taken"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role the server cannot use"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or not an object"),
@@ -93,13 +90,10 @@ pub(super) async fn create_account(
     // Changing who exists is more than changing a setting, so it takes the role that
     // says so. An operator can point this server somewhere else; only an
     // administrator can decide who is allowed to.
-    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
+    let caller = match auth::writer(&state, &headers, client, Needs::Admin, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    if let Err(problem) = caller.may_manage_accounts() {
-        return problem.into_response();
-    }
     // Read after the caller is known, and refused with a problem document that says
     // which part of the body is wrong. It used to be an optional extractor, so every
     // reason read as "this needs a JSON body". Found by review.
@@ -176,7 +170,7 @@ pub(super) async fn create_account(
     responses(
         (status = 200, body = AccountRow, description = "The account as it is now", example = json!({"id": "7de6046c6554b95c", "name": "bob", "role": "viewer", "display": "Bob", "can_log_in": true, "created_at": 1789137404, "updated_at": 1789137416})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change who exists, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The new name is taken, or this is the last administrator"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A name or a role the server cannot use"),
@@ -194,13 +188,10 @@ pub(super) async fn patch_account(
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
+    let caller = match auth::writer(&state, &headers, client, Needs::Admin, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    if let Err(problem) = caller.may_manage_accounts() {
-        return problem.into_response();
-    }
     let asked: ChangeAccount = match crate::problem::json_of(&headers, &body) {
         Ok(asked) => asked,
         Err(problem) => return problem.into_response(),
@@ -294,7 +285,7 @@ pub(super) async fn patch_account(
     responses(
         (status = 204, description = "The account, its tokens and its sessions are gone"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to change who exists, or a session cookie without its forgery token"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to change who exists, or a session cookie without its forgery token"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "No account with that identifier"),
         (status = 409, body = Problem, content_type = "application/problem+json", description = "The last administrator who can log in"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
@@ -308,13 +299,10 @@ pub(super) async fn delete_account(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
+    let caller = match auth::writer(&state, &headers, client, Needs::Admin, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
-    if let Err(problem) = caller.may_manage_accounts() {
-        return problem.into_response();
-    }
 
     let account = match found(&state, &id).await {
         Ok(account) => account,
@@ -390,7 +378,7 @@ pub(super) async fn forgetting(state: &ApiState, id: &str) -> Result<bool, state
         (status = 200, body = Vec<AccountChangeRow>, description = "One page of the changes, newest first, in the order of the writes. An empty array is the end of the history", example = json!([{"seq": 42, "at": 1789137416, "actor": "b470dfe3a6d01b92", "actor_name": "alice", "action": "password", "account": "7de6046c6554b95c", "name": "bob"}, {"seq": 41, "at": 1789137404, "actor": "b470dfe3a6d01b92", "actor_name": "alice", "action": "create", "account": "7de6046c6554b95c", "name": "bob", "detail": "operator"}])),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "`before` is not a `seq`, or `limit` is not a number from 1 to 1000"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A role that is not allowed to read this"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to read this"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
@@ -407,11 +395,7 @@ pub(super) async fn account_history(
 ) -> axum::response::Response {
     // An account is not configuration, so its history is not in the revisions.
     // It is here instead, beside the object it describes.
-    let caller = match auth::reader(&state, &headers, client, now_seconds).await {
-        Ok(caller) => caller,
-        Err(problem) => return problem.into_response(),
-    };
-    if let Err(problem) = caller.may_manage_accounts() {
+    if let Err(problem) = auth::reader(&state, &headers, client, Needs::Admin, now_seconds).await {
         return problem.into_response();
     }
 
@@ -572,7 +556,7 @@ pub struct AccountRow {
     pub id: String,
     /// What somebody types to log in: lower case letters, digits, and `-` `_` `.`.
     pub name: String,
-    /// `admin`, `operator` or `viewer`.
+    /// `admin`, `operator`, `viewer` or `limited`.
     pub role: AccountRole,
     /// The name to show a person instead of the login name. Absent for an account
     /// without one.
@@ -655,7 +639,7 @@ pub struct NewAccount {
     /// The name to log in with: lower case letters, digits, and `-` `_` `.`, at most
     /// 64 characters. Refused otherwise, so that one person cannot become two accounts.
     pub name: String,
-    /// `admin`, `operator` or `viewer`. Required: there is no safe one to assume.
+    /// `admin`, `operator`, `viewer` or `limited`. Required: there is no safe one to assume.
     pub role: String,
     /// The name to show a person instead of the login name. At most 128 characters and
     /// no control characters.
@@ -671,7 +655,7 @@ pub struct ChangeAccount {
     /// than the name.
     #[serde(default)]
     pub name: Option<String>,
-    /// A new role: `admin`, `operator` or `viewer`.
+    /// A new role: `admin`, `operator`, `viewer` or `limited`.
     #[serde(default)]
     pub role: Option<String>,
     /// The name to show, at most 128 characters and no control characters. An empty
@@ -750,7 +734,7 @@ pub(super) async fn set_password(
     charge: Option<axum::Extension<Arc<Charge>>>,
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let caller = match auth::self_service(&state, &headers, client, now_seconds).await {
+    let caller = match auth::writer(&state, &headers, client, Needs::Own, now_seconds).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -766,12 +750,11 @@ pub(super) async fn set_password(
     // By identifier, not by name: the caller's name could have been changed to
     // somebody else's old one, and the identifier is what does not move.
     let own = account.id == caller.id;
-    if !own && !caller.role.may_manage_accounts() {
+    if !own && !caller.administers() {
+        caller.refused(&state, "the password of another account");
         return Problem::forbidden(format!(
-            "{} is {} and setting somebody else's password needs {}",
-            caller.name,
-            caller.role.with_article(),
-            Role::Admin.label()
+            "{} is not an admin, and setting somebody else's password needs one",
+            caller.name
         ))
         .into_response();
     }

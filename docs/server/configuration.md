@@ -753,7 +753,7 @@ do a new password and another user.
 
 With `update_check = true`, the server asks the list of releases of the project on GitHub, about
 once a day. It asks whether a newer release than the one that runs is out. `GET /api/info` then gives the
-field `update` to every role, which the console can show. The server never downloads or
+field `update` to a `viewer` too, which the console can show. The server never downloads or
 installs a release: it names one, and you decide. A new value of either setting takes effect at
 once, with no restart.
 

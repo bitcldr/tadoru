@@ -31,7 +31,7 @@ pub enum AccountCommand {
     Add {
         /// The name to log in with: lower case letters, digits, and `-` `_` `.`.
         name: String,
-        /// `admin`, `operator` or `viewer`.
+        /// `admin`, `operator`, `viewer` or `limited`.
         #[arg(long)]
         role: String,
         /// A file holding the password. Without it the account exists and cannot
@@ -48,7 +48,7 @@ pub enum AccountCommand {
     /// Change what an account may do.
     Role {
         name: String,
-        /// `admin`, `operator` or `viewer`.
+        /// `admin`, `operator`, `viewer` or `limited`.
         role: String,
     },
     /// Set an account's password, without needing the one being replaced.

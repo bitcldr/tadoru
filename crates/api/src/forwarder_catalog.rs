@@ -6,7 +6,9 @@
 //! which transports of each profile the running revision uses already (`in_use`), and which ones its
 //! routes take (`usable`).
 
+use crate::guard::Needs;
 use std::net::{IpAddr, SocketAddr};
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::State;
@@ -250,7 +252,7 @@ fn entry_of(
 
 /// The public forwarders, in the order that the console shows them.
 ///
-/// Role: any role, as the other reads of the settings. The table is fixed by the release, and
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `resolver`, as the other reads of the settings. The table is fixed by the release, and
 /// `in_use` and `usable` are the fields that read the running revision. The socket proves nobody here.
 #[utoipa::path(
     get,
@@ -266,7 +268,15 @@ pub(crate) async fn read_forwarder_catalog(
     headers: HeaderMap,
     client: crate::guard::Client,
 ) -> axum::response::Response {
-    if let Err(problem) = auth::reader(&state, &headers, client, crate::routes::now_seconds).await {
+    if let Err(problem) = auth::reader(
+        &state,
+        &headers,
+        client,
+        Needs::view(Section::Resolver),
+        crate::routes::now_seconds,
+    )
+    .await
+    {
         return problem.into_response();
     }
     let snapshot = state.live.snapshot();

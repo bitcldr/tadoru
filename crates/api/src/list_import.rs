@@ -7,8 +7,10 @@
 //! (`crate::list_upload::write`), so a change in between is a `409` and a keyed repeat gets its
 //! first answer.
 
+use crate::guard::Needs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tadoru_core::rights::Section;
 
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
@@ -168,7 +170,16 @@ pub async fn import_entries(
     // The bytes of the body, which each task that holds the body or its text keeps until it ends,
     // also past the answer.
     let charge = charge.map(|axum::Extension(charge)| charge);
-    let caller = match auth::writer_or_socket(&state, &headers, local, client, now_seconds).await {
+    let caller = match auth::writer_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::modify(Section::Blocking),
+        now_seconds,
+    )
+    .await
+    {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };

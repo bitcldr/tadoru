@@ -5,7 +5,9 @@
 //! and one page of files. Both configurations must be on disk, and the server keeps the 10 before
 //! the one that runs, so an older revision answers 404. Its row still names what changed.
 
+use crate::guard::Needs;
 use std::path::{Path, PathBuf};
+use tadoru_core::rights::Section;
 
 use axum::extract::State;
 use axum::http::HeaderMap;
@@ -99,7 +101,7 @@ impl ChangedFile {
 /// server keeps the 10 configurations before the one that runs. For an older revision, read the
 /// names in the `changed` of its row.
 ///
-/// Role: any role.
+/// Role: `admin`, `operator` or `viewer`, or the right `view` on `history`.
 #[utoipa::path(
     get,
     path = "/api/revisions/{revision}/changes",
@@ -112,7 +114,7 @@ impl ChangedFile {
         (status = 200, body = MadeChange, description = "One page of the files that the revision changed, in the order of their paths", example = json!({"revision": 43, "before": 42, "files": [{"file": "server.toml", "change": "replaced", "settings": [{"setting": "max_retries", "before": 2, "after": 4}, {"setting": "rebind_allow", "after": ["nas.example.com"]}]}, {"file": "zones/home-arpa/records.zone", "change": "replaced"}]})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The revision is not a number, `after` is not a path in the config root, or `limit` is not a number from 1 to 1000"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows"),
-        (status = 403, body = Problem, content_type = "application/problem+json", description = "A credential that may not read"),
+        (status = 403, body = Problem, content_type = "application/problem+json", description = "An account that is not allowed to read this"),
         (status = 404, body = Problem, content_type = "application/problem+json", description = "The revision is not kept: no record of it, its change was refused, or its configuration is gone. Or no revision before it is kept, as for the first one"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "A file does not match its record, or the kept configurations could not be listed (`storage`)"),
@@ -127,8 +129,15 @@ pub(crate) async fn changes(
     client: crate::guard::Client,
     asked: Result<axum::extract::Query<DifferencePage>, axum::extract::rejection::QueryRejection>,
 ) -> axum::response::Response {
-    if let Err(problem) =
-        auth::reader_or_socket(&state, &headers, local, client, crate::routes::now_seconds).await
+    if let Err(problem) = auth::reader_or_socket(
+        &state,
+        &headers,
+        local,
+        client,
+        Needs::view(Section::History),
+        crate::routes::now_seconds,
+    )
+    .await
     {
         return problem.into_response();
     }
