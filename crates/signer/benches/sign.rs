@@ -4,6 +4,8 @@
 //! The long one is 64 KiB. `limit/` makes, in a row on one thread, as many signatures as a run can
 //! make under the lock: over short inputs, over long inputs that add up to 8 MiB, and over as many
 //! short inputs by two active keys, which is twice the limit. `load/` and `generate/` time a key.
+//! `zone/` times a run over a whole zone of 1,000, 10,000 and 100,000 names with one P-256 key: the
+//! first version, a run after no change, a run after one change, and the digest of the version.
 //!
 //! The first line of the output is the first key and signature of the process. It holds the first
 //! call for random numbers, which the timed cases never see.
@@ -20,11 +22,15 @@
 mod support;
 
 use std::hint::black_box;
-use std::time::Instant;
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
 
 use criterion::{BenchmarkId, Criterion, criterion_group, criterion_main};
-use signer::{KeyRole, NewKeyAlgorithm, SigningAlgorithm, SigningKey};
-use support::{base64, ed25519_pkcs8, holds, load, p256_pkcs8, rsa_key};
+use dns_proto::{Name, Serial};
+use signer::{KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm, SigningKey, StoredKey};
+use support::{base64, ed25519_pkcs8, holds, load, p256, p256_pkcs8, rsa_key, stored};
+use zone::sign::{Base, Draft, Judged, Limit, Reuse, SignatureDays, Version};
+use zone::{ContentDigest, RowState, Witnessed, Zone, ZoneId};
 
 const SHORT: usize = 200;
 const LONG: usize = 64 * 1024;
@@ -144,5 +150,88 @@ fn key(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, sign, limits, key);
+/// A zone of about `names` names with one address each. `last` is the last octet of the first one.
+fn zone(names: usize, last: u8) -> Arc<Zone> {
+    let mut text = format!(
+        "$TTL 300\n@ IN SOA ns admin {last} 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n\
+         h0 IN A 192.0.2.{last}\n"
+    );
+    // The SOA, the NS and two addresses are there, and a zone has 100,000 records at most.
+    for number in 1..names - 3 {
+        text += &format!("h{number} IN A 192.0.2.1\n");
+    }
+    let apex = Name::from_text("example.test").unwrap();
+    Arc::new(Zone::read(ZoneId::new("example-test").unwrap(), apex, &text).unwrap())
+}
+
+/// The base of a run after `zone`, whose row is the one of a witness that served `zone` first and
+/// last. The row holds a digest, so a timed loop does not build it.
+fn base(zone: Arc<Zone>) -> Base {
+    let serial = zone.served_soa().serial;
+    let digest = Some(zone.digest());
+    let version = ContentDigest::VERSION;
+    let row = Witnessed::new(serial, serial, digest, version, RowState::Served);
+    Base {
+        served: Some(zone),
+        row: Some(row.unwrap()),
+    }
+}
+
+/// A whole run over `source` after `base`: the draft, the judgement, and the new version.
+fn version(source: &Arc<Zone>, base: &Base, keys: &[StoredKey]) -> Version {
+    let limit = Limit {
+        signatures: usize::MAX,
+        octets: usize::MAX,
+        stop: &|| false,
+    };
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let days = SignatureDays::new(30).unwrap();
+    let reuse = match &base.served {
+        Some(served) => Reuse::Signed(served),
+        None => Reuse::Nothing,
+    };
+    let draft = Draft::of(source.clone(), reuse, days, keys, now, &limit).unwrap();
+    let next = base.row.map_or(Serial::new(1), |row| row.serial().plus(1));
+    match draft.judge(base.clone(), keys, &limit).unwrap() {
+        Judged::Same(version) => *version,
+        Judged::Changed(changed) => changed.finish(next, keys, &limit).unwrap(),
+    }
+}
+
+fn zones(c: &mut Criterion) {
+    let algorithm = SigningAlgorithm::EcdsaP256Sha256;
+    let keys = [stored(
+        algorithm,
+        KeyRole::Csk,
+        RolloverState::Active,
+        &p256(),
+    )];
+    let mut group = c.benchmark_group("zone");
+    group.sample_size(10);
+    for names in [1_000, 10_000, 100_000] {
+        let (source, other) = (zone(names, 1), zone(names, 2));
+        let none = Base::default();
+        let served = Arc::new(version(&source, &none, &keys).into_zone());
+        let after = base(served.clone());
+        // Each case does the work of its name: the signatures of a run with no change are 0, and
+        // one changed set and the SOA make two.
+        assert_eq!(version(&source, &after, &keys).work().signatures, 0);
+        assert_eq!(version(&other, &after, &keys).work().signatures, 2);
+        for (case, source, before) in [
+            ("first", &source, &none),
+            ("no-change", &source, &after),
+            ("one-change", &other, &after),
+        ] {
+            group.bench_function(BenchmarkId::new(case, names), |b| {
+                b.iter(|| version(black_box(source), before, &keys));
+            });
+        }
+        group.bench_function(BenchmarkId::new("digest", names), |b| {
+            b.iter(|| black_box(&served).digest());
+        });
+    }
+    group.finish();
+}
+
+criterion_group!(benches, sign, limits, key, zones);
 criterion_main!(benches);

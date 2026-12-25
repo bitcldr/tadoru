@@ -15,7 +15,6 @@ use std::sync::Arc;
 
 use dns_proto::{Class, MAX_MESSAGE_LEN, Name, RData, Record, RecordType, Soa, Ttl};
 
-use crate::difference::Parts;
 use crate::digest::wire_form;
 use crate::{Found, MAX_SET_RECORDS, Origin, Zone, key_of, record_key};
 
@@ -397,14 +396,6 @@ impl Zone {
                 _ => record,
             })
             .chain(signed.into_iter().flat_map(Signed::records))
-    }
-
-    /// The records that a difference compares at the owner of `key`: those of the source without
-    /// the SOA, and those of the overlay.
-    pub(crate) fn served_parts_at(&self, key: &[u8]) -> Parts<'_> {
-        let overlay = self.signed.as_deref().map(|signed| signed.at(key));
-        self.parts_at(key, false)
-            .with_signed(overlay.unwrap_or_default())
     }
 
     /// Whether a difference from this zone to `after` compares every owner: where either is

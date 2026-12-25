@@ -5,7 +5,8 @@
 //! and gives the DNSKEY and DS data of its public part.
 //!
 //! A [`KeyFile`] is the set of keys of one zone with the text that a file holds. An [`Import`] is a
-//! key that a person brings.
+//! key that a person brings. A [`StoredKey`] is a [`zone::sign::ZoneKey`], so a run of `zone` signs
+//! with it.
 //!
 //! No method and no error of this crate gives a private octet. [`Pkcs8`] has no `Debug` and no
 //! public read. The keys leave the crate by [`KeyFile::write_to`] alone, into a file that the
@@ -20,6 +21,7 @@ mod key;
 mod key_file;
 mod key_text;
 mod pkcs8;
+mod zone_key;
 
 pub use error::{DsError, ImportError, KeyError, KeyFileError, KeySetError, SignError, WriteError};
 pub use import::Import;

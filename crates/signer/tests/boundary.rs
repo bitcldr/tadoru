@@ -118,13 +118,13 @@ fn inherited() -> toml::Table {
 
 /// Break: `tadoru-core.workspace = true` in a table of this crate, whose folder has another name.
 #[test]
-fn signer_names_dns_proto_alone() {
+fn signer_names_dns_proto_and_zone_alone() {
     let members = members();
     let found: Vec<String> = named(&members["signer"], &ALL, &inherited())
         .into_iter()
         .filter(|name| members.contains_key(name))
         .collect();
-    assert_eq!(found, ["dns-proto"]);
+    assert_eq!(found, ["dns-proto", "zone"]);
 }
 
 /// Break: `signer.workspace = true` in `[dev-dependencies]` of `pipeline`.

@@ -4,10 +4,10 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Holds the private keys that sign the zones of this server. It makes a key, reads one from PKCS #8, signs octets with algorithm 8, 13 or 15, gives the DNSKEY and DS data of the key, and reads and writes the text of a key file. It opens no file, and has no async and no log."
+description = "Holds the private keys that sign the zones of this server. It makes a key, reads one from PKCS #8, signs octets with algorithm 8, 13 or 15, gives the DNSKEY and DS data of the key, and reads and writes the text of a key file. It signs a zone through the trait of `zone`. It opens no file, and has no async and no log."
 
-# Rule: `dns-proto` is the only crate of the workspace here, and no crate of the query path names this
-# one. `tests/boundary.rs` holds both.
+# Rule: `dns-proto` and `zone` are the only crates of the workspace here, and no crate of the query
+# path names this one. `tests/boundary.rs` holds both.
 [dependencies]
 # The private keys in the text of a key file and in PEM.
 base64.workspace = true
@@ -19,6 +19,8 @@ ring.workspace = true
 thiserror.workspace = true
 # Wipes each buffer of a key at its drop.
 zeroize.workspace = true
+# The trait of a key that a run over a zone signs with. This crate implements it.
+zone.workspace = true
 
 [dev-dependencies]
 # The files that a key file is written to.

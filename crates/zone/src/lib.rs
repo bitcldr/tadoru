@@ -61,6 +61,7 @@ mod replay;
 mod reserve;
 mod serial;
 pub mod served;
+pub mod sign;
 mod signed;
 mod stopped;
 mod stub;

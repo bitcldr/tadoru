@@ -1,5 +1,6 @@
-//! The one file that calls the crypto library: it loads and makes keys, signs, and computes
-//! digests. A change of the library is a change of this file, and a test holds that.
+//! The one file that calls the crypto library: it loads and makes keys, signs, checks a signature
+//! of a key that it holds, and computes digests. A change of the library is a change of this file,
+//! and a test holds that.
 //!
 //! ring wipes nothing. A loaded [`Pair`], the values of a signature in progress and the document of
 //! a new key stay in freed memory until something overwrites them. ring lends no access to change
@@ -7,8 +8,9 @@
 
 use ring::rand::SystemRandom;
 use ring::signature::{
-    ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, Ed25519KeyPair, KeyPair, RSA_PKCS1_SHA256,
-    RsaKeyPair,
+    ECDSA_P256_SHA256_FIXED, ECDSA_P256_SHA256_FIXED_SIGNING, ED25519, EcdsaKeyPair,
+    Ed25519KeyPair, KeyPair, RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_SHA256, RsaKeyPair,
+    UnparsedPublicKey, VerificationAlgorithm,
 };
 use ring::{digest, rsa};
 use zeroize::Zeroizing;
@@ -76,6 +78,21 @@ impl Pair {
                 .map_err(|_| SignError::NotSigned),
             Self::Ed25519(pair) => Ok(pair.sign(octets).as_ref().to_vec()),
         }
+    }
+
+    /// Whether `signature` is one of this key over `octets`.
+    pub(crate) fn verifies(&self, octets: &[u8], signature: &[u8]) -> bool {
+        let by = |algorithm: &'static dyn VerificationAlgorithm, key: &[u8]| {
+            UnparsedPublicKey::new(algorithm, key).verify(octets, signature)
+        };
+        match self {
+            Self::Rsa(pair) => {
+                components(pair).verify(&RSA_PKCS1_2048_8192_SHA256, octets, signature)
+            }
+            Self::EcdsaP256(pair) => by(&ECDSA_P256_SHA256_FIXED, pair.public_key().as_ref()),
+            Self::Ed25519(pair) => by(&ED25519, pair.public_key().as_ref()),
+        }
+        .is_ok()
     }
 
     /// The Public Key field of the DNSKEY record.

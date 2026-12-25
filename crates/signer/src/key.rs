@@ -124,6 +124,11 @@ impl SigningKey {
         self.pair.sign(octets)
     }
 
+    /// Whether `signature` is one of this key over `octets`.
+    pub(crate) fn made(&self, octets: &[u8], signature: &[u8]) -> bool {
+        self.pair.verifies(octets, signature)
+    }
+
     pub fn algorithm(&self) -> SigningAlgorithm {
         self.algorithm
     }

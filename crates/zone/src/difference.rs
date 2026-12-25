@@ -17,6 +17,7 @@
 //! The change of a journal command holds those owners already.
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
 
 use dns_proto::transfer::{Difference, SequenceError};
 use dns_proto::{Name, Record, RecordType};
@@ -178,8 +179,9 @@ impl Zone {
             false => owners,
         };
         let owners = Walked::of(&self.apex, owners);
+        let shown = (Shown::of(self), Shown::of(after));
         let mut count = Walk::new(limit, spent, None);
-        count.owners(self, after, &owners)?;
+        each_owner(shown, &owners, |one, other| count.owner(one, other))?;
         let lists = (
             Vec::with_capacity(count.counts.0),
             Vec::with_capacity(count.counts.1),
@@ -187,7 +189,7 @@ impl Zone {
         let mut walk = Walk::new(limit, spent, Some(lists));
         walk.left = count.left;
         walk.right = count.right;
-        walk.owners(self, after, &owners)?;
+        each_owner(shown, &owners, |one, other| walk.owner(one, other))?;
         let (mut deleted, mut added) = walk.lists.unwrap_or_default();
         canonical_sort(&mut deleted, &mut walk.left, &mut walk.right);
         canonical_sort(&mut added, &mut walk.left, &mut walk.right);
@@ -283,6 +285,112 @@ impl<'z> Parts<'z> {
     }
 }
 
+/// What a version serves, but its SOA: the records of its source, with those of an overlay.
+#[derive(Clone, Copy)]
+pub(crate) struct Shown<'z> {
+    source: &'z Zone,
+    overlay: Option<&'z HashMap<Vec<u8>, Vec<Record<'static>>>>,
+}
+
+impl<'z> Shown<'z> {
+    pub(crate) fn of(zone: &'z Zone) -> Self {
+        Self::new(zone, zone.signed().map(|signed| &signed.owners))
+    }
+
+    /// `source` with an overlay that it does not hold itself. The records of one owner can be in
+    /// any order there.
+    pub(crate) fn new(
+        source: &'z Zone,
+        overlay: Option<&'z HashMap<Vec<u8>, Vec<Record<'static>>>>,
+    ) -> Self {
+        Self { source, overlay }
+    }
+
+    fn parts_at(self, key: &[u8]) -> Parts<'z> {
+        let signed = self.overlay.and_then(|overlay| overlay.get(key));
+        self.source
+            .parts_at(key, false)
+            .with_signed(signed.map(Vec::as_slice).unwrap_or_default())
+    }
+
+    /// The key of each owner, once. The names hold no key of a cut or of glue, which the compile
+    /// takes out of them, and a cut that names itself as its server is a key of the glue too. An
+    /// owner can be in the overlay alone.
+    fn keys(self) -> impl Iterator<Item = &'z Vec<u8>> {
+        let zone = self.source;
+        let glue = zone.glue.keys().filter(|key| !zone.cuts.contains_key(*key));
+        let signed = self
+            .overlay
+            .into_iter()
+            .flat_map(HashMap::keys)
+            .filter(|key| !zone.holds_key(key));
+        zone.names
+            .keys()
+            .chain(zone.cuts.keys())
+            .chain(glue)
+            .chain(signed)
+    }
+
+    fn holds_key(self, key: &[u8]) -> bool {
+        self.source.holds_key(key)
+            || self
+                .overlay
+                .is_some_and(|overlay| overlay.contains_key(key))
+    }
+}
+
+/// Give `visit` the records of each owner that `owners` names in the two versions, each owner
+/// once.
+fn each_owner<E>(
+    (before, after): (Shown<'_>, Shown<'_>),
+    owners: &Walked,
+    mut visit: impl FnMut(Parts<'_>, Parts<'_>) -> Result<(), E>,
+) -> Result<(), E> {
+    match owners {
+        Walked::All => {
+            for key in before.keys() {
+                visit(before.parts_at(key), after.parts_at(key))?;
+            }
+            for key in after.keys().filter(|key| !before.holds_key(key)) {
+                visit(Parts::EMPTY, after.parts_at(key))?;
+            }
+        }
+        Walked::Of(keys) => {
+            // Each owner once, compared in any case as the keys of a zone are, the apex last.
+            for key in keys {
+                owner_work();
+                visit(before.parts_at(key), after.parts_at(key))?;
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether two versions serve the same records but the SOA, by their exact forms. The walk ends at
+/// the first owner that differs. It asks `stop` before each owner, and `None` says that it stopped.
+///
+/// The index of one large owner is charged to no limit here: it is 8 octets for each record there.
+pub(crate) fn same_records(
+    before: Shown<'_>,
+    after: Shown<'_>,
+    stop: &dyn Fn() -> bool,
+) -> Option<bool> {
+    let mut walk = Walk::new(usize::MAX, 0, None);
+    let ended = each_owner((before, after), &Walked::All, |one, other| {
+        if stop() {
+            return Err(None);
+        }
+        match walk.owner(one, other) {
+            Ok(()) if walk.counts == (0, 0) => Ok(()),
+            _ => Err(Some(false)),
+        }
+    });
+    match ended {
+        Ok(()) => Some(true),
+        Err(answer) => answer,
+    }
+}
+
 /// The most records on each side of the middle of one owner that the walk compares with no index.
 /// A middle that small costs at most 1,024 comparisons, and an index would cost an allocation.
 const SMALL: usize = 32;
@@ -320,54 +428,6 @@ impl Walk {
             left: Vec::new(),
             right: Vec::new(),
         }
-    }
-
-    /// Compare the records of each owner that `owners` names in the two versions, each owner
-    /// once.
-    fn owners(
-        &mut self,
-        before: &Zone,
-        after: &Zone,
-        owners: &Walked,
-    ) -> Result<(), DifferenceError> {
-        match owners {
-            Walked::All => {
-                // Each key once. The names hold no key of a cut or of glue, which the compile
-                // takes out of them, and a cut that names itself as its server is a key of the
-                // glue too.
-                let keys = before.names.keys().chain(before.cuts.keys()).chain(
-                    before
-                        .glue
-                        .keys()
-                        .filter(|key| !before.cuts.contains_key(*key)),
-                );
-                for key in keys {
-                    self.owner(before.served_parts_at(key), after.served_parts_at(key))?;
-                }
-                let only_after = after
-                    .names
-                    .keys()
-                    .chain(after.cuts.keys())
-                    .chain(
-                        after
-                            .glue
-                            .keys()
-                            .filter(|key| !after.cuts.contains_key(*key)),
-                    )
-                    .filter(|key| !before.holds_key(key));
-                for key in only_after {
-                    self.owner(Parts::EMPTY, after.served_parts_at(key))?;
-                }
-            }
-            Walked::Of(keys) => {
-                // Each owner once, compared in any case as the keys of a zone are, the apex last.
-                for key in keys {
-                    owner_work();
-                    self.owner(before.served_parts_at(key), after.served_parts_at(key))?;
-                }
-            }
-        }
-        Ok(())
     }
 
     /// Compare the records of one owner in the two versions.
