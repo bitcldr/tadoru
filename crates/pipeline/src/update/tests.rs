@@ -8,6 +8,8 @@ use zone::{NamePattern, UpdatePolicy, UpdateRule, UpdateTypes, Zone, ZoneId};
 use super::*;
 use crate::{DnsService, QueryContext, Relays, Response};
 
+/// The updates of a zone in doubt, which the query path answers with nothing.
+mod doubt;
 /// The update of a secondary zone, which every sender gets refused.
 mod secondary;
 

@@ -27,6 +27,8 @@ impl ConfigManager {
         };
         match applying.locked().tried_barrier(zone, &|| self.wall_now()) {
             Barrier::Open => Ok(()),
+            // SERVFAIL to the client. An update of a signed zone has to give `NotKnown` here while
+            // the result of the earlier command is not known, because it can be that one again.
             Barrier::Owed { reason, .. } => Err(refusal(reason)),
             // A zone that the try stopped answers as a stopped zone answers in the update.
             Barrier::Stopped { reason } => Err(refusal(format!(

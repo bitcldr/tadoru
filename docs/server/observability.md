@@ -1009,7 +1009,7 @@ which lists serve.
 
 | Metric                            | Type    | Labels   | What it counts                                                    |
 | --------------------------------- | ------- | -------- | ----------------------------------------------------------------- |
-| `dns_updates_total`               | counter | `result` | Dynamic updates: `applied`, `unchanged`, `refused` or `failed`, and `forwarded` for an update that a secondary sent on to a primary, whatever came back |
+| `dns_updates_total`               | counter | `result` | Dynamic updates: `applied`, `unchanged`, `refused` or `failed`, `forwarded` for an update that a secondary sent on to a primary, whatever came back, and `unknown` for an update of a signed zone that got no answer, because the server does not know the result of a change of that zone. What becomes of the update later does not count again |
 | `dns_update_forwards_total`       | counter | `outcome` | Signed updates that a secondary forwarded or tried to: `answered` where a primary gave the answer, `unknown` where the update may have reached a primary and no answer came, `unsent` where nothing went out, `full` past the 64 forwards at once, `duplicate` for a resend of a client whose update is on its way, which gets no answer, and `looped` for another copy of an update on its way |
 | `dns_aname_refreshes_total`       | counter | `result` | Lookups that keep the addresses of an ANAME record fresh: `ok`, `failed` or `skipped` |
 | `dns_aname_sets`                  | gauge   | `state`  | ANAME owners by the state of their addresses: `fresh`, `stale` or `missing` |

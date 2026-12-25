@@ -505,6 +505,7 @@ fn outcome_of(result: Result<UpdateDone, UpdateFailed>, removal: bool) -> AcmeOu
         ) => AcmeOutcome::RefusedRetry(reason),
         Err(
             unsettled @ (UpdateFailed::Unsettled { .. }
+            | UpdateFailed::NotKnown { .. }
             | UpdateFailed::Command(_)
             | UpdateFailed::Abandoned),
         ) => AcmeOutcome::Unsettled(unsettled.to_string()),

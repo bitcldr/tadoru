@@ -372,7 +372,12 @@ that the rate limit stops has no row.
 
 Updates are left out of the statistics, and an hour that held only updates has no hourly
 statistics. The metric `dns_updates_total` counts each update once by what the server did:
-`applied`, `unchanged`, `refused` or `failed`.
+`applied`, `unchanged`, `refused`, `failed` or `unknown`.
+
+For a signed zone, a row with SERVFAIL can mean that the client got no answer. The server sends
+nothing if it does not know whether a change of that zone took effect. The metric counts such an
+update as `unknown`. For any other zone the client gets SERVFAIL, and the update can still have
+applied ([An update that is refused](troubleshooting.md#an-update-that-is-refused)).
 
 ## Zone transfers
 

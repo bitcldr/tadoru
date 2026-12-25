@@ -84,7 +84,8 @@ mod upstream_report;
 
 pub use notify::{MAX_SLOTS, Notified, Notifies, NotifyWake, WakeGone};
 pub use update::{
-    Reply, UPDATES_PER_ZONE, UpdateAnswer, UpdateExtended, UpdateQueue, UpdateRequest, UpdateResult,
+    Doubt, DoubtOwner, Reply, UPDATES_PER_ZONE, UpdateAnswer, UpdateExtended, UpdateQueue,
+    UpdateRequest, UpdateResult,
 };
 
 use answer::{Answer, Cost};
@@ -890,8 +891,7 @@ impl DnsService {
         self
     }
 
-    /// The queue of the updates that this service sends, where it sends any
-    /// ([`DnsService::with_updates`]).
+    /// The queue of the updates of this service, where [`DnsService::with_updates`] set a channel.
     pub fn update_queue(&self) -> Option<UpdateQueue> {
         self.inner.updates.as_ref().map(update::Updates::queue)
     }

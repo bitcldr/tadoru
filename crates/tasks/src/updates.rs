@@ -209,12 +209,27 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
     // The sender whole, its way and its key with it, so the second check reads what the first read.
     let command = config::command::update_command(zone.clone(), update, sender, transport);
     let id = command.id.clone();
-    let answer = match manager.zones().submit_update_while(
+    let done = manager.zones().submit_update_while(
         command,
         tadoru_core::UnixSeconds::new(now),
         &wanted,
         &|| tadoru_core::UnixSeconds::new(crate::unix_time()),
-    ) {
+    );
+    // The check borrows the reply, which the answer takes.
+    drop(wanted);
+    let answer = answer_of(done, &zone, &id)?;
+    reply.send(answer);
+    Some(answer)
+}
+
+/// The answer to an update of `zone` that came to `done`, and its line in the log. `None` where
+/// nobody waits for it any more, so it is dropped unanswered.
+fn answer_of(
+    done: Result<UpdateDone, UpdateFailed>,
+    zone: &zone::ZoneId,
+    id: &config::CommandId,
+) -> Option<UpdateAnswer> {
+    Some(match done {
         Err(UpdateFailed::Abandoned) => {
             tracing::debug!(target: TARGET, %zone, command = %id, "an update that nobody waits for was dropped");
             return None;
@@ -266,7 +281,9 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
             }
         }
         // The update wrote nothing, and the client sends it again. Each update of that time would
-        // otherwise be a warning about nothing that went wrong.
+        // otherwise be a warning about nothing that went wrong. It is SERVFAIL, so the applier gives
+        // `NotKnown` and not this for an update of a signed zone whose earlier command is not
+        // settled: the update can be that one again.
         Err(waits @ UpdateFailed::Command(config::CommandError::NotSettled { .. })) => {
             let rcode = waits.rcode();
             tracing::debug!(target: TARGET, %zone, command = %id, %rcode, reason = %waits, "an update came while a change of signed zones has not settled");
@@ -275,6 +292,11 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
                 result: UpdateResult::Failed,
                 extended: None,
             }
+        }
+        // The client gets no answer, because SERVFAIL says that nothing took effect.
+        Err(UpdateFailed::NotKnown { reason }) => {
+            tracing::warn!(target: TARGET, zone = zone.as_str(), command = id.as_str(), reason, "the result of an update is not known, so it gets no answer");
+            UpdateAnswer::not_known()
         }
         Err(failed) => {
             let rcode = failed.rcode();
@@ -285,11 +307,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
                 extended: None,
             }
         }
-    };
-    // The check borrows the reply, which the answer takes.
-    drop(wanted);
-    reply.send(answer);
-    Some(answer)
+    })
 }
 
 /// The queue of the query path, as the config manager asks it before a freeze
@@ -328,6 +346,9 @@ impl config::UpdatesWaiting for QueueWaits {
         self.queue.open(zone);
     }
 }
+
+#[cfg(test)]
+mod answers;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

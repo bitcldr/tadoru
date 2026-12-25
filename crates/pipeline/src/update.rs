@@ -22,7 +22,10 @@ use tokio::time::Instant;
 use zone::{Origin, ZoneId, Zones};
 
 pub(crate) mod book;
+mod doubt;
 pub(crate) mod forward;
+
+pub use doubt::{Doubt, DoubtOwner};
 
 /// How many updates of one zone wait at once, in the channel and in the command applier. An update
 /// past them gets SERVFAIL at once, so a sender that floods one zone holds no more of the queue
@@ -49,6 +52,9 @@ pub enum UpdateResult {
     Failed,
     /// A secondary sent the update on to a primary, whatever came back.
     Forwarded,
+    /// No answer went out, because the result of this update, or of one before it in its zone, is
+    /// not known ([`DoubtOwner`]). An answer with this result is never sent.
+    Unknown,
 }
 
 impl UpdateResult {
@@ -60,6 +66,7 @@ impl UpdateResult {
             Self::Refused => "refused",
             Self::Failed => "failed",
             Self::Forwarded => "forwarded",
+            Self::Unknown => "unknown",
         }
     }
 }
@@ -138,6 +145,19 @@ impl UpdateRequest {
         transport: Transport,
         deadline: Instant,
     ) -> (Self, oneshot::Receiver<UpdateAnswer>) {
+        let shared = SharedRow::new(None, &Arc::default(), &zone);
+        Self::sharing(shared, zone, update, sender, transport, deadline)
+    }
+
+    /// [`UpdateRequest::new`], whose reply shares `shared` with its query.
+    fn sharing(
+        shared: Shared,
+        zone: ZoneId,
+        update: Update<'static>,
+        sender: zone::Sender,
+        transport: Transport,
+        deadline: Instant,
+    ) -> (Self, oneshot::Receiver<UpdateAnswer>) {
         let (reply, answer) = oneshot::channel();
         let request = Self {
             zone,
@@ -147,7 +167,7 @@ impl UpdateRequest {
             deadline,
             reply: Reply {
                 sender: Some(reply),
-                pending: Arc::default(),
+                shared,
             },
             place: None,
         };
@@ -184,7 +204,8 @@ impl UpdateRequest {
 /// The row and the count part where the deadline passes with the request still at the applier.
 /// The query path writes the row then, with the SERVFAIL that the client is told, and leaves the
 /// count. The applier counts what it does with the update: [`Reply::send`] the result it sends,
-/// and the drop of [`Reply`] `failed`.
+/// and the drop of [`Reply`] `failed`. Where the client is told nothing, the query path takes the
+/// count too, as `unknown`.
 #[derive(Debug)]
 pub(crate) struct Pending {
     /// The query log and the row, where the server keeps a log. `None` once the row is written.
@@ -261,11 +282,51 @@ impl Pending {
     }
 }
 
-/// The row of an update, shared by its two ends. `None` once one end wrote it or took it to write
-/// itself, and for a request outside the query path.
-type Shared = Arc<Mutex<Option<Pending>>>;
+/// What the two ends of an update share, under one lock.
+#[derive(Debug)]
+struct SharedRow {
+    /// The row of the update. `None` once one end wrote it or took it to write itself, and for a
+    /// request outside the query path.
+    pending: Option<Pending>,
+    /// Whether the applier committed the update ([`Reply::commit`]). From then on the query path
+    /// says nothing of its own.
+    committed: bool,
+    zone: ZoneId,
+    queues: Arc<Mutex<Queues>>,
+}
 
-fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Option<Pending>> {
+type Shared = Arc<Mutex<SharedRow>>;
+
+impl SharedRow {
+    fn new(pending: Option<Pending>, queues: &Arc<Mutex<Queues>>, zone: &ZoneId) -> Shared {
+        Arc::new(Mutex::new(Self {
+            pending,
+            committed: false,
+            zone: zone.clone(),
+            queues: Arc::clone(queues),
+        }))
+    }
+
+    /// What the query path says now where the applier gave no answer: a failed SERVFAIL, or nothing
+    /// where the update is committed or its zone is in doubt.
+    fn unanswered(&self) -> UpdateAnswer {
+        match self.committed {
+            true => UpdateAnswer::not_known(),
+            false => doubt::picked(&self.queues, &self.zone, UpdateAnswer::failed()),
+        }
+    }
+
+    /// What the row and the count of an update say that the applier dropped, where its query is gone
+    /// and nobody picks an answer.
+    fn dropped(&self) -> UpdateAnswer {
+        match self.committed {
+            true => UpdateAnswer::not_known(),
+            false => UpdateAnswer::failed(),
+        }
+    }
+}
+
+fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, SharedRow> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -276,7 +337,7 @@ fn lock(shared: &Shared) -> std::sync::MutexGuard<'_, Option<Pending>> {
 pub struct Reply {
     /// `None` once [`Reply::send`] took it.
     sender: Option<oneshot::Sender<UpdateAnswer>>,
-    pending: Shared,
+    shared: Shared,
 }
 
 impl std::fmt::Debug for Reply {
@@ -293,16 +354,41 @@ impl Reply {
         self.sender.as_ref().is_none_or(oneshot::Sender::is_closed)
     }
 
+    /// Commit the update as `owner`: from now on it can take effect, so its client hears no SERVFAIL
+    /// that the applier does not send, and its zone is in doubt until the [`Doubt`] drops. `None`
+    /// where the query is gone or its `deadline` passed: it hears SERVFAIL, or did, so the applier
+    /// writes nothing.
+    ///
+    /// This and the end of the wait of the query take one lock, so exactly one of them is first.
+    ///
+    /// The applier calls this for a signed zone alone. The query of any other zone hears SERVFAIL
+    /// at its deadline, whatever the applier does since.
+    pub fn commit(&self, deadline: Instant, owner: DoubtOwner) -> Option<Doubt> {
+        let mut shared = lock(&self.shared);
+        if self.is_closed() || deadline <= Instant::now() {
+            return None;
+        }
+        #[cfg(test)]
+        doubt::gate::run();
+        shared.committed = true;
+        Some(Doubt::begin(&shared.queues, shared.zone.clone(), owner))
+    }
+
     /// Give the update `answer`. Where the query is gone, this writes the row of the update with
     /// that answer and counts it, because the change it reports happened all the same. Where the
     /// query stopped waiting at its deadline, its row is written, and this counts the update.
+    ///
+    /// The query sends `answer` as it is and asks no doubt. For a signed zone, a SERVFAIL here means
+    /// that the applier knows that the update did not take effect. Where it does not know that, or an
+    /// earlier command of the zone is not settled, it gives [`UpdateAnswer::not_known`]. An update of
+    /// any other zone gets SERVFAIL in these cases too, as always, and can have applied.
     pub fn send(mut self, answer: UpdateAnswer) {
         let Some(sender) = self.sender.take() else {
             return;
         };
-        let mut pending = lock(&self.pending);
+        let mut shared = lock(&self.shared);
         if sender.send(answer).is_err()
-            && let Some(row) = pending.take()
+            && let Some(row) = shared.pending.take()
         {
             row.record(answer);
         }
@@ -313,21 +399,22 @@ impl Drop for Reply {
     /// A request dropped unanswered: abandoned, or its applier panicked. Where the query is still
     /// there, it reads the drop as SERVFAIL, writes the row and counts the update itself. Where it
     /// is gone, the row is written here with SERVFAIL, and the update counts `failed`. Where it
-    /// stopped waiting at its deadline, its row is written, and the update counts `failed` here.
+    /// stopped waiting at its deadline with SERVFAIL, its row is written, and the update counts
+    /// `failed` here. A committed update gets no answer and counts `unknown`, once.
     /// The sender goes under the lock, so the query sees either this end gone or its own close
     /// first.
     fn drop(&mut self) {
         let Some(sender) = self.sender.take() else {
             return;
         };
-        let mut pending = lock(&self.pending);
+        let mut shared = lock(&self.shared);
         if sender.is_closed()
-            && let Some(row) = pending.take()
+            && let Some(row) = shared.pending.take()
         {
-            row.record(UpdateAnswer::failed());
+            row.record(shared.dropped());
         }
         drop(sender);
-        drop(pending);
+        drop(shared);
     }
 }
 
@@ -381,7 +468,7 @@ pub(crate) enum Logged {
 /// The query path's end of one request, while it waits for the code.
 struct Waiting {
     answer: oneshot::Receiver<UpdateAnswer>,
-    pending: Shared,
+    shared: Shared,
     /// Set by [`Waiting::finish`], after which the drop leaves what is shared alone.
     finished: bool,
 }
@@ -391,25 +478,35 @@ impl Waiting {
     /// row and counts the update then, so the applier does neither. Where the applier still holds
     /// the request, the query path writes the row alone, and the applier counts the update
     /// ([`Pending`]). Nobody reads an answer that comes after this.
+    ///
+    /// An answer of the applier goes out as it is, a SERVFAIL too: the applier knows that this very
+    /// update did not take effect, whatever else puts the zone in doubt. Where there is none, the
+    /// query path picks here between its own SERVFAIL and no answer. No answer counts here, once, as
+    /// `unknown`, so what the applier does with the update after it counts nothing.
     fn finish(mut self, got: Option<UpdateAnswer>) -> Asked {
-        let mut pending = lock(&self.pending);
+        let mut shared = lock(&self.shared);
         let late = match got {
             Some(answer) => Ok(answer),
             None => self.answer.try_recv(),
         };
         let asked = match late {
-            Ok(answer) => Asked::now(answer).with_row(pending.take()),
+            Ok(answer) => Asked::now(answer).with_row(shared.pending.take()),
             // The applier dropped the request unanswered, or the channel gave it back.
             Err(oneshot::error::TryRecvError::Closed) => {
-                Asked::now(UpdateAnswer::failed()).with_row(pending.take())
+                Asked::now(shared.unanswered()).with_row(shared.pending.take())
             }
             Err(oneshot::error::TryRecvError::Empty) => {
-                let (counted_later, row) = match pending.as_mut() {
-                    Some(owed) => (owed.count, owed.row.take().map(|(_, row)| row)),
+                let answer = shared.unanswered();
+                let counted_now = answer.result == UpdateResult::Unknown;
+                let (counted_later, row) = match shared.pending.as_mut() {
+                    Some(owed) => {
+                        owed.count &= !counted_now;
+                        (owed.count, owed.row.take().map(|(_, row)| row))
+                    }
                     None => (false, None),
                 };
                 Asked {
-                    answer: UpdateAnswer::failed(),
+                    answer,
                     counted_later,
                     row,
                 }
@@ -417,7 +514,7 @@ impl Waiting {
         };
         self.answer.close();
         self.finished = true;
-        drop(pending);
+        drop(shared);
         asked
     }
 }
@@ -428,22 +525,22 @@ impl Drop for Waiting {
     /// row gets SERVFAIL. With neither, the receiver closes under the lock, and the applier writes
     /// the row as it answers or drops the request.
     fn drop(&mut self) {
-        let mut pending = lock(&self.pending);
-        if self.finished || pending.is_none() {
+        let mut shared = lock(&self.shared);
+        if self.finished || shared.pending.is_none() {
             return;
         }
         let answer = match self.answer.try_recv() {
             Ok(answer) => Some(answer),
-            Err(oneshot::error::TryRecvError::Closed) => Some(UpdateAnswer::failed()),
+            Err(oneshot::error::TryRecvError::Closed) => Some(shared.dropped()),
             Err(oneshot::error::TryRecvError::Empty) => None,
         };
         if let Some(answer) = answer
-            && let Some(row) = pending.take()
+            && let Some(row) = shared.pending.take()
         {
             row.record(answer);
         }
         self.answer.close();
-        drop(pending);
+        drop(shared);
     }
 }
 
@@ -469,6 +566,8 @@ struct Queues {
     latest: HashMap<ZoneId, Instant>,
     /// How many freezes of each zone have closed its queue and not opened it yet.
     closed: HashMap<ZoneId, usize>,
+    /// The owners of the doubt of each zone, and no entry for a zone with none.
+    doubts: HashMap<ZoneId, Vec<DoubtOwner>>,
 }
 
 impl Updates {
@@ -486,10 +585,27 @@ impl Updates {
         }
     }
 
+    /// `verdict` on an update of `zone` that its policy let in, as the query path picks it now. A
+    /// stopped or a frozen zone says that nothing took effect, so it says nothing where the zone is
+    /// in doubt. No other verdict changes.
+    pub(crate) fn picked(&self, zone: &ZoneId, verdict: Verdict) -> Verdict {
+        let own = match verdict {
+            Verdict::Stopped => UpdateAnswer::failed(),
+            Verdict::Frozen => UpdateAnswer::frozen(),
+            _ => return verdict,
+        };
+        let picked = doubt::picked(&self.queues, zone, own);
+        match picked.result {
+            UpdateResult::Unknown => Verdict::Applied(picked),
+            _ => verdict,
+        }
+    }
+
     /// Send `update` to the command applier and wait for its answer until `deadline`. A failed
     /// SERVFAIL where the queue of the zone is full, where nothing receives the channel, and where
     /// the deadline passes first. An answer that is there when this wakes is the answer, even where
-    /// the deadline passed meanwhile, because the change it reports happened.
+    /// the deadline passed meanwhile, because the change it reports happened. No answer in the place
+    /// of each of these SERVFAIL, and of the REFUSED of a freeze, where the zone is in doubt.
     ///
     /// `pending` is the row and the count of the update. The caller writes the row once this
     /// returns, and counts the update unless the answer says that the applier does. Where the
@@ -504,27 +620,35 @@ impl Updates {
         pending: Option<Pending>,
     ) -> Asked {
         // Each early answer gives back the row of the arrival, as `finish` does.
+        let early =
+            |own, pending| Asked::now(doubt::picked(&self.queues, &zone, own)).with_row(pending);
         if deadline <= Instant::now() {
-            return Asked::now(UpdateAnswer::failed()).with_row(pending);
+            return early(UpdateAnswer::failed(), pending);
         }
         let place = match Place::take(&self.queues, &zone, deadline) {
             Ok(place) => place,
             Err(Shut::Full) => {
                 tracing::debug!(%zone, "an update found the queue of its zone full");
-                return Asked::now(UpdateAnswer::failed()).with_row(pending);
+                return early(UpdateAnswer::failed(), pending);
             }
             Err(Shut::Freezing) => {
                 tracing::debug!(%zone, "an update came while the zone freezes");
-                return Asked::now(UpdateAnswer::frozen()).with_row(pending);
+                return early(UpdateAnswer::frozen(), pending);
             }
         };
-        let (mut request, answer) = UpdateRequest::new(zone, update, sender, transport, deadline);
+        let shared = SharedRow::new(pending, &self.queues, &zone);
+        let (mut request, answer) = UpdateRequest::sharing(
+            Arc::clone(&shared),
+            zone,
+            update,
+            sender,
+            transport,
+            deadline,
+        );
         request.place = Some(place);
-        let pending = Arc::new(Mutex::new(pending));
-        request.reply.pending = Arc::clone(&pending);
         let mut waiting = Waiting {
             answer,
-            pending,
+            shared,
             finished: false,
         };
         // A request that the channel gives back drops with the query still waiting, so its
@@ -597,6 +721,18 @@ impl UpdateQueue {
         }
     }
 
+    /// Put `zone` in doubt for `owner`, until the [`Doubt`] drops: for a command that no update of
+    /// the channel brought, and for the start. An update takes its own by [`Reply::commit`].
+    pub fn doubt(&self, zone: &ZoneId, owner: DoubtOwner) -> Doubt {
+        Doubt::begin(&self.queues, zone.clone(), owner)
+    }
+
+    /// Whether the result of a command of `zone` is not known, so the query path tells no update of
+    /// it that nothing took effect.
+    pub fn in_doubt(&self, zone: &ZoneId) -> bool {
+        doubt::holds(&self.queues, zone)
+    }
+
     /// [`UpdateRequest::new`], with a place in this queue, or `None` where the queue of the zone
     /// is full: for a test of the other end of the channel that counts what waits.
     pub fn request(
@@ -608,7 +744,9 @@ impl UpdateQueue {
         deadline: Instant,
     ) -> Option<(UpdateRequest, oneshot::Receiver<UpdateAnswer>)> {
         let place = Place::take(&self.queues, &zone, deadline).ok()?;
-        let (mut request, answer) = UpdateRequest::new(zone, update, sender, transport, deadline);
+        let shared = SharedRow::new(None, &self.queues, &zone);
+        let (mut request, answer) =
+            UpdateRequest::sharing(shared, zone, update, sender, transport, deadline);
         request.place = Some(place);
         Some((request, answer))
     }
@@ -705,11 +843,18 @@ pub(crate) enum Verdict {
     /// record of an unknown version stays here too, and its answer is BADVERS.
     Allowed,
     /// The command applier answered the update with this, or the queue of its zone, the channel
-    /// or the deadline did with a failed SERVFAIL.
+    /// or the deadline did with a failed SERVFAIL. An answer whose result is
+    /// [`UpdateResult::Unknown`] is not sent, and an update of a stopped or a frozen zone in doubt
+    /// has this verdict too.
     Applied(UpdateAnswer),
 }
 
 impl Verdict {
+    /// Whether the client gets no answer, because the result is not known.
+    pub(crate) fn is_silent(self) -> bool {
+        matches!(self, Self::Applied(answer) if answer.result == UpdateResult::Unknown)
+    }
+
     /// The code of the response.
     pub(crate) fn rcode(self) -> Rcode {
         match self {

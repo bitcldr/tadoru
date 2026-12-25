@@ -79,6 +79,10 @@ pub enum UpdateFailed {
     /// `received`, because its removal reads that row.
     #[error("{reason}")]
     Unsettled { reason: String },
+    /// The zone is signed, and the result of this update, or of a command before it, is not known.
+    /// The client gets no answer, because SERVFAIL says that nothing took effect.
+    #[error("{reason}")]
+    NotKnown { reason: String },
     /// The command itself failed: a repeated identifier that has not settled, an identifier of
     /// a change of the configuration, or a failure of the ledger.
     #[error("{0}")]
@@ -118,14 +122,17 @@ impl UpdateFailed {
         }
     }
 
-    /// The code of the answer to the client.
+    /// The code of the answer to the client. For [`UpdateFailed::NotKnown`], which gets no answer,
+    /// the code of its row in the query log.
     pub fn rcode(&self) -> Rcode {
         match self {
             Self::Refused { rcode, .. } => *rcode,
             Self::Waits { .. } | Self::Frozen { .. } => Rcode::REFUSED,
-            Self::Failed { .. } | Self::Unsettled { .. } | Self::Command(_) | Self::Abandoned => {
-                Rcode::SERVFAIL
-            }
+            Self::Failed { .. }
+            | Self::Unsettled { .. }
+            | Self::NotKnown { .. }
+            | Self::Command(_)
+            | Self::Abandoned => Rcode::SERVFAIL,
         }
     }
 

@@ -376,6 +376,7 @@ finding	b	crates/pipeline/src/transfer/fuzzing.rs	stream_for_fuzzing	a statement
 finding	b	crates/pipeline/src/tsig.rs	tsig_step	a statement under cfg(test): forwards
 finding	b	crates/pipeline/src/tsig.rs	tsig_step	a statement under cfg(test): forwards
 finding	b	crates/pipeline/src/tsig.rs	unix_now	a statement under cfg(any(test, fuzzing)): if let Some
+finding	b	crates/pipeline/src/update.rs	commit	a statement under cfg(test): doubt::gate::run
 finding	b	crates/pipeline/src/update/book.rs	-	a field under cfg(test): pub
 finding	b	crates/pipeline/src/update/book.rs	default	a statement under cfg(test): holds: Arc::default
 finding	b	crates/pipeline/src/update/forward.rs	forwarded	a statement under cfg(test): -

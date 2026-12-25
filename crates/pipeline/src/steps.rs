@@ -57,9 +57,14 @@ impl DnsService {
                 let unspoken = read
                     .edns()
                     .is_some_and(|edns| edns.version > Edns::SUPPORTED_VERSION);
+                let held = zones.covering_in(&read.zone().name, zone::Origin::Operator);
+                let verdict = match (&self.inner.updates, held, unspoken) {
+                    (Some(updates), Some(zone), false) => updates.picked(zone.id(), verdict),
+                    _ => verdict,
+                };
                 if let (update::Verdict::Allowed, Some(updates), false) =
                     (verdict, &self.inner.updates, unspoken)
-                    && let Some(zone) = zones.covering_in(&read.zone().name, zone::Origin::Operator)
+                    && let Some(zone) = held
                 {
                     let request = read.clone().into_owned();
                     // The row and the count for the case where this future drops while it
@@ -90,7 +95,8 @@ impl DnsService {
 
     /// The second half of the branch of opcode 5, after the ask: the answer, its row, the count of
     /// the update by its result, and the counts of the answer. `charged` says whether the table of
-    /// strangers charged the update already, as the forward of an update does before it sends.
+    /// strangers charged the update already, as the forward of an update does before it sends. An
+    /// update whose result is not known gets its row and its count, and no answer.
     pub(crate) fn update_written(
         &self,
         query: &[u8],
@@ -131,6 +137,14 @@ impl DnsService {
                 "result" => update::result_of(verdict, rcode).label(),
             )
             .increment(1);
+        }
+        // The choice came with the answer, so nothing asks here whether the zone is still in doubt.
+        if verdict.is_silent() {
+            tracing::debug!(
+                "an update got no answer, because the result of a change of its zone is not known"
+            );
+            out.clear();
+            return Streamed::Once(Response::Drop);
         }
         // A signed answer over UDP to a sender outside the recursion list meets the table of
         // strangers, as every signed answer does. Past it the answer goes no more, and the update
