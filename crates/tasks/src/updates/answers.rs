@@ -40,3 +40,12 @@ fn a_result_that_is_not_known_is_no_answer() {
     }
     assert_eq!(given(UpdateFailed::Abandoned), None);
 }
+
+/// Wait until `done`, at most 20 seconds.
+pub(super) async fn until(what: &str, done: impl Fn() -> bool) {
+    let started = std::time::Instant::now();
+    while !done() {
+        assert!(started.elapsed().as_secs() < 20, "{what}");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+}

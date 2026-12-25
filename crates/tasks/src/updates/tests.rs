@@ -316,11 +316,8 @@ async fn a_freeze_waits_for_an_update_in_the_queue_and_it_applies_first() {
             )
         }
     });
-    // The freeze waits on the queue now, and holds no lock: the applier takes the update.
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-    assert!(!freezing.is_finished(), "the freeze waits for the queue");
-    // The queue is closed while it waits: a later update of the zone takes no place, and the
-    // query path refuses it as frozen, while the one before goes on.
+    // The queue is closed while the freeze waits: a later update of the zone takes no place, and
+    // the query path refuses it as frozen, while the one before goes on.
     let later = || {
         queue.request(
             zone::ZoneId::new("home-arpa").unwrap(),
@@ -330,7 +327,9 @@ async fn a_freeze_waits_for_an_update_in_the_queue_and_it_applies_first() {
             tokio::time::Instant::now() + std::time::Duration::from_secs(30),
         )
     };
-    assert!(later().is_none(), "the closed queue takes no update");
+    super::answers::until("the closed queue takes no update", || later().is_none()).await;
+    // The freeze waits on the queue now, and holds no lock: the applier takes the update.
+    assert!(!freezing.is_finished(), "the freeze waits for the queue");
     assert_eq!(queue.waiting(&zone::ZoneId::new("home-arpa").unwrap()), 1);
     let (channel, receiver) = mpsc::unbounded_channel();
     channel.send(waiting).unwrap();
@@ -873,12 +872,9 @@ async fn an_abandoned_request_holds_its_place_until_it_is_dropped() {
     let (channel, receiver) = mpsc::unbounded_channel();
     channel.send(abandoned).unwrap();
     let (timer, stop, seen) = timer_of(&manager, &queue);
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    super::answers::until("two ticks", || seen.lock().unwrap().len() > 1).await;
     let ticks = seen.lock().unwrap().clone();
-    assert!(
-        ticks.len() > 1 && ticks.iter().all(|busy| *busy),
-        "{ticks:?}"
-    );
+    assert!(ticks.iter().all(|busy| *busy), "{ticks:?}");
     assert_eq!(live.revision(), before, "no checkpoint while it waits");
     let answering = tokio::spawn(answer(Arc::clone(&manager), receiver));
     past(&live, before).await;
