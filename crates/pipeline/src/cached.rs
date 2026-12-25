@@ -662,10 +662,12 @@ impl DnsService {
                     // the question is forgotten finds the answer there rather than asking again. A
                     // waiter that joined before then reads it off the flight. A prefetch reads
                     // nothing, so its answer counts for the clients that joined it alone.
-                    leader.finish(Arc::new(fetched));
-                    // The client's place among its resolutions in flight comes back when the
-                    // resolution ends, whether or not that client is still waiting.
+                    // The places of this resolution, under the cap and among those of its client
+                    // in flight, come back here, whether or not that client still waits. They come
+                    // back before the answer goes out, so a client that has its answer finds its
+                    // places free. No await lies between the two steps.
                     drop(resolving);
+                    leader.finish(Arc::new(fetched));
                 });
                 Refresh::Leader(answer)
             }

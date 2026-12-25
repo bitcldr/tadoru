@@ -446,6 +446,42 @@ async fn the_server_cap_is_exact_and_given_back() {
     assert_eq!(Message::parse(&out).unwrap().rcode(), Rcode::NOERROR);
 }
 
+/// The places of a lookup are free when its answer goes out, the one under the cap and the one of
+/// its client. The hook runs on the task of the leader, after the send and before it ends.
+#[cfg(debug_assertions)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_place_is_free_before_the_answer_goes_out() {
+    let (upstream, _) = slow_upstream(Duration::from_millis(10), [203, 0, 113, 5]).await;
+    let service = capped(upstream, 1);
+    let rates = tadoru_core::RateLimits::new(1000, Vec::new()).with_resolutions(1000, 1);
+    let running = settings_of(&service);
+    let service = service.built_with(Settings {
+        rates: rates.clone(),
+        ..running
+    });
+    let flights = Arc::clone(&service.inner.policy.load().asking);
+    let (capacity, table) = (
+        Arc::clone(&service.inner.capacity),
+        Arc::clone(&service.inner.rates),
+    );
+    let (sent, seen) = tokio::sync::oneshot::channel();
+    flights.after_send(move || {
+        let client = "192.0.2.1".parse().unwrap();
+        let free = table
+            .start_resolution(client, &rates, Instant::now())
+            .is_ok();
+        let _ = sent.send((capacity.running(), free));
+    });
+    let (response, _) = ask(&service, &named("warm.example.com"), Transport::Udp).await;
+    assert_eq!(response, Response::Answered);
+    let (running, free) = tokio::time::timeout(Duration::from_secs(5), seen)
+        .await
+        .expect("the flight finished within 5 s")
+        .expect("the hook ran");
+    assert_eq!(running, 0, "the place under the cap");
+    assert!(free, "the place of the client");
+}
+
 /// A client that goes away mid-resolution leaves the count where it was, because the
 /// leader's task holds the place until the resolution ends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
