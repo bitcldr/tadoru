@@ -1702,6 +1702,7 @@ fn resume_clock(roots: &Roots) -> Result<(), String> {
     let resumed = zone_store::zone_clock::resume_stopped(&roots.state.path, sample, gate)
         .map_err(|refused| resume_refused(&refused))?;
     println!("{}", resumed_line(resumed.held_before));
+    println!("{RESUME_AGAIN}");
     Ok(())
 }
 
@@ -1725,6 +1726,10 @@ fn resume_clock_online(server: &crate::socket::Running) -> Result<(), String> {
     println!("{}", resumed_line(held_before));
     Ok(())
 }
+
+/// What a resume with the server stopped cannot do: the next start opens an outage again, which only
+/// a resume ends where no time client sets the clock.
+const RESUME_AGAIN: &str = "on a host with no time client, run it again once the server runs";
 
 /// The line of a resume that ended a hold, or found none.
 fn resumed_line(held_before: bool) -> &'static str {

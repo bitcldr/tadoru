@@ -71,6 +71,23 @@ pub fn watch(gate: Arc<ClockGate>, live: Arc<settings::Live>) {
     });
 }
 
+/// The active revision with the witness file that it names, for the zone clock, and no file before
+/// a revision is active. [`watch`] begins before that, so its first looks go to the default file,
+/// and the gate keeps what they saw: the edits that the start judges need it that early. A
+/// signature must not rest on that file where the revision names another one, so the zone clock looks on its
+/// own.
+pub fn active_witness(
+    live: Arc<settings::Live>,
+) -> impl Fn() -> (tadoru_core::Revision, Option<std::path::PathBuf>) + Send + Sync + 'static {
+    move || {
+        let snapshot = live.snapshot();
+        let active = snapshot.revision.value() != settings::Live::NOTHING_PUBLISHED;
+        let file = snapshot.node.clock_synchronized_file();
+        let file = file.filter(|_| active).map(std::path::Path::to_path_buf);
+        (snapshot.revision, file)
+    }
+}
+
 /// One line per change of the verdict, by the table of the clock sanity gate.
 fn report(verdict: Clock, witnessed: bool, gate: &ClockGate, now: SystemTime) {
     let report = gate.report(now, Instant::now());
@@ -127,6 +144,48 @@ mod tests {
             later,
             "a clock past the floor is read as it is"
         );
+    }
+
+    /// The zone clock takes no witness before a revision is active, though the settings of the start
+    /// name one, and then the file of each revision that becomes active.
+    #[test]
+    fn the_zone_clock_asks_the_file_of_the_active_revision() {
+        let dir = tempfile::tempdir().unwrap();
+        let (file, other) = (dir.path().join("set"), dir.path().join("other"));
+        let snapshot = |revision, path: &std::path::Path| {
+            let text = format!("clock_synchronized_file = \"{}\"\n", path.display());
+            let toml = dir.path().join("node.toml");
+            std::fs::write(&toml, text).unwrap();
+            let node = settings::Node::read(&toml).unwrap();
+            settings::Snapshot {
+                revision: tadoru_core::Revision::new(revision),
+                node,
+                ..settings::Snapshot::clone(&settings::Live::starting().snapshot())
+            }
+        };
+        let live = Arc::new(settings::Live::new(snapshot(0, &other)));
+        let witness = active_witness(Arc::clone(&live));
+        assert_eq!(witness().1, None, "no revision is active");
+        for (revision, path) in [(1, &file), (2, &other)] {
+            live.publish(snapshot(revision, path));
+            let active = tadoru_core::Revision::new(revision);
+            assert_eq!(witness(), (active, Some(path.clone())));
+        }
+    }
+
+    /// The server gives the zone clock that file and nothing else. The verdict shows in no answer
+    /// of the server yet, so this reads the call.
+    #[test]
+    fn the_server_gives_the_zone_clock_the_file_of_the_active_revision() {
+        let source = include_str!("main.rs");
+        let mut calls = source.split("= zone_clock::start(").skip(1);
+        let (call, _) = calls.next().unwrap().split_once(");\n").unwrap();
+        let given: Vec<&str> = call.lines().map(str::trim).collect();
+        assert_eq!(
+            given[4], "clock::active_witness(Arc::clone(live)),",
+            "{call}"
+        );
+        assert_eq!(calls.count(), 0, "one start");
     }
 
     /// The gate this process runs with reads that floor: a clock before it is wrong.

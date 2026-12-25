@@ -1281,7 +1281,9 @@ is refused. The resume also ends the outage of a stopped server. So the clock ho
 whose expiry time fell while the server was stopped. While the server runs, the command goes to it
 over the socket. With the server stopped, the command takes the state root and writes `aging.clock`
 itself. A damaged `aging.clock` goes to `aging.clock.damaged` first. A resume makes no command in
-the ledger: its record is a line of the log.
+the ledger: its record is a line of the log. On a host where no time client sets the clock, run the
+command again once the server runs. Each start opens a new outage there, and only a resume ends it.
+With the server stopped, the command prints a second line that says so.
 
 ```bash
 tadoru zone clock resume

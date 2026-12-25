@@ -6,15 +6,19 @@
 //! because a write syncs the disk. The scheduler of the expiry sweep reads the clock that
 //! this module runs.
 
-use std::path::Path;
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+mod witness;
 
-use tadoru_core::ClockGate;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use tadoru_core::{ClockGate, Revision};
 use zone_store::zone_clock::{
-    ClockGone, ClockUnread, Found, HoldEnd, Reading, Reliance, SharedClock, Started, Step, Tick,
-    Unwritten, ZoneClock,
+    ClockGone, ClockUnread, Found, HoldEnd, Reading, Reliance, Sample, SharedClock, SigningGate,
+    Started, Step, Tick, Unwritten, ZoneClock,
 };
+
+use witness::Witness;
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::zone_clock";
@@ -27,6 +31,7 @@ pub const EVERY: Duration = Duration::from_secs(60);
 pub struct Running {
     pub shared: Arc<SharedClock>,
     ticking: tokio::task::JoinHandle<()>,
+    watching: tokio::task::JoinHandle<()>,
 }
 
 /// What the zones of the active generation say: a zone with `record_expiry`, frozen or stopped
@@ -39,20 +44,58 @@ pub fn reliance(zones: &zone::Zones) -> Reliance {
 }
 
 /// Start the clock on `state_root`, with the gate of the process, and its tick every `every`:
-/// [`EVERY`] in the server.
+/// [`EVERY`] in the server. `active_witness` gives the active revision and the path that it names
+/// as the witness of a set clock, from memory. The signatures and the waits ask that file, and not
+/// the witness of the gate.
 pub fn start(
     state_root: &Path,
     zones: &zone::Zones,
     gate: Arc<ClockGate>,
+    active_witness: impl Fn() -> (Revision, Option<PathBuf>) + Send + Sync + 'static,
     every: Duration,
 ) -> Running {
-    let (clock, started) = ZoneClock::start(state_root, Reading::now(), reliance(zones));
+    let witness = Witness::at_start(active_witness, Path::try_exists);
+    start_on(state_root, zones, gate, witness, every, Reading::now)
+}
+
+/// [`start`] on a host whose clocks `sample` reads, after the first look for the witness.
+fn start_on(
+    state_root: &Path,
+    zones: &zone::Zones,
+    gate: Arc<ClockGate>,
+    witness: Witness,
+    every: Duration,
+    sample: impl Fn() -> Sample + Send + Sync + 'static,
+) -> Running {
+    let (clock, started) = ZoneClock::start(state_root, sample(), reliance(zones));
     log_started(&started, clock.hold().map(|hold| hold.ends()));
-    let shared = Arc::new(SharedClock::new(clock, Reading::now, move |wall| {
-        gate.clock(wall, Instant::now())
-    }));
+    let witness = Arc::new(witness);
+    let signing = signing_judge(Arc::clone(&gate), Arc::clone(&witness));
+    let shared = SharedClock::new(clock, sample, move |wall| gate.clock(wall, Instant::now()))
+        .with_signing_judge(signing);
+    let shared = Arc::new(shared);
     let ticking = tokio::spawn(ticks(Arc::clone(&shared), every));
-    Running { shared, ticking }
+    let watching = tokio::spawn(witness::watch(witness));
+    Running {
+        shared,
+        ticking,
+        watching,
+    }
+}
+
+/// The judge of a signature: the floor and the grace window of `gate`, with the word of `witness`
+/// in the place of the witness of the gate.
+fn signing_judge(
+    gate: Arc<ClockGate>,
+    witness: Arc<Witness>,
+) -> impl Fn(SystemTime) -> SigningGate + Send + Sync {
+    move |wall| {
+        let word = witness.word();
+        SigningGate {
+            clock: gate.clock_with(wall, Instant::now(), word.seen),
+            came: word.came,
+        }
+    }
 }
 
 /// Tick `shared` every `every`, the first time `every` after the start, until the stop.
@@ -84,6 +127,8 @@ impl Running {
     /// The clean stop: the tick ends first, then the clock clears its running mark. No write of
     /// the clock follows.
     pub async fn stop(self) {
+        // Its look can hang on a bad mount, so the stop does not wait for it.
+        self.watching.abort();
         self.ticking.abort();
         let _ = self.ticking.await;
         let shared = self.shared;

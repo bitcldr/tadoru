@@ -187,6 +187,10 @@ fn the_zone_clock_runs_with_the_server_and_resumes() {
     let (ok, said) = resume(&dir, &runtime);
     assert!(ok, "the resume with the server stopped: {said}");
     assert!(said.contains("was not held"), "{said}");
+    assert!(
+        said.contains("on a host with no time client, run it again once the server runs"),
+        "{said}"
+    );
     let after = clock_file(&dir);
     assert!(
         after.contains("running = false") && after.contains("held = false"),

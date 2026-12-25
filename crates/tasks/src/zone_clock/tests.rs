@@ -4,12 +4,14 @@
 //! at a short interval of real time, and the host moves by hand, so each test waits for an outcome
 //! with a deadline. A loop that never ticks fails each test at its deadline.
 
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tadoru_core::Clock;
-use zone_store::zone_clock::{ClockFile, HoldEnd, Reading, Sample, Stored, read};
+use zone_store::zone_clock::{
+    Ask, Cause, ClockFile, HoldEnd, NoSigning, Reading, Sample, Stored, read,
+};
 
 use super::*;
 
@@ -244,6 +246,7 @@ async fn the_stop_ends_the_loop_and_clears_the_mark() {
     let running = Running {
         shared: Arc::clone(&shared),
         ticking: tokio::spawn(ticks(Arc::clone(&shared), QUICK)),
+        watching: tokio::spawn(async {}),
     };
     ticks_more(&controls, 2).await;
     running.stop().await;
@@ -285,7 +288,7 @@ async fn the_start_runs_its_tick_and_the_stop_ends_it() {
         std::time::Instant::now(),
         Duration::ZERO,
     ));
-    let running = start(dir.path(), &zones, gate, QUICK);
+    let running = start(dir.path(), &zones, gate, || (Revision::new(1), None), QUICK);
     assert!(stored(dir.path()).running(), "the start writes the mark");
     tokio::time::sleep(5 * QUICK).await;
     assert!(!running.ticking.is_finished(), "the task ticks");
@@ -382,4 +385,181 @@ async fn a_write_that_takes_ends_the_limit_of_the_warning() {
         "{}",
         kept.text()
     );
+}
+
+/// The file of the active revision decides for a signature, and not the witness that the gate holds,
+/// which can be the default file. The grace window holds then too, a shorter one of a later revision
+/// as well, and the floor comes first.
+#[test]
+fn a_signature_asks_the_witness_of_the_active_revision() {
+    let floor = SystemTime::UNIX_EPOCH + Duration::from_secs(1_790_000_000);
+    let after = floor + MINUTE;
+    let gate = Arc::new(ClockGate::new(floor, Instant::now(), 10 * MINUTE));
+    let judge = |there: bool| {
+        let witness = Witness::at_start(|| named("set"), move |_| Ok(there));
+        signing_judge(Arc::clone(&gate), Arc::new(witness))
+    };
+    let (absent, there) = (judge(false), judge(true));
+    gate.witness();
+    assert_eq!(gate.clock(after, Instant::now()), Clock::Synchronized);
+    assert_eq!(absent(after), Clock::Unconfirmed.into());
+    assert_eq!(there(after), Clock::Synchronized.into());
+    assert_eq!(there(floor - MINUTE), Clock::Wrong.into());
+    gate.shorten(Duration::ZERO);
+    assert_eq!(absent(after), Clock::Assumed.into());
+    assert_eq!(there(after), Clock::Synchronized.into());
+}
+
+/// A grace window that ended before the zone clock started does not begin again for signatures.
+#[test]
+fn a_grace_window_that_ended_does_not_start_again() {
+    let second = Duration::from_secs(1);
+    let started = Instant::now().checked_sub(2 * second).unwrap();
+    let gate = Arc::new(ClockGate::new(UNIX_EPOCH, started, second));
+    let witness = Witness::at_start(|| named("set"), |_| Ok(false));
+    let judge = signing_judge(gate, Arc::new(witness));
+    assert_eq!(judge(at(T)), Clock::Assumed.into());
+}
+
+/// The first revision, which names `path`.
+fn named(path: &str) -> (Revision, Option<PathBuf>) {
+    (Revision::new(1), Some(path.into()))
+}
+
+/// Whether the clock refuses a signature now, and why.
+fn refused(running: &Running) -> Option<NoSigning> {
+    let look = running
+        .shared
+        .with_signing_time(Ask::default(), |now| now.signing);
+    look.unwrap().err()
+}
+
+/// The clock that the server starts gives no signature on the default witness file alone, where the
+/// active revision names another file that is not there. The gate says `Synchronized` meanwhile, as
+/// the rest of the server needs it. The file of the revision then lets the clock sign.
+#[tokio::test]
+async fn the_default_witness_alone_gives_no_signature() {
+    let dir = tempfile::tempdir().unwrap();
+    let gate = Arc::new(ClockGate::new(UNIX_EPOCH, Instant::now(), 10 * MINUTE));
+    gate.witness();
+    let file = dir.path().join("set");
+    let named = file.clone();
+    let running = start(
+        dir.path(),
+        &zone::Zones::default(),
+        Arc::clone(&gate),
+        move || (Revision::new(1), Some(named.clone())),
+        EVERY,
+    );
+    let unconfirmed = NoSigning::Gate(Clock::Unconfirmed);
+    assert_eq!(refused(&running), Some(unconfirmed));
+    assert_eq!(
+        gate.clock(SystemTime::now(), Instant::now()),
+        Clock::Synchronized
+    );
+    std::fs::write(&file, "").unwrap();
+    until("the witness", || refused(&running).is_none()).await;
+    running.stop().await;
+}
+
+/// The clock began an hour behind its file, and then a time client set it. Only a run whose start
+/// surely found no witness takes that as right: not one whose first look failed, and not one with
+/// a later revision, which names another file, or the same one after another between two looks.
+#[tokio::test]
+async fn only_a_witness_that_came_in_this_run_closes_a_gap() {
+    type Look = fn() -> std::io::Result<bool>;
+    let failed: Look = || Err(std::io::ErrorKind::PermissionDenied.into());
+    let cases: [(&str, Look, (u64, &str), bool); 5] = [
+        ("absent", || Ok(false), (1, "set"), true),
+        ("there", || Ok(true), (1, "set"), false),
+        ("not readable", failed, (1, "set"), false),
+        ("another file", || Ok(false), (2, "other"), false),
+        ("away and back", || Ok(false), (3, "set"), false),
+    ];
+    for (case, first, (revision, last), closes) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let (before, _) =
+            ZoneClock::start(dir.path(), Reading::new(at(T), HOUR), Reliance::Nothing);
+        before.stop(Reading::new(at(T), HOUR)).unwrap();
+        let host = Controls::new(at(T) - HOUR);
+        let revisions = Arc::new(Mutex::new(named("set")));
+        let there = Arc::new(AtomicBool::new(false));
+        let (active, came) = (Arc::clone(&revisions), Arc::clone(&there));
+        let witness = Witness::at_start(
+            move || active.lock().unwrap().clone(),
+            move |_| match came.load(Ordering::SeqCst) {
+                true => Ok(true),
+                false => first(),
+            },
+        );
+        let clocks = host.clone();
+        let running = start_on(
+            dir.path(),
+            &zone::Zones::default(),
+            Arc::new(ClockGate::new(UNIX_EPOCH, Instant::now(), 10 * MINUTE)),
+            witness,
+            EVERY,
+            move || clocks.reading().into(),
+        );
+        *revisions.lock().unwrap() = (Revision::new(revision), Some(last.into()));
+        there.store(true, Ordering::SeqCst);
+        host.jump(HOUR + MINUTE);
+        let expected = match closes {
+            true => None,
+            false => Some(NoSigning::Held(Cause::Gap)),
+        };
+        until(case, || {
+            !matches!(refused(&running), Some(NoSigning::Gate(_)))
+        })
+        .await;
+        assert_eq!(refused(&running), expected, "{case}");
+        running.stop().await;
+    }
+}
+
+/// A look at the file that hangs stops no read of the limit, no look of a signer, no resume, no tick
+/// and no stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_look_that_hangs_stops_nothing_of_the_clock() {
+    let dir = tempfile::tempdir().unwrap();
+    let (looks, release) = (
+        Arc::new(AtomicU32::new(0)),
+        std::sync::mpsc::channel::<()>(),
+    );
+    let (count, hangs) = (Arc::clone(&looks), Mutex::new(release.1));
+    let witness = Witness::at_start(
+        || named("set"),
+        move |_| {
+            // The first look is the one of the start.
+            if count.fetch_add(1, Ordering::SeqCst) > 0 {
+                let _ = hangs.lock().unwrap().recv();
+            }
+            Ok(false)
+        },
+    );
+    let host = Controls::new(at(T));
+    let running = start_on(
+        dir.path(),
+        &zone::Zones::default(),
+        Arc::new(ClockGate::new(UNIX_EPOCH, Instant::now(), Duration::ZERO)),
+        witness,
+        EVERY,
+        move || host.reading().into(),
+    );
+    until("the look that hangs", || looks.load(Ordering::SeqCst) == 2).await;
+    let shared = Arc::clone(&running.shared);
+    let calls = tokio::task::spawn_blocking(move || {
+        shared.with_limit(|limit| limit.is_ok()).unwrap()
+            && shared
+                .with_signing_time(Ask::default(), |now| now.signing.is_ok())
+                .unwrap()
+            && shared.resume().is_ok()
+            && shared.tick().is_ok()
+    });
+    let calls = tokio::time::timeout(DEADLINE, calls).await;
+    let stop = tokio::time::timeout(DEADLINE, running.stop()).await;
+    assert_eq!(looks.load(Ordering::SeqCst), 2, "the look still hangs");
+    drop(release.0);
+    assert!(calls.unwrap().unwrap());
+    stop.unwrap();
 }

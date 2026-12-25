@@ -15,25 +15,35 @@
 //! It fails closed: a missing file where a zone relies on the clock, and a file that does not
 //! read, hold it until the resume. A start after a stop opens the outage of the stopped server,
 //! and [`ZoneClock::limit`] keeps the records of the outage until it ends.
+//!
+//! The clock also says when a signature can be made ([`SharedClock::with_signing_time`]) and how much
+//! time a wait has proved ([`Wait`]). For these it keeps a record of its own, with each cause
+//! ([`Cause`]) and its own quiet hour, which changes nothing of the hold.
 
 mod boot;
 mod file;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod hooks;
 mod shared;
+mod signing;
+mod wait;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tadoru_core::Clock;
 
+use boot::BootId;
 pub use boot::COUNTS_SUSPEND;
 use file::{Aside, set_aside};
 pub use file::{
     ClockFile, ClockUnread, DAMAGED, FILE, Failed, Hold, HoldEnd, NEW, Stored, Unwritten, read,
     write,
 };
-pub use shared::{ClockGone, ClockSnapshot, SharedClock, resume_stopped};
+pub use shared::{ClockGone, ClockSnapshot, NO_TIME_WITNESS, SharedClock, resume_stopped};
+use signing::Record;
+pub use signing::{Ask, Cause, Causes, Moment, NoSigning, SigningGate, SigningTime, WaitBlocked};
+pub use wait::{Evidence, Looked, NotYet, StoredWait, Wait, WaitLook, WaitUnread, Why};
 
 /// One reading of the wall clock and the boot-time clock, taken together.
 ///
@@ -158,6 +168,8 @@ pub struct ZoneClock {
     /// The file on the disk did not read, and the clock does not write over it. The file itself
     /// holds the clock over a restart. Only the resume moves it aside.
     keeps_file: bool,
+    /// What signatures and waits keep. The hold and the outage above are for the sweep alone.
+    record: Record,
 }
 
 /// Whether a zone of the active generation relies on the clock, from its published
@@ -341,6 +353,28 @@ impl ZoneClock {
             (None, None) if stored.is_none() => (Found::New, None),
             (None, None) => (Found::Clean, None),
         };
+        // The time of the file stays at the start of an open outage, so a hold can begin later.
+        let latest = file_time.max(stored.and_then(|stored| stored.hold().map(Hold::since)));
+        let gap = latest
+            .and_then(|latest| latest.duration_since(at.wall).ok())
+            .is_some_and(|gap| gap > Self::STEP);
+        // Each cause that the start sees, where `found` names the first alone.
+        let kept = stored.and_then(|stored| stored.hold().copied());
+        let causes = Causes::of([
+            (unread.is_some(), Cause::Unread),
+            (lost, Cause::Lost),
+            (kept.is_some(), Cause::Kept),
+            (
+                kept.is_some_and(|hold| hold.steps > Duration::ZERO),
+                Cause::Forward,
+            ),
+            (
+                crashed || stored.is_some_and(|stored| stored.running()),
+                Cause::Unclean,
+            ),
+            (matches!(sample, Sample::Incoherent(_)), Cause::Unsampled),
+            (gap, Cause::Gap),
+        ]);
         let mut clock = Self {
             state_root: state_root.to_path_buf(),
             anchor: Reading::new(begins, at.boot),
@@ -355,6 +389,12 @@ impl ZoneClock {
             // The outage of the stopped server: from the time of the file to the start.
             outage: file_time.filter(|time| *time < begins),
             keeps_file: unread.is_some(),
+            record: Record::start(
+                causes,
+                file_time.is_some_and(|time| time < begins),
+                latest.unwrap_or(at.wall),
+                at,
+            ),
         };
         let unwritten = clock.publish_or_hold(at);
         clock.show_held();
@@ -364,7 +404,14 @@ impl ZoneClock {
     /// One tick, about once a minute: the step test, the bound of the clock against the wall,
     /// the end of a quiet hour under `gate`, and the hourly write.
     pub fn tick(&mut self, sample: impl Into<Sample>, gate: Clock) -> Tick {
-        let tick = self.tick_held(sample.into(), gate);
+        self.tick_for(sample.into(), gate, gate)
+    }
+
+    /// [`ZoneClock::tick`], with the verdict `signing` for the quiet hour of signatures and waits.
+    fn tick_for(&mut self, sample: Sample, gate: Clock, signing: Clock) -> Tick {
+        let tick = self.tick_held(sample, gate);
+        self.record
+            .tick(&tick, sample.reading(), signing, self.hold.is_some());
         self.show_held();
         tick
     }
@@ -459,10 +506,13 @@ impl ZoneClock {
             self.keeps_file = false;
         }
         match self.release(at) {
-            Ok(()) => Ok(Resumed {
-                at: at.wall,
-                held_before,
-            }),
+            Ok(()) => {
+                self.record = Record::trusting(at, true);
+                Ok(Resumed {
+                    at: at.wall,
+                    held_before,
+                })
+            }
             Err(error) => Err(ResumeRefused::Unwritten(self.failed(at, error))),
         }
     }
@@ -591,6 +641,7 @@ impl ZoneClock {
             None => Hold::new(self.now(at), Duration::ZERO, HoldEnd::Resume),
         };
         self.hold = Some(hold);
+        self.record.insert(Cause::Unwritten);
         self.unwritten = true;
         let _ = self.publish(at, Stored::new(self.time_to_write(at), true, self.hold));
         self.last_failed = Some(error.failed());
@@ -620,6 +671,14 @@ fn step_of(change: i128) -> Option<Step> {
 }
 
 impl Step {
+    /// The cause that the step is.
+    fn cause(self) -> Cause {
+        match self {
+            Self::Forward(_) => Cause::Forward,
+            Self::Backward(_) => Cause::Back,
+        }
+    }
+
     /// The forward part, which adds to the steps of a hold.
     fn forward(self) -> Duration {
         match self {

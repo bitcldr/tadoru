@@ -3829,6 +3829,7 @@ async fn run(
         &manager.roots().state.path,
         &live.snapshot().zones,
         Arc::clone(clock),
+        clock::active_witness(Arc::clone(live)),
         zone_clock::EVERY,
     );
 

@@ -123,12 +123,18 @@ impl ClockGate {
     /// overrule it: an attacker on the path can move an unauthenticated time client, and not the
     /// floor.
     pub fn clock(&self, wall: SystemTime, now: Instant) -> Clock {
-        self.read(wall, now).0
+        self.clock_with(wall, now, self.witnessed.load(Ordering::Relaxed))
     }
 
-    /// The verdict with the two facts it came from, read once, so a report is one moment.
-    fn read(&self, wall: SystemTime, now: Instant) -> (Clock, bool, Instant) {
-        let witnessed = self.witnessed.load(Ordering::Relaxed);
+    /// [`Self::clock`] with the word of another witness, `witnessed`, in the place of the one that
+    /// this gate was told of. The floor and the grace window are those of this gate.
+    pub fn clock_with(&self, wall: SystemTime, now: Instant, witnessed: bool) -> Clock {
+        self.read(wall, now, witnessed).0
+    }
+
+    /// The verdict with the end of the window that it came from, read once, so a report is one
+    /// moment.
+    fn read(&self, wall: SystemTime, now: Instant, witnessed: bool) -> (Clock, Instant) {
         let deadline = self.deadline_at();
         let ended = self.ended.load(Ordering::Relaxed) || now >= deadline;
         if ended {
@@ -143,7 +149,7 @@ impl ClockGate {
         } else {
             Clock::Unconfirmed
         };
-        (clock, witnessed, deadline)
+        (clock, deadline)
     }
 
     /// The witness appeared: a time client set the clock. Once set, never cleared.
@@ -177,7 +183,8 @@ impl ClockGate {
 
     /// Everything the gate knows at `wall` and `now`.
     pub fn report(&self, wall: SystemTime, now: Instant) -> ClockReport {
-        let (clock, witnessed, deadline) = self.read(wall, now);
+        let witnessed = self.witnessed.load(Ordering::Relaxed);
+        let (clock, deadline) = self.read(wall, now, witnessed);
         let grace_left = match clock {
             Clock::Unconfirmed => deadline.saturating_duration_since(now),
             _ => Duration::ZERO,

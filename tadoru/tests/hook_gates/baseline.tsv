@@ -1787,6 +1787,7 @@ gated	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::Befo
 gated	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::before_lock	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::no_wait	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::with_before_lock	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
+gated	crates/zone-store/src/zone_clock/shared.rs	zone_clock::shared::hooks::with_boot	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
 item	crates/config/src/command.rs	command::hooks::CrashBefore	enum	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command.rs	command::hooks::Held	struct	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command.rs	command::hooks::after_command	fn	not(any(test, all(debug_assertions, feature = "test-support")))

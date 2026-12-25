@@ -12,9 +12,12 @@ use std::time::SystemTime;
 use tadoru_core::Clock;
 
 use super::{
-    Blocked, Failed, HoldEnd, Limit, Reliance, ResumeRefused, Resumed, Sample, Tick, Unwritten,
-    ZoneClock,
+    Ask, Blocked, BootId, Causes, Failed, HoldEnd, Limit, Moment, Reading, Reliance, ResumeRefused,
+    Resumed, Sample, SigningGate, Tick, Unwritten, ZoneClock, boot,
 };
+
+/// The word of the health report for a host where no time client set the clock.
+pub const NO_TIME_WITNESS: &str = "no-time-witness";
 
 /// How a call reads the two host clocks.
 type Sampler = Box<dyn Fn() -> Sample + Send + Sync>;
@@ -22,11 +25,22 @@ type Sampler = Box<dyn Fn() -> Sample + Send + Sync>;
 /// How a call judges a wall time: the verdict of the clock gate.
 type Judge = Box<dyn Fn(SystemTime) -> Clock + Send + Sync>;
 
+/// How a call judges a wall time for a signature and a wait.
+type SigningJudge = Box<dyn Fn(SystemTime) -> SigningGate + Send + Sync>;
+
+/// How a call reads the raw clock of a wait.
+type Raw = Box<dyn Fn() -> std::time::Duration + Send + Sync>;
+
 /// The zone clock of a running server. `None` in the lock after the stop.
 pub struct SharedClock {
     clock: Mutex<Option<ZoneClock>>,
     sample: Sampler,
     judge: Judge,
+    /// The judge of a signature and of a wait, where it is not `judge`.
+    signing_judge: Option<SigningJudge>,
+    /// The boot of this run and its raw clock, by which a wait counts.
+    boot_id: BootId,
+    raw: Raw,
     /// A count that goes up after each tick, each resume and the stop, for the scheduler of the
     /// sweep.
     changes: tokio::sync::watch::Sender<u64>,
@@ -64,14 +78,35 @@ impl SharedClock {
         sample: impl Fn() -> Sample + Send + Sync + 'static,
         judge: impl Fn(SystemTime) -> Clock + Send + Sync + 'static,
     ) -> Self {
-        let snapshot = arc_swap::ArcSwap::from_pointee(ClockSnapshot::of(&clock));
+        let snapshot = arc_swap::ArcSwap::from_pointee(ClockSnapshot::of(&clock, None));
         Self {
             clock: Mutex::new(Some(clock)),
             sample: Box::new(sample),
             judge: Box::new(judge),
+            signing_judge: None,
+            boot_id: BootId::of_this_run(),
+            raw: Box::new(boot::raw),
             changes: tokio::sync::watch::Sender::new(0),
             snapshot,
             before_lock: hooks::no_wait(),
+        }
+    }
+
+    /// The same clock, with `judge` for its signatures and its waits. It runs under the lock of the
+    /// clock, so it reads no file.
+    pub fn with_signing_judge(
+        mut self,
+        judge: impl Fn(SystemTime) -> SigningGate + Send + Sync + 'static,
+    ) -> Self {
+        self.signing_judge = Some(Box::new(judge));
+        self
+    }
+
+    /// The verdict for a signature and a wait at `wall`.
+    fn signing_gate(&self, wall: SystemTime) -> SigningGate {
+        match &self.signing_judge {
+            Some(judge) => judge(wall),
+            None => (self.judge)(wall).into(),
         }
     }
 
@@ -95,8 +130,11 @@ impl SharedClock {
         let mut clock = self.clock.lock().map_err(|_| ClockGone::Poisoned)?;
         let clock = clock.as_mut().ok_or(ClockGone::Stopped)?;
         let sample = (self.sample)();
-        let tick = clock.tick(sample, (self.judge)(sample.reading().wall()));
-        self.snapshot.store(Arc::new(ClockSnapshot::of(clock)));
+        let wall = sample.reading().wall();
+        let signing = self.signing_gate(wall).clock;
+        let tick = clock.tick_for(sample, (self.judge)(wall), signing);
+        self.snapshot
+            .store(Arc::new(ClockSnapshot::of(clock, Some(signing))));
         Ok(tick)
     }
 
@@ -107,8 +145,11 @@ impl SharedClock {
         let mut clock = self.clock.lock().map_err(|_| ResumeRefused::Poisoned)?;
         let clock = clock.as_mut().ok_or(ResumeRefused::Stopped)?;
         let sample = (self.sample)();
-        let resumed = clock.resume(sample, (self.judge)(sample.reading().wall()));
-        self.snapshot.store(Arc::new(ClockSnapshot::of(clock)));
+        let wall = sample.reading().wall();
+        let resumed = clock.resume(sample, (self.judge)(wall));
+        let signing = self.signing_gate(wall).clock;
+        self.snapshot
+            .store(Arc::new(ClockSnapshot::of(clock, Some(signing))));
         resumed
     }
 
@@ -132,7 +173,65 @@ impl SharedClock {
         &self,
         f: impl FnOnce(Result<Limit, Blocked>, SystemTime) -> T,
     ) -> Result<T, ClockGone> {
-        // A panic of the sampler, the gate or the limit poisons the lock: the guard marks the
+        self.with_look(
+            |clock| {
+                let sample = (self.sample)();
+                let wall = sample.reading().wall();
+                (clock.limit(sample, (self.judge)(wall)), wall)
+            },
+            |(limit, wall)| f(limit, wall),
+        )
+    }
+
+    /// Run `f` with what the clock says now of a signature and of a wait, sampled and judged under
+    /// the lock of the clock, and with the lock held until `f` returns.
+    ///
+    /// A run of the signer asks at its start, and again with that first answer in `ask` right before
+    /// the fact that decides. It makes that fact durable inside `f`, before all else, so no tick, no
+    /// resume and no stop lands between the two. `f` never calls this clock. The caller holds the
+    /// lock of the applier first, as for [`SharedClock::with_limit`]. The call changes nothing of
+    /// the clock and writes no file. It judges a step that no tick saw yet, and the next tick holds.
+    pub fn with_signing_time<T>(
+        &self,
+        ask: Ask<'_>,
+        f: impl FnOnce(Moment) -> T,
+    ) -> Result<T, ClockGone> {
+        self.with_look(
+            |clock| {
+                let (sample, gate) = self.settled();
+                clock.moment(sample, gate, ask, self.boot_id, (self.raw)())
+            },
+            f,
+        )
+    }
+
+    /// A sample between two equal verdicts of the gate. The time client sets the clock before its
+    /// witness appears. So a wall time read before the verdict `Synchronized` can be the one from
+    /// before the correction, and only one read after that verdict counts. Verdicts that differ at
+    /// each try give an incoherent sample.
+    fn settled(&self) -> (Sample, SigningGate) {
+        let mut tries = 0;
+        loop {
+            let before = self.signing_gate((self.sample)().reading().wall());
+            let sample = (self.sample)();
+            let gate = self.signing_gate(sample.reading().wall());
+            if before == gate {
+                return (sample, gate);
+            }
+            tries += 1;
+            if tries >= Reading::TRIES {
+                return (Sample::Incoherent(sample.reading()), gate);
+            }
+        }
+    }
+
+    /// Run `f` with what `look` reads of the clock, both with the lock held.
+    fn with_look<L, T>(
+        &self,
+        look: impl FnOnce(&ZoneClock) -> L,
+        f: impl FnOnce(L) -> T,
+    ) -> Result<T, ClockGone> {
+        // A panic of the sampler, the gate or the rules poisons the lock: the guard marks the
         // snapshot broken on that unwind and wakes the scheduler, so the health report says it. A
         // panic of `f` lets the lock go first, and the guard is off by then.
         let mut poisoning = Poisoning {
@@ -142,10 +241,8 @@ impl SharedClock {
         };
         let clock = self.clock.lock().map_err(|_| ClockGone::Poisoned)?;
         let held = clock.as_ref().ok_or(ClockGone::Stopped)?;
-        let sample = (self.sample)();
-        let wall = sample.reading().wall();
-        let limit = held.limit(sample, (self.judge)(wall));
-        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(limit, wall)));
+        let seen = look(held);
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(seen)));
         drop(clock);
         poisoning.armed = false;
         match done {
@@ -165,7 +262,7 @@ impl SharedClock {
         let _changed = Changed(&self.changes, &self.snapshot);
         let mut clock = self.clock.lock().map_err(|_| ClockGone::Poisoned)?;
         let stopped = clock.take().ok_or(ClockGone::Stopped)?;
-        let held = ClockSnapshot::of(&stopped);
+        let held = ClockSnapshot::of(&stopped, self.snapshot.load().gate);
         let written = stopped.stop((self.sample)());
         self.snapshot.store(Arc::new(ClockSnapshot {
             stopped: true,
@@ -190,16 +287,40 @@ pub struct ClockSnapshot {
     pub broken: bool,
     /// The stop took the clock.
     pub stopped: bool,
+    /// The verdict for a signature at the last tick or resume, `None` before the first.
+    pub gate: Option<Clock>,
+    /// Each cause that signatures and waits keep. A hold that ended can leave some.
+    pub causes: Causes,
+    /// A person resumed the clock in this run, and no cause came after it.
+    pub resumed: bool,
 }
 
 impl ClockSnapshot {
-    fn of(clock: &ZoneClock) -> Self {
+    /// Whether no time client set the clock of the host and the grace window ended: the state
+    /// [`NO_TIME_WITNESS`].
+    pub fn no_time_witness(&self) -> bool {
+        self.gate == Some(Clock::Assumed)
+    }
+
+    /// Whether only a resume lets a wait end: the hold ends by nothing else, or no time client set
+    /// the clock. With the gate `Wrong` it is false, because the date must be set before a resume.
+    pub fn needs_resume(&self) -> bool {
+        !self.broken
+            && !self.stopped
+            && self.gate != Some(Clock::Wrong)
+            && (self.held == Some(HoldEnd::Resume) || (self.no_time_witness() && !self.resumed))
+    }
+
+    fn of(clock: &ZoneClock, gate: Option<Clock>) -> Self {
         Self {
             held: clock.hold().map(|hold| hold.ends()),
             outage: clock.outage(),
             failed: clock.last_failed(),
             broken: false,
             stopped: false,
+            gate,
+            causes: clock.record.causes,
+            resumed: clock.record.resumed,
         }
     }
 }
@@ -335,6 +456,18 @@ mod hooks {
     pub(super) fn before_lock(_: &BeforeLock) {}
 
     impl SharedClock {
+        /// The same, in the boot `boot_id` with the raw clock `raw`.
+        #[cfg(test)]
+        pub(in crate::zone_clock) fn with_boot(
+            mut self,
+            boot_id: super::BootId,
+            raw: impl Fn() -> std::time::Duration + Send + Sync + 'static,
+        ) -> Self {
+            self.boot_id = boot_id;
+            self.raw = Box::new(raw);
+            self
+        }
+
         /// The same, where a test waits in `before_lock` right before the lock of each resume.
         #[cfg(test)]
         pub(super) fn with_before_lock(
