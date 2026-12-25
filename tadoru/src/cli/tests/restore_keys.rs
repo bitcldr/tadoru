@@ -339,19 +339,25 @@ fn another_archive_with_the_same_key_holds_its_zone_too() {
     }
 }
 
-/// A zone with a policy alone, with no row, no key and no hold, comes back beside a plain zone from an
-/// archive that marks the history lost. The lines of the merge say that `accept` takes the plain one
-/// alone. The control: with no policy, they do not. Break: the sentence for a held zone alone.
+const POLICY: &str = "[signing]\nenabled = true\n";
+
+/// A zone with a policy, with no row and no key, comes back beside a plain zone from an archive that
+/// marks the history lost. The lines of the merge say that `accept` takes the plain one alone. A start
+/// after the loss holds the zone, and an archive from before that start has no hold, so there the
+/// policy alone says it. The control: with no policy, no zone is held and the lines do not say it.
+/// Break: the sentence for a held zone alone.
 #[test]
 fn the_merge_names_accept_for_no_zone_with_a_policy_alone() {
     let _open = settings::open_signing_for_tests();
-    for policy in ["", "[signing]\nenabled = true\n"] {
+    for (policy, started) in [("", true), (POLICY, true), (POLICY, false)] {
         let (dir, roots) = adopted_with_zones(&[("home.arpa", policy), ("lab.arpa", "")], ZONE);
         let passphrase = dir.path().join("passphrase");
         std::fs::write(&passphrase, "a long enough passphrase\n").unwrap();
         super::witness_commands::a_start(&roots);
         state::testing::witness_dropped(&roots.state.path).unwrap();
-        super::witness_commands::a_start(&roots);
+        if started {
+            super::witness_commands::a_start(&roots);
+        }
         let source = Node {
             dir,
             roots,
@@ -366,9 +372,11 @@ fn the_merge_names_accept_for_no_zone_with_a_policy_alone() {
             said.contains("stops until `tadoru zone witness accept`"),
             "{said}"
         );
-        assert!(!said.contains("is held"), "{said}");
+        let signed = !policy.is_empty();
+        assert_eq!(said.contains("is held"), signed && started, "{said}");
+        assert_eq!(word(&roots).is_some(), signed && started, "{said}");
         let accept = "`tadoru zone witness accept` writes no row of a signed zone";
-        assert_eq!(said.contains(accept), !policy.is_empty(), "{said}");
+        assert_eq!(said.contains(accept), signed, "{said}");
     }
 }
 
