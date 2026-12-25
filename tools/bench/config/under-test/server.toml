@@ -1,4 +1,4 @@
-# The server under test. See manual/server/benchmarks.md.
+# The server under test. See docs/server/benchmarks.md.
 
 # The fixture TTL is an hour, and these leave it alone. A minimum that raises it, or a maximum that
 # lowers it, changes how long the prefill lasts.

@@ -173,7 +173,7 @@ fn the_health_line_says_the_state_of_the_query_log() {
 #[test]
 fn the_health_line_keeps_the_order_of_the_manual() {
     let line = |health: serde_json::Value| super::health_line(12, &health);
-    // The two samples of `manual/server/cli.md`, word for word.
+    // The two samples of `docs/server/cli.md`, word for word.
     assert_eq!(
         line(serde_json::json!({
             "blocking": {"serving": 3, "sources": 3},
@@ -205,7 +205,7 @@ fn the_health_line_keeps_the_order_of_the_manual() {
 }
 
 /// The line names a query log in memory, the reason of a log that is off, a full log, a log whose
-/// writes stopped, a damaged log and an old copy, as `manual/server/cli.md` gives them. Breaks:
+/// writes stopped, a damaged log and an old copy, as `docs/server/cli.md` gives them. Breaks:
 /// leave the place out of the line; leave the writes that stopped out of the line.
 #[test]
 fn the_health_line_names_the_place_of_the_query_log() {
@@ -316,7 +316,7 @@ fn the_health_line_names_the_place_of_the_query_log() {
 
 /// The line names what the flow of the query log reports in every state: a log that opens names
 /// its room and its damage too, and each wait and stop of the counts and of a redaction has its
-/// words, as `manual/server/cli.md` gives them. A month of a later server that is no month stays
+/// words, as `docs/server/cli.md` gives them. A month of a later server that is no month stays
 /// out. Breaks: name the flow only for a log that is ready; leave the stop of a redaction out of
 /// the line; leave the wait of a seal out of the line.
 #[test]

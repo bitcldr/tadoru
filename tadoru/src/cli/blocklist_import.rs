@@ -1,5 +1,5 @@
 //! `tadoru blocklist import` against a running server: `POST /api/blocking/import` over the socket,
-//! with one key for each run and the same bytes at each try. `manual/server/cli.md` says what an
+//! with one key for each run and the same bytes at each try. `docs/server/cli.md` says what an
 //! operator sees.
 
 use std::path::Path;

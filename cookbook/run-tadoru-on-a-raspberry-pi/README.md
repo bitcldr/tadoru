@@ -124,7 +124,7 @@ sudo chmod 0640 /etc/tadoru-update/backup-passphrase
 ### 5. Set up the server
 
 The first start writes the configuration files into `/etc/tadoru`, and a one-time setup token into the state root.
-The token lasts one day. Use it to make the first administrator, as [Accounts](../../manual/server/accounts.md) says:
+The token lasts one day. Use it to make the first administrator, as [Accounts](../../docs/server/accounts.md) says:
 
 ```bash
 sudo cat /var/lib/tadoru/setup-token
@@ -286,7 +286,7 @@ Ask these questions in this order. The first answer that looks wrong is the caus
 Do not let the script update a build whose version has `-dev.` in it, such as `0.1.0-dev.117`. Such a build can keep its
 accounts and its query log in files that a release never reads. The release then starts with no account and an empty
 query log, and
-[A state root an older build wrote](../../manual/server/troubleshooting.md#a-state-root-an-older-build-wrote) says what
+[A state root an older build wrote](../../docs/server/troubleshooting.md#a-state-root-an-older-build-wrote) says what
 to do about the accounts.
 
 If you build and install Tadoru yourself, the file `installed` still names the last version that the script installed.
@@ -299,7 +299,7 @@ echo 0.1.0-main.554a81f4d | sudo tee /var/lib/tadoru-update/installed
 ### If the server does not start after you copied files from another server
 
 Move a server with `tadoru backup` on the old machine and `tadoru restore` on the Pi, as
-[Backup and restore](../../manual/server/backup.md) says. A plain copy brings three faults:
+[Backup and restore](../../docs/server/backup.md) says. A plain copy brings three faults:
 
 - The files belong to another account. The server runs as `tadoru`, so it cannot open files that belong to your own
   account. It says `unable to open database file` or `Permission denied`. Give the files to the server. The file
@@ -325,7 +325,7 @@ Move a server with `tadoru backup` on the old machine and `tadoru restore` on th
 
 The script does not go back on its own. A new build can bring the databases to a newer schema, and an older build
 refuses such a database. So the way back uses the backup, the binary in it, and fresh roots. "Going back to an older
-build" in [Backup and restore](../../manual/server/backup.md) has the same steps.
+build" in [Backup and restore](../../docs/server/backup.md) has the same steps.
 
 Use the name of the backup in place of `tadoru-0.1.0-alpha.1-20261120T043012Z`:
 
@@ -393,7 +393,7 @@ The script stops at the first step that fails. Only the last two steps change th
 5. It restarts the service and waits for `tadoru health` to answer. Then it waits until the health says that the query
    log is `ready`. A query log that is `off` fails the run, with the reason of the health. The server still answers
    DNS then. Where the server set a damaged file of the query log aside at that start, the script names the file.
-   [A damaged file of the log](../../manual/server/query-log.md#a-damaged-file-of-the-log) says what that means.
+   [A damaged file of the log](../../docs/server/query-log.md#a-damaged-file-of-the-log) says what that means.
 
 A backup is three files with one name, such as `tadoru-0.1.0-alpha.1-20261120T043012Z`:
 
@@ -403,7 +403,7 @@ A backup is three files with one name, such as `tadoru-0.1.0-alpha.1-20261120T04
 - `.bin` is the binary that ran. An older build is the way back from a newer one, and the maintainer can delete an old
   release from GitHub.
 
-The backup runs as the `tadoru` account, as [Backup and restore](../../manual/server/backup.md) says. Its `TMPDIR` is the
+The backup runs as the `tadoru` account, as [Backup and restore](../../docs/server/backup.md) says. Its `TMPDIR` is the
 backup directory, which has mode 0700. So the plain staging copies of the databases never land in a directory that
 others can read.
 

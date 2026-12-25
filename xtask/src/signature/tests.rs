@@ -197,7 +197,7 @@ fn the_command_of_the_release_makes_a_signature_that_the_helper_takes() {
 fn the_release_keys_are_the_ones_of_the_maintainer() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let read = |name: &str| std::fs::read_to_string(root.join(name)).expect("a file");
-    let manual = read("manual/server/install.md");
+    let manual = read("docs/server/install.md");
     let release = read("packaging/release-key.pem");
     assert_eq!(release, RELEASE_KEY);
     for (text, fingerprint) in [

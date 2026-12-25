@@ -4376,7 +4376,7 @@ impl UncheckedZones {
 
 /// The manual page this crate's lists appear on, for the tests that hold it to them.
 ///
-/// `manual/server/zones.md` publishes the record types, the directives and the limits, and the code
+/// `docs/server/zones.md` publishes the record types, the directives and the limits, and the code
 /// here owns all three. A page that says one of them wrong is a page the reader acts on, so two
 /// tests read it: one in this file for the limits, one in [`master`] for the types and the
 /// directives.
@@ -4389,8 +4389,8 @@ pub(crate) mod manual {
             .parent()
             .and_then(std::path::Path::parent)
             .expect("the workspace root is two directories up")
-            .join("manual/server/zones.md");
-        std::fs::read_to_string(&path).expect("manual/server/zones.md is there")
+            .join("docs/server/zones.md");
+        std::fs::read_to_string(&path).expect("docs/server/zones.md is there")
     }
 
     /// The page's lines, without the ones inside a fenced example.
@@ -4405,7 +4405,7 @@ pub(crate) mod manual {
         for shape in ["~~~", "<!--"] {
             assert!(
                 !page.contains(shape),
-                "manual/server/zones.md holds {shape:?}, which these tests cannot read"
+                "docs/server/zones.md holds {shape:?}, which these tests cannot read"
             );
         }
         let mut out = Vec::new();
@@ -4422,17 +4422,17 @@ pub(crate) mod manual {
             let indented = bare.len() != line.len();
             assert!(
                 !(indented && (bare.starts_with('#') || bare.starts_with("```"))),
-                "manual/server/zones.md indents {line:?}, which these tests cannot read"
+                "docs/server/zones.md indents {line:?}, which these tests cannot read"
             );
             // A link reference definition renders as nothing. A claim written as one is a claim no
             // reader sees, so the scans below must not count it. Found by review.
             assert!(
                 !(line.starts_with('[') && line.contains("]: ")),
-                "manual/server/zones.md hides {line:?} from the reader, so these tests refuse to read it"
+                "docs/server/zones.md hides {line:?} from the reader, so these tests refuse to read it"
             );
             out.push(line.to_string());
         }
-        assert!(!fenced, "manual/server/zones.md leaves a fence open");
+        assert!(!fenced, "docs/server/zones.md leaves a fence open");
         out
     }
 
@@ -4447,10 +4447,7 @@ pub(crate) mod manual {
             .into_iter()
             .skip_while(|line| line != heading)
             .collect::<Vec<String>>();
-        assert!(
-            !lines.is_empty(),
-            "manual/server/zones.md has no {heading:?}"
-        );
+        assert!(!lines.is_empty(), "docs/server/zones.md has no {heading:?}");
         let end = lines
             .iter()
             .skip(1)

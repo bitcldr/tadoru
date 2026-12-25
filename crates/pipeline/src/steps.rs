@@ -627,7 +627,7 @@ pub(crate) fn stranger_decision<'a, 'p>(
         return (Some(refused), query_log::PolicyState::Applied, None);
     }
     // `Applied` because no rule of the blocking policy was skipped for this client:
-    // the policy does not apply to them at all, which `manual/server/query-log.md` says this
+    // the policy does not apply to them at all, which `docs/server/query-log.md` says this
     // value covers. What must not happen is the answer-side test running for them, and
     // the caller holds that rather than this value: it runs the test only where this
     // server resolves for the client, which is where the lists read the question.

@@ -1295,7 +1295,7 @@ async fn a_validating_client_never_falls_back_without_opt() {
     assert_eq!(forwarder.seen(), [Some(1400)], "forwarded");
 
     let server = Offered::bind(true).await;
-    // The refusal fails the attempt, as `manual/server/troubleshooting.md` says.
+    // The refusal fails the attempt, as `docs/server/troubleshooting.md` says.
     let refused = walk
         .with_dnssec(true)
         .resolve(
@@ -1731,7 +1731,7 @@ fn the_preflight_refuses_a_source_address_this_machine_does_not_hold() {
     );
 }
 
-/// Every `tadoru zone` command that `manual/server/zones.md` names is a command of this binary. The
+/// Every `tadoru zone` command that `docs/server/zones.md` names is a command of this binary. The
 /// page of zones is not the page of commands, so a renamed command left it behind before this.
 #[test]
 fn the_zones_page_names_commands_that_exist() {
@@ -1740,7 +1740,7 @@ fn the_zones_page_names_commands_that_exist() {
     let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("the workspace root is one directory up")
-        .join("manual/server/zones.md");
+        .join("docs/server/zones.md");
     let text = std::fs::read_to_string(&page).expect("the manual page is there");
     let command = Args::command();
     let zone = command
@@ -1756,12 +1756,12 @@ fn the_zones_page_names_commands_that_exist() {
         .collect();
     assert!(
         !named.is_empty(),
-        "manual/server/zones.md names no zone command"
+        "docs/server/zones.md names no zone command"
     );
     for name in named {
         assert!(
             zone.find_subcommand(name).is_some(),
-            "manual/server/zones.md names `tadoru zone {name}`, which this binary does not have"
+            "docs/server/zones.md names `tadoru zone {name}`, which this binary does not have"
         );
     }
 
@@ -1782,19 +1782,19 @@ fn the_zones_page_names_commands_that_exist() {
             .take_while(|word| !word.starts_with('>') && !word.starts_with('#'))
             .collect();
         if let Err(error) = <Args as clap::Parser>::try_parse_from(&words) {
-            panic!("manual/server/zones.md has `{line}`, which does not parse: {error}");
+            panic!("docs/server/zones.md has `{line}`, which does not parse: {error}");
         }
         parsed += 1;
     }
     assert!(
         parsed > 0,
-        "manual/server/zones.md has no example of a zone command"
+        "docs/server/zones.md has no example of a zone command"
     );
 }
 
 /// The manual names every command and every flag.
 ///
-/// `manual/server/cli.md` is written rather than generated, because a page of `--help`
+/// `docs/server/cli.md` is written rather than generated, because a page of `--help`
 /// output is not a page anybody reads. The list of commands and flags is still the
 /// code's, so this test owns it: a subcommand or a flag added without its mention in
 /// the manual fails the build.
@@ -1805,7 +1805,7 @@ fn the_manual_names_every_command_and_flag() {
     let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("the workspace root is one directory up")
-        .join("manual/server/cli.md");
+        .join("docs/server/cli.md");
     let text = std::fs::read_to_string(&page).expect("the manual page is there");
 
     let command = Args::command();
@@ -1858,7 +1858,7 @@ fn the_manual_names_every_command_and_flag() {
     }
     assert!(
         missing.is_empty(),
-        "manual/server/cli.md does not name {missing:?}"
+        "docs/server/cli.md does not name {missing:?}"
     );
 }
 
@@ -4013,7 +4013,7 @@ fn the_help_and_the_pages_of_frozen_at_name_both_cases() {
     let manual = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("the workspace root is one directory up")
-        .join("manual/server");
+        .join("docs/server");
     for (page, words) in [
         ("cli.md", both),
         ("zones.md", both),
@@ -4025,7 +4025,7 @@ fn the_help_and_the_pages_of_frozen_at_name_both_cases() {
         let text = std::fs::read_to_string(manual.join(page)).expect("the page reads");
         assert!(
             folded(&text).to_lowercase().contains(words),
-            "manual/server/{page} does not say {words:?}"
+            "docs/server/{page} does not say {words:?}"
         );
     }
 }

@@ -6,11 +6,11 @@
 //!
 //! Rendered rather than written, because a written one drifts. The schema is generated
 //! from the handlers' own types, so this is a second rendering of the same source and not
-//! a second source. A test compares what this produces with `manual/server/api.md` and fails
+//! a second source. A test compares what this produces with `docs/server/api.md` and fails
 //! when they differ, and `TADORU_WRITE_API_REFERENCE=1 cargo test -p api` writes the
 //! file again.
 //!
-//! It goes in `manual/`, which is what somebody running this server reads. A doc comment cites no
+//! It goes in `docs/`, which is what somebody running this server reads. A doc comment cites no
 //! design doc, and a test fails where the page names a design file or a decision.
 
 use std::collections::BTreeMap;
@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 /// Where the rendered page lives, from the workspace root.
-pub const PAGE: &str = "manual/server/api.md";
+pub const PAGE: &str = "docs/server/api.md";
 
 /// The reference page for the schema this build serves.
 pub fn page() -> String {
@@ -846,7 +846,7 @@ description says which. `x-max-bytes` counts bytes, where `maxLength` counts cha
 mod tests {
     use super::*;
 
-    /// The page in `manual/server/` is what this build renders.
+    /// The page in `docs/server/` is what this build renders.
     ///
     /// The schema is generated from the handlers, and this page is generated from the
     /// schema, so a route that changes without the page changing is a page that lies.
@@ -886,16 +886,27 @@ mod tests {
 
     /// The page names no design file and no decision.
     ///
-    /// `manual/` never points into the design docs, and a doc comment of a route or a type is a line
+    /// `docs/` never points into the design docs, and a doc comment of a route or a type is a line
     /// of the page. The fix is to reword that doc comment.
     #[test]
     fn the_page_names_no_design_file() {
         let rendered = page();
+        // The name of the repository of the design tree, written in two parts, as below.
+        let design = concat!("tadoru-", "docs");
         assert!(
-            !rendered.contains("docs/"),
+            !rendered.contains(design),
             "the page points into the design tree: {}",
-            around(&rendered, "docs/")
+            around(&rendered, design)
         );
+        // The pages of the manual are in `docs/` and hold no number. A folder of the design tree
+        // starts with one.
+        for (at, _) in rendered.match_indices("docs/") {
+            assert!(
+                !rendered[at + "docs/".len()..].starts_with(|c: char| c.is_ascii_digit()),
+                "the page points into the design tree: {}",
+                around(&rendered[at..], "docs/")
+            );
+        }
         // The three letters of a decision record, written in two parts: the maintainer wants no
         // file of the code to hold them, this one included.
         let record = concat!("A", "DR");

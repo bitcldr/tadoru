@@ -107,7 +107,7 @@ mod tests {
              = true, a machine of the internet can forge such a source over UDP and get recursion. \
              Drop UDP to port 53 from the addresses of 10.0.0.0/8 that are not global on the \
              outside interface, as \"A listener at a global address\" in \
-             manual/server/configuration.md shows revision=9 setting=\"allow_recursion\" \
+             docs/server/configuration.md shows revision=9 setting=\"allow_recursion\" \
              range=10.0.0.0/8 listener=\"1.2.3.4:53\""
         );
         let off = node("listen = [\"1.2.3.4:53\"]\n");
@@ -121,7 +121,7 @@ mod tests {
              Where your own clients ask 1.2.3.4:53 from such a source, as over a VPN, set \
              recursion_private_on_global = true and drop UDP to port 53 from those addresses on \
              the outside interface, as \"A listener at a global address\" in \
-             manual/server/configuration.md shows revision=10 setting=\"allow_recursion\" \
+             docs/server/configuration.md shows revision=10 setting=\"allow_recursion\" \
              range=10.0.0.0/8 listener=\"1.2.3.4:53\""
         );
     }
@@ -153,7 +153,7 @@ mod tests {
                      your own clients ask 1.2.3.4:53 from such a source, as over a VPN, set \
                      recursion_private_on_global = true and drop UDP to port 53 from those \
                      addresses on the outside interface, as \"A listener at a global address\" \
-                     in manual/server/configuration.md shows"
+                     in docs/server/configuration.md shows"
                 )
             );
         }
@@ -190,7 +190,7 @@ mod tests {
              1.2.3.4:53 is a global address. With recursion_private_on_global = true, a machine \
              of the internet can forge such a source over UDP and get recursion. Drop UDP to port \
              53 from the addresses of 10.0.0.0/8 that are not global on the outside interface, as \
-             \"A listener at a global address\" in manual/server/configuration.md shows"
+             \"A listener at a global address\" in docs/server/configuration.md shows"
         );
         assert!(
             on.iter().all(|line| line.contains("get recursion")),

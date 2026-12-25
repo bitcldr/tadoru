@@ -15,7 +15,7 @@ answer can take some days.
 ## Build and test
 
 The server builds with the Rust version that `rust-toolchain.toml` names. It builds and runs on Linux.
-[Build and test from source](manual/server/building.md) has the full steps.
+[Build and test from source](docs/server/building.md) has the full steps.
 
 Run these three commands at the root of the repository before you send a change. Continuous integration (CI) runs the
 same commands, so a change that fails them cannot land.
@@ -27,7 +27,7 @@ cargo fmt --all -- --check
 ```
 
 The web console lives in `console/` and has its own tools.
-[Building and Testing the Console from Its Source](manual/console/building.md) has its steps. Run these commands in
+[Building and Testing the Console from Its Source](docs/console/building.md) has its steps. Run these commands in
 `console/`:
 
 ```bash
@@ -41,7 +41,7 @@ pnpm build
 ## What a change holds
 
 - Each change has tests for the behavior that it adds or fixes.
-- A change to behavior that an operator or a user sees updates its page in `manual/` in the same commit.
+- A change to behavior that an operator or a user sees updates its page in `docs/` in the same commit.
 - Two lints are denied in the whole workspace: `unsafe_code` and `clippy::unwrap_used`. Do not weaken them.
 - Code comments describe what the code does and why. They do not point at issues, pull requests or other documents.
 - The console takes its API types from the OpenAPI document of the server with `pnpm api:types`. Do not write them by

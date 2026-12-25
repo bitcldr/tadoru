@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use super::{manual, server};
 
 /// The page that lists the metrics.
-const PAGE: &str = "manual/server/observability.md";
+const PAGE: &str = "docs/server/observability.md";
 
 /// The file that describes each metric to the exporter, by its kind.
 const DESCRIPTIONS: &str = "tadoru/src/metric_descriptions.rs";

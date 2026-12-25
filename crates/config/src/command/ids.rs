@@ -553,7 +553,7 @@ pub(crate) fn summarize(payload: &Payload) -> String {
         // (`command/journal/updates.rs`). The address of the sender stays out, even of the
         // digest: the row is kept, backed up and listed by the audit, and an IPv4 address in a digest is found by
         // trying each of the 2^32, which would reach a backup where `store_clients` is off
-        // (`manual/server/query-log.md`). An update id is random and made by the server, so no sender
+        // (`docs/server/query-log.md`). An update id is random and made by the server, so no sender
         // reuses one. Nothing reads the summary back but that comparison.
         Payload::ZoneUpdate {
             zone,

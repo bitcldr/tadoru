@@ -24,4 +24,4 @@ oldest release of Tadoru that the recipe works with, and each outside tool that 
 [Contributing a recipe](CONTRIBUTING.md) has the rules. In short, send a setup that you run, in one directory. Its
 README has six headings and an Author line, and the same change adds a row to this index.
 
-[The Tadoru Manual](../manual/README.md) has each setting, command and route that a recipe uses.
+[The Tadoru Manual](../docs/README.md) has each setting, command and route that a recipe uses.

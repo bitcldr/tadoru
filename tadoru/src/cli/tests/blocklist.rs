@@ -666,7 +666,7 @@ fn an_export_reads_back_in() {
     );
 
     // Into an empty configuration, and the names compare equal. The note is a comment,
-    // so it does not come back, which `manual/server/blocking.md` says.
+    // so it does not come back, which `docs/server/blocking.md` says.
     let (_other, empty) = adopted();
     let list = dir.path().join("exported.txt");
     std::fs::write(&list, &exported).unwrap();

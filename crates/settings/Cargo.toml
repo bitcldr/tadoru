@@ -11,7 +11,7 @@ description = "What the configuration files say: the raw types of each file and 
 [dependencies]
 serde = { workspace = true, features = ["derive"] }
 # A stored answer of a change of records reads only where it is one JSON object. The test that
-# holds `manual/server/configuration.md` to the settings these types carry serializes a default
+# holds `docs/server/configuration.md` to the settings these types carry serializes a default
 # with it, which is the way to enumerate the fields without a macro of our own.
 serde_json.workspace = true
 # For `ToSchema` on the raw file types, which the management API answers with. The schema document

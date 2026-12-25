@@ -1734,7 +1734,7 @@ fn gate_holds_every_job(ci: &str) {
     }
 }
 
-/// The console job runs the five checks of manual/console/building.md, with a mise that its digest
+/// The console job runs the five checks of docs/console/building.md, with a mise that its digest
 /// checks before it runs, and `ci passed` needs it.
 #[test]
 fn the_console_checks_run_with_a_checked_mise() {
@@ -3616,7 +3616,7 @@ fn a_macos_installer_or_property_list_off_the_roots_is_caught() {
 /// The section `heading` of the manual page `name`, with its words one space apart, because a
 /// sentence of the page can break across lines.
 fn manual_section(name: &str, heading: &str) -> String {
-    let path = root().join("manual/server").join(name);
+    let path = root().join("docs/server").join(name);
     let page = std::fs::read_to_string(&path)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     let (_, section) = page
@@ -3626,7 +3626,7 @@ fn manual_section(name: &str, heading: &str) -> String {
     section.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// "Where every file lands" of `manual/server/install.md` names the roots that the code compiles
+/// "Where every file lands" of `docs/server/install.md` names the roots that the code compiles
 /// in for Linux, for macOS and for any other system, and the glossary gives the macOS root of
 /// each entry. Break: change a path of an arm, or the sentence of a page, or keep the old
 /// `./data` default of macOS in the glossary.
@@ -7862,14 +7862,14 @@ mod install_script {
         packaged("tadoru-install.sh")
     }
 
-    /// "Install with the script" of `manual/server/install.md` gives the line of the latest release
+    /// "Install with the script" of `docs/server/install.md` gives the line of the latest release
     /// and the line of one tag at the address of the release asset, each into a file that `sh` then
     /// runs. Each command of the section that names one release names the same one. The table of the arguments names each
     /// argument of the usage text of the script, and no other. Break: pipe a line into `sh`, change
     /// the owner in an address, change the tag or the version in one line alone, or drop a row of the table.
     #[test]
     fn the_manual_gives_the_line_and_the_arguments_of_the_script() {
-        let page = super::root().join("manual/server/install.md");
+        let page = super::root().join("docs/server/install.md");
         let page = std::fs::read_to_string(&page).expect("install.md");
         let (_, section) = page
             .split_once("## Install with the script\n")

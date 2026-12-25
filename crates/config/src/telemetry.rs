@@ -1,4 +1,4 @@
-//! The names of the metrics that `config` records. The binary serves them (`manual/server/observability.md`).
+//! The names of the metrics that `config` records. The binary serves them (`docs/server/observability.md`).
 //!
 //! Each move of a serial past the serial witness, and the zones that the witness stops.
 //! The store records

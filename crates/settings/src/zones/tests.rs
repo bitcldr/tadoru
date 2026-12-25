@@ -1085,8 +1085,8 @@ fn manual() -> String {
         .parent()
         .and_then(Path::parent)
         .expect("the workspace root is two directories up")
-        .join("manual/server/zones.md");
-    std::fs::read_to_string(&page).expect("manual/server/zones.md is there")
+        .join("docs/server/zones.md");
+    std::fs::read_to_string(&page).expect("docs/server/zones.md is there")
 }
 
 /// The manual page names the size a `records.zone` file holds, which this crate sets.
@@ -1101,7 +1101,7 @@ fn the_manual_names_the_file_limit() {
     );
     assert!(
         flowed().contains(&said),
-        "manual/server/zones.md does not say {said:?}"
+        "docs/server/zones.md does not say {said:?}"
     );
 }
 
@@ -1120,7 +1120,7 @@ fn flowed() -> String {
     for shape in ["~~~", "<!--"] {
         assert!(
             !page.contains(shape),
-            "manual/server/zones.md holds {shape:?}, which this test cannot read"
+            "docs/server/zones.md holds {shape:?}, which this test cannot read"
         );
     }
     let mut prose = Vec::new();
@@ -1138,11 +1138,11 @@ fn flowed() -> String {
         // review.
         assert!(
             !(line.starts_with('[') && line.contains("]: ")),
-            "manual/server/zones.md hides {line:?} from the reader, so this test refuses to read it"
+            "docs/server/zones.md hides {line:?} from the reader, so this test refuses to read it"
         );
         prose.push(line);
     }
-    assert!(!fenced, "manual/server/zones.md leaves a fence open");
+    assert!(!fenced, "docs/server/zones.md leaves a fence open");
     prose
         .join(" ")
         .split_whitespace()
@@ -1171,8 +1171,8 @@ fn examples() -> Vec<String> {
             body.push('\n');
         }
     }
-    assert!(open.is_none(), "manual/server/zones.md leaves a fence open");
-    assert!(!out.is_empty(), "manual/server/zones.md has no example");
+    assert!(open.is_none(), "docs/server/zones.md leaves a fence open");
+    assert!(!out.is_empty(), "docs/server/zones.md has no example");
     out
 }
 
@@ -1180,12 +1180,12 @@ fn examples() -> Vec<String> {
 fn spans(text: &str) -> Vec<String> {
     assert!(
         !text.contains("``") && !text.contains("\\`"),
-        "manual/server/zones.md holds a backtick span this test cannot read: {text:?}"
+        "docs/server/zones.md holds a backtick span this test cannot read: {text:?}"
     );
     let parts = text.split('`').collect::<Vec<&str>>();
     assert!(
         parts.len() % 2 == 1,
-        "manual/server/zones.md leaves a backtick span open: {text:?}"
+        "docs/server/zones.md leaves a backtick span open: {text:?}"
     );
     parts
         .iter()
@@ -1207,12 +1207,12 @@ fn the_manual_names_the_layout() {
     let at = examples
         .iter()
         .position(|body| body.contains(DIR))
-        .unwrap_or_else(|| panic!("no example of manual/server/zones.md draws {DIR:?}"));
+        .unwrap_or_else(|| panic!("no example of docs/server/zones.md draws {DIR:?}"));
     let tree = &examples[at];
     for name in [META, RECORDS] {
         assert!(
             tree.contains(name),
-            "the layout example of manual/server/zones.md does not name {name:?}"
+            "the layout example of docs/server/zones.md does not name {name:?}"
         );
     }
     // Every line that sets the kind in the `zone.toml` of the layout, the example right after
@@ -1224,7 +1224,7 @@ fn the_manual_names_the_layout() {
         .get(at + 1)
         .filter(|body| body.lines().next().is_some_and(|line| line.contains(META)))
         .unwrap_or_else(|| {
-            panic!("the layout example of manual/server/zones.md is not followed by its {META}")
+            panic!("the layout example of docs/server/zones.md is not followed by its {META}")
         });
     // The key is `kind` as it is written here, because serde takes it from the field name of
     // `raw::Zone`. `the_manual_names_every_setting` holds the key itself to the page that lists
@@ -1237,7 +1237,7 @@ fn the_manual_names_the_layout() {
     assert_eq!(
         set,
         [format!("kind = \"{KIND}\"")],
-        "the layout example of manual/server/zones.md sets the kind wrong"
+        "the layout example of docs/server/zones.md sets the kind wrong"
     );
 }
 
@@ -1251,23 +1251,23 @@ fn the_manual_names_what_is_skipped() {
     let page = flowed();
     let end = page
         .find("is skipped")
-        .expect("manual/server/zones.md does not say that a name is skipped");
+        .expect("docs/server/zones.md does not say that a name is skipped");
     let claim = &page[..end];
     let at = claim
         .rfind("starting with")
-        .expect("manual/server/zones.md does not say which name start is skipped");
+        .expect("docs/server/zones.md does not say which name start is skipped");
     let (starts, ends) = claim[at..]
         .split_once("ending with")
-        .expect("manual/server/zones.md does not say which name ending is skipped");
+        .expect("docs/server/zones.md does not say which name ending is skipped");
     assert_eq!(
         spans(starts),
         crate::skipped::SKIPPED_STARTS,
-        "manual/server/zones.md names the wrong name starts"
+        "docs/server/zones.md names the wrong name starts"
     );
     assert_eq!(
         spans(ends),
         crate::skipped::SKIPPED_ENDS,
-        "manual/server/zones.md names the wrong name endings"
+        "docs/server/zones.md names the wrong name endings"
     );
 }
 

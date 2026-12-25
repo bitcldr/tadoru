@@ -349,7 +349,7 @@ test("convertReview names the records of each change, the id after it, and one f
 // list of the answer, and `carried` is a word of the answer.
 test("the review has words for each setting that the server carries or drops, and for no other", () => {
   const manual = (page: string, start: string, end: string) => {
-    const text = readFileSync(new URL(`../../../../../manual/server/${page}.md`, import.meta.url), "utf8")
+    const text = readFileSync(new URL(`../../../../../docs/server/${page}.md`, import.meta.url), "utf8")
     const from = text.indexOf(start)
     const to = text.indexOf(end, from)
     assert.ok(from !== -1 && to !== -1, `${page}: ${start}`)

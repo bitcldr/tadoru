@@ -477,7 +477,7 @@ fn a_tlsa_record_of_a_damaged_file_names_the_file_and_the_fault() {
 
 /// A `node.toml` that an older release loaded, with a door of `console_listen` on the port of a
 /// listener of `http3_listen`: the start of this release refuses it under `console_listen`, with
-/// the words of its row in `manual/server/troubleshooting.md`. Control: the same files with the
+/// the words of its row in `docs/server/troubleshooting.md`. Control: the same files with the
 /// door on another port start, and in a build without the console, the same files without the door.
 #[test]
 fn a_start_refuses_a_door_whose_udp_port_a_dns_listener_holds() {
@@ -508,7 +508,7 @@ fn a_start_refuses_a_door_whose_udp_port_a_dns_listener_holds() {
         Start::Published => panic!("a start with the UDP port of a door held published"),
     }
     let manual = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../manual/server/troubleshooting.md"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/server/troubleshooting.md"),
     )
     .expect("the manual reads");
     assert!(

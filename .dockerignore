@@ -31,7 +31,6 @@ console/*
 !console/scripts/
 data/
 docs/
-manual/
 packaging/
 # The Dockerfile itself still reaches the build, because `-f` names it outside these rules. A COPY
 # from `packaging/` would not, so add nothing here that the image needs.

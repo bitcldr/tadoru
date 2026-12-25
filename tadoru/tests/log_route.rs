@@ -324,7 +324,7 @@ fn ring_holds(roots: &Roots, operator: &str, wanted: &[(&str, &str)]) -> Vec<(St
 const LEFTOVER: &str = "removed telemetry.place.new, which a stop left half written";
 
 /// The lines of the start of the query log reach the ring with the targets that
-/// `manual/server/observability.md` names under `state`: the line of the place of the store, from the
+/// `docs/server/observability.md` names under `state`: the line of the place of the store, from the
 /// thread of the start, as `state::telemetry::placing`, and the line of the log that is ready, as
 /// `state::telemetry::store`. Break: give either event a target under `query_log`, and the ring
 /// has no such line.

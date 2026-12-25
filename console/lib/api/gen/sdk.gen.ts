@@ -672,7 +672,7 @@ export const debugReport = <ThrowOnError extends boolean = false>(options?: Opti
  * A host name is looked up after the server took the query, so a host name whose every address the
  * rule refuses answers `200` with the outcome `refused`, and counts in the 60. The limits do not
  * stop a slow scan of a private network, and they cannot see where a network translates an
- * address: the manual page `manual/server/dns-client.md` says what they do not do.
+ * address: the manual page `docs/server/dns-client.md` says what they do not do.
  *
  * The answer is `200` whatever the server answered. `outcome` says how the query ended, and each
  * attempt says how it ended. The words of `outcome` and of an attempt are the set of this version:

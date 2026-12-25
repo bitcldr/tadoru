@@ -7,5 +7,5 @@ contact_links:
     url: https://github.com/bitcldr/tadoru/blob/main/CODE_OF_CONDUCT.md
     about: The rules for everyone who takes part, and how to report a breach.
   - name: Read the manual
-    url: https://github.com/bitcldr/tadoru/blob/main/manual/README.md
+    url: https://github.com/bitcldr/tadoru/blob/main/docs/README.md
     about: Installation, configuration and troubleshooting.

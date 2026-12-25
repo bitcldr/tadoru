@@ -122,7 +122,7 @@ pub(super) async fn blocking_state(
 /// and unset means off until an `enable`. A misspelling that turns a ten-minute disable into an
 /// unbounded one is worse than a refusal naming the field.
 //
-// This doc comment reaches `manual/server/api.md`, so it says why rather than where the rule came
+// This doc comment reaches `docs/server/api.md`, so it says why rather than where the rule came
 // from. Review found the typo case, and the manual is not the place for that.
 #[derive(Debug, serde::Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]

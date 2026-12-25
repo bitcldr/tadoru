@@ -1,8 +1,8 @@
 # The container image, built in three stages so the final one holds the binary and nothing else.
 #
-# Read what manual/server/install.md says about the listener before you run this. The default is
+# Read what docs/server/install.md says about the listener before you run this. The default is
 # 127.0.0.1:5300, and a published port on a bridge network cannot reach loopback inside the
-# container. Host networking is the deployment that works today, and manual/server/install.md says
+# container. Host networking is the deployment that works today, and docs/server/install.md says
 # what it costs.
 
 # The web console, built from console/ and its lock file. The image never takes the console/out/ of
@@ -45,7 +45,7 @@ ARG SOURCE_DATE_EPOCH
 ARG TADORU_COMMIT
 # `--locked` so the image builds the dependency versions this repository tested, rather than
 # whatever is newest on the day somebody builds it. The feature `console` embeds console/out/, so
-# `console_listen` can serve the console (manual/server/install.md).
+# `console_listen` can serve the console (docs/server/install.md).
 RUN cargo build --release --locked -p tadoru --bin tadoru --features console
 # The right to bind port 53, carried by the binary itself. Docker gives a capability to root alone
 # and never as an ambient one, so `--cap-add NET_BIND_SERVICE` does not reach uid 65532, and on host

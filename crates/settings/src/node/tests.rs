@@ -2397,7 +2397,7 @@ fn a_list_of_proxies_keeps_its_deny_entries(
     assert_eq!(read(&parse(&edited).unwrap()), list, "{edited}");
 }
 
-/// The lists of allow entries alone that `manual/server/configuration.md` gives for an older
+/// The lists of allow entries alone that `docs/server/configuration.md` gives for an older
 /// build allow the same addresses as the examples with a deny entry before them, no more. The
 /// test reads both from the page, so a change of the page alone that trusts one more address
 /// fails it. Deleting the deny entries alone would allow more. The recursion example holds for
@@ -2408,7 +2408,7 @@ fn the_lists_for_an_older_build_keep_what_a_deny_entry_leaves_out() {
         .parent()
         .and_then(Path::parent)
         .expect("the workspace root is two directories up")
-        .join("manual/server/configuration.md");
+        .join("docs/server/configuration.md");
     let text = std::fs::read_to_string(&page).expect("the manual page is there");
     // Each block of TOML, with the line of prose just before it.
     let mut blocks: Vec<(String, String)> = Vec::new();

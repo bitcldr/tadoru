@@ -154,7 +154,7 @@ impl std::fmt::Display for Unsupported {
                 formatter,
                 "a restore on this system is not supported yet: it cannot read the access control \
                  list of {} {} from the open root, so it cannot tell whether another user can \
-                 change it. See \"The supported setup\" in manual/server/backup.md",
+                 change it. See \"The supported setup\" in docs/server/backup.md",
                 root.words(),
                 shown(path)
             ),

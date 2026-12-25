@@ -30,14 +30,14 @@ fn every_source_reads_back_from_its_label() {
     assert_eq!(Source::from_label(""), None);
 }
 
-/// `manual/server/query-log.md` names every source a row can hold, so a new one cannot go unnamed.
+/// `docs/server/query-log.md` names every source a row can hold, so a new one cannot go unnamed.
 #[test]
 fn the_manual_names_every_source() {
     let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(std::path::Path::parent)
         .expect("the workspace root is two directories up")
-        .join("manual/server/query-log.md");
+        .join("docs/server/query-log.md");
     let text = std::fs::read_to_string(&page).expect("the manual page is there");
     for source in Source::ALL {
         let word = format!("`{}`", source.label());

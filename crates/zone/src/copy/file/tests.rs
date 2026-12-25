@@ -580,7 +580,7 @@ fn a_zonemd_goes_on_one_line_and_a_short_one_reads_back_in_the_generic_form() {
             rule: "a ZONEMD digest holds at least 12 octets",
         }
     );
-    // The words that `manual/server/troubleshooting.md` shows for such a line.
+    // The words that `docs/server/troubleshooting.md` shows for such a line.
     for line in [opaque, numbered] {
         assert_eq!(
             refused(line).to_string(),

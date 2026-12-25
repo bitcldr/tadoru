@@ -5,7 +5,7 @@ import { addressForm, inSubnet } from "./address-form.ts"
 export type NamedDevice = { name: string; addresses: readonly string[]; subnets: readonly string[] }
 
 // The name of the device at an address, by the first two ranks of the server
-// (manual/server/configuration.md of the server, "clients.toml"): an `addresses`
+// (docs/server/configuration.md of the server, "clients.toml"): an `addresses`
 // entry that is the address, then the narrowest `subnets` entry that holds
 // it. The third rank, `arrived_on`, picks by the address of this server that
 // a query came to, so an address alone cannot tell it, and such a device has

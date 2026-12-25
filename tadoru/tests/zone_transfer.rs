@@ -467,7 +467,7 @@ fn no_page_says_that_every_transfer_is_refused() {
             std::fs::read_to_string(root.join("README.md")).expect("README.md reads"),
         ),
     ];
-    for dir in ["manual", "manual/server", "manual/console"] {
+    for dir in ["docs", "docs/server", "docs/console"] {
         for entry in std::fs::read_dir(root.join(dir)).expect("the manual directory is there") {
             let path = entry.expect("a directory entry").path();
             if path.extension().is_some_and(|kind| kind == "md") {
@@ -476,7 +476,7 @@ fn no_page_says_that_every_transfer_is_refused() {
             }
         }
     }
-    assert!(texts.len() > 5, "manual/ has almost nothing in it");
+    assert!(texts.len() > 5, "docs/ has almost nothing in it");
     for (name, text) in texts {
         let folded = text
             .split_whitespace()

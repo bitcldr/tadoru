@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Take a flame graph of the server while a load runs. See manual/server/benchmarks.md.
+# Take a flame graph of the server while a load runs. See docs/server/benchmarks.md.
 #
 # A profile of an idle server shows an idle server, so this starts the load itself and profiles for
 # exactly the window the load covers.

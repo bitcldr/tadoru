@@ -2430,15 +2430,15 @@ fn the_manual_names_every_type() {
     {
         let cell = line.split('|').nth(1).unwrap_or_default().trim();
         let rtype = RecordType::parse(cell).unwrap_or_else(|| {
-            panic!("the type table of manual/server/zones.md has a row for {cell}")
+            panic!("the type table of docs/server/zones.md has a row for {cell}")
         });
         rows.push(rtype);
     }
     assert!(
         !rows.is_empty(),
-        "the types section of manual/server/zones.md has no table"
+        "the types section of docs/server/zones.md has no table"
     );
-    assert_eq!(rows, HELD, "the type table of manual/server/zones.md");
+    assert_eq!(rows, HELD, "the type table of docs/server/zones.md");
 
     // The sentence the table sits under, count and names. `Six: SOA, ... TXT` passed while
     // the count was thrown away, which review found.
@@ -2505,7 +2505,7 @@ fn the_manual_names_every_signed_type_and_the_generic_form() {
     named.sort();
     let mut want: Vec<String> = SIGNED.iter().map(RecordType::to_string).collect();
     want.sort();
-    assert_eq!(named, want, "the signer sentence of manual/server/zones.md");
+    assert_eq!(named, want, "the signer sentence of docs/server/zones.md");
 
     // The types that are no record data, each named with its range.
     for said in ["OPT", "128 to 255", "TYPE0", "TYPE65535", "reserved"] {
@@ -2525,18 +2525,18 @@ fn the_manual_names_every_directive() {
     // of reading it wrong. The page has no need of one.
     assert!(
         !prose.contains("``"),
-        "manual/server/zones.md holds a double-backtick span, which this test cannot read"
+        "docs/server/zones.md holds a double-backtick span, which this test cannot read"
     );
     // A backslash in front of one hides it from the parity count the same way.
     assert!(
         !prose.contains("\\`"),
-        "manual/server/zones.md escapes a backtick, which this test cannot read"
+        "docs/server/zones.md escapes a backtick, which this test cannot read"
     );
     // Every span this counts is between two of them, so an odd number means the parity below
     // reads prose as code from that point on.
     assert!(
         prose.matches('`').count().is_multiple_of(2),
-        "manual/server/zones.md leaves a code span open"
+        "docs/server/zones.md leaves a code span open"
     );
     for (index, span) in prose.split('`').enumerate() {
         if index % 2 == 0 {
@@ -2548,7 +2548,7 @@ fn the_manual_names_every_directive() {
         };
     }
     let want: std::collections::BTreeSet<&str> = DIRECTIVES.iter().copied().collect();
-    assert_eq!(said, want, "the directives of manual/server/zones.md");
+    assert_eq!(said, want, "the directives of docs/server/zones.md");
 
     // And the count the page states beside them, which a third directive leaves stale.
     let count = COUNTS
@@ -2559,7 +2559,7 @@ fn the_manual_names_every_directive() {
     let said = format!("{count} directives this build reads");
     assert!(
         crate::manual::flowed().contains(&said),
-        "manual/server/zones.md does not say {said:?}"
+        "docs/server/zones.md does not say {said:?}"
     );
 }
 
@@ -2573,7 +2573,7 @@ fn the_manual_names_every_class() {
         .split(". ")
         .find(|part| part.starts_with("The class is"))
         .map(str::to_string)
-        .expect("manual/server/zones.md has a sentence starting `The class is`");
+        .expect("docs/server/zones.md has a sentence starting `The class is`");
     let mut said: Vec<&str> = Vec::new();
     for (index, span) in sentence.split('`').enumerate() {
         if index % 2 == 1 {
@@ -2583,7 +2583,7 @@ fn the_manual_names_every_class() {
     assert_eq!(
         said,
         ACCEPTED_CLASSES.to_vec(),
-        "the class words of manual/server/zones.md"
+        "the class words of docs/server/zones.md"
     );
 }
 
@@ -2595,13 +2595,13 @@ fn the_manual_names_every_unit() {
     let sentence = page
         .split(". ")
         .find(|part| part.starts_with("The letters"))
-        .expect("manual/server/zones.md has a sentence starting `The letters`");
+        .expect("docs/server/zones.md has a sentence starting `The letters`");
     let said: Vec<&str> = sentence.split('`').skip(1).step_by(2).collect();
     let want: Vec<String> = text::LIFETIME_UNITS
         .iter()
         .map(|(letter, _)| char::from(*letter).to_string())
         .collect();
-    assert_eq!(said, want, "the units of manual/server/zones.md");
+    assert_eq!(said, want, "the units of docs/server/zones.md");
 
     // One place says what the example reads as, so a second, right one cannot hide a wrong one.
     let example = Word::new("1h30m", false);
@@ -2610,7 +2610,7 @@ fn the_manual_names_every_unit() {
     assert_eq!(
         claims.len(),
         1,
-        "manual/server/zones.md says what 1h30m reads as once"
+        "docs/server/zones.md says what 1h30m reads as once"
     );
     let said: String = claims[0].chars().take_while(char::is_ascii_digit).collect();
     assert_eq!(said, seconds.to_string(), "what 1h30m reads as");
@@ -2626,7 +2626,7 @@ fn the_manual_names_the_rule_of_an_included_file() {
     let sentence = page
         .split(". ")
         .find(|part| part.starts_with("The name ends in `.zone`"))
-        .expect("manual/server/zones.md has a sentence starting `The name ends in `.zone``");
+        .expect("docs/server/zones.md has a sentence starting `The name ends in `.zone``");
     let listed = sentence
         .split("holds letters, digits,")
         .nth(1)
@@ -2641,7 +2641,7 @@ fn the_manual_names_the_rule_of_an_included_file() {
             match (characters.next(), characters.next()) {
                 (Some(character), None) => character,
                 _ => {
-                    panic!("manual/server/zones.md lists {span:?}, which is not one character")
+                    panic!("docs/server/zones.md lists {span:?}, which is not one character")
                 }
             }
         })
@@ -2657,7 +2657,7 @@ fn the_manual_names_the_rule_of_an_included_file() {
             assert_eq!(
                 Files::is_file_name(&name),
                 held,
-                "manual/server/zones.md and the reader part on {name:?}"
+                "docs/server/zones.md and the reader part on {name:?}"
             );
         }
     }
@@ -2686,7 +2686,7 @@ fn the_manual_names_every_length() {
     ] {
         assert!(
             page.contains(&text),
-            "manual/server/zones.md does not say {text:?}"
+            "docs/server/zones.md does not say {text:?}"
         );
     }
 }

@@ -879,7 +879,7 @@ pub fn session_id(door: crate::Door, headers: &HeaderMap) -> Option<String> {
 /// A TCP door names it [`TCP_COOKIE`] with `Path=/` and `Secure`, which its prefix needs, so a
 /// browser sends it over TLS alone. The socket names it [`COOKIE`] with `Path=/api` and no
 /// `Secure`, for a bridge of plain HTTP on the same machine, where Safari sends no `Secure` cookie.
-/// A TLS proxy in front of the socket adds the flag itself (`manual/server/accounts.md`).
+/// A TLS proxy in front of the socket adds the flag itself (`docs/server/accounts.md`).
 ///
 /// `value` is a credential this server made, or empty. It holds the octets of a cookie value of
 /// RFC 6265 section 4.1.1 alone, so nothing in it splits the attributes.

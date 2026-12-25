@@ -1829,7 +1829,7 @@ fn a_broken_parent_chain_stops_pruning() {
 
 /// A rollback past the content that is kept is refused, and names what is missing.
 ///
-/// `manual/server/cli.md` says a rollback reaches the last ten revisions the server ran, so
+/// `docs/server/cli.md` says a rollback reaches the last ten revisions the server ran, so
 /// the answer beyond that has to be one a person can read. The audit row stays, so
 /// the log offers a revision whose files are gone.
 #[test]
@@ -5554,7 +5554,7 @@ fn a_rollback_refuses_a_generation_that_was_changed_on_disk() {
         )
         .expect_err("that generation is not what it was");
     assert!(error.to_string().contains("recorded as holding"), "{error}");
-    // The words that `manual/server/troubleshooting.md` quotes for a rollback to such a directory.
+    // The words that `docs/server/troubleshooting.md` quotes for a rollback to such a directory.
     assert_eq!(
         refused_target(error).problem,
         "is not what this revision was recorded as holding"

@@ -2,7 +2,7 @@
 """Build the query files and the fixture zone a benchmark run needs.
 
 Four query files for `dnsperf`, and the zone that answers them. See
-manual/server/benchmarks.md for what each run measures.
+docs/server/benchmarks.md for what each run measures.
 
 The answers are a fixture rather than whatever the internet says today, so two runs a month apart
 compare. The zone this writes is served by a second instance, the upstream, and the server under

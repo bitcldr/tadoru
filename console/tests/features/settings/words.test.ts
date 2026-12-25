@@ -571,7 +571,7 @@ test("the help of each log setting holds the facts of its row", () => {
 })
 
 // The help of the query log store holds these facts, as the section "The query
-// log in memory" of manual/server/configuration.md does. Memory needs a tmpfs,
+// log in memory" of docs/server/configuration.md does. Memory needs a tmpfs,
 // a reboot empties it, DNS answers where it is missing, and a change of either
 // setting waits for a restart. A room of 64 MiB holds 204 days of counts and
 // the 1826 days by default need 571 MiB, so the help of the room and of "Keep

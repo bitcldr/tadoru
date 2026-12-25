@@ -2,7 +2,7 @@
 
 This server and BIND serve the same zones, and both answer the same list of questions. Each
 answer must agree in its response code, its AA, TC and RA bits, and the records of each section,
-in any order. The test holds the zone lookup that [the zones page of the manual](../../manual/server/zones.md)
+in any order. The test holds the zone lookup that [the zones page of the manual](../../docs/server/zones.md)
 describes: cuts, glue, DS at a cut, wildcards and DNAME.
 
 One more pair of forms compares this server with Unbound, where both resolve and validate:
@@ -664,7 +664,7 @@ the design file and in this file before `compare.py` allows it.
 
 `layouts.sh` asks a narrower question than `run.sh`: how each reader reads a file, rather than how
 each server answers. It decides the rule of an entry that opens with `(` on a line before its
-first word (see [the zones page of the manual](../../manual/server/zones.md)). Some of those files are refused by one
+first word (see [the zones page of the manual](../../docs/server/zones.md)). Some of those files are refused by one
 reader, so they cannot be zones of `run.sh`, which needs both servers to read every zone.
 
 ```bash

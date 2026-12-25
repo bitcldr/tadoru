@@ -1,6 +1,6 @@
 #!/bin/bash
 #
-# Run a benchmark, or serve one. See manual/server/benchmarks.md for what each load measures and
+# Run a benchmark, or serve one. See docs/server/benchmarks.md for what each load measures and
 # what the two targets are.
 #
 # A real run is two machines, so this has two sides:
@@ -477,7 +477,7 @@ watch_servers() {
 	done
 }
 
-# One block per load, in the shape that the results of manual/server/benchmarks.md hold. Copying a
+# One block per load, in the shape that the results of docs/server/benchmarks.md hold. Copying a
 # run into that page is then a copy rather than a formatting job.
 #
 # `dnsperf` reports no percentiles. It gives an average with a minimum and a maximum, and a standard

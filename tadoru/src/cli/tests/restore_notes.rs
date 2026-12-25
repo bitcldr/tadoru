@@ -152,7 +152,7 @@ fn records_of(roots: &Roots) -> String {
 }
 
 /// A restore of `archive` onto the fresh node `roots`, and what a new machine needs before its
-/// restored zone serves, as `manual/server/backup.md` says: the accept of the serial witness, a start,
+/// restored zone serves, as `docs/server/backup.md` says: the accept of the serial witness, a start,
 /// and the statement that the zone, whose journal the archive does not carry, is not frozen.
 #[cfg(debug_assertions)]
 fn restored_onto(roots: &Roots, archive: &Path) {
@@ -477,7 +477,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     clock.stop().unwrap().unwrap();
 }
 
-/// `manual/server/backup.md` says each point of its sections "Notes, expiry times and the way back"
+/// `docs/server/backup.md` says each point of its sections "Notes, expiry times and the way back"
 /// and "Going back to an older build", so a later edit cannot drop one in silence. The notes of the
 /// journal after the last checkpoint are not in the archive, and a checkpoint before a backup
 /// carries them. A restore keeps the clock file of its root, so a root with none holds the clock
@@ -488,7 +488,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
 #[test]
 fn the_manual_says_what_an_archive_holds_and_the_way_back() {
     let page = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../manual/server/backup.md"),
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/server/backup.md"),
     )
     .unwrap();
     let flat = page.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -509,6 +509,6 @@ fn the_manual_says_what_an_archive_holds_and_the_way_back() {
         "a fresh state root, never the one of this build",
         "step 1 is yours to keep",
     ] {
-        assert!(flat.contains(said), "manual/server/backup.md lacks: {said}");
+        assert!(flat.contains(said), "docs/server/backup.md lacks: {said}");
     }
 }

@@ -7,4 +7,4 @@
 <!-- The tests you added, and the commands you ran. -->
 
 - [ ] `cargo test`, `cargo clippy` and `cargo fmt` pass, as `CONTRIBUTING.md` says (or the checks of `console/`).
-- [ ] A change that an operator or a user sees updates its page in `manual/`.
+- [ ] A change that an operator or a user sees updates its page in `docs/`.

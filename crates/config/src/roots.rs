@@ -1311,7 +1311,7 @@ mod tests {
     #[test]
     fn the_troubleshooting_page_quotes_the_refusal() {
         let page =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../manual/server/troubleshooting.md");
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/server/troubleshooting.md");
         let page = std::fs::read_to_string(page).unwrap();
         let path = Path::new("/etc/tadoru/bootstrap.toml");
         let seen = Seen {

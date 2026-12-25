@@ -353,7 +353,7 @@ pub const RECOVERY_LATER_BUILD: &str = "An earlier change with this key waits fo
                                         server that reads its journal, and a restart of this \
                                         build does not clear it. The reason of its zone in tadoru \
                                         health names the change, and \
-                                        manual/server/troubleshooting.md says what to do.";
+                                        docs/server/troubleshooting.md says what to do.";
 
 /// The detail of the `500` of a change of records that stopped inside the server: it can have
 /// landed, so the client sends the same key again, which answers what it did.

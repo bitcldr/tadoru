@@ -574,7 +574,7 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' }}
         run: cargo bench -p query-log --no-run --features test-support,bench-internals
 
-  # The checks of the console in console/, as manual/console/building.md lists them. mise itself is
+  # The checks of the console in console/, as docs/console/building.md lists them. mise itself is
   # the release binary of its pinned version, checked against its published sha256, the same one as
   # in the build of a release. It installs the Node and the pnpm of mise.toml, each by an exact
   # version, and the install runs locked: mise.lock holds the checksum of each download for this
@@ -980,7 +980,7 @@ jobs:
           done
           exit "$status"
 
-  # The image of packaging/Dockerfile, built from the source of this commit, as manual/server/install.md
+  # The image of packaging/Dockerfile, built from the source of this commit, as docs/server/install.md
   # builds it. It starts, answers its own health check and one query, and names its commit. Stage 4,
   # on a pull request and on a run by hand. A release builds its own image from
   # packaging/release/Release.Dockerfile.
@@ -1010,7 +1010,7 @@ jobs:
             --build-arg SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)" \
             --build-arg TADORU_COMMIT="$(git rev-parse --short HEAD)" .
 
-      # Host networking, as manual/server/install.md says. The default listener is the loopback of the
+      # Host networking, as docs/server/install.md says. The default listener is the loopback of the
       # host at port 5300.
       - name: Start the image and ask it
         run: |

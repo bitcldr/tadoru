@@ -139,7 +139,7 @@ fn a_rollback_with_no_settled_answer_says_it_can_have_landed() {
             && said.ends_with("the write path has held this for 20 seconds"),
         "{said}"
     );
-    // Four tries, as `manual/server/cli.md` says.
+    // Four tries, as `docs/server/cli.md` says.
     assert_eq!(seen.lock().unwrap().len(), 4);
 }
 

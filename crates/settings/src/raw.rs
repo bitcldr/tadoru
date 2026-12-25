@@ -2205,7 +2205,7 @@ mod tests {
 
     /// The manual names every setting, and names nothing that is not one.
     ///
-    /// `manual/server/configuration.md` is written rather than generated, because a table of
+    /// `docs/server/configuration.md` is written rather than generated, because a table of
     /// ranges reads better than anything a renderer produces. The list of settings is
     /// still the code's, so this test owns it: a setting added here without its row
     /// fails the build, and so does a row for a setting that is gone.
@@ -2215,7 +2215,7 @@ mod tests {
             .parent()
             .and_then(std::path::Path::parent)
             .expect("the workspace root is two directories up")
-            .join("manual/server/configuration.md");
+            .join("docs/server/configuration.md");
         let text = std::fs::read_to_string(&page).expect("the manual page is there");
 
         // How many rows each key needs. One per setting it spells, which is two for a key that
@@ -2247,7 +2247,7 @@ mod tests {
         }
         assert!(
             named.is_empty(),
-            "manual/server/configuration.md has no row for {named:?}"
+            "docs/server/configuration.md has no row for {named:?}"
         );
 
         // The count above is over the whole page, so two rows in one table would satisfy a key that
@@ -2271,7 +2271,7 @@ mod tests {
         }
         assert!(
             twice.is_empty(),
-            "manual/server/configuration.md has one table naming {twice:?} twice"
+            "docs/server/configuration.md has one table naming {twice:?} twice"
         );
 
         // The other direction: a row for something these files do not carry.
@@ -2293,7 +2293,7 @@ mod tests {
                 .unwrap_or_default();
             assert!(
                 known.iter().any(|name| name == setting),
-                "manual/server/configuration.md has a row for `{setting}`, which is not a setting"
+                "docs/server/configuration.md has a row for `{setting}`, which is not a setting"
             );
         }
     }
@@ -2302,14 +2302,14 @@ mod tests {
     ///
     /// A row that names the setting and lies about its default is worse than no row:
     /// somebody sets a value believing they are changing something. The range and the
-    /// prose are still nobody's but the writer's, which `manual/README.md` says.
+    /// prose are still nobody's but the writer's, which `docs/README.md` says.
     #[test]
     fn the_manual_says_the_real_default() {
         let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .parent()
             .and_then(std::path::Path::parent)
             .expect("the workspace root is two directories up")
-            .join("manual/server/configuration.md");
+            .join("docs/server/configuration.md");
         let text = std::fs::read_to_string(&page).expect("the manual page is there");
 
         // The part of the page from `heading` to the next heading.
@@ -2378,9 +2378,6 @@ mod tests {
                 ));
             }
         }
-        assert!(
-            wrong.is_empty(),
-            "manual/server/configuration.md: {wrong:?}"
-        );
+        assert!(wrong.is_empty(), "docs/server/configuration.md: {wrong:?}");
     }
 }

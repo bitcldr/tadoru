@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml/badge.svg)](https://github.com/bitcldr/tadoru/actions/workflows/ci.yml) [![Coverage Status](https://coveralls.io/repos/github/bitcldr/tadoru/badge.svg?branch=main)](https://coveralls.io/github/bitcldr/tadoru?branch=main)
 
-**[tadorudns.com](https://tadorudns.com)** · [Manual](manual/) · [Cookbook](cookbook/)
+**[tadorudns.com](https://tadorudns.com)** · [Manual](docs/) · [Cookbook](cookbook/)
 
 A DNS (Domain Name System) server for a home network, written in Rust. 辿る (tadoru) is Japanese for following a path
 step by step, which is what a recursive resolver does from the root down to the answer.
@@ -23,7 +23,7 @@ runtime, TLS, QUIC and HTTP.
 
 Tadoru is early. A release is a Linux binary for amd64 and arm64, a macOS binary for Apple silicon, an image and a
 Homebrew formula. The macOS binary and the formula come with 0.1.0-alpha.2 and later.
-[Install and run](manual/server/install.md) says where a release is, or how to build it from source.
+[Install and run](docs/server/install.md) says where a release is, or how to build it from source.
 
 The web console lives in the `console/` directory of this repository. [Tadoru Console](console/README.md) describes it.
 
@@ -52,25 +52,25 @@ Not built yet: the changes of a zone kept across a restart. After a restart, an 
 
 ## Supported RFCs
 
-Tadoru implements 105 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](manual/server/rfcs.md) lists each one
+Tadoru implements 105 RFCs (Requests for Comments) and 2 drafts, in full or in part. [Supported RFCs](docs/server/rfcs.md) lists each one
 with a link, what it defines, and its state.
 
 ## Installation
 
-You run Tadoru from a container, a systemd unit, or a checkout. [Install and run](manual/server/install.md) has the
+You run Tadoru from a container, a systemd unit, or a checkout. [Install and run](docs/server/install.md) has the
 steps for each, the first start, and where every file lands. `packaging/` holds the container image, the systemd unit
 and an example compose file.
 
 ## Build Instructions
 
-Tadoru builds with `cargo` on a recent stable Rust. [Build and test from source](manual/server/building.md) has the
-toolchain, the tests, the lints and the fuzz targets. [The crates](manual/server/crates.md) says what each crate holds.
+Tadoru builds with `cargo` on a recent stable Rust. [Build and test from source](docs/server/building.md) has the
+toolchain, the tests, the lints and the fuzz targets. [The crates](docs/server/crates.md) says what each crate holds.
 The console has its own build in `console/`.
-[Building and Testing the Console from Its Source](manual/console/building.md) has its steps.
+[Building and Testing the Console from Its Source](docs/console/building.md) has its steps.
 
 ## Documentation
 
-[The Tadoru Manual](manual/README.md) has a server part and a [console part](manual/README.md#the-console).
+[The Tadoru Manual](docs/README.md) has a server part and a [console part](docs/README.md#the-console).
 
 | Page                                         | Read it for                                                     |
 | -------------------------------------------- | --------------------------------------------------------------- |
@@ -98,29 +98,29 @@ The console has its own build in `console/`.
 | [Build and test from source][building]       | Build from source, tests, lints and fuzzing                     |
 | [The crates][crates]                         | What each crate of the workspace holds                          |
 
-[install]: manual/server/install.md
-[configuration]: manual/server/configuration.md
-[cli]: manual/server/cli.md
-[accounts]: manual/server/accounts.md
-[console]: manual/server/console.md
+[install]: docs/server/install.md
+[configuration]: docs/server/configuration.md
+[cli]: docs/server/cli.md
+[accounts]: docs/server/accounts.md
+[console]: docs/server/console.md
 [console-readme]: console/README.md
-[api]: manual/server/api.md
-[blocking]: manual/server/blocking.md
-[clients]: manual/server/clients.md
-[zones]: manual/server/zones.md
-[tsig]: manual/server/tsig.md
-[dns-client]: manual/server/dns-client.md
-[dnssec]: manual/server/dnssec.md
-[encrypted-dns]: manual/server/encrypted-dns.md
-[query-log]: manual/server/query-log.md
-[observability]: manual/server/observability.md
-[backup]: manual/server/backup.md
-[databases]: manual/server/databases.md
-[benchmarks]: manual/server/benchmarks.md
-[troubleshooting]: manual/server/troubleshooting.md
-[rfcs]: manual/server/rfcs.md
-[building]: manual/server/building.md
-[crates]: manual/server/crates.md
+[api]: docs/server/api.md
+[blocking]: docs/server/blocking.md
+[clients]: docs/server/clients.md
+[zones]: docs/server/zones.md
+[tsig]: docs/server/tsig.md
+[dns-client]: docs/server/dns-client.md
+[dnssec]: docs/server/dnssec.md
+[encrypted-dns]: docs/server/encrypted-dns.md
+[query-log]: docs/server/query-log.md
+[observability]: docs/server/observability.md
+[backup]: docs/server/backup.md
+[databases]: docs/server/databases.md
+[benchmarks]: docs/server/benchmarks.md
+[troubleshooting]: docs/server/troubleshooting.md
+[rfcs]: docs/server/rfcs.md
+[building]: docs/server/building.md
+[crates]: docs/server/crates.md
 
 [The Tadoru Cookbook](cookbook/README.md) has recipes, with their scripts, that put the server to work on one kind of
 machine. The first one runs it on a Raspberry Pi that updates itself each night after a backup.
@@ -133,7 +133,7 @@ with one of its forms. To report a vulnerability, do not open an issue: follow [
 ## Contributing
 
 [Contributing to Tadoru](CONTRIBUTING.md) has the checks that a change must pass and the form of a commit message.
-Read [the manual](manual/README.md) before you change the code: [building] says how to build and test, and [crates]
+Read [the manual](docs/README.md) before you change the code: [building] says how to build and test, and [crates]
 maps the code. A change to behavior that an operator sees ships with its manual page in the same commit. Everyone who
 takes part follows [the code of conduct](CODE_OF_CONDUCT.md).
 

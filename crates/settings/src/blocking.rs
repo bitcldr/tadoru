@@ -2069,7 +2069,7 @@ impl From<&Blocking> for raw::Blocking {
         Self {
             // A bool, true or false, as `block_report`. A read sent back writes
             // `enabled = true`, which an older build refuses: the downgrade of
-            // `manual/server/configuration.md` takes the key out.
+            // `docs/server/configuration.md` takes the key out.
             enabled: Some(checked.enabled),
             refresh_hours: Some(
                 u32::try_from(checked.refresh.as_secs() / 3600).unwrap_or(REFRESH_HOURS),

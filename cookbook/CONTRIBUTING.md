@@ -110,13 +110,13 @@ pass it to the tool as a file, as `tadoru backup --passphrase-file` does.
 
 A recipe that changes the server makes a backup first. A failed backup stops it. It never deletes or moves the
 configuration root or the state root. It runs `tadoru backup` as the account of the server, as
-[Backup and restore](../manual/server/backup.md) says.
+[Backup and restore](../docs/server/backup.md) says.
 
 Keep each recipe on its own. If two recipes share a trap, both explain it, and neither one points at the other.
 
 ## The text
 
-The text of a recipe follows the same plain English as [The Tadoru Manual](../manual/README.md). Lead with the answer,
+The text of a recipe follows the same plain English as [The Tadoru Manual](../docs/README.md). Lead with the answer,
 one idea for each sentence, active voice, and `can` and `must` in place of `should` and `may`. Code, commands, paths
 and quoted errors stay exact. A recipe links into the manual for what the server does, and does not repeat it. It does
 not link into the design tree of the repository.

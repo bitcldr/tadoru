@@ -1,5 +1,5 @@
 //! The names of the metrics that the checks of `settings` record, and the label `reason`, which
-//! the metrics of `config` take too. The binary serves them (`manual/server/observability.md`) and
+//! the metrics of `config` take too. The binary serves them (`docs/server/observability.md`) and
 //! describes each one.
 
 /// The label of `SERIAL_MOVES` and of `WITNESS_STOPS` of `config::telemetry`, and of

@@ -29,7 +29,7 @@ use super::place_file::{self, BootId, Cleanup, Identity, PlaceFile, PlaceUnwritt
 use super::{Place, Root, Storage, StoreId};
 
 /// The target of the events here. It is fixed, so that a move of the module keeps the target that
-/// `manual/server/observability.md` names.
+/// `docs/server/observability.md` names.
 const TARGET: &str = "state::telemetry::placing";
 
 /// The place that settled, as the record of `telemetry.place` needs it: the held directory in

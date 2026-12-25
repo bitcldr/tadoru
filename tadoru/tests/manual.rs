@@ -1,16 +1,16 @@
-//! What every page in `manual/` must be true of.
+//! What every page in `docs/` must be true of.
 //!
 //! The manual is for whoever runs the server, and the design tree is for whoever changes the code.
-//! A page here that points into `docs/` sends a reader to a file about a decision rather than about
-//! their server, so no page does. This is the test that keeps it that way, over every page at once
-//! rather than per page.
+//! A page here that points into the design tree sends a reader to a file about a decision rather
+//! than about their server, so no page does. This is the test that keeps it that way, over every
+//! page at once rather than per page.
 //!
 //! The pages held to a list the code owns have their own tests beside that code:
-//! `manual/server/configuration.md` in `crates/settings/src/raw.rs`, `manual/server/cli.md` in
-//! `tadoru/src/main.rs`, and the generated `manual/server/api.md` in
-//! `crates/api/src/reference.rs`. `manual/server/observability.md` names every metric, and the
+//! `docs/server/configuration.md` in `crates/settings/src/raw.rs`, `docs/server/cli.md` in
+//! `tadoru/src/main.rs`, and the generated `docs/server/api.md` in
+//! `crates/api/src/reference.rs`. `docs/server/observability.md` names every metric, and the
 //! names live in many crates, so its tests are here, in `manual/metrics.rs`, and read the sources.
-//! `manual/server/crates.md` names every crate of `crates/`, and its test is here too, because the
+//! `docs/server/crates.md` names every crate of `crates/`, and its test is here too, because the
 //! list is the directory and no one crate owns it.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the
@@ -22,26 +22,26 @@ use std::path::PathBuf;
 #[path = "manual/metrics.rs"]
 mod metrics;
 
-/// The `manual/` directory, from this crate. It holds the index of the manual, `README.md`.
+/// The `docs/` directory, from this crate. It holds the index of the manual, `README.md`.
 fn manual() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("the workspace root is one directory up")
-        .join("manual")
+        .join("docs")
 }
 
-/// The `manual/server/` directory: the pages of the server.
+/// The `docs/server/` directory: the pages of the server.
 fn server() -> PathBuf {
     manual().join("server")
 }
 
-/// The index and every page of the server, by name under `manual/` and content.
+/// The index and every page of the server, by name under `docs/` and content.
 fn pages() -> Vec<(String, String)> {
     let mut out = vec![(
         String::from("README.md"),
         std::fs::read_to_string(manual().join("README.md")).expect("the index reads"),
     )];
-    for entry in std::fs::read_dir(server()).expect("manual/server/ is there") {
+    for entry in std::fs::read_dir(server()).expect("docs/server/ is there") {
         let path = entry.expect("a directory entry").path();
         if path.extension().is_some_and(|kind| kind == "md") {
             let name = path
@@ -52,7 +52,7 @@ fn pages() -> Vec<(String, String)> {
         }
     }
     out.sort();
-    assert!(out.len() > 5, "manual/server/ has almost nothing in it");
+    assert!(out.len() > 5, "docs/server/ has almost nothing in it");
     out
 }
 
@@ -65,22 +65,58 @@ fn line_of(page: &str, needle: &str) -> String {
         .to_string()
 }
 
-/// No page points into the design tree, or names it.
+/// The name of the repository of the design tree, written in two parts: no file of the code holds
+/// it whole.
+const DESIGN_REPOSITORY: &str = concat!("tadoru-", "docs");
+
+/// The first pointer into the design tree on `page`: the name of the repository that holds it, or a
+/// path into one of its folders, which are numbered. A path of the manual holds no number, so it
+/// passes.
+fn design_path(page: &str) -> Option<&str> {
+    let numbered = page.match_indices("docs/").find(|(at, word)| {
+        let folder = &page.as_bytes()[at + word.len()..];
+        matches!(folder, [a, b, b'-', ..] if a.is_ascii_digit() && b.is_ascii_digit())
+    });
+    page.contains(DESIGN_REPOSITORY)
+        .then_some(DESIGN_REPOSITORY)
+        .or(numbered.map(|(_, word)| word))
+}
+
+/// No page points into the design tree.
 ///
-/// A `manual/` page links to another `manual/` page, and to a standard or a project
-/// outside this repository. It does not link into `docs/`, because the reader of one tree
-/// is not the reader of the other. The word itself is refused as well: `../docs` with no
-/// slash after it was a link this test used to pass, and "the design tree" is what the
-/// manual calls that tree in prose. Found by review.
+/// A `docs/` page links to another `docs/` page, and to a standard or a project outside this
+/// repository. It does not point into the repository of the design tree, because the reader of one
+/// is not the reader of the other. Found by review.
 #[test]
 fn no_page_points_into_the_design_tree() {
     for (name, page) in pages() {
-        assert!(
-            !page.contains("docs"),
-            "manual/{name} names the design tree, and the words for it here are \
-             \"the design tree\": {}",
-            line_of(&page, "docs")
-        );
+        if let Some(found) = design_path(&page) {
+            panic!(
+                "docs/{name} points into the design tree: {}",
+                line_of(&page, found)
+            );
+        }
+    }
+}
+
+/// The check of the pages itself, both ways. Break: refuse every `docs/`, or drop either rule.
+#[test]
+fn the_design_tree_check_tells_a_design_path_from_a_page() {
+    for text in [
+        format!("[a](https://github.com/bitcldr/{DESIGN_REPOSITORY})"),
+        format!("see {DESIGN_REPOSITORY}/server/README.md"),
+        format!("[a](../../docs/{}-a-phase/a-page.md)", "07"),
+        format!("see `docs/{}-a-folder/`", "00"),
+    ] {
+        assert!(design_path(&text).is_some(), "{text}");
+    }
+    for text in [
+        "the manual page `docs/server/dns-client.md` says",
+        "[a](docs/README.md) and [b](../console/zones.md)",
+        "git clone https://github.com/bitcldr/tadoru.git && cd docs/",
+        "docs/2 pages, and docs/10 more",
+    ] {
+        assert_eq!(design_path(text), None, "{text}");
     }
 }
 
@@ -96,7 +132,7 @@ fn no_page_names_a_design_file() {
         let found = page.split_whitespace().find(|word| design_file(word));
         assert!(
             found.is_none(),
-            "manual/{name} names a design file: {}",
+            "docs/{name} names a design file: {}",
             found.unwrap_or_default()
         );
     }
@@ -131,13 +167,13 @@ fn design_file(word: &str) -> bool {
 /// "Found by review" is the design tree's own note about how a decision was reached.
 /// Whoever runs the server needs the rule and the reason for it, and not the history of
 /// the argument. The generated page is what let one through: a doc comment on a type ends
-/// up in `manual/server/api.md` word for word, so the note travelled with it.
+/// up in `docs/server/api.md` word for word, so the note travelled with it.
 #[test]
 fn no_page_says_where_a_rule_came_from() {
     for (name, page) in pages() {
         assert!(
             !page.contains("ound by review"),
-            "manual/{name} carries a review note: {}",
+            "docs/{name} carries a review note: {}",
             line_of(&page, "ound by review")
         );
     }
@@ -157,7 +193,7 @@ fn no_page_cites_a_decision() {
     for (name, page) in pages() {
         assert!(
             !page.contains(RECORD),
-            "manual/{name} cites a decision: {}",
+            "docs/{name} cites a decision: {}",
             line_of(&page, RECORD)
         );
     }
@@ -181,13 +217,13 @@ fn no_page_says_that_the_server_makes_no_member() {
         for claim in CLAIMS {
             assert!(
                 !text.contains(claim),
-                "manual/{name} still says that the server {claim:?}"
+                "docs/{name} still says that the server {claim:?}"
             );
         }
     }
 }
 
-/// `manual/server/backup.md` on a frozen journal at a restore. A restore refuses a frozen journal
+/// `docs/server/backup.md` on a frozen journal at a restore. A restore refuses a frozen journal
 /// that the serial witness after it leaves out of reach of a thaw, so the page no longer says that
 /// every frozen journal that no thaw takes gives a warning and the restore goes on, and it names
 /// the refusal and its way out. The words are read with the line breaks folded, so a break inside
@@ -200,7 +236,7 @@ fn the_backup_page_names_the_refusal_of_a_frozen_journal() {
         !folded.contains(
             "a frozen journal that no thaw can take gives a warning, and the restore goes on"
         ),
-        "manual/server/backup.md still says that the restore goes on over every such journal"
+        "docs/server/backup.md still says that the restore goes on over every such journal"
     );
     for words in [
         "too far past the freeze for a thaw to pass it in one step, the restore is refused",
@@ -210,7 +246,7 @@ fn the_backup_page_names_the_refusal_of_a_frozen_journal() {
     ] {
         assert!(
             folded.contains(words),
-            "manual/server/backup.md does not say {words:?}"
+            "docs/server/backup.md does not say {words:?}"
         );
     }
 }
@@ -252,7 +288,7 @@ fn the_pages_name_the_replace_of_a_restore_that_cannot_finish() {
     assert!(
         cli.contains("`--restore-needs-pkcs12-password`, `--replace-unfinished` |")
             && cli.contains("`--replace-unfinished` replaces a restore of another archive"),
-        "manual/server/cli.md does not name --replace-unfinished"
+        "docs/server/cli.md does not name --replace-unfinished"
     );
     let troubleshooting = folded("troubleshooting.md");
     for row in [
@@ -263,7 +299,7 @@ fn the_pages_name_the_replace_of_a_restore_that_cannot_finish() {
     ] {
         assert!(
             troubleshooting.contains(row),
-            "manual/server/troubleshooting.md has no row {row:?}"
+            "docs/server/troubleshooting.md has no row {row:?}"
         );
     }
     for (name, page) in pages() {
@@ -274,7 +310,7 @@ fn the_pages_name_the_replace_of_a_restore_that_cannot_finish() {
     }
 }
 
-/// `manual/server/zones.md` on a hand edit of a zone with no update rule. Once the serial witness
+/// `docs/server/zones.md` on a hand edit of a zone with no update rule. Once the serial witness
 /// is open, a crash after the row of a change and before the change leaves the zone a journal entry
 /// at the next start, so a hand edit waits for its checkpoint: the page names that exception beside
 /// the rule that such a zone takes a hand edit at once. Break: drop it.
@@ -290,12 +326,12 @@ fn the_zones_page_names_the_hand_edit_that_a_crash_holds_back() {
     ] {
         assert!(
             folded.contains(words),
-            "manual/server/zones.md does not say {words:?}"
+            "docs/server/zones.md does not say {words:?}"
         );
     }
 }
 
-/// The count of `README.md` is the count of `manual/server/rfcs.md`: "Tadoru implements N RFCs ...
+/// The count of `README.md` is the count of `docs/server/rfcs.md`: "Tadoru implements N RFCs ...
 /// and M drafts" names as many RFCs and drafts as the page has rows, one row for each. Break: add a
 /// row to the page and leave the count.
 #[test]
@@ -312,7 +348,7 @@ fn the_readme_counts_the_rows_of_the_page_of_rfcs() {
     assert!(readme.contains(&claim), "README.md does not say {claim:?}");
 }
 
-/// The crates of `crates/` that `manual/server/crates.md` must name: each directory there with a
+/// The crates of `crates/` that `docs/server/crates.md` must name: each directory there with a
 /// `Cargo.toml`, sorted.
 fn workspace_crates() -> Vec<String> {
     let crates = repository().join("crates");
@@ -343,7 +379,7 @@ fn crates_in_table(page: &str) -> Vec<String> {
     names
 }
 
-/// `manual/server/crates.md` has a row for each crate of `crates/` and no other, and it says how many there
+/// `docs/server/crates.md` has a row for each crate of `crates/` and no other, and it says how many there
 /// are in the words "The Tadoru workspace has N crates and one binary". A new crate that arrives without its row fails here, and so does a row of a crate
 /// that went away. Break: drop the row of `crates/http3-quic`, or set the count to 15.
 #[test]
@@ -358,7 +394,7 @@ fn the_page_of_crates_names_every_crate() {
     assert_eq!(
         crates_in_table(&page),
         crates,
-        "the rows of manual/server/crates.md"
+        "the rows of docs/server/crates.md"
     );
     let claim = format!(
         "The Tadoru workspace has {} crates and one binary",
@@ -366,7 +402,7 @@ fn the_page_of_crates_names_every_crate() {
     );
     assert!(
         page.contains(&claim),
-        "manual/server/crates.md does not say {claim:?}"
+        "docs/server/crates.md does not say {claim:?}"
     );
 }
 
@@ -387,7 +423,7 @@ use std::path::Path;
 fn repository() -> PathBuf {
     manual()
         .parent()
-        .expect("the repository root is above manual/")
+        .expect("the repository root is above docs/")
         .to_path_buf()
 }
 
@@ -531,7 +567,7 @@ fn link_targets(page: &str) -> Vec<(usize, String)> {
 /// The file that a link names, if it is a file of this repository under `root` and every
 /// name of its path has the case that the directory holds. A file system that ignores case
 /// finds `Install.md`, and GitHub does not. The `..` of the link is resolved on the names,
-/// so `../manual/server/install.md` is compared with what the directory holds under `manual`.
+/// so `../docs/server/install.md` is compared with what the directory holds under `docs`.
 fn linked_file(dir: &Path, root: &Path, file: &str) -> Option<PathBuf> {
     let found = std::fs::canonicalize(dir.join(file)).ok()?;
     if !found.is_file() || !found.starts_with(root) {
@@ -642,9 +678,9 @@ fn folder_names(dir: &Path) -> Vec<String> {
     names
 }
 
-/// The index is the one page at the top of `manual/`, the two parts are the only folders there,
+/// The index is the one page at the top of `docs/`, the two parts are the only folders there,
 /// neither part holds a folder, and the old folder of the console pages is gone. A page of the
-/// server outside `manual/server/` would miss the checks of the design tree above, and a page in
+/// server outside `docs/server/` would miss the checks of the design tree above, and a page in
 /// any other folder, or left in `console/manual/`, would miss the check of its links. Break: put a
 /// page beside the index, or a folder beside the parts or inside one.
 #[test]
@@ -653,18 +689,18 @@ fn every_page_is_in_its_part() {
     assert_eq!(
         folder_names(&manual()),
         ["console", "server"],
-        "the folders of manual/"
+        "the folders of docs/"
     );
     for part in ["console", "server"] {
         assert_eq!(
             folder_names(&manual().join(part)),
             Vec::<String>::new(),
-            "manual/{part}/ holds a folder, whose pages no check reads"
+            "docs/{part}/ holds a folder, whose pages no check reads"
         );
     }
     assert!(
         !repository().join("console").join("manual").exists(),
-        "console/manual/ is back: the pages of the console are in manual/console/"
+        "console/manual/ is back: the pages of the console are in docs/console/"
     );
 }
 
@@ -673,14 +709,14 @@ fn every_page_is_in_its_part() {
 fn the_link_check_fails_on_each_kind_of_broken_link() {
     let root = tempfile::tempdir().expect("a root");
     let repo = root.path().join("repo");
-    let dir = repo.join("manual");
+    let dir = repo.join("docs");
     std::fs::create_dir_all(&dir).expect("a manual directory");
     std::fs::write(root.path().join("outside.md"), "# Outside\n").expect("a page outside");
     std::fs::write(
         dir.join("a.md"),
         "# Top\n\n## A `Heading`: here\n\n## Twice\n\n## Twice\n\n<a id=\"by-hand\"></a>\n\n\
          [ok](b.md#the-b-heading) [self](#a-heading-here) [dup](#twice-1) [hand](#by-hand) \
-         [web](https://example.org/x#y) `[code](nope.md)` ![image](b.md) [round](../manual/../manual/b.md)\n\n\
+         [web](https://example.org/x#y) `[code](nope.md)` ![image](b.md) [round](../docs/../docs/b.md)\n\n\
          A span that\nruns `over [two](nope.md)\nlines` and then [fine](b.md).\n\n\
          ```\n[fenced](nope.md)\n```\n\n[name]: b.md#the-b-heading\n",
     )
@@ -719,7 +755,7 @@ fn the_link_check_fails_on_each_kind_of_broken_link() {
     );
 }
 
-/// `manual/server/install.md` holds the upgrade note of the default of `query_from` under its
+/// `docs/server/install.md` holds the upgrade note of the default of `query_from` under its
 /// Upgrade section: the eight default ranges, the step to write the networks that the default
 /// leaves out, and the line for a zone that the internet asks. The words are read with the line
 /// breaks folded. Break: drop the note.
@@ -741,7 +777,7 @@ fn the_install_page_names_the_default_of_query_from_under_its_upgrade() {
     ] {
         assert!(
             folded.contains(words),
-            "the Upgrade section of manual/server/install.md does not say {words:?}"
+            "the Upgrade section of docs/server/install.md does not say {words:?}"
         );
     }
 }
@@ -812,14 +848,14 @@ fn the_tsig_page_names_each_algorithm_and_the_words_of_the_key_file() {
     let index = std::fs::read_to_string(manual().join("README.md")).expect("the index reads");
     assert!(
         index.contains("](server/tsig.md)"),
-        "manual/README.md lists no tsig.md"
+        "docs/README.md lists no tsig.md"
     );
     let readme = std::fs::read_to_string(repository().join("README.md")).expect("README.md reads");
     assert!(
         readme.contains("][tsig]")
             && readme
                 .lines()
-                .any(|line| line == "[tsig]: manual/server/tsig.md")
+                .any(|line| line == "[tsig]: docs/server/tsig.md")
     );
     for line in readme.lines() {
         let Some((name, target)) = line
@@ -868,7 +904,7 @@ fn no_page_says_that_there_is_no_tsig() {
             }
         }
     }
-    assert!(texts.len() > 5, "manual/ has almost nothing in it");
+    assert!(texts.len() > 5, "docs/ has almost nothing in it");
     for (name, text) in texts {
         let folded = text.split_whitespace().collect::<Vec<_>>().join(" ");
         for claim in CLAIMS {

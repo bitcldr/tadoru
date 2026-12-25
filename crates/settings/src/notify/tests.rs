@@ -218,7 +218,7 @@ fn the_files_say_that_notify_goes_out() {
     };
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let page = |name: &str| {
-        joined(&std::fs::read_to_string(root.join("../../manual/server").join(name)).unwrap())
+        joined(&std::fs::read_to_string(root.join("../../docs/server").join(name)).unwrap())
     };
     let saying = [
         ("raw.rs", joined(include_str!("../raw.rs"))),
@@ -226,17 +226,14 @@ fn the_files_say_that_notify_goes_out() {
             "server.toml",
             joined(crate::ConfigFile::Server.default_text()),
         ),
-        ("manual/server/configuration.md", page("configuration.md")),
+        ("docs/server/configuration.md", page("configuration.md")),
     ];
     for (file, text) in &saying {
         assert!(text.contains(WORDS), "{file} does not say {WORDS:?}");
     }
     let others = [
-        ("manual/server/api.md", page("api.md")),
-        (
-            "manual/server/troubleshooting.md",
-            page("troubleshooting.md"),
-        ),
+        ("docs/server/api.md", page("api.md")),
+        ("docs/server/troubleshooting.md", page("troubleshooting.md")),
     ];
     for (file, text) in saying.iter().chain(&others) {
         for gone in GONE {

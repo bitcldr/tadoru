@@ -12,7 +12,7 @@
 # It fetches nothing. tadoru-install.sh downloads a release, checks its archive against SHA256SUMS, and
 # then runs this file. The one-line install writes tadoru-install.sh to a file and runs the file. It
 # never pipes curl into sh: a pipe runs what arrives, with no chance to read it first and no file to
-# compare with SHA256SUMS. manual/server/install.md has the line, and the same steps by hand.
+# compare with SHA256SUMS. docs/server/install.md has the line, and the same steps by hand.
 #
 # Running it twice is safe, and it is not a no-op. It creates the account and the two roots only
 # where they are absent, and it keeps an existing root's own owner and mode. It always replaces

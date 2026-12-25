@@ -98,7 +98,7 @@ const OFF_WORDS: [&str; 22] = [
     "busy",
 ];
 
-/// What the flow of the query log reports, in the order of `manual/server/cli.md`: `full` for a log
+/// What the flow of the query log reports, in the order of `docs/server/cli.md`: `full` for a log
 /// that lacks room, `unmeasured` for one that cannot measure its room, `writes stopped` for a log
 /// that takes no row until a restart, `damaged` for damage that its starts or reads found, `counts
 /// wait` for a seal of the counts that waits, `counts stopped` for counts that write nothing,

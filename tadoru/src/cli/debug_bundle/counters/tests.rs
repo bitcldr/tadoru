@@ -11,7 +11,7 @@ fn ticked(cell: &str) -> Vec<String> {
 /// Each metric of the manual, with its labels, what the manual says of it, and its kind.
 fn documented() -> Vec<(String, Vec<String>, String, String)> {
     let manual =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../manual/server/observability.md");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs/server/observability.md");
     let manual = std::fs::read_to_string(manual).unwrap();
     manual
         .lines()

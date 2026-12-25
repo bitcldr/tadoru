@@ -128,7 +128,7 @@ impl Exposure {
                  machine of the internet can forge such a source over UDP and get recursion. Drop \
                  UDP to port {port} from the addresses of {range} that are not global on the \
                  outside interface, as \"A listener at a global address\" in \
-                 manual/server/configuration.md shows",
+                 docs/server/configuration.md shows",
                 port = listener.address().port(),
             ),
             Self::PrivateRange { listener, range } => format!(
@@ -138,7 +138,7 @@ impl Exposure {
                  clients ask {listener} from such a source, as over a VPN, set \
                  recursion_private_on_global = true and drop UDP to port {port} from those \
                  addresses on the outside interface, as \"A listener at a global address\" in \
-                 manual/server/configuration.md shows",
+                 docs/server/configuration.md shows",
                 port = listener.address().port(),
             ),
             Self::OpenRecursion { listener, .. } => format!(
@@ -248,7 +248,7 @@ mod tests {
              clients ask 1.2.3.4:53 from such a source, as over a VPN, set \
              recursion_private_on_global = true and drop UDP to port 53 from those addresses on \
              the outside interface, as \"A listener at a global address\" in \
-             manual/server/configuration.md shows"
+             docs/server/configuration.md shows"
         );
         assert_eq!(
             private.line(true),
@@ -256,7 +256,7 @@ mod tests {
              1.2.3.4:53 is a global address. With recursion_private_on_global = true, a machine \
              of the internet can forge such a source over UDP and get recursion. Drop UDP to port \
              53 from the addresses of 10.0.0.0/8 that are not global on the outside interface, as \
-             \"A listener at a global address\" in manual/server/configuration.md shows"
+             \"A listener at a global address\" in docs/server/configuration.md shows"
         );
         let open = Exposure::OpenRecursion {
             listener: at("[2606:4700::1]:53"),

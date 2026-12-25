@@ -4862,6 +4862,6 @@ fn the_manual_names_every_limit() {
     let missing: Vec<&String> = said.iter().filter(|text| !page.contains(*text)).collect();
     assert!(
         missing.is_empty(),
-        "manual/server/zones.md does not say {missing:?}"
+        "docs/server/zones.md does not say {missing:?}"
     );
 }

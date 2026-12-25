@@ -3,7 +3,7 @@
 # Run it from this directory, because compose resolves every relative path in here against this
 # file rather than against where you stand.
 #
-# See manual/server/install.md.
+# See docs/server/install.md.
 
 services:
   tadoru:
@@ -13,7 +13,7 @@ services:
       context: ..
       dockerfile: packaging/Dockerfile
     # To run a release, this replaces the block above, with its version. There is no `latest`
-    # tag, and a pull needs no login (manual/server/install.md).
+    # tag, and a pull needs no login (docs/server/install.md).
     # image: ghcr.io/bitcldr/tadoru:0.2.0
 
     # Host networking, because a bridge network does not answer yet. The server listens on

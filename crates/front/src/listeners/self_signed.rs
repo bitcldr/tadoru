@@ -113,7 +113,7 @@ impl Maker {
     }
 
     /// The store, opened now where no revision opened it yet. A store that does not read refuses
-    /// the revision, and a start with it stops (`manual/server/troubleshooting.md`).
+    /// the revision, and a start with it stops (`docs/server/troubleshooting.md`).
     fn open(&self, deadline: Instant) -> Result<Store, String> {
         let setup = self
             .setup
@@ -146,11 +146,11 @@ impl Maker {
             ),
             StoreError::Failed { .. } => format!(
                 "the store of the certificate could not be read: {error}. Apply the revision again, \
-                 and see manual/server/troubleshooting.md where it keeps failing"
+                 and see docs/server/troubleshooting.md where it keeps failing"
             ),
             error => format!(
                 "the store of the certificate does not read: {error}. \
-                 manual/server/troubleshooting.md says how to start again"
+                 docs/server/troubleshooting.md says how to start again"
             ),
         })?;
         if let Some(serving) = &opened.serving

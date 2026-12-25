@@ -172,7 +172,7 @@ fn labels(text: &str) -> Vec<String> {
 }
 
 /// Whether the row of `facts` matches `filter`, by the rules of the filters of a page that
-/// `manual/server/query-log.md` gives, with both switches on, and with no code of the crate:
+/// `docs/server/query-log.md` gives, with both switches on, and with no code of the crate:
 ///
 /// - `name`, whole: the same labels, in any case. A subtree: the name or a name under it, on a
 ///   boundary of labels, so an escaped dot ends no label.

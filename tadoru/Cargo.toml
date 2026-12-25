@@ -111,7 +111,7 @@ base64.workspace = true
 workspace = true
 
 [dev-dependencies]
-# The OpenAPI document of the routes, for the test that holds `manual/server/configuration.md` to the
+# The OpenAPI document of the routes, for the test that holds `docs/server/configuration.md` to the
 # schema of `GET /api/node` and `GET /api/server`.
 utoipa.workspace = true
 # The hooks of the ring of the log, which the tests of the thread `log` hold and watch. A debug

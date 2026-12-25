@@ -9,7 +9,7 @@
 //! The scan reads each file of a source kind that git tracks, so a scratch file that nobody
 //! committed cannot fail it. Where the tree is no git checkout, or git is not installed, it walks
 //! the repository from its root instead. It leaves out the build output, `.git/`, `console/`
-//! (which has a scan of its own), `manual/` (whose pages are not code) and the data of the fuzz
+//! (which has a scan of its own), `docs/` (the user manual, whose pages are not code) and the data of the fuzz
 //! targets. This file holds the patterns and their
 //! samples, so the scan leaves it out too. The matcher is written by hand, because the crate has
 //! no regular expression engine, and a pattern of `regex` takes no look-around anyway.
@@ -92,7 +92,7 @@ const ALLOWED: [(&str, &str, &str); 10] = [
 const SKIPPED_NAMES: [&str; 3] = ["target", "node_modules", ".git"];
 
 /// The folders under the root that hold no source of the server, or that have a scan of their own.
-const SKIPPED_TOP: [&str; 2] = ["console", "manual"];
+const SKIPPED_TOP: [&str; 2] = ["console", "docs"];
 
 /// The folders of a fuzz workspace that hold data, not code.
 const FUZZ_DATA: [&str; 5] = ["corpus", "artifacts", "coverage", "seeds", "regressions"];
@@ -752,7 +752,7 @@ fn shown_texts() -> &'static std::collections::HashSet<String> {
                 texts.extend(text.lines().flat_map(quoted));
             }
         }
-        let mut pages = vec![top.join("manual")];
+        let mut pages = vec![top.join("docs")];
         while let Some(folder) = pages.pop() {
             for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
                 let path = entry.path();
@@ -1190,8 +1190,8 @@ fn the_scan_passes_the_facts_of_dns_and_of_the_code() {
         "      \"DNS-01\",",
         "# PBES2 with AES-256-CBC, keys under PBE-SHA1-RC2-128, a MAC of HMAC-SHA-1.",
         "    (\"SHA2-256\", 1), (\"SHA2-512\", 2), and DANE-EE SPKI SHA2-256",
-        "// The server manual/server/api.md gives the route, and README.md the commands.",
-        "# See manual/server/benchmarks.md.",
+        "// The server docs/server/api.md gives the route, and README.md the commands.",
+        "# See docs/server/benchmarks.md.",
         "// The decision of a query, and the stop of the decision.",
         "// navigate() moves it after the click, in a task of its own.",
         "// A phase of the moon does not matter, nor a task that ended.",
@@ -1243,6 +1243,61 @@ fn the_scan_passes_the_facts_of_dns_and_of_the_code() {
         "    \"AwEAAagAIKlVZrpC6Ia7gEzahOR+9W29euxhJhVVLOyQbSEW0O8gcCjFFVQUTf6v58fLjwBd0YI0EzrAcQqBGCzh/RStIoO8g0NfnfL2MTJRkxoXbfDaUeVPQuYEhg37NZWAJQ9VnMVDxP/VHL496M/QZxkjf5/Efucp2gaDX6RS6CXpoY68LsvPVjR0ZSwzz1apAzvN9dlzEheX7ICJBBtuA6G3LQpzW5hOA2hzCTMjJPJ8LbqF6dsV6DoBQzgul0sGIcGOYl7OyQdXfZ57relSQageu+ipAdTTJ25AsRTAoub8ONGcLmqrAmRLKBP1dfwhYB4N7knNnulqQxA+Uk1ihz0=\",",
     ] {
         assert_eq!(pointer(line), None, "{line}");
+    }
+}
+
+#[test]
+fn the_scan_refuses_a_path_into_the_design_docs() {
+    // The repository of the design docs, and each of its folders where it stood in `docs/`.
+    let mut lines = vec![
+        "// See https://github.com/bitcldr/tadoru-docs.".to_string(),
+        "// See tadoru-docs/server/README.md.".to_string(),
+        "// See `docs/21-a-new-folder/`.".to_string(),
+        "/// [a](../../docs/99-reference/admin-portal-gaps.md)".to_string(),
+    ];
+    lines.extend(
+        DESIGN_FOLDERS
+            .iter()
+            .map(|folder| format!("# See docs/{folder}/.")),
+    );
+    for line in lines {
+        assert!(pointer(&line).is_some(), "{line}");
+    }
+}
+
+/// `docs/` holds the user manual, so a source file may name each of its files and folders, by a
+/// path or by the address of the page. Break: refuse `docs/` with no numbered folder after it.
+#[test]
+fn the_scan_passes_each_path_of_the_user_manual() {
+    let top = root();
+    let mut paths = vec!["docs/".to_string()];
+    let mut folders = vec![top.join("docs")];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).unwrap_or_else(|error| panic!("{folder:?}: {error}")) {
+            let path = entry.unwrap().path();
+            let relative = path.strip_prefix(&top).unwrap().to_string_lossy();
+            paths.push(relative.replace('\\', "/"));
+            if path.is_dir() {
+                folders.push(path);
+            }
+        }
+    }
+    for page in [
+        "docs/README.md",
+        "docs/server/api.md",
+        "docs/console/zones.md",
+    ] {
+        assert!(paths.iter().any(|path| path == page), "no {page}");
+    }
+    for path in paths {
+        for line in [
+            format!("// See {path}."),
+            format!("/// `{path}` says so."),
+            format!("# https://github.com/bitcldr/tadoru/blob/main/{path}"),
+            format!("    .join(\"../../{path}\");"),
+        ] {
+            assert_eq!(pointer(&line), None, "{line}");
+        }
     }
 }
 
@@ -1326,7 +1381,7 @@ fn the_scan_keeps_the_source_files_and_leaves_out_the_rest() {
         "crates/query-log/fuzz/target/a.rs",
         "console/vite.config.ts",
         "console/scripts/a.sh",
-        "manual/server/a.toml",
+        "docs/server/a.toml",
         "xtask/tests/oci/good.tar",
     ] {
         assert!(!kept(path), "{path}");

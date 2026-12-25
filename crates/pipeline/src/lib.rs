@@ -2325,7 +2325,7 @@ impl DnsService {
         // The zone lookup runs for a client outside the list only, so an ordinary query pays
         // nothing for this. `Policy::Applied` is the row for both, the same as the protocol
         // refusals above: no rule of the blocking policy was skipped for this client, and
-        // `manual/server/query-log.md` says what `applied` covers.
+        // `docs/server/query-log.md` says what `applied` covers.
         //
         // A suffix forward is on the asking side of this gate, not the zone side. A forward for a
         // reverse name beats the zone this build serves, so the query leaves the machine, and

@@ -4569,7 +4569,7 @@ fn the_steps_of_the_manual_print_the_fingerprints_of_the_keys() {
 done
 "#;
     let page = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../manual/server/install.md"),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../docs/server/install.md"),
     )
     .expect("the manual");
     assert!(

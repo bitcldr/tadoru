@@ -936,7 +936,7 @@ fn a_query_log_in_memory_is_not_rewritten() {
 /// a page that still says `--only auth`.
 #[test]
 fn each_only_of_the_manual_is_a_store_of_the_rewrite() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../manual");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../docs");
     let mut walk = vec![root];
     let mut seen = 0;
     while let Some(directory) = walk.pop() {

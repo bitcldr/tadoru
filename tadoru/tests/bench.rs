@@ -210,18 +210,18 @@ fn the_prefill_reads_the_hot_names_and_not_the_measured_file() {
     );
 }
 
-/// `manual/server/benchmarks.md` names every subcommand and flag an operator runs.
+/// `docs/server/benchmarks.md` names every subcommand and flag an operator runs.
 ///
 /// The page is how somebody with the hardware learns what to type. A flag added to `run.sh` and not
 /// to the page is a flag nobody outside this repository finds, which is the same rule
-/// `manual/server/cli.md` and `manual/server/configuration.md` are held to.
+/// `docs/server/cli.md` and `docs/server/configuration.md` are held to.
 ///
 /// It is the operator's half of the script rather than all of it. `--binary`, `--scratch` and the
 /// sizing flags are for somebody changing the harness, and `tools/bench/README.md` has those.
 #[test]
 fn the_manual_page_names_what_an_operator_runs() {
-    let page = std::fs::read_to_string(root().join("manual/server/benchmarks.md"))
-        .expect("manual/server/benchmarks.md is there");
+    let page = std::fs::read_to_string(root().join("docs/server/benchmarks.md"))
+        .expect("docs/server/benchmarks.md is there");
     let script = bench("run.sh");
 
     for spoken in [
@@ -241,7 +241,7 @@ fn the_manual_page_names_what_an_operator_runs() {
         );
         assert!(
             page.contains(spoken),
-            "tools/bench/run.sh takes {spoken} and manual/server/benchmarks.md never says so"
+            "tools/bench/run.sh takes {spoken} and docs/server/benchmarks.md never says so"
         );
     }
 
@@ -253,7 +253,7 @@ fn the_manual_page_names_what_an_operator_runs() {
             named += 1;
             assert!(
                 root().join(word).exists(),
-                "manual/server/benchmarks.md names {word}, and it is not there"
+                "docs/server/benchmarks.md names {word}, and it is not there"
             );
         }
     }
@@ -268,7 +268,7 @@ fn the_manual_page_names_what_an_operator_runs() {
     for label in printed_rows(&script) {
         assert!(
             page.contains(&label),
-            "the record has a row for '{label}' and manual/server/benchmarks.md does not explain it"
+            "the record has a row for '{label}' and docs/server/benchmarks.md does not explain it"
         );
     }
 

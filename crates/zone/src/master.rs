@@ -33,7 +33,7 @@ pub use line::{Line, LineError, read_line, read_owner};
 /// Any other type that is not a signer type or a
 /// meta type reads from the generic form of RFC 3597 alone, as its bytes or as the variant that
 /// `dns-proto` decodes, and its text form is refused with a message that names the
-/// generic form. TXT is in the list rather than beside it, so the reader and `manual/server/zones.md`
+/// generic form. TXT is in the list rather than beside it, so the reader and `docs/server/zones.md`
 /// read one list.
 pub(crate) const HELD: [RecordType; 23] = [
     RecordType::SOA,
@@ -96,7 +96,7 @@ const DIRECTIVES: [&str; 3] = ["$TTL", "$ORIGIN", "$INCLUDE"];
 /// `CLASS1` is the numbered spelling of IN (RFC 3597 section 5), so it is the same class and not a
 /// refusal. Review found it refused. Both words are matched without case, the way `IN` already
 /// was, because `is_class` below reads every class word without case as well. One list, because
-/// `manual/server/zones.md` publishes it.
+/// `docs/server/zones.md` publishes it.
 const ACCEPTED_CLASSES: [&str; 2] = ["IN", "CLASS1"];
 
 /// The most words one entry holds, which bounds what one line allocates.

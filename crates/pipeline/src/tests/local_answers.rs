@@ -942,7 +942,7 @@ fn a_local_alias_to_a_blocked_target_is_blocked_once() {
 /// The answer-side test does not run for a client this server does not resolve for.
 ///
 /// Such a client is answered from a local zone without the question going through the lists,
-/// and the row reads `applied` because no rule was skipped for them (`manual/server/query-log.md`).
+/// and the row reads `applied` because no rule was skipped for them (`docs/server/query-log.md`).
 /// Reading that value alone ran the answer-side test for them, so a local alias chain came
 /// back blocked, with the disable switch off as well. Found by review.
 #[tokio::test]

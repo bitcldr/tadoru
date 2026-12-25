@@ -87,7 +87,7 @@ fn the_mark_follows_the_time_and_comes_before_the_comment() {
     assert_eq!(zone.notes().len(), 7);
 }
 
-/// With the key, each refusal that "The expiry time of a record" of `manual/server/zones.md` names
+/// With the key, each refusal that "The expiry time of a record" of `docs/server/zones.md` names
 /// gives the line of its mark: a time of another form, an offset, 0, a day the month lacks and a
 /// time past the range; a second mark right after the time, inside its word, or at the start of a
 /// later word; a mark on a line of its own, inside parentheses, on a directive, and in a later word

@@ -459,7 +459,7 @@ fn unix_time() -> i64 {
 /// answer differs per command. A configuration change has a path through the
 /// running server and a restore has none, so one sentence for both told
 /// somebody to use an API route that does not exist. Found by reading what the
-/// command prints beside what `manual/server/cli.md` promises.
+/// command prints beside what `docs/server/cli.md` promises.
 ///
 /// The lock file is opened with no create: only the start of the server and a restore make it
 /// ([`claim_or_make`]), so a state root that no server took is refused, and gets no file.
