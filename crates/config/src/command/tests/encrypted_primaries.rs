@@ -142,6 +142,7 @@ fn a_pin_named_twice_in_a_table_shows_no_part_of_it() {
         },
     );
     edit.origin = tadoru_core::ChangeOrigin::Filesystem;
+    edit.authority = tadoru_core::rights::Authority::Server;
     let shows = |words: &str| words.contains(&pin) || words.contains(&pin[..20]);
     let checked = manager.check(&edit, false, UnixSeconds::new(150)).outcome;
     let Err(CommandError::Invalid(error)) = checked else {

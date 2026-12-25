@@ -66,6 +66,7 @@ fn noted_node() -> (tempfile::TempDir, Roots) {
             config::Command {
                 id: config::CommandId::new("expiry-on").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Set {
                     path: PathBuf::from("zones/home/zone.toml"),
@@ -215,7 +216,10 @@ fn an_archive_holds_the_notes_of_the_files_alone() {
             .zones()
             .checkpoint(
                 &zone::ZoneId::new("home").unwrap(),
-                tadoru_core::ChangeOrigin::Filesystem,
+                (
+                    tadoru_core::ChangeOrigin::Filesystem,
+                    tadoru_core::rights::Authority::Server,
+                ),
                 state::backup::now(),
             )
             .unwrap();
@@ -339,7 +343,10 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
             .zones()
             .checkpoint(
                 &zone::ZoneId::new("home").unwrap(),
-                tadoru_core::ChangeOrigin::Filesystem,
+                (
+                    tadoru_core::ChangeOrigin::Filesystem,
+                    tadoru_core::rights::Authority::Server,
+                ),
                 state::backup::now(),
             )
             .unwrap();
@@ -368,7 +375,10 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
     );
     let checkpoint = manager.zones().checkpoint(
         &id,
-        tadoru_core::ChangeOrigin::Filesystem,
+        (
+            tadoru_core::ChangeOrigin::Filesystem,
+            tadoru_core::rights::Authority::Server,
+        ),
         state::backup::now(),
     );
     assert!(

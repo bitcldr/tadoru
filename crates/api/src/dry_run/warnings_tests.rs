@@ -78,6 +78,7 @@ fn zones(manager: &config::ConfigManager, name: &str, ids: &[String]) {
             config::Command {
                 id: tadoru_core::CommandId::new(name).unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
@@ -144,6 +145,7 @@ async fn a_check_answers_the_warning_of_a_catalog_zone() {
             config::Command {
                 id: tadoru_core::CommandId::new("catalog").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::CreateFile {
                     path: "zones/catalog/zone.toml".into(),

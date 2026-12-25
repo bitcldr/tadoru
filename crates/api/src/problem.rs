@@ -428,6 +428,22 @@ impl From<&CommandError> for Problem {
                 "Recording the change failed",
                 inner.to_string(),
             ),
+            // The change touches something that the caller has no right to change. Nothing was
+            // recorded. The words name a part of the server and never a zone, because the caller can
+            // be one who does not see it.
+            CommandError::NotAllowed { .. } => Self::new(
+                StatusCode::FORBIDDEN,
+                "not-permitted",
+                "This account may not make this change",
+                error.to_string(),
+            ),
+            // A command of a route that carries the wrong word is a fault of this server.
+            CommandError::NotFit { .. } => Self::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "internal",
+                "The change could not be applied",
+                error.to_string(),
+            ),
             // The server is going away, and the change wrote nothing. A 503, because the same
             // change can go through once the server is back, and a client retries a 503.
             CommandError::Stopping => Self::new(
@@ -949,6 +965,7 @@ mod tests {
             origin: config::ChangeOrigin::Api {
                 user: "operator".into(),
             },
+            authority: tadoru_core::rights::Authority::Socket,
             revision: None,
             payload: config::Payload::Batch(
                 (0..200)

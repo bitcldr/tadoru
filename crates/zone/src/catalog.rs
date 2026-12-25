@@ -53,8 +53,7 @@ pub use plan::{
     WITNESS_RESERVE,
 };
 pub use report::{
-    CatalogRelease, CatalogReleased, CatalogReport, CatalogReports, CatalogState, LastSync,
-    REFUSED_REPORT, SyncOutcome,
+    CatalogReport, CatalogReports, CatalogState, LastSync, REFUSED_REPORT, SyncOutcome,
 };
 
 #[cfg(test)]

@@ -154,7 +154,7 @@ impl<'a> Applying<'a> {
 
     /// Try every result that this process owes, under this lock: one that settles goes, and one
     /// that stays owed holds its zone through the generation, which goes on and does not wait.
-    /// Private, so only the two ways to take the lock with the try call it. Nothing is tried while
+    /// Private, so only the ways to take the lock with the try call it. Nothing is tried while
     /// a generation that changes signed zones is not at its end: the try writes, and each caller
     /// makes a generation, which that one refuses.
     fn tried(self) -> AfterTry<'a> {
@@ -179,18 +179,24 @@ impl AfterTry<'_> {
 
     /// Refuse command `id` before anything of it runs, while a generation that changes signed zones
     /// is not at its end: with the answer that the ledger holds for `id` under `again`, or else as
-    /// not settled, with no row and no revision. With no such generation it reads nothing.
+    /// not settled, with no row and no revision. With no such generation it reads nothing. `asked`
+    /// judges the row by the word of the command, so a caller who lost the right gets its refusal and
+    /// no answer of before.
     pub(in crate::command) fn clear(
         &self,
         id: &CommandId,
         again: Again,
+        asked: impl FnOnce(&state::Recorded) -> Result<(), CommandError>,
     ) -> Result<(), CommandError> {
         let locked = self.locked();
         let Err(shut) = locked.nothing_open() else {
             return Ok(());
         };
         match locked.control.answer_of(id, again)? {
-            Some(recorded) => Err(repeat_answer(recorded)),
+            Some(recorded) => {
+                asked(&recorded)?;
+                Err(repeat_answer(recorded))
+            }
             None => Err(shut.into()),
         }
     }
@@ -309,6 +315,40 @@ impl ConfigManager {
     #[cfg(test)]
     pub(in crate::command) fn hold_applying_tried(&self) -> Result<AfterTry<'_>, Shut> {
         self.hold_for_tried(Purpose::Memory)
+    }
+
+    /// [`ConfigManager::hold_for_tried`] for `command`: its word is asked for what the names in its
+    /// payload touch, right after the lock and before anything is tried. A refusal of the second step
+    /// of that check comes after the try. What the try writes then is the result of an earlier
+    /// command, which every writer settles, and nothing of the refused one. Then it is refused as
+    /// [`AfterTry::clear`] says, and an answer of before goes out only on a word that allows what the
+    /// first try did.
+    pub(in crate::command) fn hold_applying_asked(
+        &self,
+        command: &crate::command::Command,
+        again: Again,
+    ) -> Result<AfterTry<'_>, CommandError> {
+        let applying = self.hold_for(Purpose::Command)?;
+        self.ask_names(command)?;
+        let tried = applying.tried();
+        tried.clear(&command.id, again, |row| {
+            let rollback = crate::command::is_rollback(&command.payload);
+            self.ask_stored(&command.authority, row, rollback)
+        })?;
+        Ok(tried)
+    }
+
+    /// [`ConfigManager::hold_for_tried`] for a change of the state of zone `id` on the word of `by`,
+    /// which is asked right after the lock.
+    pub(in crate::command) fn hold_applying_asked_for(
+        &self,
+        by: &(tadoru_core::ChangeOrigin, tadoru_core::rights::Authority),
+        id: &ZoneId,
+        purpose: Purpose,
+    ) -> Result<AfterTry<'_>, CommandError> {
+        let applying = self.hold_for(purpose)?;
+        self.ask_zone(by, id)?;
+        Ok(applying.tried())
     }
 
     /// [`ConfigManager::hold_for_tried`] for the checkpoint with the server stopped. Right

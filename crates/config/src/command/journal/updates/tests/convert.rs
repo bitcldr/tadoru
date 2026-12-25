@@ -575,7 +575,7 @@ fn a_frozen_primary_is_refused_with_words_about_a_convert() {
             .freeze(
                 &example_test(),
                 id("freeze"),
-                operator(),
+                (operator(), tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(130),
             )
             .unwrap();
@@ -684,7 +684,7 @@ fn a_batch_of_the_same_files_meets_the_refusals_of_before() {
         .freeze(
             &example_test(),
             id("freeze"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(130),
         )
         .unwrap();

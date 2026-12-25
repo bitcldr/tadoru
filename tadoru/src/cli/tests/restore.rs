@@ -109,6 +109,7 @@ fn a_backup_and_a_restore_round_trip() {
                 config::Command {
                     id: config::CommandId::new("before-the-backup").unwrap(),
                     origin: config::ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: Payload::Set {
                         path: PathBuf::from("server.toml"),
@@ -173,6 +174,7 @@ fn a_restore_says_once_that_the_restored_revision_records_a_skipped_name() {
         let created = config::Command {
             id: config::CommandId::new("older-build").unwrap(),
             origin: config::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: Payload::CreateFile {
                 path: PathBuf::from(".notes"),
@@ -239,6 +241,7 @@ fn a_backup_says_which_revision_a_rollback_after_its_restore_refuses() {
         let created = config::Command {
             id: config::CommandId::new("older-build").unwrap(),
             origin: config::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: Payload::CreateFile {
                 path: PathBuf::from(".notes"),
@@ -256,6 +259,7 @@ fn a_backup_says_which_revision_a_rollback_after_its_restore_refuses() {
         let next = config::Command {
             id: config::CommandId::new("next").unwrap(),
             origin: config::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: Payload::Set {
                 path: PathBuf::from("server.toml"),
@@ -340,6 +344,7 @@ fn a_restore_of_an_older_archive_over_later_generations_finishes() {
                 config::Command {
                     id: config::CommandId::new("after-the-backup").unwrap(),
                     origin: config::ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: Payload::Set {
                         path: PathBuf::from("server.toml"),
@@ -526,6 +531,7 @@ fn a_restore_takes_wide_load_balancers_in_the_history_alone() {
     let set = |list: &str| config::Command {
         id: config::CommandId::new(format!("lb-{}", list.len())).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::Set {
             path: PathBuf::from(settings::node::FILE),
@@ -612,6 +618,7 @@ fn a_restore_takes_a_skipped_list_path_in_the_history_alone() {
     let set = |id: &str, text: &str| config::Command {
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from(settings::blocking::FILE),
@@ -681,6 +688,7 @@ fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
     let alias = |id: &str| config::Command {
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::Batch(vec![
             Payload::ReplaceFile {
@@ -698,6 +706,7 @@ fn a_restore_refuses_a_list_path_in_another_case_where_it_runs_alone() {
     let cleared = config::Command {
         id: config::CommandId::new("cleared").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from(settings::blocking::FILE),
@@ -828,6 +837,7 @@ fn older_set_of(roots: &Roots, total: usize, prefix: &str) -> u64 {
         config::Command {
             id: config::CommandId::new(format!("{prefix}-older")).unwrap(),
             origin: config::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: Payload::Batch(notes),
         },
@@ -948,6 +958,7 @@ fn a_restore_takes_its_own_backup_of_a_set_past_the_count() {
             config::Command {
                 id: config::CommandId::new("grow").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: Payload::CreateFile {
                     path: PathBuf::from("blocklists/grown.txt"),
@@ -1109,6 +1120,7 @@ fn a_restore_refuses_the_record_of_another_revision_under_its_pointer() {
             config::Command {
                 id: config::CommandId::new("second").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: Payload::CreateFile {
                     path: PathBuf::from("notes/second.txt"),
@@ -1209,6 +1221,7 @@ fn a_restore_takes_a_history_past_the_count_and_refuses_its_rollback() {
                 config::Command {
                     id: config::CommandId::new("down").unwrap(),
                     origin: config::ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: Payload::Batch(down),
                 },
@@ -1279,6 +1292,7 @@ fn a_restore_takes_an_earlier_generation_that_trusts_a_whole_family() {
     let trust = |id: &str, list: &str| config::Command {
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::Set {
             path: PathBuf::from(settings::node::FILE),
@@ -1366,6 +1380,7 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
                     config::Command {
                         id: config::CommandId::new(id).unwrap(),
                         origin: config::ChangeOrigin::Filesystem,
+                        authority: tadoru_core::rights::Authority::Server,
                         revision: None,
                         payload,
                     },
@@ -1400,6 +1415,7 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
                     origin: config::ChangeOrigin::DynamicUpdate {
                         zone: "example-test".into(),
                     },
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: Payload::ZoneUpdate {
                         zone: zone::ZoneId::new("example-test").unwrap(),
@@ -1433,9 +1449,12 @@ fn a_restore_takes_a_stub_at_a_cut_that_an_update_added() {
             .zones()
             .checkpoint(
                 &zone::ZoneId::new("example-test").unwrap(),
-                config::ChangeOrigin::Api {
-                    user: "operator".to_string(),
-                },
+                (
+                    config::ChangeOrigin::Api {
+                        user: "operator".to_string(),
+                    },
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(400),
             )
             .unwrap();
@@ -1756,6 +1775,7 @@ fn a_restore_gives_each_held_add_a_line() {
                 config::Command {
                     id: config::CommandId::new("set-up").unwrap(),
                     origin: config::ChangeOrigin::Filesystem,
+authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: Payload::Batch(vec![
                         file(

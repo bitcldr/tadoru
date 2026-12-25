@@ -5,7 +5,9 @@
 
 use std::time::Instant;
 
+use tadoru_core::ChangeOrigin;
 use tadoru_core::acme::AcmeOutcome;
+use tadoru_core::rights::{Authority, Rights};
 use zone_store::secondary_copies::Checked;
 
 use super::copies::*;
@@ -105,6 +107,11 @@ fn world() -> World {
     World { dir, manager, live }
 }
 
+/// The origin and the word of a person on the socket.
+fn on_the_socket() -> (ChangeOrigin, Authority) {
+    (by_hand(), Authority::Socket)
+}
+
 impl World {
     /// Run `writer` of [`WRITERS`] once with the open change in `state`, or with none, and with
     /// `tag` in each key that it names.
@@ -125,14 +132,16 @@ impl World {
                 },
                 now.value(),
             )),
-            "thaw" => did(zones.thaw(zone, key("t"), by_hand(), now, ThawSerial::AsWritten)),
+            "thaw" => did(zones.thaw(zone, key("t"), on_the_socket(), now, ThawSerial::AsWritten)),
             "thaw keyed" => {
-                did(zones.thaw_keyed(zone, key("tk"), by_hand(), now, ThawSerial::AsWritten))
+                did(zones.thaw_keyed(zone, key("tk"), on_the_socket(), now, ThawSerial::AsWritten))
             }
-            "freeze" => did(zones.freeze(zone, key("f"), by_hand(), now)),
-            "freeze keyed" => did(zones.freeze_keyed(zone, key("fk"), by_hand(), now)),
-            "checkpoint" => did(zones.checkpoint(zone, by_hand(), now)),
-            "checkpoint keyed" => did(zones.checkpoint_keyed(zone, key("ck"), by_hand(), now)),
+            "freeze" => did(zones.freeze(zone, key("f"), on_the_socket(), now)),
+            "freeze keyed" => did(zones.freeze_keyed(zone, key("fk"), on_the_socket(), now)),
+            "checkpoint" => did(zones.checkpoint(zone, on_the_socket(), now)),
+            "checkpoint keyed" => {
+                did(zones.checkpoint_keyed(zone, key("ck"), on_the_socket(), now))
+            }
             "due checkpoint" => {
                 crate::note_due_for_tests(manager, zone);
                 match zones.run_one_due_checkpoint(now, Instant::now(), false) {
@@ -250,7 +259,7 @@ impl World {
                 hold(&offline, state);
                 did(offline
                     .stopped()
-                    .checkpoint_with_server_stopped(zone, by_hand(), now))
+                    .checkpoint_with_server_stopped(zone, on_the_socket(), now))
             }
             other => unreachable!("{other}"),
         }
@@ -301,11 +310,16 @@ fn the_staged_row_of_the_open_change_refuses_nothing() {
     let (manager, zone) = (&world.manager, &super::waits::example());
     let now = UnixSeconds::new(NOW + 200);
     let zones = manager.zones();
-    zones.freeze(zone, id("f0"), by_hand(), now).unwrap();
-    let thaw = || zones.thaw(zone, id("t0"), by_hand(), now, ThawSerial::AsWritten);
+    zones.freeze(zone, id("f0"), on_the_socket(), now).unwrap();
+    let thaw = || zones.thaw(zone, id("t0"), on_the_socket(), now, ThawSerial::AsWritten);
     thaw().unwrap();
-    let landed = || zones.checkpoint_keyed(zone, id("ck0"), by_hand(), now);
+    let landed = || zones.checkpoint_keyed(zone, id("ck0"), on_the_socket(), now);
     let first = landed().unwrap();
+    let gone = |authority| crate::command::Command {
+        authority,
+        ..crate::command::tests::command("s0", replace("server.toml", "# first\n"))
+    };
+    manager.submit(gone(Authority::Socket), now).unwrap();
     CRASH_BEFORE.with(|crash| crash.set(Some(CrashBefore::Flip)));
     let open = crate::command::tests::command(
         open_command().as_str(),
@@ -320,9 +334,9 @@ fn the_staged_row_of_the_open_change_refuses_nothing() {
     );
     for (state, _) in STATES {
         hold(manager, Some(state));
-        let freeze = zones.freeze_keyed(zone, id("fk"), by_hand(), now);
+        let freeze = zones.freeze_keyed(zone, id("fk"), on_the_socket(), now);
         assert_eq!(did(freeze), Did::Waited, "{state:?}");
-        let checkpoint = zones.checkpoint_keyed(zone, id("ck"), by_hand(), now);
+        let checkpoint = zones.checkpoint_keyed(zone, id("ck"), on_the_socket(), now);
         assert_eq!(did(checkpoint), Did::Waited, "{state:?}");
         assert!(row("fk").is_none() && row("ck").is_none(), "{state:?}");
         let repeat = thaw();
@@ -331,13 +345,38 @@ fn the_staged_row_of_the_open_change_refuses_nothing() {
             "{state:?}: {repeat:?}"
         );
         assert_eq!(landed().unwrap(), first, "{state:?}");
+        // The answer of before goes to a caller who has the right alone. Break: no question before the
+        // answer that the gate gives.
+        let none = || {
+            let rights = Rights::default();
+            let proved = false;
+            (by_hand(), Authority::Account { rights, proved })
+        };
+        let hidden = |refused: Option<CommandError>| {
+            let right = matches!(refused, Some(CommandError::NotAllowed { .. }));
+            assert!(right, "{state:?}: {refused:?}");
+        };
+        hidden(
+            zones
+                .thaw(zone, id("t0"), none(), now, ThawSerial::AsWritten)
+                .err(),
+        );
+        hidden(zones.checkpoint_keyed(zone, id("ck0"), none(), now).err());
+        hidden(manager.submit(gone(none().1), now).err());
+        let repeat = manager.submit(gone(Authority::Socket), now);
+        assert!(
+            matches!(repeat, Err(CommandError::AlreadyApplied(_))),
+            "{state:?}: {repeat:?}"
+        );
     }
     hold(manager, None);
     // The recovery puts the revision of the crash in force, and the next generation serves it.
     manager.recover(now).unwrap();
     let next = crate::command::tests::command("next", replace("server.toml", "# next\n"));
     manager.submit(next, now).unwrap();
-    zones.freeze_keyed(zone, id("fk"), by_hand(), now).unwrap();
+    zones
+        .freeze_keyed(zone, id("fk"), on_the_socket(), now)
+        .unwrap();
 }
 
 /// While the change bars every other writer, each reader answers, each prune of the ledger runs,

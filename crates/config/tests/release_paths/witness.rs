@@ -48,6 +48,7 @@ fn operator_command(name: &str, payload: Payload) -> Command {
         origin: ChangeOrigin::Api {
             user: String::from("operator"),
         },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload,
     }
@@ -65,6 +66,7 @@ fn add_host(name: &str) -> Command {
         origin: ChangeOrigin::DynamicUpdate {
             zone: zone.as_str().into(),
         },
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ZoneUpdate {
             zone,

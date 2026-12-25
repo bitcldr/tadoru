@@ -1007,7 +1007,10 @@ fn a_checkpoint_keeps_a_row_ahead_of_what_it_serves() {
             .zones()
             .checkpoint(
                 &example_id(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(NOW + 30),
             )
             .unwrap();

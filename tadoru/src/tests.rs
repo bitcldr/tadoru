@@ -792,6 +792,7 @@ fn the_preflight_takes_dns01_and_keeps_its_refusals() {
         let command = config::Command {
             id: config::CommandId::new(case).unwrap(),
             origin: config::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: config::Payload::Batch(vec![
                 file("zones/example-test/zone.toml", zone),
@@ -851,6 +852,7 @@ fn the_stop_lets_a_held_change_land_and_refuses_the_next() {
     let command = |id: &str, text: &str| config::Command {
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: config::Payload::ReplaceFile {
             path: PathBuf::from("server.toml"),
@@ -3505,6 +3507,7 @@ fn a_save_runs_the_check_half_once_and_binds_after_it() {
     let node = |id: &str, content: String| config::Command {
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: config::Payload::ReplaceFile {
             path: std::path::PathBuf::from("node.toml"),
@@ -3572,6 +3575,7 @@ fn a_dry_run_checks_what_a_save_checks_and_binds_nothing() {
     let node = |id: &str, content: String| config::Command {
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: config::Payload::ReplaceFile {
             path: std::path::PathBuf::from("node.toml"),

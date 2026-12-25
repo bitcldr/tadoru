@@ -225,14 +225,22 @@ fn online(
             ),
         ),
         5 => matches!(
-            manager.zones().checkpoint(&example(), by_hand(), at),
+            manager.zones().checkpoint(
+                &example(),
+                (by_hand(), tadoru_core::rights::Authority::Socket),
+                at
+            ),
             Ok(crate::Checkpointed::Made(_))
         ),
         6 => {
             use crate::command::prune::journal_prune::DUE_AT_ONE;
             // A prune drops the frames that no kept revision needs, so the files take the frames and
             // the kept revisions move on first.
-            let _ = manager.zones().checkpoint(&example(), by_hand(), at);
+            let _ = manager.zones().checkpoint(
+                &example(),
+                (by_hand(), tadoru_core::rights::Authority::Socket),
+                at,
+            );
             for turn in 0..=crate::generation::KEEP {
                 let value = now + i64::try_from(turn).unwrap();
                 setting(&format!("{name}-{turn}"), value);

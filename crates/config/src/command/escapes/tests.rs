@@ -546,7 +546,7 @@ fn a_freeze_writes_a_backslash_before_a_crlf_line_end_only_where_it_checkpoints(
             .freeze(
                 &zone,
                 super::super::tests::id("freeze"),
-                origin(),
+                (origin(), tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(300),
             )
             .unwrap()
@@ -607,7 +607,7 @@ fn a_thaw_that_writes_such_a_file_is_refused() {
         .freeze(
             &zone,
             super::super::tests::id("freeze"),
-            origin(),
+            (origin(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
         )
         .unwrap()
@@ -629,7 +629,7 @@ fn a_thaw_that_writes_such_a_file_is_refused() {
         manager.zones().thaw(
             &zone,
             super::super::tests::id(name),
-            origin(),
+            (origin(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -659,7 +659,7 @@ fn a_thaw_that_moves_a_serial_names_such_a_backslash() {
         .freeze(
             &zone,
             super::super::tests::id("freeze"),
-            origin(),
+            (origin(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
         )
         .unwrap()
@@ -681,7 +681,7 @@ fn a_thaw_that_moves_a_serial_names_such_a_backslash() {
         manager.zones().thaw(
             &zone,
             super::super::tests::id(name),
-            origin(),
+            (origin(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
@@ -962,7 +962,7 @@ fn a_thaw_refuses_a_backslash_before_a_crlf_line_end_with_the_bump_or_without() 
         .freeze(
             &zone,
             super::super::tests::id("freeze"),
-            origin(),
+            (origin(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
         )
         .unwrap()
@@ -983,7 +983,7 @@ fn a_thaw_refuses_a_backslash_before_a_crlf_line_end_with_the_bump_or_without() 
         manager.zones().thaw(
             &zone,
             super::super::tests::id(name),
-            origin(),
+            (origin(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             serial,
         )

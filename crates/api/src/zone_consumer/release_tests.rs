@@ -7,11 +7,12 @@ use std::time::{Duration, SystemTime};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
+use config::{CatalogRelease, CatalogReleased};
 use serde_json::{Value, json};
 use tadoru_core::Role;
 use tower::ServiceExt as _;
 use utoipa::OpenApi as _;
-use zone::catalog::{CatalogRelease, CatalogReleased, LastSync, PlanDigest, SyncOutcome};
+use zone::catalog::{LastSync, PlanDigest, SyncOutcome};
 
 use super::read_tests::{CATALOG, held, member};
 use crate::zone_secondary::tests::{Served, served_with};
@@ -243,6 +244,15 @@ async fn each_answer_of_the_task_has_its_answer() {
     let cases: Vec<(CatalogReleased, StatusCode, &str, Option<&str>)> = vec![
         (CatalogReleased::Synced(synced), StatusCode::OK, "", None),
         (
+            CatalogReleased::NotAllowed(tadoru_core::rights::Touched::Zone(
+                dns_proto::Name::from_text("hidden.example").unwrap(),
+                tadoru_core::rights::Level::Delete,
+            )),
+            StatusCode::FORBIDDEN,
+            "not-permitted",
+            None,
+        ),
+        (
             CatalogReleased::NotHeld,
             StatusCode::CONFLICT,
             "catalog-not-held",
@@ -419,6 +429,7 @@ async fn a_release_with_no_answer_says_what_is_known() {
         .try_send(CatalogRelease {
             catalog: zone::ZoneId::new("catalog").unwrap(),
             digest: PlanDigest::from_bytes([0; 32]),
+            authority: config::Authority::Socket,
             reply: Box::new(|_| {}),
         })
         .unwrap();

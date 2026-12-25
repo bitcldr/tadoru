@@ -109,7 +109,7 @@ pub enum How {
 impl Caller {
     /// The caller that the kernel names on the socket. It has each right of an operator: enough to
     /// change the configuration and to roll back, and not enough to touch who exists.
-    fn local(local: crate::Local) -> Self {
+    pub(crate) fn local(local: crate::Local) -> Self {
         Self {
             id: local.actor(),
             name: local.actor(),
@@ -143,6 +143,70 @@ impl Caller {
     /// does not.
     pub(crate) fn administers(&self) -> bool {
         self.rights.allows(&Touched::AdminOnly { proof: false })
+    }
+
+    /// On whose word a command of this caller changes the server: the word of the kernel, or the
+    /// account with the rights that it has at this request. The applier asks it for each thing that
+    /// the command touches. The one place of this crate that makes a word.
+    pub(crate) fn authority(&self) -> config::Authority {
+        match self.how {
+            How::Local => config::Authority::Socket,
+            How::Token | How::Session => config::Authority::Account {
+                rights: self.rights.clone(),
+                proved: false,
+            },
+        }
+    }
+
+    /// Who asks and on whose word, for a change that makes its own command.
+    pub(crate) fn by(&self) -> (config::ChangeOrigin, config::Authority) {
+        // By name. The audit trail says which identity made a change.
+        let origin = config::ChangeOrigin::Api {
+            user: self.name.clone(),
+        };
+        (origin, self.authority())
+    }
+
+    /// The command `id` of this caller.
+    pub(crate) fn command(
+        &self,
+        id: config::CommandId,
+        revision: Option<config::Against>,
+        payload: config::Payload,
+    ) -> config::Command {
+        let (origin, authority) = self.by();
+        config::Command {
+            id,
+            origin,
+            authority,
+            revision,
+            payload,
+        }
+    }
+
+    /// Say in the log what this caller lacked, where `error` is a refusal of the applier for a missing
+    /// right. The line has the name of the zone, which the answer does not.
+    pub(crate) fn heard(&self, state: &ApiState, error: &config::CommandError) {
+        if let config::CommandError::NotAllowed { missing } = error {
+            self.lacked(state, missing);
+        }
+    }
+
+    /// Say in the log that this caller lacks a right on `missing`.
+    pub(crate) fn lacked(&self, state: &ApiState, missing: &Touched) {
+        let words = match missing {
+            Touched::Section(section, level) => {
+                format!("the right `{}` on `{}`", level.label(), section.label())
+            }
+            Touched::Zone(apex, level) => {
+                format!("the right `{}` on the zone {apex}", level.label())
+            }
+            Touched::AdminOnly { proof: false } => String::from("the role `admin`, for a setting"),
+            Touched::AdminOnly { proof: true } => {
+                String::from("the role `admin` and a fresh proof, for a setting")
+            }
+        };
+        self.refused(state, &words);
     }
 
     /// Say in the log that this caller was refused for `missing`, which is fixed words and nothing of

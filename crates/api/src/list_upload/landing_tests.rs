@@ -48,10 +48,16 @@ fn list(manager: &ConfigManager, body: &str) -> Payload {
     }
 }
 
+/// The command of a request that asks for the answer of `id` again.
+fn ask(id: CommandId) -> Command {
+    command(id, Payload::Adopt)
+}
+
 fn command(id: CommandId, payload: Payload) -> Command {
     Command {
         id,
         origin: tadoru_core::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload,
     }
@@ -96,9 +102,15 @@ async fn a_landed_upload_answers_its_first_revision_after_others_land() {
     let (_dir, _state, manager, _token) = crate::testing::served();
     let id = keyed(&identity("a.example\n"));
     assert!(
-        repeat(&manager, Some(id.clone()), later(), Act::Upload)
-            .await
-            .is_none()
+        repeat(
+            &manager,
+            Some(ask(id.clone())),
+            later(),
+            Act::Upload,
+            |_| {}
+        )
+        .await
+        .is_none()
     );
     let base = current(&manager);
     let first = manager
@@ -113,14 +125,18 @@ async fn a_landed_upload_answers_its_first_revision_after_others_land() {
     other_change(&manager, "later");
     assert_eq!(current(&manager), base + 2);
 
-    let found = repeat(&manager, Some(id), later(), Act::Upload)
+    let found = repeat(&manager, Some(ask(id)), later(), Act::Upload, |_| {})
         .await
         .unwrap();
     assert_eq!(landed_of(found), Landed::Repeat(Repeated { first }));
-    assert!(repeat(&manager, None, later(), Act::Upload).await.is_none());
+    assert!(
+        repeat(&manager, None, later(), Act::Upload, |_| {})
+            .await
+            .is_none()
+    );
     let other = keyed(&identity("b.example\n"));
     assert!(
-        repeat(&manager, Some(other), later(), Act::Upload)
+        repeat(&manager, Some(ask(other)), later(), Act::Upload, |_| {})
             .await
             .is_none()
     );
@@ -144,7 +160,7 @@ async fn a_refused_upload_under_its_key_answers_already_refused() {
         )
         .unwrap();
     let problem = problem_of(
-        repeat(&manager, Some(id), later(), Act::Upload)
+        repeat(&manager, Some(ask(id)), later(), Act::Upload, |_| {})
             .await
             .unwrap(),
     );
@@ -170,13 +186,13 @@ async fn a_deadline_that_passed_answers_ledger_unread() {
         .unwrap();
     let past = tokio::time::Instant::now();
     let problem = problem_of(
-        repeat(&manager, Some(id.clone()), past, Act::Upload)
+        repeat(&manager, Some(ask(id.clone())), past, Act::Upload, |_| {})
             .await
             .unwrap(),
     );
     assert_eq!(problem.status, 503);
     assert_eq!(problem.kind, "/problems/ledger-unread");
-    let found = repeat(&manager, Some(id), later(), Act::Upload)
+    let found = repeat(&manager, Some(ask(id)), later(), Act::Upload, |_| {})
         .await
         .unwrap();
     assert!(matches!(landed_of(found), Landed::Repeat(_)));
@@ -190,9 +206,15 @@ async fn a_repeat_that_lands_between_the_look_and_the_submit_is_a_repeat() {
     let id = keyed(&identity("a.example\n"));
     let base = current(&manager);
     assert!(
-        repeat(&manager, Some(id.clone()), later(), Act::Upload)
-            .await
-            .is_none()
+        repeat(
+            &manager,
+            Some(ask(id.clone())),
+            later(),
+            Act::Upload,
+            |_| {}
+        )
+        .await
+        .is_none()
     );
     let batch = list(&manager, "a.example\n");
     // The first try lands while this one checks its list.
@@ -584,11 +606,11 @@ async fn an_unsettled_command_of_the_key_is_no_repeat_for_the_look() {
     }));
     assert!(crashed.is_err());
     assert!(matches!(
-        manager.repeat_of(&id).unwrap(),
+        manager.repeat_of(&ask(id.clone())).unwrap(),
         Some(config::CommandError::Unfinished { .. })
     ));
     assert!(
-        repeat(&manager, Some(id), later(), Act::Upload)
+        repeat(&manager, Some(ask(id)), later(), Act::Upload, |_| {})
             .await
             .is_none()
     );
@@ -609,9 +631,15 @@ async fn a_repeat_gives_the_revision_and_the_command_of_the_first_try() {
         )
         .unwrap();
     let found = landed_of(
-        repeat(&manager, Some(id.clone()), later(), Act::Upload)
-            .await
-            .unwrap(),
+        repeat(
+            &manager,
+            Some(ask(id.clone())),
+            later(),
+            Act::Upload,
+            |_| {},
+        )
+        .await
+        .unwrap(),
     );
     let Landed::Repeat(repeated) = found else {
         panic!("a repeat, and not {found:?}");

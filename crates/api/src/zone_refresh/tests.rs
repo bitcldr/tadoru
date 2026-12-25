@@ -46,6 +46,7 @@ fn state_as(
             config::Command {
                 id: config::CommandId::new("stubs").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     file(

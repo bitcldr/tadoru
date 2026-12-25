@@ -29,6 +29,7 @@ pub(super) struct PairAsk {
     pub(super) password: Secret,
     pub(super) payload: config::Payload,
     pub(super) origin: config::ChangeOrigin,
+    pub(super) authority: config::Authority,
     pub(super) caller: String,
     pub(super) against: Option<config::Against>,
     pub(super) deadline: Instant,
@@ -170,6 +171,7 @@ impl Parts<'_> {
         let command = config::Command {
             id: id.clone(),
             origin: ask.origin,
+            authority: ask.authority,
             revision: ask.against,
             payload: ask.payload,
         };

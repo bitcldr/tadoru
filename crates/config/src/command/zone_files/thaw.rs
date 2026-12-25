@@ -12,6 +12,7 @@ use tadoru_core::UnixSeconds;
 
 use dns_proto::Serial;
 use tadoru_core::ChangeOrigin;
+use tadoru_core::rights::Authority;
 
 use super::hooks;
 use crate::command::StoppedHandle;
@@ -68,12 +69,12 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         id: CommandId,
-        origin: ChangeOrigin,
+        (origin, authority): (ChangeOrigin, Authority),
         now: UnixSeconds,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
         self.manager
-            .thaw_as(zone, id, origin, now.value(), serial, false)
+            .thaw_as(zone, id, (origin, authority), now.value(), serial, false)
     }
 
     /// [`ZonesHandle::thaw`] of a request that carries a key, so `id` names every try of it. A
@@ -83,12 +84,12 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         id: CommandId,
-        origin: ChangeOrigin,
+        (origin, authority): (ChangeOrigin, Authority),
         now: UnixSeconds,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
         self.manager
-            .thaw_as(zone, id, origin, now.value(), serial, true)
+            .thaw_as(zone, id, (origin, authority), now.value(), serial, true)
     }
 }
 
@@ -98,26 +99,22 @@ impl ConfigManager {
         &self,
         zone: &zone::ZoneId,
         id: CommandId,
-        origin: ChangeOrigin,
+        by: (ChangeOrigin, Authority),
         now: i64,
         serial: ThawSerial,
         keyed: bool,
     ) -> Result<Thaw, CommandError> {
         // Every owed result is tried with the lock, as for every generation. A zone that
         // still owes one is in the way, so the refusal is kept under no key.
-        let mut tried = self.hold_for_tried(Purpose::Command)?;
-        tried.clear(&id, tadoru_core::Again::Never)?;
+        let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Command)?;
+        tried.clear(&id, tadoru_core::Again::Never, |row| {
+            self.ask_stored(&by.1, row, false)
+        })?;
         self.signing_refusal(zone)?;
         self.owed_refusal(zone)?;
+        let origin = by.0.clone();
         let summary = format!("zone thaw {zone}, refused");
-        match self.thaw_locked(
-            tried.generation()?,
-            zone,
-            id.clone(),
-            origin.clone(),
-            now,
-            serial,
-        ) {
+        match self.thaw_locked(tried.generation()?, zone, id.clone(), by, now, serial) {
             Ok(Thaw::NotFrozen) if keyed => {
                 let problem = format!("zone {zone} is not frozen, so there is nothing to thaw");
                 self.keep_refused(&id, &origin, &summary, &problem, now)?;
@@ -134,7 +131,7 @@ impl ConfigManager {
         tried: crate::command::applying::Tried<'_>,
         zone: &zone::ZoneId,
         id: CommandId,
-        origin: ChangeOrigin,
+        (origin, authority): (ChangeOrigin, Authority),
         now: i64,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
@@ -247,6 +244,10 @@ impl ConfigManager {
                 _ => {}
             }
         }
+        // The files that a person wrote in the configuration root can change the settings and the name
+        // of the zone too. The word of the thaw is asked for them before their serial is judged,
+        // because a key keeps that refusal.
+        self.ask_files(&authority, &edited)?;
         // The bump rewrites `records.zone` through `zone::Document::apply`, which writes each
         // backslash right before a CRLF line end as `\013`. So the files that the operator wrote
         // meet the check of a new text first, as in a thaw without the bump, and the bump never
@@ -362,6 +363,7 @@ impl ConfigManager {
             Command {
                 id,
                 origin,
+                authority,
                 revision: None,
                 payload: Payload::Thaw {
                     zone: zone.clone(),

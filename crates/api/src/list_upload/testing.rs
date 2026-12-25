@@ -114,6 +114,7 @@ pub(crate) fn revise(
     let command = config::Command {
         id: config::CommandId::new(id).unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: config::Payload::Batch(payloads),
     };

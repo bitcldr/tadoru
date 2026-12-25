@@ -117,6 +117,7 @@ pub(crate) fn four_zones_state(
             config::Command {
                 id: config::CommandId::new("four-zones").unwrap(),
                 origin: origin.clone(),
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
@@ -128,7 +129,7 @@ pub(crate) fn four_zones_state(
         .freeze(
             &zone::ZoneId::new("frozen-zone").unwrap(),
             config::CommandId::new("freeze").unwrap(),
-            origin,
+            (origin, tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
         )
         .unwrap();
@@ -156,6 +157,7 @@ fn with_stubs_as(role: Role) -> (tempfile::TempDir, Router, InForce, u64) {
             config::Command {
                 id: config::CommandId::new("stubs").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     file(
@@ -509,6 +511,7 @@ async fn one_zone_gives_where_each_aname_owner_stands() {
             config::Command {
                 id: config::CommandId::new("anames").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     file(
@@ -811,6 +814,7 @@ async fn one_zone_gives_the_serials_of_its_row_in_the_witness() {
                 origin: tadoru_core::ChangeOrigin::Api {
                     user: "tester".into(),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("zones/static-zone/records.zone"),
@@ -921,6 +925,7 @@ async fn a_fenced_row_and_a_row_past_the_bound_give_their_serials_and_a_stub_non
             config::Command {
                 id: config::CommandId::new("stub").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     config::Payload::CreateFile {
@@ -1037,6 +1042,7 @@ fn replication_zones() -> (tempfile::TempDir, Router, Arc<config::ConfigManager>
             config::Command {
                 id: config::CommandId::new("replication-zones").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(payloads),
             },
@@ -1367,6 +1373,7 @@ async fn the_version_follows_the_journal() {
             config::Command {
                 id: config::CommandId::new("dns-01").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: config::Authority::Server,
                 revision: None,
                 // The zone of the record answers every address, as the authority asks from
                 // the internet and the default of query_from holds the private ranges alone.
@@ -1439,6 +1446,7 @@ async fn a_change_of_another_zone_moves_no_version() {
             config::Command {
                 id: config::CommandId::new("other-off").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("zones/dynamic-zone/zone.toml"),
@@ -1605,6 +1613,7 @@ async fn a_record_of_a_generic_type_reads_back() {
             config::Command {
                 id: config::CommandId::new("generic-zone").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     file("zone.toml", "name = \"generic.test\"\nkind = \"primary\"\n"),

@@ -61,6 +61,7 @@ impl ConfigManager {
             origin: ChangeOrigin::Witness {
                 zone: id.as_str().to_owned(),
             },
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: Payload::SerialMove { zone: id.clone() },
         };

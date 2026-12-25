@@ -253,13 +253,15 @@ fn a_change_that_opens_under_the_lock_stops_the_next_generation() {
     let (_dir, manager) = manager();
     let mut tried = manager.hold_applying_tried().unwrap();
     assert!(tried.generation().is_ok());
-    assert!(tried.clear(&id("next"), Again::Never).is_ok());
+    assert!(tried.clear(&id("next"), Again::Never, |_| Ok(())).is_ok());
     tried
         .locked()
         .owner()
         .put(&open_command(), Some(State::Dropping));
     let shut = tried.generation().map(drop).unwrap_err();
     assert!(waits(&shut.into()));
-    let next = tried.clear(&id("next"), Again::Never).unwrap_err();
+    let next = tried
+        .clear(&id("next"), Again::Never, |_| Ok(()))
+        .unwrap_err();
     assert!(waits(&next), "{next:?}");
 }

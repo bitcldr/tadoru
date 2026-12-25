@@ -93,6 +93,7 @@ fn with_scheme(manager: &config::ConfigManager, scheme: &str) {
     let command = config::Command {
         id: config::CommandId::new("zone-scheme").unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: config::Payload::ReplaceFile {
             path: std::path::PathBuf::from("server.toml"),
@@ -286,6 +287,7 @@ async fn an_import_with_no_name_replaces_the_records() {
             config::Command {
                 id: config::CommandId::new("split").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: split,
             },
@@ -782,6 +784,7 @@ async fn an_import_does_not_touch_a_stub() {
             config::Command {
                 id: config::CommandId::new("stub").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::CreateFile {
                     path: "zones/lab-stub/zone.toml".into(),
@@ -923,6 +926,7 @@ async fn a_pruned_generation_is_a_revision_that_moved() {
                 config::Command {
                     id: config::CommandId::new(format!("move-{serial}")).unwrap(),
                     origin: tadoru_core::ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: config::Payload::ReplaceFile {
                         path: "zones/static-zone/records.zone".into(),
@@ -1010,6 +1014,7 @@ async fn a_base_pruned_after_the_import_took_it_checks_again() {
                 config::Command {
                     id: config::CommandId::new(format!("race-{serial}")).unwrap(),
                     origin: tadoru_core::ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: config::Payload::ReplaceFile {
                         path: "zones/static-zone/records.zone".into(),

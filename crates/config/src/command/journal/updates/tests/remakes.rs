@@ -53,7 +53,10 @@ fn a_listed_zone_that_a_remake_anchored_takes_no_hand_edit_past_its_updates() {
         .zones()
         .checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(620),
         )
         .unwrap();
@@ -148,7 +151,7 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
         )
         .expect_err("a zone at its files takes no freeze")
@@ -189,7 +192,7 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
         manager.zones().freeze(
             &example_test(),
             id("freeze-2"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(330)
         ),
         Ok(crate::command::Freeze::Made(_))
@@ -223,7 +226,7 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
         )
         .expect_err("a zone at its files takes no freeze")
@@ -239,7 +242,11 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
     assert!(!refused.contains("zone checkpoint"), "{refused}");
     let checkpoint = manager
         .zones()
-        .checkpoint(&example_test(), operator(), UnixSeconds::new(305))
+        .checkpoint(
+            &example_test(),
+            (operator(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(305),
+        )
         .map(drop)
         .expect_err("control: a checkpoint refuses a zone with no journal")
         .to_string();
@@ -268,7 +275,7 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
         manager.zones().freeze(
             &example_test(),
             id("freeze-2"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(320)
         ),
         Ok(crate::command::Freeze::Made(_))

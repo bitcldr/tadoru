@@ -159,9 +159,14 @@ pub async fn checkpoint(
         Some(command) => {
             let config = std::sync::Arc::clone(&state.config);
             let asked = command.clone();
-            match tokio::task::spawn_blocking(move || config.command_of(&asked)).await {
+            let (zone, by) = (id.clone(), caller.by());
+            let read = move || config.zones().command_of(&asked, &zone, &by);
+            match tokio::task::spawn_blocking(read).await {
                 Ok(Ok(row)) => row.is_some(),
-                Ok(Err(error)) => return Problem::from(&error).into_response(),
+                Ok(Err(error)) => {
+                    caller.heard(&state, &error);
+                    return Problem::from(&error).into_response();
+                }
                 Err(error) => {
                     return Problem::storage(
                         "The ledger could not be read",
@@ -198,9 +203,7 @@ pub async fn checkpoint(
             Err(problem) => return problem.into_response(),
         },
     };
-    let origin = config::ChangeOrigin::Api {
-        user: caller.name.clone(),
-    };
+    let by = caller.by();
     let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
     let zone = id.clone();
     let named = command.clone();
@@ -214,14 +217,14 @@ pub async fn checkpoint(
                 config.zones().checkpoint_keyed(
                     &zone,
                     named,
-                    origin,
+                    by,
                     tadoru_core::UnixSeconds::new(now_seconds()),
                 )
             } else {
                 config.zones().checkpoint_named(
                     &zone,
                     named,
-                    origin,
+                    by,
                     tadoru_core::UnixSeconds::new(now_seconds()),
                 )
             }
@@ -230,7 +233,10 @@ pub async fn checkpoint(
     .await;
     match done {
         Ok(Ok(done)) => Json(answer(&id, &done)).into_response(),
-        Ok(Err(error)) => Problem::from(&error).into_response(),
+        Ok(Err(error)) => {
+            caller.heard(&state, &error);
+            Problem::from(&error).into_response()
+        }
         Err(answer) => answer,
     }
 }
@@ -361,6 +367,7 @@ mod tests {
                     origin: tadoru_core::ChangeOrigin::DynamicUpdate {
                         zone: "dynamic-zone".into(),
                     },
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: config::Payload::ZoneUpdate {
                         zone: zone::ZoneId::new("dynamic-zone").unwrap(),
@@ -683,6 +690,7 @@ mod tests {
                 config::Command {
                     id: config::CommandId::new("dynamic").unwrap(),
                     origin: config::ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: config::Payload::Batch(vec![
                         file(

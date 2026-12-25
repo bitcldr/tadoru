@@ -175,7 +175,7 @@ impl Syncs {
     }
 
     /// Queue `release` for the next round, which comes at once after the floor.
-    pub(super) fn queue(&mut self, release: zone::catalog::CatalogRelease) {
+    pub(super) fn queue(&mut self, release: config::CatalogRelease) {
         self.releases.push(release);
     }
 
@@ -364,7 +364,7 @@ impl Syncs {
         self.publish();
         // The answer comes after the report, so a read of the report after it shows the sync.
         if let Some((pending, answer)) = released {
-            if let zone::catalog::CatalogReleased::Synced(synced) = &answer {
+            if let config::CatalogReleased::Synced(synced) = &answer {
                 tracing::info!(target: TARGET, revision = ?synced.revision, added = synced.added, removed = synced.removed, changed = synced.changed, "a catalog zone changed its members by a release of the operator");
             }
             pending.answer(answer);

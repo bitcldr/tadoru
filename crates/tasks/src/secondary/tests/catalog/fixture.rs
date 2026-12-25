@@ -106,7 +106,7 @@ pub(super) fn boot_delayed(
     wall: SystemTime,
     sync: Option<Sync>,
     delay: &Arc<std::sync::atomic::AtomicBool>,
-    releases: Option<tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
+    releases: Option<tokio::sync::mpsc::Receiver<config::CatalogRelease>>,
     extras: Extras,
 ) -> Running {
     let roots = roots(&dir);
@@ -301,7 +301,7 @@ pub(super) struct Synced {
     /// The publish of the next revision takes ten seconds of the wall clock while this is set.
     pub(super) delay: Arc<std::sync::atomic::AtomicBool>,
     /// The sender of the releases, as the route of the API holds it.
-    pub(super) releases: tokio::sync::mpsc::Sender<zone::catalog::CatalogRelease>,
+    pub(super) releases: tokio::sync::mpsc::Sender<config::CatalogRelease>,
     /// The clients of the encrypted primaries, which a restart gives the new start.
     pub(super) xot: Option<resolver::xot::XotClients>,
 }
@@ -652,12 +652,23 @@ impl Synced {
         &self,
         apex: &str,
         digest: zone::catalog::PlanDigest,
-    ) -> tokio::sync::oneshot::Receiver<zone::catalog::CatalogReleased> {
+    ) -> tokio::sync::oneshot::Receiver<config::CatalogReleased> {
+        self.send_release_on(config::Authority::Socket, apex, digest)
+    }
+
+    /// [`Synced::send_release`] on the word `authority`.
+    pub(super) fn send_release_on(
+        &self,
+        authority: config::Authority,
+        apex: &str,
+        digest: zone::catalog::PlanDigest,
+    ) -> tokio::sync::oneshot::Receiver<config::CatalogReleased> {
         let (answer, answered) = tokio::sync::oneshot::channel();
         self.releases
-            .try_send(zone::catalog::CatalogRelease {
+            .try_send(config::CatalogRelease {
                 catalog: super::super::zone_id(apex),
                 digest,
+                authority,
                 reply: Box::new(move |released| {
                     let _ = answer.send(released);
                 }),
@@ -672,8 +683,16 @@ impl Synced {
         apex: &str,
         digest: zone::catalog::PlanDigest,
         most: Duration,
-    ) -> zone::catalog::CatalogReleased {
-        let mut answered = self.send_release(apex, digest);
+    ) -> config::CatalogReleased {
+        self.released(self.send_release(apex, digest), most).await
+    }
+
+    /// The answer of a release that was sent, within `most` of virtual time.
+    pub(super) async fn released(
+        &self,
+        mut answered: tokio::sync::oneshot::Receiver<config::CatalogReleased>,
+        most: Duration,
+    ) -> config::CatalogReleased {
         let real = std::time::Instant::now() + Duration::from_secs(20);
         let end = tokio::time::Instant::now() + most;
         loop {

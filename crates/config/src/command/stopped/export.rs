@@ -278,7 +278,7 @@ mod tests {
             .freeze(
                 &ours(),
                 crate::command::tests::id("freeze-1"),
-                origin,
+                (origin, tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(300),
             )
             .unwrap()

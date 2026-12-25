@@ -517,7 +517,10 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
         .unwrap();
     match manager.zones().checkpoint(
         &zone::ZoneId::new("example-test").unwrap(),
-        super::tests::by_hand(),
+        (
+            super::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(220),
     ) {
         Ok(Checkpointed::Made(_)) => {}

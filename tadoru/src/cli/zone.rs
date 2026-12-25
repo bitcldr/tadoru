@@ -1450,7 +1450,7 @@ pub(super) fn thaw_zone(
         .thaw(
             &id,
             command_id_of("thaw", &id, now.value())?,
-            origin,
+            (origin, tadoru_core::rights::Authority::Socket),
             now,
             serial,
         )
@@ -1618,7 +1618,11 @@ fn checkpoint_zone(roots: &Roots, zone: &str) -> Result<(), String> {
     let origin = config::ChangeOrigin::Api { user: whoami() };
     let done = manager
         .stopped()
-        .checkpoint_with_server_stopped(&id, origin, state::backup::now())
+        .checkpoint_with_server_stopped(
+            &id,
+            (origin, tadoru_core::rights::Authority::Socket),
+            state::backup::now(),
+        )
         .map_err(|error| error.to_string())?;
     for line in checkpoint_said(&id, &done) {
         println!("{line}");
@@ -1667,7 +1671,12 @@ pub(super) fn freeze_zone(roots: &Roots, zone: &str) -> Result<(), String> {
     let origin = config::ChangeOrigin::Api { user: whoami() };
     match manager
         .zones()
-        .freeze(&id, command_id_of("freeze", &id, now.value())?, origin, now)
+        .freeze(
+            &id,
+            command_id_of("freeze", &id, now.value())?,
+            (origin, tadoru_core::rights::Authority::Socket),
+            now,
+        )
         .map_err(|error| error.to_string())?
     {
         config::Freeze::Made(frozen) => println!(

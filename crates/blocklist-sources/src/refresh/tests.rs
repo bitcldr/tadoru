@@ -63,6 +63,7 @@ fn submitted(
     let command = config::Command {
         id: config::CommandId::new(format!("test-{at}")).expect("an id"),
         origin: config::ChangeOrigin::Filesystem,
+        authority: config::Authority::Server,
         revision: None,
         payload,
     };

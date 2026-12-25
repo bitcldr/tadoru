@@ -252,8 +252,14 @@ pub async fn upload(
         Ok(keyed) => keyed,
         Err(problem) => return problem.into_response(),
     };
-    if let Some(first) =
-        super::landing::repeat(&state.config, keyed, deadline, super::landing::Act::Upload).await
+    if let Some(first) = super::landing::repeat(
+        &state.config,
+        keyed.map(|id| caller.command(id, None, identity.clone())),
+        deadline,
+        super::landing::Act::Upload,
+        |error| caller.heard(&state, error),
+    )
+    .await
     {
         return match first {
             Ok(landed) => answer(landed, &asked.source, None, None),

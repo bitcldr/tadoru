@@ -214,6 +214,7 @@ fn command(name: &str, payload: Payload) -> config::Command {
     config::Command {
         id: config::CommandId::new(name).expect("a command id"),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload,
     }

@@ -298,6 +298,7 @@ fn exit_zone(state: &api::ApiState) {
                 origin: tadoru_core::ChangeOrigin::Api {
                     user: "tester".into(),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: config::Payload::Batch(files),
             },

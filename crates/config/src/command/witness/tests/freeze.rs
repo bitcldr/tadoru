@@ -37,7 +37,10 @@ fn checkpointed(manager: &ConfigManager) {
         .zones()
         .checkpoint(
             &super::waits::example(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(205),
         )
         .unwrap();

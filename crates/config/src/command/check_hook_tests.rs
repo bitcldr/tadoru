@@ -58,7 +58,7 @@ fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
         let locked = held.locked();
         let current = manager.generations.current().unwrap();
         assert_eq!(current, Some(Revision::new(1)));
-        let mut next = locked.next_set(&dry, current, 200).unwrap();
+        let mut next = locked.next_set(&dry, current, 200, None).unwrap();
         let judged = locked
             .judge(&dry, Revision::new(2), current, &mut next, 200, Run::Dry)
             .unwrap();

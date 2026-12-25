@@ -2047,7 +2047,10 @@ mod landing {
                 .freeze(
                     &id(),
                     CommandId::new("freeze-1").unwrap(),
-                    crate::command::tests::by_hand(),
+                    (
+                        crate::command::tests::by_hand(),
+                        tadoru_core::rights::Authority::Socket,
+                    ),
                     UnixSeconds::new(400),
                 )
                 .expect_err("the zone owes a result");
@@ -2059,7 +2062,10 @@ mod landing {
                 .zones()
                 .checkpoint(
                     &id(),
-                    crate::command::tests::by_hand(),
+                    (
+                        crate::command::tests::by_hand(),
+                        tadoru_core::rights::Authority::Socket,
+                    ),
                     UnixSeconds::new(410),
                 )
                 .expect_err("the zone owes a result");

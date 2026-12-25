@@ -50,6 +50,15 @@ pub(super) fn by_hand() -> tadoru_core::ChangeOrigin {
     }
 }
 
+/// The word that a command of `origin` comes on in a test: a person has the word of the kernel, and
+/// every other origin is the server.
+pub(super) fn word_of(origin: &ChangeOrigin) -> Authority {
+    match origin {
+        ChangeOrigin::Api { .. } => Authority::Socket,
+        _ => Authority::Server,
+    }
+}
+
 /// [`roots_of`] for a path, for a test that hands the roots to another thread.
 pub(super) fn roots_of_path(dir: &std::path::Path) -> Roots {
     let decided = |name: &str| Decided {
@@ -128,6 +137,7 @@ pub(super) fn command(name: &str, payload: Payload) -> Command {
     Command {
         id: id(name),
         origin: api(),
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload,
     }
@@ -605,8 +615,9 @@ fn a_root_spelled_with_doubled_slashes_comes_out_of_the_stored_words() {
             UnixSeconds::new(200),
         )
         .expect_err("the check refuses it");
-    let Some(CommandError::AlreadyFailed { problem, .. }) =
-        manager.repeat_of(&id("doubled")).unwrap()
+    let Some(CommandError::AlreadyFailed { problem, .. }) = manager
+        .repeat_of(&command("doubled", Payload::Adopt))
+        .unwrap()
     else {
         panic!("a refusal");
     };
@@ -676,8 +687,9 @@ fn a_root_spelled_with_a_dot_comes_out_of_the_stored_words() {
             UnixSeconds::new(200),
         )
         .expect_err("the check refuses it");
-    let Some(CommandError::AlreadyFailed { problem, .. }) =
-        manager.repeat_of(&id("dotted")).unwrap()
+    let Some(CommandError::AlreadyFailed { problem, .. }) = manager
+        .repeat_of(&command("dotted", Payload::Adopt))
+        .unwrap()
     else {
         panic!("a refusal");
     };
@@ -719,8 +731,9 @@ fn a_root_spelled_with_a_slash_at_its_end_comes_out_of_the_stored_words() {
             UnixSeconds::new(200),
         )
         .expect_err("the check refuses it");
-    let Some(CommandError::AlreadyFailed { problem, .. }) =
-        manager.repeat_of(&id("slashed")).unwrap()
+    let Some(CommandError::AlreadyFailed { problem, .. }) = manager
+        .repeat_of(&command("slashed", Payload::Adopt))
+        .unwrap()
     else {
         panic!("a refusal");
     };
@@ -803,7 +816,7 @@ fn the_stored_words_of_a_refusal_name_no_root_after_the_data_moves() {
     let after = dir.path().join("after");
     std::fs::rename(&before, &after).unwrap();
     let manager = ConfigManager::open(&roots_of_path(&after)).unwrap();
-    let stored = |name: &str| match manager.repeat_of(&id(name)).unwrap() {
+    let stored = |name: &str| match manager.repeat_of(&command(name, Payload::Adopt)).unwrap() {
         Some(CommandError::AlreadyFailed { problem, .. }) => problem,
         other => panic!("a refusal, and not {other:?}"),
     };
@@ -2197,6 +2210,7 @@ fn a_hand_edit_and_an_api_edit_differ_only_in_origin() {
     let (_dir, manager) = manager();
     let mut by_hand = command("by-hand", replace("server.toml", "# typed\n"));
     by_hand.origin = ChangeOrigin::Filesystem;
+    by_hand.authority = Authority::Server;
     manager.submit(by_hand, UnixSeconds::new(100)).unwrap();
     manager
         .submit(
@@ -4951,6 +4965,7 @@ fn a_file_that_needed_no_write_is_still_recorded_as_ours() {
     std::fs::write(root.join("server.toml"), "# B\n").unwrap();
     let mut edit = command("c2", replace("server.toml", "# B\n"));
     edit.origin = ChangeOrigin::Filesystem;
+    edit.authority = Authority::Server;
     manager.submit(edit, UnixSeconds::new(200)).unwrap();
     assert_eq!(
         std::fs::read_to_string(root.join("server.toml")).unwrap(),

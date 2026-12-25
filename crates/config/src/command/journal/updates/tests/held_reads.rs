@@ -197,7 +197,10 @@ fn a_checkpoint_refuses_a_journal_place_that_is_not_read() {
                 .zones()
                 .checkpoint(
                     &example_test(),
-                    crate::command::tests::by_hand(),
+                    (
+                        crate::command::tests::by_hand(),
+                        tadoru_core::rights::Authority::Socket,
+                    ),
                     UnixSeconds::new(300),
                 )
                 .map(|_| ())
@@ -525,7 +528,10 @@ fn the_finish_of_a_new_journal_refuses_a_place_that_is_not_read() {
                     .zones()
                     .checkpoint(
                         &example_test(),
-                        crate::command::tests::by_hand(),
+                        (
+                            crate::command::tests::by_hand(),
+                            tadoru_core::rights::Authority::Socket,
+                        ),
                         UnixSeconds::new(310),
                     )
                     .map(|_| ())

@@ -455,7 +455,10 @@ fn a_base_past_a_pending_place_stops_its_zone_before_the_marks() {
     }
     let checkpointed = manager.zones().checkpoint(
         &id(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(150),
     );
     assert!(

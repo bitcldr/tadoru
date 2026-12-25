@@ -120,6 +120,7 @@ pub(crate) fn rooted_with(role: Role, meta: Option<&str>, server: &str) -> Roote
             config::Command {
                 id: config::CommandId::new("rooted").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
@@ -418,6 +419,7 @@ impl Rooted {
                 config::Command {
                     id: config::CommandId::new(name).unwrap(),
                     origin: tadoru_core::ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload,
                 },

@@ -470,6 +470,7 @@ pub(super) fn blocking_revision(manager: &ConfigManager, id: &str, enabled: bool
     let command = config::Command {
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("blocking.toml"),
@@ -787,6 +788,7 @@ pub(super) fn journaled(roots: &Roots, id: &str, name: &str) {
             config::Command {
                 id: config::CommandId::new(format!("{id}-add-zone")).unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     files(
@@ -822,6 +824,7 @@ pub(super) fn journaled(roots: &Roots, id: &str, name: &str) {
                 config::Command {
                     id: config::CommandId::new(format!("{id}-{text}")).unwrap(),
                     origin: config::ChangeOrigin::DynamicUpdate { zone: id.into() },
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: config::Payload::ZoneUpdate {
                         zone: zone::ZoneId::new(id).unwrap(),

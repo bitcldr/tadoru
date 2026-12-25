@@ -562,6 +562,7 @@ fn a_judged_list_whose_removal_failed_is_not_owed_again() {
         origin: ChangeOrigin::Api {
             user: "test".into(),
         },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from(X),
@@ -927,6 +928,7 @@ fn a_pass_owes_the_lists_after_a_change_of_blocking_toml() {
     let fs = |payload: Payload| Command {
         id: CommandId::new("fs-test").unwrap(),
         origin: ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload,
     };
@@ -1015,6 +1017,7 @@ fn a_change_of_the_api_that_recovery_finishes_spends_the_owed_list() {
             origin: ChangeOrigin::Api {
                 user: "test".into(),
             },
+            authority: tadoru_core::rights::Authority::Socket,
             revision: None,
             payload: Payload::ReplaceFile {
                 path: PathBuf::from(X),

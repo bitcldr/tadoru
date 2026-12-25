@@ -210,6 +210,7 @@ fn an_unchanged_command_holds_the_files_it_names() {
         let command = config::Command {
             id: config::CommandId::new("unchanged").unwrap(),
             origin: config::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: config::Payload::ReplaceFile {
                 path: PathBuf::from("notes/fill-0.md"),

@@ -326,6 +326,7 @@ mod tests {
         let command = Command {
             id: CommandId::new("set-up").unwrap(),
             origin: ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: Payload::Batch(files),
         };

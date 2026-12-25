@@ -25,6 +25,7 @@ fn trust(manager: &config::ConfigManager, id: &str, list: &str) {
             config::Command {
                 id: config::CommandId::new(id).unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("node.toml"),

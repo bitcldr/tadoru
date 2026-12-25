@@ -278,6 +278,7 @@ fn a_revision_before_the_lock_ends_the_sync() {
                 let command = Command {
                     id: id("lands-first"),
                     origin: ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload,
                 };
@@ -1177,6 +1178,7 @@ fn a_sync_goes_through_its_own_entry_alone() {
         let command = Command {
             id: id("nested"),
             origin: ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload,
         };

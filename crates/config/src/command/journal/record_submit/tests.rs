@@ -378,7 +378,10 @@ fn each_refusal_of_the_gates_is_stored_under_the_key() {
         .freeze(
             &zone::ZoneId::new("example-test").unwrap(),
             tadoru_core::CommandId::new("freeze-1").unwrap(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(230),
         )
         .unwrap();
@@ -1716,7 +1719,10 @@ fn the_gates_answer_in_their_order() {
         .freeze(
             &zone::ZoneId::new("example-test").unwrap(),
             CommandId::new("freeze-1").unwrap(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(120),
         )
         .unwrap();
@@ -1835,7 +1841,10 @@ fn a_change_of_records_lets_a_zone_whose_journal_is_missing_freeze() {
         manager.zones().freeze(
             &zone::ZoneId::new("example-test").unwrap(),
             crate::command::tests::id(name),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(now),
         )
     };
@@ -2806,7 +2815,10 @@ fn a_set_past_the_room_notes_the_zones_with_updates_due() {
         .zones()
         .checkpoint(
             &other,
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(210),
         )
         .unwrap();
@@ -3073,7 +3085,10 @@ fn a_zone_that_owes_a_result_takes_no_change() {
         .checkpoint_keyed(
             &id,
             keyed.clone(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(320),
         )
         .expect_err("the zone owes a result");
@@ -3088,7 +3103,10 @@ fn a_zone_that_owes_a_result_takes_no_change() {
         .freeze_keyed(
             &id,
             frozen.clone(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(330),
         )
         .expect_err("the zone owes a result");
@@ -3100,7 +3118,10 @@ fn a_zone_that_owes_a_result_takes_no_change() {
         .thaw(
             &id,
             thawed.clone(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(335),
             crate::command::zone_files::thaw::ThawSerial::AsWritten,
         )
@@ -3127,7 +3148,10 @@ fn a_zone_that_owes_a_result_takes_no_change() {
         .checkpoint_keyed(
             &id,
             keyed,
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(350),
         )
         .expect_err("the head is still held in this test");
@@ -4023,7 +4047,10 @@ fn a_row_started_before_the_admission_is_held() {
             .freeze(
                 &id,
                 CommandId::new("freeze-1").unwrap(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(215),
             )
             .expect_err("the zone owes a result");

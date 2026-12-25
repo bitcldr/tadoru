@@ -805,7 +805,10 @@ fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
         .freeze(
             &id,
             crate::command::tests::id("freeze"),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(NOW + 10),
         )
         .unwrap();
@@ -819,7 +822,10 @@ fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
         .thaw(
             &id,
             crate::command::tests::id("thaw"),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(NOW + 20),
             crate::command::ThawSerial::AsWritten,
         )
@@ -1025,7 +1031,10 @@ fn a_thaw_that_would_need_a_move_is_refused() {
             .freeze(
                 &id,
                 crate::command::tests::id("freeze"),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(NOW + 10),
             )
             .unwrap();
@@ -1047,7 +1056,10 @@ fn a_thaw_that_would_need_a_move_is_refused() {
         let thawed = manager.zones().thaw(
             &id,
             crate::command::tests::id("thaw"),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(NOW + 20),
             crate::command::ThawSerial::AsWritten,
         );
@@ -1602,7 +1614,10 @@ fn a_zone_served_frozen_before_is_not_checked_again() {
         .freeze(
             &id,
             crate::command::tests::id("freeze"),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(NOW + 10),
         )
         .unwrap();

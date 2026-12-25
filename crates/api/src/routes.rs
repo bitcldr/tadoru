@@ -600,14 +600,18 @@ pub(crate) fn keyed_id(
 /// defaults moved after it.
 pub(crate) async fn repeat_answer(
     state: &ApiState,
-    id: config::CommandId,
+    caller: &auth::Caller,
+    command: Command,
     warned: Warned,
 ) -> Option<axum::response::Response> {
     let config = std::sync::Arc::clone(&state.config);
-    let read = tokio::task::spawn_blocking(move || config.repeat_of(&id)).await;
+    let read = tokio::task::spawn_blocking(move || config.repeat_of(&command)).await;
     match read {
         Ok(Ok(found)) => settled(found).map(|error| refused(state, &error, no_refinement, warned)),
-        Ok(Err(error)) => Some(Problem::from(&error).into_response()),
+        Ok(Err(error)) => {
+            caller.heard(state, &error);
+            Some(Problem::from(&error).into_response())
+        }
         Err(error) => Some(
             Problem::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -707,14 +711,7 @@ pub(crate) async fn refuse_keyed_as(
         Err(refused) => return Step::Answer(refused.into_response()),
     };
     let keyed = match keyed_id(headers, identity, caller) {
-        Ok(id) => id.map(|id| Command {
-            id,
-            origin: config::ChangeOrigin::Api {
-                user: caller.name.clone(),
-            },
-            revision: against.clone(),
-            payload: identity.clone(),
-        }),
+        Ok(id) => id.map(|id| caller.command(id, against.clone(), identity.clone())),
         Err(refused) => return Step::Answer(refused.into_response()),
     };
     if tokio::time::Instant::now() >= deadline {
@@ -751,7 +748,10 @@ pub(crate) async fn refuse_keyed_as(
     match recorded {
         Ok(Ok(())) => Step::Answer(problem.into_response()),
         Ok(Err(CommandError::Moved { .. })) => Step::Again,
-        Ok(Err(error)) => Step::Answer(refused(state, &error, no_refinement, warned)),
+        Ok(Err(error)) => {
+            caller.heard(state, &error);
+            Step::Answer(refused(state, &error, no_refinement, warned))
+        }
         Err(error) => Step::Answer(
             Problem::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -1061,17 +1061,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         Err(problem) => return Step::Answer(problem.into_response()),
     };
 
-    let command = Command {
-        id: id.clone(),
-        // Who asked, by name. The audit trail says which identity made a change,
-        // which is the whole point of having identities: a row saying "api" tells
-        // an operator nothing they did not know. Found by review.
-        origin: config::ChangeOrigin::Api {
-            user: caller.name.clone(),
-        },
-        revision: against,
-        payload,
-    };
+    let command = caller.command(id, against, payload);
 
     // A place in the queue, taken before the task is started. A client that gives up
     // leaves its task waiting for the write lock, and without this a caller can fill
@@ -1187,7 +1177,10 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
             .into_response(),
         // Already applied is the answer the first attempt got, which is what a
         // retry is asking for.
-        Ok(Err(error)) => refused(state, &error, refine, warned),
+        Ok(Err(error)) => {
+            caller.heard(state, &error);
+            refused(state, &error, refine, warned)
+        }
         Err(error) => Problem::new(
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal",

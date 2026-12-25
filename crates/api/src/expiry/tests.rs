@@ -442,6 +442,7 @@ fn reported() -> (tempfile::TempDir, crate::ApiState, String) {
                 origin: tadoru_core::ChangeOrigin::Api {
                     user: "tester".into(),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: config::Payload::Batch(files),
             },

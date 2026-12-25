@@ -44,6 +44,7 @@ fn a_manager_takes_a_secondary_by_a_command_and_by_a_hand_edit() {
         let mut made = crate::command::tests::command("made", create("zone.toml", SECONDARY));
         if hand {
             made.origin = tadoru_core::ChangeOrigin::Filesystem;
+            made.authority = tadoru_core::rights::Authority::Server;
         }
         let applied = manager.submit(made, UnixSeconds::new(100));
         assert!(applied.is_ok(), "hand {hand}: {applied:?}");
@@ -222,6 +223,7 @@ fn by(name: &str, payload: Payload, hand: bool) -> Command {
     let mut command = crate::command::tests::command(name, payload);
     if hand {
         command.origin = tadoru_core::ChangeOrigin::Filesystem;
+        command.authority = tadoru_core::rights::Authority::Server;
     }
     command
 }
@@ -588,7 +590,10 @@ fn the_judge_alone_refuses_a_primary_with_no_policy_turned_into_a_secondary() {
     update_n(&manager, 0, 200);
     made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(220),
     ));
     assert!(journal(&dir).exists(), "the checkpoint keeps the journal");

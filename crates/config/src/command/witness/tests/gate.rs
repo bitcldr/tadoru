@@ -186,7 +186,10 @@ fn a_frozen_zone_behind_its_row_waits_for_the_bump() {
                 .freeze(
                     &zone::ZoneId::new("lab-test").unwrap(),
                     crate::command::tests::id("freeze-1"),
-                    crate::command::tests::by_hand(),
+                    (
+                        crate::command::tests::by_hand(),
+                        tadoru_core::rights::Authority::Socket,
+                    ),
                     UnixSeconds::new(NOW + 50),
                 )
                 .unwrap();
@@ -268,7 +271,10 @@ fn a_freeze_refuses_a_zone_that_waits() {
         .freeze(
             &id,
             crate::command::tests::id("freeze-2"),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(NOW + 150),
         )
         .unwrap_err();
@@ -284,7 +290,10 @@ fn a_freeze_refuses_a_zone_that_waits() {
         .freeze(
             &zone::ZoneId::new("example-test").unwrap(),
             crate::command::tests::id("freeze-3"),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(NOW + 160),
         )
         .unwrap();

@@ -196,7 +196,10 @@ fn a_checkpoint_and_a_prune_keep_the_notes_of_the_head() {
     let (manager, live, _) = restarted(&dir);
     let applied = made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     let text = checkpointed_text(&manager, &applied);
@@ -320,7 +323,10 @@ fn a_checkpoint_that_would_lose_an_expiry_time_is_refused() {
         .zones()
         .checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(300),
         )
         .unwrap_err();

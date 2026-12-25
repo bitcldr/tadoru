@@ -1308,6 +1308,7 @@ mod tests {
             origin: tadoru_core::ChangeOrigin::Api {
                 user: String::from("operator"),
             },
+            authority: tadoru_core::rights::Authority::Socket,
             revision: None,
             payload,
         };

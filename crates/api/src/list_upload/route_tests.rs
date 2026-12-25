@@ -493,9 +493,16 @@ async fn the_ledger_of_a_manager_opened_again_answers_the_key() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     match crate::list_upload::landing::repeat(
         &reopened,
-        Some(id),
+        Some(config::Command {
+            id,
+            origin: config::ChangeOrigin::Filesystem,
+            authority: config::Authority::Server,
+            revision: None,
+            payload: config::Payload::Adopt,
+        }),
         deadline,
         crate::list_upload::landing::Act::Upload,
+        |_| {},
     )
     .await
     {

@@ -714,6 +714,7 @@ pub(super) fn rolled_back_offline(roots: &Roots, revision: u64) -> Result<String
     let command = config::Command {
         id: config::command_id_salted("cli", &payload, attempt_salt(&manager)),
         origin: config::ChangeOrigin::Api { user: whoami() },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload,
     };
@@ -959,6 +960,7 @@ pub(super) fn submit_payload(
         // review.
         id: config::command_id_salted("cli", &payload, attempt_salt(manager)),
         origin: config::ChangeOrigin::Api { user: whoami() },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: against
             .map(|revision| read_against(manager, revision))
             .transpose()?,

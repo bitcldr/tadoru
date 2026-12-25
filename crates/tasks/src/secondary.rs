@@ -145,7 +145,7 @@ pub struct Asks {
     notifies: Option<pipeline::NotifyWake>,
     root: Option<root::follow::RootFollow>,
     catalogs: Option<catalog::Syncs>,
-    releases: Option<tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
+    releases: Option<tokio::sync::mpsc::Receiver<config::CatalogRelease>>,
     xot: Option<resolver::xot::XotClients>,
     identity: Option<tokio::sync::watch::Receiver<u64>>,
 }
@@ -226,7 +226,7 @@ impl Asks {
     #[must_use]
     pub fn with_catalog_releases(
         mut self,
-        releases: tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>,
+        releases: tokio::sync::mpsc::Receiver<config::CatalogRelease>,
     ) -> Self {
         self.releases = Some(releases);
         self
@@ -1306,7 +1306,7 @@ struct Task {
     /// takes with the zones that serve now.
     catalogs_read: Option<BTreeSet<ZoneId>>,
     /// The end of the releases of the API, or `None` where the task takes none.
-    releasing: Option<tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
+    releasing: Option<tokio::sync::mpsc::Receiver<config::CatalogRelease>>,
     /// The clients of TLS and QUIC, or `None` where [`Asks::with_xot`] gave none.
     xot: Option<resolver::xot::XotClients>,
     /// The wake of the client identity, or `None` where [`Asks::with_identity_wake`] gave none.
@@ -2613,8 +2613,8 @@ async fn withdrawn(
 
 /// The next release of `releases`, or `None` once every sender is gone.
 async fn released(
-    releases: Option<&mut tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>>,
-) -> Option<zone::catalog::CatalogRelease> {
+    releases: Option<&mut tokio::sync::mpsc::Receiver<config::CatalogRelease>>,
+) -> Option<config::CatalogRelease> {
     match releases {
         Some(releases) => releases.recv().await,
         None => std::future::pending().await,
@@ -2884,7 +2884,7 @@ fn spawned(
                             match (release, task.syncs.as_mut()) {
                                 (Some(release), Some(syncs)) => syncs.queue(release),
                                 (Some(release), None) => {
-                                    (release.reply)(zone::catalog::CatalogReleased::NotCatalog);
+                                    (release.reply)(config::CatalogReleased::NotCatalog);
                                 }
                                 // Every sender is gone.
                                 (None, _) => task.releasing = None,
@@ -2964,7 +2964,7 @@ fn spawned(
         if let Some(mut releasing) = task.releasing.take() {
             releasing.close();
             while let Ok(release) = releasing.try_recv() {
-                (release.reply)(zone::catalog::CatalogReleased::Failed(String::from(
+                (release.reply)(config::CatalogReleased::Failed(String::from(
                     "the release was not done: the refresh task stopped",
                 )));
             }

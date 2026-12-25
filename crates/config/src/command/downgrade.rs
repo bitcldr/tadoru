@@ -296,8 +296,9 @@ fn confirmed(command: &Command) -> bool {
 impl ConfigManager {
     /// The gate of a weaker channel, under the write lock that `locked` holds, for a save and for
     /// a dry run of `command`. It runs before the change is recorded and before the check of a
-    /// stale tag. It gives the result of its one build of the candidate, which the caller stages or
-    /// refuses with, or `None` where it built none.
+    /// stale tag. It gives the result of the one build of the candidate, which the caller stages or
+    /// refuses with, or `None` where there is none. `asked` is the build of the check of the rights,
+    /// where that made one, and this builds no second one.
     ///
     /// - A command that is no change of the settings of a zone, or a repeat of a recorded id,
     ///   passes with no build. The repeat gets its first answer from the ledger.
@@ -315,18 +316,22 @@ impl ConfigManager {
         command: &Command,
         again: tadoru_core::Again,
         now: i64,
+        asked: Built,
     ) -> Result<Built, CommandError> {
         if !is_zone_change(command) || self.control.answer_of(&command.id, again)?.is_some() {
-            return Ok(None);
+            return Ok(asked);
         }
         let Some(current) = self.generations.current().map_err(CommandError::Invalid)? else {
-            return Ok(None);
+            return Ok(asked);
         };
         let running = self.running_strengths(current.value());
         if running.as_ref().is_some_and(Strengths::plain) {
-            return Ok(None);
+            return Ok(asked);
         }
-        let built = locked.build_set(command, Some(current), now);
+        let built = match asked {
+            Some(built) => built,
+            None => locked.build_set(command, Some(current), now),
+        };
         let Ok(next) = &built else {
             return Ok(Some(built));
         };

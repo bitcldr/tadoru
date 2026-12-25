@@ -1385,7 +1385,9 @@ pub(crate) async fn repeated(
         // The read of the ledger waits for its connection, so it waits until the deadline of the
         // route at most, as the tries do.
         Ok(Some(id)) => {
-            tokio::time::timeout_at(deadline, crate::routes::repeat_answer(state, id, warned))
+            let command = caller.command(id, None, identity.clone());
+            let read = crate::routes::repeat_answer(state, caller, command, warned);
+            tokio::time::timeout_at(deadline, read)
                 .await
                 .unwrap_or_else(|_| Some(crate::routes::ledger_unread().into_response()))
         }

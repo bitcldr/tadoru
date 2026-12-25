@@ -70,6 +70,7 @@ fn named(roots: &Roots, file: &Path) {
     let command = config::Command {
         id: config::CommandId::new("pkcs12").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("node.toml"),
@@ -1071,6 +1072,7 @@ fn carried(roots: &Roots, relative: &str, name: &str) {
         id: config::CommandId::new(format!("carried-{}", relative.replace(['/', '.'], "-")))
             .unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::CreateBytes {
             path: PathBuf::from(relative),

@@ -125,7 +125,11 @@ fn a_checkpoint_keeps_every_row_across_a_restart() {
         .unwrap();
     manager
         .zones()
-        .checkpoint(&example(), by_hand(), UnixSeconds::new(300))
+        .checkpoint(
+            &example(),
+            (by_hand(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(300),
+        )
         .unwrap();
     let point = known(&manager).expect("known").point.unwrap();
     assert_eq!(
@@ -174,9 +178,12 @@ fn a_thaw_is_one_change_at_its_time() {
         .submit_update(command("u1", add("a", 9)), UnixSeconds::new(200))
         .unwrap();
     assert!(matches!(
-        manager
-            .zones()
-            .freeze(&example(), id("freeze-1"), by_hand(), UnixSeconds::new(300)),
+        manager.zones().freeze(
+            &example(),
+            id("freeze-1"),
+            (by_hand(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(300)
+        ),
         Ok(crate::command::Freeze::Made(_))
     ));
     let path = dir.path().join("config/zones/example-test/records.zone");
@@ -187,7 +194,7 @@ fn a_thaw_is_one_change_at_its_time() {
     let thawed = manager.zones().thaw(
         &example(),
         id("thaw-1"),
-        by_hand(),
+        (by_hand(), tadoru_core::rights::Authority::Socket),
         UnixSeconds::new(310),
         crate::ThawSerial::Bump,
     );

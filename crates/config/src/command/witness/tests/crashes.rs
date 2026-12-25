@@ -586,7 +586,10 @@ fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>,
             .stopped()
             .checkpoint_with_server_stopped(
                 &super::waits::example(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(NOW + 50),
             )
             .unwrap();
@@ -747,7 +750,10 @@ fn the_replays_of_a_woken_move_read_its_stop_as_their_own() {
         .freeze(
             &lab,
             crate::command::tests::id("freeze"),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(NOW + 153),
         )
         .unwrap();

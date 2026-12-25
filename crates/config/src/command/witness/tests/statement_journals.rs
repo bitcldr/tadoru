@@ -118,7 +118,10 @@ fn a_stated_gone_journal_takes_a_freeze_once_an_update_makes_it_again() {
         manager.zones().freeze(
             &super::waits::example(),
             crate::command::tests::id(name),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(now),
         )
     };

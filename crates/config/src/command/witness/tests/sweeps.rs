@@ -454,7 +454,10 @@ fn a_zone_passed_over_gets_no_row() {
         .freeze(
             &example_test(),
             crate::command::tests::id("freeze"),
-            tadoru_core::ChangeOrigin::Filesystem,
+            (
+                tadoru_core::ChangeOrigin::Filesystem,
+                tadoru_core::rights::Authority::Server,
+            ),
             UnixSeconds::new(NOW + 5),
         )
         .unwrap();

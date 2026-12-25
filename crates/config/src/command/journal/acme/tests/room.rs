@@ -116,7 +116,10 @@ fn an_add_past_the_room_of_the_set_waits_for_a_checkpoint() {
         .zones()
         .checkpoint(
             &other,
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(210),
         )
         .unwrap();

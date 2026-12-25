@@ -831,6 +831,7 @@ fn adopted_naming(roots: &Roots) -> u64 {
                 origin: tadoru_core::ChangeOrigin::Api {
                     user: "tester".into(),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     file(

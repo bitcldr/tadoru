@@ -10,7 +10,7 @@
 
 use std::sync::Arc;
 
-use config::{Applied, CommandError, CommandId, ConfigManager};
+use config::{Applied, Command, CommandError, ConfigManager};
 
 use crate::problem::Problem;
 
@@ -107,18 +107,22 @@ pub enum Sent {
 /// The read waits for the ledger until `deadline` at most, and a deadline that passed reads
 /// nothing. Either is `503 ledger-unread`: an earlier try may have landed, so the same key again
 /// reads the ledger again.
+///
+/// `heard` gets an answer that is an error, so the caller of the request can say in the log what it
+/// lacked.
 pub async fn repeat(
     config: &Arc<ConfigManager>,
-    keyed: Option<CommandId>,
+    keyed: Option<Command>,
     deadline: tokio::time::Instant,
     act: Act,
+    heard: impl Fn(&CommandError),
 ) -> Option<Result<Landed, Problem>> {
-    let id = keyed?;
+    let command = keyed?;
     if tokio::time::Instant::now() >= deadline {
         return Some(Err(crate::routes::ledger_unread()));
     }
     let config = Arc::clone(config);
-    let read = tokio::task::spawn_blocking(move || config.repeat_of(&id));
+    let read = tokio::task::spawn_blocking(move || config.repeat_of(&command));
     match tokio::time::timeout_at(deadline, read).await {
         Err(_) => Some(Err(crate::routes::ledger_unread())),
         Ok(Ok(Ok(None))) => None,
@@ -128,7 +132,10 @@ pub async fn repeat(
         Ok(Ok(Ok(Some(CommandError::AlreadyApplied(first))))) => {
             Some(Ok(Landed::Repeat(Repeated { first })))
         }
-        Ok(Ok(Ok(Some(error)))) | Ok(Ok(Err(error))) => Some(Err(Problem::from(&error))),
+        Ok(Ok(Ok(Some(error)))) | Ok(Ok(Err(error))) => {
+            heard(&error);
+            Some(Err(Problem::from(&error)))
+        }
         Ok(Err(error)) => Some(Err(unjoined(&error, "the read of the ledger", act))),
     }
 }

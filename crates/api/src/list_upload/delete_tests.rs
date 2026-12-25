@@ -266,6 +266,7 @@ async fn a_delete_takes_both_in_one_revision_and_a_rollback_brings_both_back() {
     let rollback = config::Command {
         id: config::CommandId::new("test:rollback").unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::Rollback {
             to: Revision::new(before),
@@ -772,6 +773,7 @@ async fn a_stored_refusal_of_the_applier_answers_only_safe_words_on_its_repeat()
             origin: tadoru_core::ChangeOrigin::Api {
                 user: String::from("tester"),
             },
+            authority: tadoru_core::rights::Authority::Socket,
             revision: None,
             payload: Payload::DeleteFile {
                 path: PathBuf::from("blocklists/old-row.txt"),

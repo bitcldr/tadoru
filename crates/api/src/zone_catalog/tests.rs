@@ -51,6 +51,7 @@ pub(super) fn submit(manager: &config::ConfigManager, name: &str, files: Vec<con
             config::Command {
                 id: config::CommandId::new(name).unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(files),
             },
@@ -243,6 +244,7 @@ async fn a_member_whose_label_meets_another_takes_a_salt() {
                 config::Command {
                     id: config::CommandId::new(format!("epoch-{id}")).unwrap(),
                     origin: config::ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: config::Payload::ReplaceFile {
                         path: std::path::PathBuf::from(format!("zones/{id}/zone.toml")),

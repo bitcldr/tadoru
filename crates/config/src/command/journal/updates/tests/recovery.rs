@@ -2669,7 +2669,10 @@ fn a_raised_file_with_another_head_leaves_the_command_waiting() {
     }
     made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     manager
@@ -2755,7 +2758,10 @@ fn a_raised_file_whose_replay_breaks_a_check_across_files_keeps_the_base() {
         .unwrap();
     made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(195),
     ));
     let delete = update(&[0, 2, 0, 255, 0, 0, 0, 0, 0, 0], b"\x03iot");

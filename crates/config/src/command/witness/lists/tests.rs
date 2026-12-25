@@ -123,6 +123,7 @@ pub(in crate::command) fn sent(name: &str, zone: &str, update: Update<'static>) 
     Command {
         id: id(name),
         origin: ChangeOrigin::DynamicUpdate { zone: zone.into() },
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ZoneUpdate {
             zone: ZoneId::new(zone).unwrap(),
@@ -918,7 +919,10 @@ fn a_thaw_adds_the_difference_of_what_it_changed() {
             .freeze(
                 &example(),
                 id("freeze-1"),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(120),
             )
             .unwrap();
@@ -946,7 +950,10 @@ fn a_thaw_adds_the_difference_of_what_it_changed() {
         let thaw = manager.zones().thaw(
             &example(),
             id("thaw-1"),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(130),
             serial,
         );
@@ -1042,7 +1049,10 @@ fn a_checkpoint_keeps_the_list() {
     let logs = logged_debug(|| {
         let done = manager.zones().checkpoint(
             &example(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(300),
         );
         assert!(matches!(done, Ok(crate::Checkpointed::Made(_))), "{done:?}");
@@ -1083,7 +1093,10 @@ fn a_freeze_keeps_the_list() {
         .freeze(
             &example(),
             id("freeze-1"),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(300),
         )
         .unwrap();

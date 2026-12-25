@@ -283,6 +283,7 @@ async fn a_change_past_its_deadline_writes_nothing_and_its_key_lands_after() {
     let made = config::Command {
         id: config::CommandId::new("zone").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: zone,
     };
@@ -300,6 +301,7 @@ async fn a_change_past_its_deadline_writes_nothing_and_its_key_lands_after() {
             let command = config::Command {
                 id: config::CommandId::new("note").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: note,
             };

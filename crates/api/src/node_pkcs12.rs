@@ -109,7 +109,7 @@ pub(crate) async fn change_node_pkcs12(
     // Read after the credential is checked, so a stranger learns about their rights first.
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let (actor, user) = match changer(&state, &headers, local, client).await {
+    let caller = match changer(&state, &headers, local, client).await {
         Ok(caller) => caller,
         Err(problem) => return problem.into_response(),
     };
@@ -156,14 +156,7 @@ pub(crate) async fn change_node_pkcs12(
     }
     let keep = charge.map(|axum::Extension(charge)| charge);
     let payload = payload(&file);
-    ask(
-        &state,
-        (actor, user),
-        (path, password),
-        (payload, against),
-        keep,
-    )
-    .await
+    ask(&state, &caller, (path, password), (payload, against), keep).await
 }
 
 /// The change of `node.toml`: the PKCS #12 file set, and the other sources of the certificate
@@ -186,36 +179,35 @@ pub fn payload(file: &str) -> config::Payload {
     ])
 }
 
-/// Who asks: the identifier of the caller, as the log line and the key of the command name it,
-/// and the name that the audit row takes. The kernel's word on the socket where no credential
+/// Who asks: the caller, whose identifier the log line and the key of the command name, and whose
+/// name the audit row takes. The kernel's word on the socket where no credential
 /// arrived, as for the routes of the secrets.
 async fn changer(
     state: &ApiState,
     headers: &HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
-) -> Result<(String, String), Problem> {
+) -> Result<auth::Caller, Problem> {
     if let Some(local) = local.0
         && !auth::presented(crate::Door::Socket, headers)
     {
         auth::kernel_for_admin(client)?;
-        return Ok((local.actor(), local.actor()));
+        return Ok(auth::Caller::local(local));
     }
-    let caller = auth::writer(
+    auth::writer(
         state,
         headers,
         client,
         Needs::Admin,
         crate::routes::now_seconds,
     )
-    .await?;
-    Ok((caller.id, caller.name))
+    .await
 }
 
 /// Send the change to the secret task and answer with what it did.
 async fn ask(
     state: &ApiState,
-    (actor, user): (String, String),
+    caller: &auth::Caller,
     (file, password): (PathBuf, Secret),
     (payload, against): (config::Payload, Option<config::Against>),
     keep: Option<Arc<Charge>>,
@@ -227,14 +219,16 @@ async fn ask(
         return busy();
     };
     let (reply, answer) = oneshot::channel();
+    let (origin, authority) = caller.by();
     let ask = SecretAsk::Pkcs12(Box::new(Pkcs12Ask {
         file,
         password,
         payload,
-        origin: config::ChangeOrigin::Api { user },
-        caller: actor.clone(),
+        origin,
+        authority,
+        caller: caller.id.clone(),
         against,
-        actor,
+        actor: caller.id.clone(),
         deadline: tokio::time::Instant::now() + control.wait(),
         reply,
         permit,

@@ -14,9 +14,12 @@ fn after_the_thaw_the_files_of_the_zone_take_changes_again() {
         .thaw(
             &home_arpa(),
             CommandId::new("thaw-home").unwrap(),
-            ChangeOrigin::Api {
-                user: "test".into(),
-            },
+            (
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(300),
             crate::ThawSerial::AsWritten,
         )
@@ -47,9 +50,12 @@ fn a_new_zone_with_the_apex_of_a_frozen_zone_waits_for_that_zone() {
         .freeze(
             &ZoneId::new("lab-arpa").unwrap(),
             CommandId::new("freeze-lab").unwrap(),
-            ChangeOrigin::Api {
-                user: "test".into(),
-            },
+            (
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(260),
         )
         .unwrap();

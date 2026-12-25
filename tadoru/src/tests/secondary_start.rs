@@ -154,6 +154,7 @@ fn command(name: &str, payload: config::Payload) -> config::Command {
     config::Command {
         id: config::CommandId::new(name).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload,
     }

@@ -84,6 +84,7 @@ pub(super) fn submit(manager: &config::ConfigManager, name: &str, payload: confi
             config::Command {
                 id: tadoru_core::CommandId::new(name).unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload,
             },
@@ -214,7 +215,10 @@ async fn a_frozen_zone_wakes_the_task_once_a_tick_and_its_record_goes_after_the_
         .freeze(
             &id("example-test"),
             tadoru_core::CommandId::new("freeze").unwrap(),
-            tadoru_core::ChangeOrigin::Filesystem,
+            (
+                tadoru_core::ChangeOrigin::Filesystem,
+                tadoru_core::rights::Authority::Server,
+            ),
             UnixSeconds::new(160),
         )
         .unwrap();
@@ -241,7 +245,10 @@ async fn a_frozen_zone_wakes_the_task_once_a_tick_and_its_record_goes_after_the_
         .thaw(
             &id("example-test"),
             tadoru_core::CommandId::new("thaw").unwrap(),
-            tadoru_core::ChangeOrigin::Filesystem,
+            (
+                tadoru_core::ChangeOrigin::Filesystem,
+                tadoru_core::rights::Authority::Server,
+            ),
             UnixSeconds::new(170),
             config::ThawSerial::AsWritten,
         )

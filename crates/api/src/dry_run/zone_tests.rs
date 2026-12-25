@@ -341,6 +341,7 @@ async fn a_keyed_refusal_between_two_tries_answers_at_the_second() {
                 origin: config::ChangeOrigin::Api {
                     user: "another".into(),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: payload.clone(),
             };

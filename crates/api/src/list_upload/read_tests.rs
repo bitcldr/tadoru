@@ -128,6 +128,7 @@ async fn a_list_that_is_not_utf8_reads_byte_for_byte_as_bytes() {
     let command = config::Command {
         id: config::CommandId::new("test:bytes").unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: config::Payload::CreateBytes {
             path: PathBuf::from("blocklists/read-bytes.txt"),

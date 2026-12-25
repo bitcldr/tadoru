@@ -8,7 +8,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tadoru_core::UnixSeconds;
 
-use zone::catalog::CatalogReleased;
+use config::CatalogReleased;
 
 use crate::aname::testing::Kept;
 
@@ -79,6 +79,37 @@ async fn a_release_skips_the_gap() {
     synced(&server, 4).await;
     assert!(tokio::time::Instant::now() >= synced_at + Duration::from_secs(59));
     assert_eq!(of(&server, "g"), 2);
+}
+
+/// A release changes the members on the word of the person who asks: it takes the right to delete each
+/// zone that goes. A refused one changes nothing and spends no try, and the release of the same digest
+/// applies after it. Break: release on the word of the server, or count the refused try.
+#[tokio::test(start_paused = true)]
+async fn a_release_takes_the_rights_of_its_person() {
+    use tadoru_core::rights::{Level, Rights, Section, Touched};
+    let word = |level| config::Authority::Account {
+        rights: Rights::on_section(Section::Zones, level).unwrap(),
+        proved: false,
+    };
+    let (server, members) = four().await;
+    tokio::time::advance(Duration::from_secs(5)).await;
+    server.load(X, 2, &members[..1]);
+    server.settle().await;
+    let digest = server.held_digest(X);
+    let count = server.syncs().len();
+    for _ in 0..2 {
+        let sent = server.send_release_on(word(Level::Modify), X, digest);
+        let answer = server.released(sent, Duration::from_secs(3)).await;
+        let CatalogReleased::NotAllowed(Touched::Zone(apex, Level::Delete)) = &answer else {
+            panic!("{answer:?}");
+        };
+        assert!(apex.to_string().contains(".f."), "{apex}");
+        assert_eq!((of(&server, "f"), server.syncs().len()), (4, count));
+    }
+    let sent = server.send_release_on(word(Level::Delete), X, digest);
+    let answer = server.released(sent, Duration::from_secs(3)).await;
+    assert!(matches!(answer, CatalogReleased::Synced(_)), "{answer:?}");
+    assert_eq!(of(&server, "f"), 1);
 }
 
 /// Test 20. A release, then a load of its catalog zone in the same round: the round makes one

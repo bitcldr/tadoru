@@ -47,6 +47,7 @@ fn first_revision(manager: &ConfigManager) {
         origin: ChangeOrigin::Api {
             user: "test".into(),
         },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("server.toml"),
@@ -922,9 +923,12 @@ fn frozen_beside_thawed() -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler,
         .freeze(
             &ZoneId::new("home-arpa").unwrap(),
             CommandId::new("freeze-home").unwrap(),
-            ChangeOrigin::Api {
-                user: "test".into(),
-            },
+            (
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(250),
         )
         .unwrap();
@@ -1017,6 +1021,7 @@ fn a_zone_added_over_a_frozen_journal_is_added() {
                 origin: ChangeOrigin::Api {
                     user: "test".into(),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: Payload::Batch(vec![
                     Payload::DeleteFile {
@@ -1064,6 +1069,7 @@ fn api_edit(manager: &ConfigManager, id: &str, now: i64) {
                 origin: ChangeOrigin::Api {
                     user: "test".into(),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: Payload::ReplaceFile {
                     path: PathBuf::from("server.toml"),
@@ -1237,9 +1243,12 @@ fn a_rollback_leaves_the_files_of_a_frozen_zone() {
         .freeze(
             &home_arpa(),
             CommandId::new("freeze-home").unwrap(),
-            ChangeOrigin::Api {
-                user: "test".into(),
-            },
+            (
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(250),
         )
         .unwrap();
@@ -1250,6 +1259,7 @@ fn a_rollback_leaves_the_files_of_a_frozen_zone() {
                 origin: ChangeOrigin::Api {
                     user: "test".into(),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: Payload::Rollback { to: before },
             },
@@ -1293,9 +1303,12 @@ fn a_rollback_keeps_the_record_of_a_deleted_file_of_a_frozen_zone() {
         .freeze(
             &home_arpa(),
             CommandId::new("freeze-home").unwrap(),
-            ChangeOrigin::Api {
-                user: "test".into(),
-            },
+            (
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(250),
         )
         .unwrap();
@@ -1307,6 +1320,7 @@ fn a_rollback_keeps_the_record_of_a_deleted_file_of_a_frozen_zone() {
                 origin: ChangeOrigin::Api {
                     user: "test".into(),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: Payload::Rollback { to: before },
             },
@@ -1534,7 +1548,7 @@ fn a_thaw_of_a_renamed_frozen_zone_names_the_move_back() {
         manager.zones().thaw(
             &home_arpa(),
             CommandId::new(name).unwrap(),
-            origin(),
+            (origin(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(now),
             crate::ThawSerial::AsWritten,
         )
@@ -1594,9 +1608,12 @@ fn frozen_with_history() -> (
         .freeze(
             &home_arpa(),
             CommandId::new("freeze-home").unwrap(),
-            ChangeOrigin::Api {
-                user: "test".into(),
-            },
+            (
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(250),
         )
         .unwrap();
@@ -1618,6 +1635,7 @@ fn a_command_that_makes_a_zone_while_a_frozen_directory_is_gone_is_refused() {
         origin: ChangeOrigin::Api {
             user: "test".into(),
         },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload: Payload::Batch(vec![
             file("zone.toml", "name = \"import.arpa\"\n".into()),
@@ -1658,6 +1676,7 @@ fn a_rollback_that_makes_a_zone_again_is_refused_only_over_a_directory_of_a_pers
         origin: ChangeOrigin::Api {
             user: "test".into(),
         },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload: Payload::Rollback { to: with_lab },
     };
@@ -1690,6 +1709,7 @@ fn a_rollback_that_deletes_a_zone_removes_its_files_while_a_frozen_directory_is_
         origin: ChangeOrigin::Api {
             user: "test".into(),
         },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload: Payload::Rollback {
             to: Revision::new(alone),
@@ -1818,9 +1838,12 @@ fn a_new_zone_is_named_again_for_a_second_vanished_directory() {
         .freeze(
             &ZoneId::new("lab-arpa").unwrap(),
             CommandId::new("freeze-lab").unwrap(),
-            ChangeOrigin::Api {
-                user: "test".into(),
-            },
+            (
+                ChangeOrigin::Api {
+                    user: "test".into(),
+                },
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(260),
         )
         .unwrap();
@@ -1868,9 +1891,12 @@ fn a_thaw_reads_only_a_missing_directory_as_moved() {
             .thaw(
                 &home_arpa(),
                 CommandId::new(name).unwrap(),
-                ChangeOrigin::Api {
-                    user: "test".into(),
-                },
+                (
+                    ChangeOrigin::Api {
+                        user: "test".into(),
+                    },
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(300),
                 crate::ThawSerial::AsWritten,
             )
@@ -2097,6 +2123,7 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
                     origin: ChangeOrigin::Api {
                         user: "test".into(),
                     },
+                    authority: tadoru_core::rights::Authority::Socket,
                     revision: None,
                     payload: Payload::Rollback { to: added_at },
                 },
@@ -2164,7 +2191,7 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
         .freeze(
             &home_arpa(),
             CommandId::new("freeze").unwrap(),
-            origin(),
+            (origin(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(800),
         )
         .unwrap();
@@ -2179,7 +2206,7 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
             .thaw(
                 &home_arpa(),
                 CommandId::new("thaw").unwrap(),
-                origin(),
+                (origin(), tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(900),
                 crate::ThawSerial::AsWritten,
             )
@@ -2385,9 +2412,12 @@ fn before_the_replay_a_journal_that_does_not_say_holds_the_files() {
                 .freeze(
                     &ZoneId::new("lab-arpa").unwrap(),
                     CommandId::new("freeze-lab").unwrap(),
-                    ChangeOrigin::Api {
-                        user: "test".into(),
-                    },
+                    (
+                        ChangeOrigin::Api {
+                            user: "test".into(),
+                        },
+                        tadoru_core::rights::Authority::Socket,
+                    ),
                     UnixSeconds::new(260),
                 )
                 .unwrap();
@@ -3366,6 +3396,7 @@ fn a_command_rebuilds_the_record_and_ends_the_refusal() {
                 origin: ChangeOrigin::Api {
                     user: "test".into(),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: Payload::ReplaceFile {
                     path: PathBuf::from("node.toml"),
@@ -3633,6 +3664,7 @@ fn reading(blocking: &str) -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler
         origin: ChangeOrigin::Api {
             user: "test".into(),
         },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("blocking.toml"),

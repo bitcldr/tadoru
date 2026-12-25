@@ -72,6 +72,7 @@ fn started(dir: &tempfile::TempDir, live: &Arc<Live>, now: i64) -> ConfigManager
     let made = config::Command {
         id: config::CommandId::new("secondary").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::CreateFile {
             path: format!("zones/{}/zone.toml", copy_id()).into(),

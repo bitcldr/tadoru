@@ -78,6 +78,7 @@ fn served() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
                 origin: ChangeOrigin::Api {
                     user: String::from("operator"),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: batch,
             },

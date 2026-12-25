@@ -22,11 +22,12 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use tadoru_core::UnixSeconds;
 
+use config::{CatalogRelease, CatalogReleased};
 use config::{CommandError, ConfigManager, PlanRead, SyncEnded, SyncTry, Synced};
 use dns_proto::Serial;
 use tokio::time::Instant;
 use zone::ZoneId;
-use zone::catalog::{CatalogPlan, CatalogRelease, CatalogReleased, LastSync, Planned, SyncOutcome};
+use zone::catalog::{CatalogPlan, LastSync, Planned, SyncOutcome};
 
 use super::super::{Shared, Wall, seconds};
 use super::pace::{Accounting, Gate, Pace};
@@ -124,11 +125,10 @@ pub(super) fn run(
     mut pending: Pending,
     (fenced, shown): (&mut bool, &mut Option<usize>),
 ) -> (Pending, CatalogReleased, Ran) {
-    let Some((catalog, digest)) = pending
-        .release
-        .as_ref()
-        .map(|release| (release.catalog.clone(), release.digest))
-    else {
+    let Some((catalog, digest, authority)) = pending.release.as_ref().map(|release| {
+        let authority = release.authority.clone();
+        (release.catalog.clone(), release.digest, authority)
+    }) else {
         return (pending, CatalogReleased::NotHeld, None);
     };
     if !ids.contains(&catalog) {
@@ -173,7 +173,10 @@ pub(super) fn run(
         pending.began = true;
         let sync = SyncTry {
             catalog: catalog.clone(),
-            release: Some(digest),
+            release: Some(config::SyncRelease {
+                digest,
+                authority: authority.clone(),
+            }),
             attempt,
         };
         let synced = submit(manager, shared, (wall, accounting), sync, count);
@@ -214,6 +217,11 @@ pub(super) fn run(
                 pending.began = false;
                 let words = String::from("the server is stopping");
                 return (pending, CatalogReleased::Failed(words), None);
+            }
+            // Refused before any row, so the try is not spent and the pace stays.
+            Err(CommandError::NotAllowed { missing }) => {
+                pending.began = false;
+                return (pending, CatalogReleased::NotAllowed(missing), None);
             }
             Err(error @ (CommandError::ZoneState(_) | CommandError::NotSettled { .. })) => {
                 pace.failed(&catalog, after);

@@ -50,6 +50,7 @@ fn submit(manager: &super::ConfigManager, name: &str, payload: Payload, now: i64
             Command {
                 id: id(name),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload,
             },

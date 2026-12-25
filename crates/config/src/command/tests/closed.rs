@@ -70,7 +70,11 @@ fn a_closed_manager_writes_nothing() {
         "checkpoint",
         manager
             .zones()
-            .checkpoint(&zone, by_hand(), UnixSeconds::new(200))
+            .checkpoint(
+                &zone,
+                (by_hand(), tadoru_core::rights::Authority::Socket),
+                UnixSeconds::new(200),
+            )
             .map(drop),
     );
     stopping(

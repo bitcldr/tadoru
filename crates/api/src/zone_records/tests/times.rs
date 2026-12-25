@@ -223,6 +223,7 @@ async fn an_aname_line_takes_the_time_of_its_generation() {
             config::Command {
                 id: config::CommandId::new("hand-edit").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("zones/static-zone/records.zone"),
@@ -257,6 +258,7 @@ fn hand_edit(manager: &config::ConfigManager, name: &str, text: &str, at: i64) {
             config::Command {
                 id: config::CommandId::new(name).unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("zones/static-zone/records.zone"),

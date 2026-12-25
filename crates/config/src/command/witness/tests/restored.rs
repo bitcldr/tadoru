@@ -137,6 +137,7 @@ fn restored(
     let command = Command {
         id: CommandId::new(format!("restore:{now}")).unwrap(),
         origin: ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::Adopt,
     };

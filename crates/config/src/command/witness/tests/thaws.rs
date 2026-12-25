@@ -34,7 +34,10 @@ pub(super) fn freeze(manager: &ConfigManager, id: &str, now: i64) {
         .freeze(
             &zone::ZoneId::new(id).unwrap(),
             crate::command::tests::id(&format!("freeze-{now}")),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(now),
         )
         .unwrap();
@@ -50,7 +53,10 @@ pub(super) fn thaw(
     manager.zones().thaw(
         &zone::ZoneId::new(id).unwrap(),
         crate::command::tests::id(&format!("thaw-{now}")),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(now),
         match bump {
             true => crate::command::ThawSerial::Bump,
@@ -416,6 +422,7 @@ fn a_thaw_sent_around_the_command_is_refused_by_the_gate() {
             crate::command::Command {
                 id: command_id,
                 origin: crate::command::tests::by_hand(),
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: Payload::Thaw {
                     zone: id.clone(),
@@ -751,7 +758,10 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
         .zones()
         .checkpoint(
             &id,
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(NOW + 110),
         )
         .unwrap_err()
@@ -815,7 +825,10 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
         .zones()
         .checkpoint(
             &id,
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(NOW + 150),
         )
         .unwrap();

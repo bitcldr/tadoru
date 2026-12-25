@@ -13,6 +13,7 @@ pub use zone_store::journal::prune::{
 };
 
 use tadoru_core::ChangeOrigin;
+use tadoru_core::rights::Authority;
 
 use super::hooks;
 use crate::command::StoppedHandle;
@@ -108,11 +109,11 @@ impl ZonesHandle<'_> {
     pub fn checkpoint(
         self,
         zone: &zone::ZoneId,
-        origin: ChangeOrigin,
+        (origin, authority): (ChangeOrigin, Authority),
         now: UnixSeconds,
     ) -> Result<Checkpointed, CommandError> {
         self.manager
-            .checkpoint_by_hand(zone, None, false, origin, now.value())
+            .checkpoint_by_hand(zone, None, false, (origin, authority), now.value())
             .map(|done| done.checkpointed)
     }
 
@@ -122,11 +123,11 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         id: CommandId,
-        origin: ChangeOrigin,
+        (origin, authority): (ChangeOrigin, Authority),
         now: UnixSeconds,
     ) -> Result<HandCheckpoint, CommandError> {
         self.manager
-            .checkpoint_by_hand(zone, Some(id), false, origin, now.value())
+            .checkpoint_by_hand(zone, Some(id), false, (origin, authority), now.value())
     }
 
     /// [`ZonesHandle::checkpoint_named`] of a request that carries a key, so `id` names every try
@@ -138,11 +139,11 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         id: CommandId,
-        origin: ChangeOrigin,
+        (origin, authority): (ChangeOrigin, Authority),
         now: UnixSeconds,
     ) -> Result<HandCheckpoint, CommandError> {
         self.manager
-            .checkpoint_by_hand(zone, Some(id), true, origin, now.value())
+            .checkpoint_by_hand(zone, Some(id), true, (origin, authority), now.value())
     }
 }
 
@@ -153,16 +154,24 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         id: Option<CommandId>,
         keyed: bool,
-        origin: ChangeOrigin,
+        by: (ChangeOrigin, Authority),
         now: i64,
     ) -> Result<HandCheckpoint, CommandError> {
         // Every owed result is tried with the lock, as for every generation. A zone that
         // still owes one is in the way, so the refusal is kept under no key. A
         // zone that the try stopped goes on to the answer for a stopped zone.
-        let mut tried = self.hold_for_tried(Purpose::Command)?;
-        let answered = || match &id {
-            Some(id) if keyed => self.control.get(id),
-            _ => Ok(None),
+        let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Command)?;
+        let origin = by.0.clone();
+        // What the checkpoint of the first try did is asked before its answer.
+        let answered = || {
+            let row = match &id {
+                Some(id) if keyed => self.control.get(id)?,
+                _ => None,
+            };
+            if let Some(row) = &row {
+                self.ask_stored(&by.1, row, false)?;
+            }
+            Ok::<_, CommandError>(row)
         };
         // While a change of signed zones is not at its end, a key that the ledger holds gets its
         // answer, and a new checkpoint waits with nothing kept. The change has a row that waits,
@@ -192,7 +201,7 @@ impl ConfigManager {
                 now,
                 current.map(Revision::value),
                 Asked::Hand,
-                origin.clone(),
+                by,
                 id.clone(),
             )
         });
@@ -295,7 +304,7 @@ impl StoppedHandle<'_> {
     pub fn checkpoint_with_server_stopped(
         self,
         zone: &zone::ZoneId,
-        origin: ChangeOrigin,
+        (origin, authority): (ChangeOrigin, Authority),
         now: UnixSeconds,
     ) -> Result<StoppedCheckpoint, CommandError> {
         let stopped = |reason: &str| {
@@ -418,7 +427,7 @@ impl StoppedHandle<'_> {
             now.value(),
             current.map(Revision::value),
             Asked::Hand,
-            origin,
+            (origin, authority),
             None,
         )?;
         Ok(StoppedCheckpoint {
@@ -462,7 +471,8 @@ impl ConfigManager {
         let origin = ChangeOrigin::DynamicUpdate {
             zone: zone.as_str().to_string(),
         };
-        self.checkpoint_kept(tried, zone, now, current, asked, origin, None)
+        let by = (origin, Authority::Server);
+        self.checkpoint_kept(tried, zone, now, current, asked, by, None)
             .map(|(checkpointed, _)| checkpointed)
     }
 
@@ -476,7 +486,7 @@ impl ConfigManager {
         now: i64,
         current: Option<u64>,
         asked: Asked,
-        origin: ChangeOrigin,
+        (origin, authority): (ChangeOrigin, Authority),
         named: Option<CommandId>,
     ) -> Result<(Checkpointed, bool), CommandError> {
         tried.locked().settled(zone)?;
@@ -571,6 +581,7 @@ impl ConfigManager {
         let command = Command {
             id,
             origin,
+            authority,
             revision: None,
             payload: Payload::Checkpoint {
                 zone: zone.clone(),

@@ -90,7 +90,11 @@ fn from_a_checkpoint(lose: bool) -> (tempfile::TempDir, u64, [u8; 32]) {
     let h = digest(&live);
     manager
         .zones()
-        .checkpoint(&example(), by_hand(), UnixSeconds::new(155))
+        .checkpoint(
+            &example(),
+            (by_hand(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(155),
+        )
         .unwrap();
     let back = manager.generations.current().unwrap().unwrap().value();
     generation(&manager, "note", note(), 160);

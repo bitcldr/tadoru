@@ -347,7 +347,7 @@ fn dry_stop(manager: &ConfigManager, to: u64, now: i64) -> Option<String> {
         },
     );
     let mut next =
-        manager.locked_for_tests(|locked| locked.next_set(&rollback, current, now).unwrap());
+        manager.locked_for_tests(|locked| locked.next_set(&rollback, current, now, None).unwrap());
     let revision = manager.control.next_revision().unwrap();
     let judged = manager.locked_for_tests(|locked| {
         locked
@@ -592,7 +592,10 @@ fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
                 .freeze(
                     &zone::ZoneId::new("new-test").unwrap(),
                     crate::command::tests::id("freeze-new"),
-                    crate::command::tests::by_hand(),
+                    (
+                        crate::command::tests::by_hand(),
+                        tadoru_core::rights::Authority::Socket,
+                    ),
                     UnixSeconds::new(NOW + 10),
                 )
                 .unwrap();

@@ -30,6 +30,7 @@ mod prunes;
 mod recovery;
 mod remakes;
 mod replay_of_one;
+mod rights;
 mod rollbacks;
 mod room_of_set;
 mod root_reserve;
@@ -132,6 +133,7 @@ pub(in crate::command) fn command(name: &str, update: Update<'static>) -> Comman
         origin: ChangeOrigin::DynamicUpdate {
             zone: "example-test".into(),
         },
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("example-test").unwrap(),
@@ -163,6 +165,7 @@ pub(in crate::command) fn serving_with(
             Command {
                 id: id("add-zone"),
                 origin: ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: Payload::Batch(vec![
                     files("zone.toml", ZONE_META),
@@ -589,7 +592,7 @@ fn frozen_serving() -> (
         .freeze(
             &example_test(),
             id("freeze-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
         )
         .unwrap()
@@ -620,6 +623,7 @@ fn thaw_command(name: &str, records: String, thaw: crate::generation::ThawRecord
     Command {
         id: id(name),
         origin: operator(),
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload: Payload::Thaw {
             zone: example_test(),
@@ -668,7 +672,7 @@ fn thaw_crashing(manager: ConfigManager, at: crate::command::CrashBefore) {
         manager.zones().thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
@@ -1256,6 +1260,7 @@ fn command_other(name: &str, update: Update<'static>) -> Command {
         origin: ChangeOrigin::DynamicUpdate {
             zone: "other-test".into(),
         },
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ZoneUpdate {
             zone: other_test(),
@@ -1473,6 +1478,7 @@ fn forward_under_deleted_cuts(manager: &ConfigManager, labels: &[&str]) {
         let command = Command {
             id: id(&format!("cut-{label}")),
             origin: ChangeOrigin::DynamicUpdate { zone: zone.clone() },
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: Payload::ZoneUpdate {
                 zone: zone::ZoneId::new(&zone).unwrap(),
@@ -1631,6 +1637,7 @@ fn command_in(label: &str, name: &str, update: Update<'static>) -> Command {
     Command {
         id: id(name),
         origin: ChangeOrigin::DynamicUpdate { zone: zone.clone() },
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new(&zone).unwrap(),
@@ -1898,6 +1905,7 @@ impl Million {
                 Command {
                     id: id("add-zones"),
                     origin: ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: Payload::Batch(files),
                 },
@@ -1997,6 +2005,7 @@ impl Million {
             origin: ChangeOrigin::DynamicUpdate {
                 zone: "zone0".into(),
             },
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: Payload::ZoneUpdate {
                 zone: Self::id(),
@@ -2119,7 +2128,10 @@ fn pruned_before_the_ledger() -> (tempfile::TempDir, [u8; 16]) {
     }
     made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     manager
@@ -2154,7 +2166,10 @@ fn checkpointed_at_three() -> (tempfile::TempDir, [u8; 16]) {
     }
     made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     manager
@@ -2215,7 +2230,10 @@ fn checkpointed_then(after: u64) -> (tempfile::TempDir, ConfigManager, Arc<Live>
     }
     made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     generation(&manager, "note-0", note(), 310);

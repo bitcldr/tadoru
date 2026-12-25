@@ -60,6 +60,7 @@ fn change(manager: &ConfigManager, name: &str, payload: Payload) {
             Command {
                 id: id(name),
                 origin: ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload,
             },
@@ -161,6 +162,7 @@ fn a_request_comes_from_a_name_of_acme_names_or_from_its_line() {
     let command = Command {
         id: id("as-revision"),
         origin: ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::AcmeRecord(record),
     };
@@ -393,6 +395,7 @@ fn a_challenge_record_takes_its_own_entry_point_and_proves_itself() {
         origin: ChangeOrigin::Acme {
             zone: "example-test".into(),
         },
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::AcmeRecord(again),
     };
@@ -412,7 +415,12 @@ fn a_change_is_refused_for_now_or_for_good() {
     let origin = ChangeOrigin::Filesystem;
     manager
         .zones()
-        .freeze(&example_test(), id("freeze"), origin, UnixSeconds::new(300))
+        .freeze(
+            &example_test(),
+            id("freeze"),
+            (origin, tadoru_core::rights::Authority::Server),
+            UnixSeconds::new(300),
+        )
         .unwrap();
     let record = AcmeRecord::add(&live.load(), "example.test", OTHER).unwrap();
     for record in [record, removal(VALUE, &add)] {
@@ -444,7 +452,7 @@ fn a_change_is_refused_for_now_or_for_good() {
         .thaw(
             &example_test(),
             id("thaw"),
-            origin,
+            (origin, tadoru_core::rights::Authority::Server),
             UnixSeconds::new(330),
             crate::ThawSerial::AsWritten,
         )
@@ -670,7 +678,10 @@ fn a_removal_is_proved_past_a_checkpoint() {
         .zones()
         .checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(300),
         )
         .unwrap();
@@ -827,7 +838,10 @@ fn a_removal_follows_the_lifetime_and_the_apex_of_the_zone() {
             .zones()
             .checkpoint(
                 &example_test(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(300),
             )
             .unwrap();

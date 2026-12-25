@@ -119,7 +119,7 @@ fn a_cut_at_the_freeze_brings_a_damaged_frozen_zone_back() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(600),
             crate::ThawSerial::AsWritten,
         )
@@ -144,7 +144,7 @@ fn a_cut_at_a_freeze_that_a_thaw_waits_for_is_refused() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -295,7 +295,7 @@ fn a_frozen_journal_takes_no_remake_and_no_cut() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
         )
         .unwrap();
@@ -1919,7 +1919,10 @@ fn a_stub_at_a_cut_that_an_update_added_passes() {
             .zones()
             .checkpoint(
                 &example_test(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket
+                ),
                 UnixSeconds::new(300)
             )
             .unwrap(),
@@ -1949,6 +1952,7 @@ fn an_update_that_removes_the_cut_over_a_stub_is_refused() {
         origin: ChangeOrigin::DynamicUpdate {
             zone: String::from("third-test"),
         },
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("third-test").unwrap(),

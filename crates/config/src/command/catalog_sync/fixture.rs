@@ -141,6 +141,7 @@ impl Server {
                 Command {
                     id: id("catalog"),
                     origin: ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: Payload::CreateFile {
                         path: PathBuf::from("zones/catalog-test/zone.toml"),
@@ -207,6 +208,7 @@ impl Server {
                 Command {
                     id: id(&self.next("stopped")),
                     origin: ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload,
                 },
@@ -225,6 +227,7 @@ impl Server {
         let command = Command {
             id: id(&self.next("revise")),
             origin: ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload,
         };
@@ -243,6 +246,7 @@ impl Server {
         Command {
             id: id(name),
             origin: crate::command::tests::by_hand(),
+            authority: tadoru_core::rights::Authority::Socket,
             revision: None,
             payload: Payload::CatalogSync {
                 catalog: catalog_id(),
@@ -273,7 +277,10 @@ impl Server {
     ) -> Result<Synced, CommandError> {
         let sync = SyncTry {
             catalog: catalog_id(),
-            release,
+            release: release.map(|digest| crate::SyncRelease {
+                digest,
+                authority: crate::Authority::Socket,
+            }),
             attempt,
         };
         self.manager()

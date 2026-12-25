@@ -19,7 +19,10 @@ fn a_checkpoint_moves_the_base_to_the_head() {
     }
     let applied = made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     let (marks, listed) = marks_at(&manager, applied.revision.value());
@@ -41,7 +44,10 @@ fn a_checkpoint_moves_the_base_to_the_head() {
             .zones()
             .checkpoint(
                 &example_test(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket
+                ),
                 UnixSeconds::new(310)
             )
             .unwrap(),
@@ -157,7 +163,10 @@ fn a_checkpoint_is_never_refused_by_the_room_of_the_set() {
     let warned = room_warnings();
     made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     assert_eq!(room_warnings(), warned, "not counted");
@@ -192,7 +201,10 @@ fn a_checkpoint_keeps_its_layout_where_it_fits_and_writes_the_export_past_the_se
         }
         let applied = made(manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(300),
         ));
         let files = manager.files_of(applied.revision).unwrap();
@@ -235,7 +247,10 @@ fn a_checkpoint_of_a_zone_over_the_cap_writes_no_layout_past_it() {
     assert!(!serves(&live, "old"));
     let applied = made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     let files = manager.files_of(applied.revision).unwrap();
@@ -258,7 +273,7 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
         .unwrap();
     let applied = made(manager.zones().checkpoint(
         &example_test(),
-        by_hand(),
+        (by_hand(), tadoru_core::rights::Authority::Socket),
         UnixSeconds::new(300),
     ));
     let row = manager.control.get(&applied.id).unwrap().unwrap();
@@ -284,7 +299,11 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     let before = manager.generations.current().unwrap();
     let error = manager
         .zones()
-        .checkpoint(&example_test(), by_hand(), UnixSeconds::new(330))
+        .checkpoint(
+            &example_test(),
+            (by_hand(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(330),
+        )
         .unwrap_err();
     assert!(
         matches!(error, crate::CommandError::Unfinished { .. }),
@@ -297,11 +316,11 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     assert_ne!(manager.generations.current().unwrap(), before, "activated");
 
     // The zone at its files, so the next checkpoint takes the fast path.
-    made(
-        manager
-            .zones()
-            .checkpoint(&example_test(), by_hand(), UnixSeconds::new(345)),
-    );
+    made(manager.zones().checkpoint(
+        &example_test(),
+        (by_hand(), tadoru_core::rights::Authority::Socket),
+        UnixSeconds::new(345),
+    ));
     let revision = manager.generations.current().unwrap().unwrap();
     let file = manager
         .generations
@@ -312,7 +331,11 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     std::fs::write(&file, text).unwrap();
     let error = manager
         .zones()
-        .checkpoint(&example_test(), by_hand(), UnixSeconds::new(350))
+        .checkpoint(
+            &example_test(),
+            (by_hand(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(350),
+        )
         .unwrap_err()
         .to_string();
     assert!(error.contains("zone.toml"), "{error}");
@@ -338,7 +361,10 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
         .zones()
         .checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(300),
         )
         .unwrap_err();
@@ -352,7 +378,7 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(310),
         )
         .unwrap();
@@ -360,7 +386,10 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
         .zones()
         .checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(320),
         )
         .unwrap_err();
@@ -379,7 +408,10 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
             .zones()
             .checkpoint(
                 &example_test(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(300),
             )
             .expect_err(words);
@@ -432,7 +464,10 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     assert!(matches!(
         manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket
+            ),
             UnixSeconds::new(300)
         ),
         Ok(crate::command::Checkpointed::Already { .. })
@@ -454,6 +489,7 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
     let direct = |name: &str, head| Command {
         id: id(name),
         origin: origin(),
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::Checkpoint {
             zone: example_test(),
@@ -494,7 +530,10 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
             .zones()
             .checkpoint(
                 &example_test(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket
+                ),
                 UnixSeconds::new(310)
             )
             .is_ok()
@@ -524,7 +563,10 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
         .zones()
         .checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(300),
         )
         .unwrap_err();
@@ -535,7 +577,10 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
     );
     made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(310),
     ));
 }
@@ -554,7 +599,10 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
     let before = manager.generations.current().unwrap().unwrap();
     made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     generation(&manager, "back", Payload::Rollback { to: before }, 310);
@@ -566,7 +614,10 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
 
     let applied = made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(320),
     ));
     let (marks, listed) = marks_at(&manager, applied.revision.value());
@@ -634,7 +685,10 @@ fn a_checkpoint_finishes_a_journal_that_a_writer_left() {
         }
         let applied = made(manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(300),
         ));
         let marks = marks_at(&manager, applied.revision.value())
@@ -681,7 +735,10 @@ fn a_checkpoint_binds_a_listed_zone() {
 
     let applied = made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     assert!(manager.zones().zone_states(&live.snapshot()).is_empty());
@@ -707,7 +764,10 @@ fn stopped_checkpoint(
 ) -> Result<crate::StoppedCheckpoint, crate::CommandError> {
     manager.stopped().checkpoint_with_server_stopped(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(now),
     )
 }
@@ -820,7 +880,10 @@ fn a_checkpoint_with_the_server_stopped_keeps_its_layout_once_the_revision_serve
         } else {
             made(manager.zones().checkpoint(
                 &example_test(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(300),
             ))
         };
@@ -866,7 +929,7 @@ fn a_checkpoint_with_the_server_stopped_binds_a_listed_zone() {
         .freeze(
             &example_test(),
             id("freeze-listed"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(280),
         )
         .unwrap_err()
@@ -956,7 +1019,10 @@ fn a_checkpoint_with_the_server_stopped_refuses_what_a_start_settles_first() {
         .zones()
         .checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(300),
         )
         .unwrap_err()
@@ -1638,7 +1704,10 @@ fn a_checkpoint_at_the_head_takes_the_zone_served() {
     assert!(matches!(
         manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket
+            ),
             UnixSeconds::new(250)
         ),
         Ok(crate::command::Checkpointed::Made(_))
@@ -1661,7 +1730,10 @@ fn a_checkpoint_under_a_head_of_an_earlier_revision_replays() {
     assert!(matches!(
         manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket
+            ),
             UnixSeconds::new(250)
         ),
         Ok(crate::command::Checkpointed::Made(_))
@@ -1706,7 +1778,10 @@ fn a_head_whose_history_differs_is_not_taken() {
         .zones()
         .checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(250),
         )
         .unwrap_err()
@@ -1738,7 +1813,10 @@ fn a_checkpoint_builds_its_files_once() {
     assert!(matches!(
         manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket
+            ),
             UnixSeconds::new(250)
         ),
         Ok(crate::command::Checkpointed::Made(_))
@@ -1759,7 +1837,10 @@ fn a_checkpoint_that_panics_keeps_no_build() {
     let checkpointed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(250),
         )
     }));
@@ -1801,7 +1882,10 @@ fn a_head_from_a_generation_or_a_start_is_taken() {
     assert!(matches!(
         manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket
+            ),
             UnixSeconds::new(250)
         ),
         Ok(crate::command::Checkpointed::Made(_))
@@ -1819,7 +1903,10 @@ fn a_head_from_a_generation_or_a_start_is_taken() {
     assert!(matches!(
         manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket
+            ),
             UnixSeconds::new(250)
         ),
         Ok(crate::command::Checkpointed::Made(_))
@@ -1843,7 +1930,10 @@ fn a_live_snapshot_of_another_revision_is_not_taken() {
     assert!(matches!(
         manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket
+            ),
             UnixSeconds::new(250)
         ),
         Ok(crate::command::Checkpointed::Made(_))
@@ -1942,7 +2032,10 @@ fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
     assert!(!serves(&live, "h0"));
     let applied = made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     let files = manager.files_of(applied.revision).unwrap();
@@ -1962,7 +2055,10 @@ fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
     assert!(example_served(&live).turned_off().is_empty());
     let applied = made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(320),
     ));
     let files = manager.files_of(applied.revision).unwrap();
@@ -2007,7 +2103,10 @@ fn a_hand_edit_in_the_quiet_minutes_is_refused() {
         .zones()
         .checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(220),
         )
         .unwrap();
@@ -2447,7 +2546,10 @@ fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
     assert!(matches!(
         manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket
+            ),
             UnixSeconds::new(250)
         ),
         Ok(crate::command::Checkpointed::Made(_))
@@ -2692,7 +2794,10 @@ fn a_remade_journal_past_a_real_checkpoint_is_lost_past_its_floor() {
     assert!(matches!(
         manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket
+            ),
             UnixSeconds::new(210)
         ),
         Ok(crate::command::Checkpointed::Made(_))
@@ -2804,7 +2909,10 @@ fn measure_a_checkpoint() {
         let (took, done) = timed(|| {
             million.manager.zones().checkpoint(
                 &id0,
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(now),
             )
         });

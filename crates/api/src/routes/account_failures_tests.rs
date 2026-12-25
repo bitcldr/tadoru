@@ -41,6 +41,7 @@ fn door() -> (tempfile::TempDir, axum::Router, crate::ApiState, String) {
             config::Command {
                 id: config::CommandId::new("trust-the-peer").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("node.toml"),

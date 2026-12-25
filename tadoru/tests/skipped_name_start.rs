@@ -52,6 +52,7 @@ fn a_start_says_once_that_the_running_revision_records_a_skipped_name() {
         let created = config::Command {
             id: config::CommandId::new("older-build").expect("an id"),
             origin: config::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: config::Payload::CreateFile {
                 path: PathBuf::from(".notes"),

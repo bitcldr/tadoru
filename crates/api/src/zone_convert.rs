@@ -386,14 +386,7 @@ pub async fn check(
             },
             Err(problem) => return problem.into_response(),
         };
-        let command = config::Command {
-            id: named,
-            origin: config::ChangeOrigin::Api {
-                user: caller.name.clone(),
-            },
-            revision: against.clone(),
-            payload,
-        };
+        let command = caller.command(named, against.clone(), payload);
         let config = Arc::clone(&state.config);
         let now = now_seconds();
         let held = Arc::clone(&place);

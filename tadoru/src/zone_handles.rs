@@ -77,7 +77,7 @@ pub(crate) fn copy_handles() -> (api::CopyRefresh, secondary::Asks) {
 /// queue of the releases that it reads.
 pub(crate) type CatalogTaskEnds = (
     Arc<arc_swap::ArcSwap<zone::CatalogReports>>,
-    tokio::sync::mpsc::Receiver<zone::catalog::CatalogRelease>,
+    tokio::sync::mpsc::Receiver<config::CatalogRelease>,
 );
 
 /// The two ends of the sync of the secondary catalog zones: the API's, which reads the report and

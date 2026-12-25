@@ -34,6 +34,7 @@ fn with_stubs(manager: &config::ConfigManager) {
             config::Command {
                 id: config::CommandId::new("stubs").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     create("zones/corp-stub/zone.toml", LEARNED),
@@ -320,6 +321,7 @@ async fn a_change_read_on_a_stub_that_became_a_primary_lands_on_the_primary() {
                 config::Command {
                     id: config::CommandId::new(name).unwrap(),
                     origin: config::ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload,
                 },

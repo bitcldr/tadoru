@@ -15,7 +15,7 @@ fn a_serial_bump_follows_the_scheme_of_the_zone() {
             .freeze(
                 &example_test(),
                 id("freeze-1"),
-                operator(),
+                (operator(), tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(300),
             )
             .unwrap();
@@ -30,7 +30,7 @@ fn a_serial_bump_follows_the_scheme_of_the_zone() {
             .thaw(
                 &example_test(),
                 id("thaw-1"),
-                operator(),
+                (operator(), tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(NOON),
                 crate::ThawSerial::Bump,
             )
@@ -97,7 +97,12 @@ fn a_serial_bump_of_a_split_file_is_refused() {
     let inc = zone::ZoneId::new("inc-test").unwrap();
     manager
         .zones()
-        .freeze(&inc, id("freeze-inc"), operator(), UnixSeconds::new(200))
+        .freeze(
+            &inc,
+            id("freeze-inc"),
+            (operator(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     std::fs::write(
         dir.path().join("config/zones/inc-test/extra.zone"),
@@ -109,7 +114,7 @@ fn a_serial_bump_of_a_split_file_is_refused() {
         .thaw(
             &inc,
             id("thaw-inc"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
             crate::ThawSerial::Bump,
         )

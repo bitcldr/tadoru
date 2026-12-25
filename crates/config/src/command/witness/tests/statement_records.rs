@@ -279,7 +279,10 @@ fn checkpointed(manager: &ConfigManager, now: i64) {
         .zones()
         .checkpoint(
             &super::waits::example(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(now),
         )
         .unwrap();

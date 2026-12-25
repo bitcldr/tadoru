@@ -72,6 +72,7 @@ fn serving_with(
             Command {
                 id: CommandId::new("add-zone").unwrap(),
                 origin: operator(),
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: Payload::Batch(vec![
                     file("zone.toml", meta),
@@ -97,6 +98,7 @@ fn add_host(name: &str, label: &[u8]) -> Command {
         origin: ChangeOrigin::DynamicUpdate {
             zone: zone().as_str().into(),
         },
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ZoneUpdate {
             zone: zone(),

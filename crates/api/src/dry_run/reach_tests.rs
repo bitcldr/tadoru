@@ -78,6 +78,7 @@ fn zones(manager: &config::ConfigManager, name: &str, ids: &[String], extra: &st
             config::Command {
                 id: tadoru_core::CommandId::new(name).unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(files),
             },

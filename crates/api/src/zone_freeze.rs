@@ -116,10 +116,7 @@ pub async fn freeze(
         Ok(asked) => asked,
         Err(answer) => return answer,
     };
-    let origin = config::ChangeOrigin::Api {
-        user: caller.name.clone(),
-    };
-    froze(&state, &id, asked, origin).await
+    froze(&state, &id, asked, &caller).await
 }
 
 /// The freeze of zone `id` as command `asked`, once the first checks let it go on, and its answer.
@@ -129,20 +126,21 @@ async fn froze(
     state: &ApiState,
     id: &zone::ZoneId,
     asked: Asked,
-    origin: config::ChangeOrigin,
+    caller: &auth::Caller,
 ) -> axum::response::Response {
     let zone = id.clone();
     let command = asked.command.clone();
     let deadline = asked.deadline;
+    let by = caller.by();
     let done = run(state, deadline, move |config| {
         if asked.keyed {
             config
                 .zones()
-                .freeze_keyed(&zone, command, origin, UnixSeconds::new(now_seconds()))
+                .freeze_keyed(&zone, command, by, UnixSeconds::new(now_seconds()))
         } else {
             config
                 .zones()
-                .freeze(&zone, command, origin, UnixSeconds::new(now_seconds()))
+                .freeze(&zone, command, by, UnixSeconds::new(now_seconds()))
         }
     })
     .await;
@@ -158,10 +156,15 @@ async fn froze(
         Ok(Ok(config::Freeze::Already(frozen))) => {
             already_frozen(id, frozen.serial).into_response()
         }
+        // Refused before anything else was asked, so no other try of the key is looked for.
+        Ok(Err(error @ config::CommandError::NotAllowed { .. })) => {
+            caller.heard(state, &error);
+            return Problem::from(&error).into_response();
+        }
         Ok(Err(error)) => Problem::from(&error).into_response(),
         Err(answer) => return answer,
     };
-    landed_first(state, &asked, Verb::Freeze, id)
+    landed_first(state, caller, &asked, Verb::Freeze, id)
         .await
         .unwrap_or(answer)
 }
@@ -229,10 +232,7 @@ pub async fn thaw(
         Ok(asked) => asked,
         Err(answer) => return answer,
     };
-    let origin = config::ChangeOrigin::Api {
-        user: caller.name.clone(),
-    };
-    thawed(&state, &id, asked, origin, serial).await
+    thawed(&state, &id, asked, &caller, serial).await
 }
 
 /// The thaw of zone `id` as command `asked`, once the first checks let it go on, and its answer.
@@ -242,29 +242,22 @@ async fn thawed(
     state: &ApiState,
     id: &zone::ZoneId,
     asked: Asked,
-    origin: config::ChangeOrigin,
+    caller: &auth::Caller,
     serial: config::ThawSerial,
 ) -> axum::response::Response {
     let zone = id.clone();
     let command = asked.command.clone();
     let deadline = asked.deadline;
+    let by = caller.by();
     let done = run(state, deadline, move |config| {
         if asked.keyed {
-            config.zones().thaw_keyed(
-                &zone,
-                command,
-                origin,
-                UnixSeconds::new(now_seconds()),
-                serial,
-            )
+            config
+                .zones()
+                .thaw_keyed(&zone, command, by, UnixSeconds::new(now_seconds()), serial)
         } else {
-            config.zones().thaw(
-                &zone,
-                command,
-                origin,
-                UnixSeconds::new(now_seconds()),
-                serial,
-            )
+            config
+                .zones()
+                .thaw(&zone, command, by, UnixSeconds::new(now_seconds()), serial)
         }
     })
     .await;
@@ -281,10 +274,15 @@ async fn thawed(
             return thaw_unfinished(id, applied.revision.value(), &why).into_response();
         }
         Ok(Ok(config::Thaw::NotFrozen)) => not_frozen(id).into_response(),
+        // Refused before anything else was asked, so no other try of the key is looked for.
+        Ok(Err(error @ config::CommandError::NotAllowed { .. })) => {
+            caller.heard(state, &error);
+            return Problem::from(&error).into_response();
+        }
         Ok(Err(error)) => Problem::from(&error).into_response(),
         Err(answer) => return answer,
     };
-    landed_first(state, &asked, Verb::Thaw, id)
+    landed_first(state, caller, &asked, Verb::Thaw, id)
         .await
         .unwrap_or(answer)
 }
@@ -321,6 +319,7 @@ struct Asked {
 /// such as a refusal, which this try answered or recorded itself.
 async fn landed_first(
     state: &ApiState,
+    caller: &auth::Caller,
     asked: &Asked,
     verb: Verb,
     id: &zone::ZoneId,
@@ -330,8 +329,11 @@ async fn landed_first(
     }
     // A read that did not finish says nothing about the key, so it is not the fallback refusal of
     // the caller: another try of the key may have landed. Found by review.
-    let Ok(replay) =
-        tokio::time::timeout_at(asked.deadline, replayed(state, &asked.command, verb, id)).await
+    let Ok(replay) = tokio::time::timeout_at(
+        asked.deadline,
+        replayed(state, caller, &asked.command, verb, id),
+    )
+    .await
     else {
         return Some(crate::routes::ledger_unread().into_response());
     };
@@ -414,7 +416,7 @@ async fn first_check(
     let keyed = crate::routes::keyed_id(headers, identity, caller)
         .map_err(axum::response::IntoResponse::into_response)?;
     if let Some(command) = &keyed {
-        match tokio::time::timeout_at(deadline, replayed(state, command, verb, id)).await {
+        match tokio::time::timeout_at(deadline, replayed(state, caller, command, verb, id)).await {
             Err(_) => return Err(crate::routes::ledger_unread().into_response()),
             Ok(Some((_, answer))) => return Err(answer),
             Ok(None) => {}
@@ -515,14 +517,16 @@ fn refused_by_view(
 /// no such command. A ledger that does not read answers with no state.
 async fn replayed(
     state: &ApiState,
+    caller: &auth::Caller,
     command: &config::CommandId,
     verb: Verb,
     id: &zone::ZoneId,
 ) -> Option<(Option<tadoru_core::CommandState>, axum::response::Response)> {
     let config = std::sync::Arc::clone(&state.config);
     let asked = command.clone();
+    let (zone, by) = (id.clone(), caller.by());
     let read = tokio::task::spawn_blocking(move || {
-        let row = config.command_of(&asked)?;
+        let row = config.zones().command_of(&asked, &zone, &by)?;
         let waiting = match &row {
             Some(row) if row.state == tadoru_core::CommandState::Activated => {
                 config.zones().waiting_thaw()?
@@ -534,7 +538,10 @@ async fn replayed(
     .await;
     let (row, waiting) = match read {
         Ok(Ok((row, waiting))) => (row?, waiting),
-        Ok(Err(error)) => return Some((None, Problem::from(&error).into_response())),
+        Ok(Err(error)) => {
+            caller.heard(state, &error);
+            return Some((None, Problem::from(&error).into_response()));
+        }
         Err(error) => {
             return Some((
                 None,
@@ -1138,6 +1145,14 @@ mod tests {
         assert_eq!(status, StatusCode::OK, "{body}");
     }
 
+    /// The word of the kernel, as a caller of a route.
+    fn kernel() -> crate::auth::Caller {
+        crate::auth::Caller::local(crate::Local {
+            uid: 998,
+            pid: None,
+        })
+    }
+
     /// Two tries of one key sent at once both find no row: the first lands, and the second meets
     /// it in the manager. The second answers as the first did, a freeze with its serial and a thaw
     /// with its revision, rather than with the 409 of a frozen zone or the 422 of an id recorded
@@ -1159,14 +1174,14 @@ mod tests {
             .freeze_keyed(
                 &zone,
                 asked("k-freeze").command,
-                origin(),
+                (origin(), tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(400),
             )
             .unwrap()
         else {
             panic!("the first try freezes");
         };
-        let answer = super::froze(&state, &zone, asked("k-freeze"), origin()).await;
+        let answer = super::froze(&state, &zone, asked("k-freeze"), &kernel()).await;
         assert_eq!(answer.status(), StatusCode::OK);
         let body = axum::body::to_bytes(answer.into_body(), usize::MAX)
             .await
@@ -1179,7 +1194,7 @@ mod tests {
             .thaw_keyed(
                 &zone,
                 asked("k-thaw").command,
-                origin(),
+                (origin(), tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(410),
                 config::ThawSerial::AsWritten,
             )
@@ -1191,7 +1206,7 @@ mod tests {
             &state,
             &zone,
             asked("k-thaw"),
-            origin(),
+            &kernel(),
             config::ThawSerial::AsWritten,
         )
         .await;
@@ -1223,7 +1238,7 @@ mod tests {
             .thaw_keyed(
                 &zone,
                 command.clone(),
-                origin(),
+                (origin(), tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(400),
                 config::ThawSerial::AsWritten,
             )
@@ -1241,7 +1256,7 @@ mod tests {
             assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
             assert!(body.contains("/problems/thaw-unfinished"), "{body}");
         };
-        let (_, answer) = super::replayed(&state, &command, super::Verb::Thaw, &zone)
+        let (_, answer) = super::replayed(&state, &kernel(), &command, super::Verb::Thaw, &zone)
             .await
             .expect("the row of the key");
         unfinished(answer).await;
@@ -1255,7 +1270,7 @@ mod tests {
                 &state,
                 &zone,
                 asked,
-                origin(),
+                &kernel(),
                 config::ThawSerial::AsWritten,
             )
             .await,

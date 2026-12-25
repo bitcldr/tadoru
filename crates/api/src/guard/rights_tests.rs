@@ -1,6 +1,8 @@
 //! What each route needs, held to what it needed when an account had a role and nothing else, and
 //! each handler held to its row through the router.
 
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
@@ -747,5 +749,196 @@ async fn a_refusal_is_one_line_with_the_account_and_the_right() {
     assert!(
         !text.contains("hunter2") && !text.contains(&token),
         "{text}"
+    );
+}
+
+/// The applier judges a change on the word of its caller. A rollback that needs more than the right on
+/// the history is a 403 that names a part of the server and never a zone. The log names the zone. An
+/// operator cannot change a setting of an admin. Break: hand on the word of the kernel, or write the
+/// zone in the answer.
+#[tokio::test]
+async fn a_change_is_judged_on_the_word_of_its_caller() {
+    let (_dir, state, token, id) = limited();
+    let manager = Arc::clone(&state.config);
+    let now = UnixSeconds::new(200);
+    let create = |path: &str, content: &str| config::Payload::CreateFile {
+        path: path.into(),
+        content: content.into(),
+    };
+    let submit = |name: &str, payload| {
+        let id = config::CommandId::new(name).unwrap();
+        let by = crate::auth::Caller::local(crate::Local {
+            uid: 998,
+            pid: None,
+        });
+        let made = manager.submit(by.command(id, None, payload), now).unwrap();
+        made.revision.value()
+    };
+    let first = submit("note", create("note.txt", "a note\n"));
+    let zone = config::Payload::Batch(vec![
+        create(
+            "zones/hid/zone.toml",
+            "name = \"hidden.test\"\nkind = \"primary\"\n",
+        ),
+        create(
+            "zones/hid/records.zone",
+            "$TTL 300\n@ IN SOA ns admin ( 1 3600 600 604800 300 )\n@ IN NS ns\n",
+        ),
+    ]);
+    let second = submit("zone", zone);
+    let rows = || manager.audit(UnixSeconds::new(0), 100).unwrap().len();
+    let router = crate::testing::router(state.clone(), Door::Api);
+    let send = |method: &str, path: &str, kind: &str, body: String| {
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", kind)
+            .body(Body::from(body))
+            .unwrap();
+        answer(&router, request)
+    };
+    let path = format!("/api/revisions/{first}/rollback");
+    let back = || send("POST", &path, "application/json", String::new());
+
+    let history = on_section(Section::History, Level::Modify);
+    give(&state, Holder::Account(&id), &Grants::default(), &history);
+    let before = rows();
+    let (kept, guard) = crate::testing::capture();
+    let (status, body) = back().await;
+    drop(guard);
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("/problems/not-permitted"), "{body}");
+    assert!(body.contains("`delete` on a zone"), "{body}");
+    assert!(!body.contains("hid"), "{body}");
+    let text = kept.text();
+    assert!(text.contains("`delete` on the zone hidden.test"), "{text}");
+    assert_eq!(rows(), before);
+    assert_eq!(state.live.revision(), second);
+
+    // An operator goes back over the zone, and not over a setting of an admin.
+    group_of(&state, &id, Role::Operator, &Grants::default());
+    let audit = String::from("[audit]\ndays = 3\n");
+    let (status, body) = send("PUT", "/api/server", "text/plain", audit.clone()).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert!(body.contains("needs an admin"), "{body}");
+    let (status, body) = send("POST", "/api/server/check", "text/plain", audit).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    assert_eq!(rows(), before);
+    let (status, body) = back().await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+/// The right to change the zones is enough to make a zone and to convert one, with a key and without.
+/// Break: read the name of the command of a key as a file of another part.
+#[tokio::test]
+async fn a_key_takes_no_other_right() {
+    let (_dir, state, token, id) = limited();
+    let modify = on_section(Section::Zones, Level::Modify);
+    give(&state, Holder::Account(&id), &Grants::default(), &modify);
+    let router = crate::testing::router(state, Door::Api);
+    let send = |path: &'static str, key: Option<&'static str>, body: &'static str| {
+        let mut request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json");
+        if let Some(key) = key {
+            request = request.header("idempotency-key", key);
+        }
+        answer(&router, request.body(Body::from(body)).unwrap())
+    };
+    let learned = r#"{"kind":"stub","primaries":["192.0.2.53"]}"#;
+    for (key, made, convert) in [
+        (
+            None,
+            r#"{"id":"one-test","name":"one.test","name_server":"ns.example.net"}"#,
+            "/api/zones/one-test/convert",
+        ),
+        (
+            Some("k1"),
+            r#"{"id":"two-test","name":"two.test","name_server":"ns.example.net"}"#,
+            "/api/zones/two-test/convert",
+        ),
+    ] {
+        for (path, body) in [("/api/zones", made), (convert, learned)] {
+            for _ in 0..2 {
+                let (status, said) = send(path, key, body).await;
+                assert_ne!(status, StatusCode::FORBIDDEN, "{path} {key:?} {said}");
+                if key.is_some() {
+                    assert_eq!(status, StatusCode::OK, "{path} {said}");
+                }
+            }
+        }
+    }
+}
+
+/// The files of this crate, without its tests.
+fn production() -> Vec<(std::path::PathBuf, String)> {
+    let mut open = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src")];
+    let mut found = Vec::new();
+    while let Some(directory) = open.pop() {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            // A file or a directory of tests says so in its name.
+            if name.ends_with("tests") || name == "testing" {
+                continue;
+            }
+            if path.is_dir() {
+                open.push(path);
+            } else if path.extension().is_some_and(|kind| kind == "rs") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                // A module of tests ends the file that holds it.
+                let ends = [
+                    "\nmod tests {",
+                    "\nmod testing {",
+                    "\npub(crate) mod testing {",
+                ]
+                .iter()
+                .filter_map(|start| text.find(start))
+                .min()
+                .unwrap_or(text.len());
+                found.push((path, text[..ends].to_owned()));
+            }
+        }
+    }
+    found
+}
+
+/// One function of this crate makes the word of a command, so no request comes on the word of the
+/// server, and none on the word of the kernel but one that the kernel named. Break: make a word in a
+/// route.
+#[test]
+fn one_place_makes_the_word_of_a_command() {
+    let files = production();
+    assert!(files.len() > 60, "{}", files.len());
+    let mut makers = Vec::new();
+    for (path, text) in files {
+        for line in text
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("//"))
+        {
+            if line.contains("Authority::")
+                || line.contains("Command {") && line.contains("config::")
+            {
+                makers.push((path.file_name().unwrap().to_owned(), line.trim().to_owned()));
+            }
+        }
+    }
+    let lines: Vec<&str> = makers.iter().map(|(_, line)| line.as_str()).collect();
+    assert_eq!(
+        lines,
+        [
+            "How::Local => config::Authority::Socket,",
+            "How::Token | How::Session => config::Authority::Account {",
+            ") -> config::Command {",
+            "config::Command {",
+        ],
+        "{makers:?}"
+    );
+    assert!(
+        makers.iter().all(|(file, _)| file == "auth.rs"),
+        "{makers:?}"
     );
 }

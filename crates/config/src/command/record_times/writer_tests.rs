@@ -204,9 +204,12 @@ fn a_freeze_keeps_every_row_and_writes_none() {
     let before = known(&manager).unwrap();
     ROWS_WRITTEN.with(|written| written.set(0));
     assert!(matches!(
-        manager
-            .zones()
-            .freeze(&example(), id("freeze-1"), by_hand(), UnixSeconds::new(300)),
+        manager.zones().freeze(
+            &example(),
+            id("freeze-1"),
+            (by_hand(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(300)
+        ),
         Ok(crate::command::Freeze::Made(_))
     ));
     let after = known(&manager).expect("the zone stays known");

@@ -996,7 +996,10 @@ fn no_command_of_a_stopped_server_changes_the_journal_of_a_signed_zone() {
         .unwrap()
         .with_live(Arc::new(Live::starting()));
     let stopped = manager.stopped();
-    let by_hand = crate::command::tests::by_hand();
+    let by_hand = (
+        crate::command::tests::by_hand(),
+        tadoru_core::rights::Authority::Socket,
+    );
     let now = UnixSeconds::new(130);
     let refusals = [
         stopped.decide_remake(&id()).unwrap_err().to_string(),

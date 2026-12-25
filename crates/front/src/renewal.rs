@@ -422,6 +422,7 @@ mod tests {
             let command = Command {
                 id: CommandId::new(id).unwrap(),
                 origin: ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload,
             };
@@ -575,7 +576,10 @@ mod tests {
             .freeze(
                 &zone,
                 freeze,
-                ChangeOrigin::Filesystem,
+                (
+                    ChangeOrigin::Filesystem,
+                    tadoru_core::rights::Authority::Server,
+                ),
                 UnixSeconds::new(300),
             )
             .unwrap();
@@ -628,6 +632,7 @@ mod tests {
         let command = Command {
             id: CommandId::new("other-names").unwrap(),
             origin: ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: Payload::ReplaceFile {
                 path: std::path::PathBuf::from("node.toml"),
@@ -686,6 +691,7 @@ mod tests {
             let command = Command {
                 id: CommandId::new(id).unwrap(),
                 origin: ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload,
             };
@@ -887,7 +893,7 @@ mod tests {
             .freeze(
                 &zone,
                 CommandId::new("freeze").unwrap(),
-                origin.clone(),
+                (origin.clone(), tadoru_core::rights::Authority::Server),
                 UnixSeconds::new(300),
             )
             .unwrap();
@@ -903,7 +909,7 @@ mod tests {
             .thaw(
                 &zone,
                 CommandId::new("thaw").unwrap(),
-                origin,
+                (origin, tadoru_core::rights::Authority::Server),
                 UnixSeconds::new(310),
                 config::ThawSerial::AsWritten,
             )
@@ -924,6 +930,7 @@ mod tests {
         let command = Command {
             id: CommandId::new("delete-zone").unwrap(),
             origin: ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: Payload::Batch(vec![
                 delete("zones/example-test/zone.toml"),

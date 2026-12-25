@@ -62,6 +62,7 @@ impl Node {
             origin: tadoru_core::ChangeOrigin::Api {
                 user: String::from("tester"),
             },
+            authority: tadoru_core::rights::Authority::Socket,
             revision: None,
             payload,
         };

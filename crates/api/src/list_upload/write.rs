@@ -13,7 +13,7 @@ use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
 use axum::http::{HeaderMap, StatusCode};
-use config::{Command, ConfigManager, Payload};
+use config::{ConfigManager, Payload};
 use tokio::time::Instant;
 
 use super::batch::{Built, Planned};
@@ -263,14 +263,7 @@ pub async fn submit(
         ),
     };
     let name = id.to_string();
-    let command = Command {
-        id,
-        origin: config::ChangeOrigin::Api {
-            user: caller.name.clone(),
-        },
-        revision: against,
-        payload: batch,
-    };
+    let command = caller.command(id, against, batch);
     let Ok(place) = state.writing.clone().try_acquire_owned() else {
         return Err(crate::routes::too_many_changes());
     };
@@ -294,7 +287,12 @@ pub async fn submit(
     });
     match tokio::time::timeout_at(deadline, writing).await {
         Err(_) => Err(landing::still_writing(&name)),
-        Ok(Ok(result)) => landing::applied(sent, result, base, act),
+        Ok(Ok(result)) => {
+            if let Err(error) = &result {
+                caller.heard(state, error);
+            }
+            landing::applied(sent, result, base, act)
+        }
         Ok(Err(error)) => Err(landing::unsettled(
             &error,
             &format!("the write of the {}", act.noun()),
@@ -328,14 +326,7 @@ pub async fn refuse<R>(
         .map_err(|problem| Refusal::Problem(Box::new(problem)))?;
     let keyed = crate::routes::keyed_id(headers, identity, caller)
         .map_err(|problem| Refusal::Problem(Box::new(problem)))?
-        .map(|id| Command {
-            id,
-            origin: config::ChangeOrigin::Api {
-                user: caller.name.clone(),
-            },
-            revision: against.clone(),
-            payload: identity.clone(),
-        });
+        .map(|id| caller.command(id, against.clone(), identity.clone()));
     if Instant::now() >= deadline {
         return Err(Refusal::Problem(Box::new(crate::routes::out_of_time())));
     }
@@ -369,7 +360,12 @@ pub async fn refuse<R>(
             Some(name) => landing::still_writing(&name),
             None => crate::routes::out_of_time(),
         }))),
-        Ok(Ok(result)) => landing::refused(result, refusal, base, act),
+        Ok(Ok(result)) => {
+            if let Err(error) = &result {
+                caller.heard(state, error);
+            }
+            landing::refused(result, refusal, base, act)
+        }
         Ok(Err(error)) => Err(Refusal::Problem(Box::new(match &named {
             Some(name) => landing::unsettled(&error, "the record of the refusal", name, act),
             None => landing::unjoined(&error, "the record of the refusal", act),

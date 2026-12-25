@@ -59,9 +59,20 @@ fn list(manager: &config::ConfigManager, body: &str) -> Payload {
     }
 }
 
+/// The command of a request that asks for the answer of `id` again.
+fn ask(id: config::CommandId) -> config::Command {
+    config::Command {
+        id,
+        origin: tadoru_core::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
+        revision: None,
+        payload: Payload::Adopt,
+    }
+}
+
 /// The command rows of the ledger whose id is `id`.
 fn rows_of(manager: &config::ConfigManager, id: &config::CommandId) -> bool {
-    manager.repeat_of(id).unwrap().is_some()
+    manager.repeat_of(&ask(id.clone())).unwrap().is_some()
 }
 
 fn problem<T: std::fmt::Debug>(answer: Result<T, Problem>) -> Problem {
@@ -135,9 +146,10 @@ async fn an_if_match_of_another_revision_is_stale() {
     let other = list(&manager, "a.example\n");
     manager
         .submit(
-            Command {
+            config::Command {
                 id: config::CommandId::new("test:later").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: other,
             },
@@ -165,9 +177,10 @@ async fn a_record_read_past_the_deadline_is_out_of_time() {
     let first = current(&manager);
     manager
         .submit(
-            Command {
+            config::Command {
                 id: config::CommandId::new("test:after").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: list(&manager, "a.example\n"),
             },
@@ -391,8 +404,14 @@ async fn a_record_of_a_refusal_past_the_deadline_names_its_command() {
     release.send(()).unwrap();
     let looked = Instant::now() + Duration::from_secs(10);
     loop {
-        if let Some(Err(problem)) =
-            landing::repeat(&manager, Some(id.clone()), later(), landing::Act::Upload).await
+        if let Some(Err(problem)) = landing::repeat(
+            &manager,
+            Some(ask(id.clone())),
+            later(),
+            landing::Act::Upload,
+            |_| {},
+        )
+        .await
             && problem.kind == "/problems/already-refused"
         {
             break;
@@ -433,7 +452,7 @@ async fn a_refusal_stands_is_recorded_under_its_key_or_meets_a_repeat() {
     let stands = refuse(&with_key, "no", "the list holds no rule").await;
     assert!(matches!(stands, Err(Refusal::Stands("no"))), "{stands:?}");
     let id = crate::routes::keyed_id(&keyed, &identity, &ana).unwrap();
-    let looked = landing::repeat(&manager, id, later(), landing::Act::Upload)
+    let looked = landing::repeat(&manager, id.map(ask), later(), landing::Act::Upload, |_| {})
         .await
         .unwrap();
     let refused = problem(looked);
@@ -500,6 +519,7 @@ async fn confirm_holds_the_base_and_the_tag_and_records_nothing() {
     let command = config::Command {
         id: config::CommandId::new("test:moved").unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: list(&manager, "b.example\n"),
     };

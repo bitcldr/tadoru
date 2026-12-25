@@ -129,7 +129,10 @@ pub(super) fn example_waiting_with(
             .zones()
             .checkpoint(
                 &example(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(220),
             )
             .unwrap();
@@ -140,7 +143,10 @@ pub(super) fn example_waiting_with(
             .freeze(
                 &zone::ZoneId::new("example-test").unwrap(),
                 crate::command::tests::id("freeze-1"),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(250),
             )
             .unwrap();

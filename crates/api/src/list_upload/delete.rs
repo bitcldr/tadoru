@@ -196,7 +196,15 @@ async fn deleted(
         path: place_of(&id),
     };
     let keyed = crate::routes::keyed_id(headers, &identity, &caller)?;
-    if let Some(first) = landing::repeat(&state.config, keyed, deadline, Act::Delete).await {
+    if let Some(first) = landing::repeat(
+        &state.config,
+        keyed.map(|id| caller.command(id, None, identity.clone())),
+        deadline,
+        Act::Delete,
+        |error| caller.heard(state, error),
+    )
+    .await
+    {
         return first;
     }
     let snapshot = state.live.snapshot();

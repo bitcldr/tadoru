@@ -32,6 +32,7 @@ fn submit(manager: &ConfigManager, name: &str, payload: Payload) -> u64 {
     let command = Command {
         id: CommandId::new(name).unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload,
     };
@@ -371,6 +372,7 @@ fn refuse(manager: &ConfigManager) {
         Command {
             id: CommandId::new("refused").unwrap(),
             origin: tadoru_core::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: replace("server.toml", "max_retries = 900\n"),
         },

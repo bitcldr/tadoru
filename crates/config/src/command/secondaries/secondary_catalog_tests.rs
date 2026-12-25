@@ -44,6 +44,7 @@ fn write(
 ) -> Result<Revision, CommandError> {
     let command = Command {
         id: id(name),
+        authority: crate::command::tests::word_of(&origin),
         origin,
         revision: None,
         payload: Payload::CreateFile {
@@ -240,6 +241,7 @@ fn member_text(name: &str, lines: &str) -> String {
 fn from(name: &str, origin: ChangeOrigin, payload: Payload) -> Command {
     Command {
         id: id(name),
+        authority: crate::command::tests::word_of(&origin),
         origin,
         revision: None,
         payload,

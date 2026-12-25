@@ -35,6 +35,7 @@ fn api() -> ChangeOrigin {
 fn from(name: &str, origin: ChangeOrigin, payload: Payload) -> Command {
     Command {
         id: id(name),
+        authority: crate::command::tests::word_of(&origin),
         origin,
         revision: None,
         payload,

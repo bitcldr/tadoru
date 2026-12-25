@@ -242,7 +242,7 @@ fn frozen_secondary() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
         .freeze(
             &example_test(),
             id("freeze"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(110),
         )
         .unwrap();

@@ -33,6 +33,7 @@ impl Task {
             origin: tadoru_core::ChangeOrigin::Api {
                 user: String::from("tester"),
             },
+            authority: config::Authority::Socket,
             caller: String::from("account-1"),
             against,
             deadline: Instant::now() + wait,
@@ -202,6 +203,7 @@ fn a_revision_after_the_check_moves_the_pair() {
         let beside = config::Command {
             id: config::CommandId::new("beside").unwrap(),
             origin: tadoru_core::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: config::Payload::Set {
                 path: PathBuf::from("server.toml"),
@@ -245,6 +247,7 @@ fn a_kept_stage_stops_a_second_pair_and_a_write_alone() {
             config::Command {
                 id: record.command.clone(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: payload(&b),
             },
@@ -588,6 +591,7 @@ fn a_fifo_in_place_of_the_file_in_force_holds_up_nothing() {
     let beside = config::Command {
         id: config::CommandId::new("after").unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: config::Payload::Set {
             path: PathBuf::from("server.toml"),
@@ -686,6 +690,7 @@ fn a_later_revision_of_the_file_of_the_pair_is_the_one_answered() {
             let other = config::Command {
                 id: config::CommandId::new("later").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Set {
                     path: PathBuf::from("server.toml"),
@@ -773,6 +778,7 @@ fn a_revision_between_the_save_and_the_end_supersedes_the_pair() {
             let other = config::Command {
                 id: config::CommandId::new("other-setting").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Set {
                     path: PathBuf::from("server.toml"),
@@ -788,6 +794,7 @@ fn a_revision_between_the_save_and_the_end_supersedes_the_pair() {
             let back = config::Command {
                 id: config::CommandId::new("back-to-a").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: payload(&a),
             };

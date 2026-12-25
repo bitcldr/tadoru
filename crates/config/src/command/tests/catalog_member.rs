@@ -224,6 +224,7 @@ pub(super) fn writing(
         origin: crate::ChangeOrigin::Api {
             user: String::from("operator"),
         },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload: crate::command::Payload::Batch(payloads),
     }

@@ -247,6 +247,7 @@ mod tests {
         let command = config::Command {
             id,
             origin,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: config::Payload::Batch(payloads),
         };

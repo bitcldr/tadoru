@@ -21,6 +21,7 @@ use tadoru_core::{Revision, UnixSeconds};
 use dns_proto::Serial;
 use sha2::Digest;
 use state::{ControlStore, Recorded, StoreError};
+use tadoru_core::rights::{Authority, Touched};
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
 
 use crate::command::applying::Purpose;
@@ -37,6 +38,9 @@ pub struct Command {
     /// Chosen by whoever submits it, and what makes a retry safe.
     pub id: CommandId,
     pub origin: ChangeOrigin,
+    /// On whose word the command changes the server. The applier asks it for each thing that the
+    /// command touches, before anything is recorded (`command/touched.rs`).
+    pub authority: Authority,
     /// What the submitter was looking at, or `None` for "whatever is current". `None` is a
     /// choice rather than an accident.
     pub revision: Option<Against>,
@@ -275,6 +279,18 @@ pub enum CommandError {
     #[error("{0}")]
     Missing(ConfigError),
 
+    /// The word that the command comes on does not allow a thing that the command touches. Nothing
+    /// was recorded, and no key keeps the refusal, so a caller who gets the right sends the change
+    /// again. `missing` is the thing. A caller must not read the name of a zone in it that they
+    /// cannot see, so the words here name none.
+    #[error("{}", not_allowed(missing))]
+    NotAllowed { missing: Touched },
+
+    /// The origin of the command does not come on the word that it carries, or no account sends a
+    /// command of its kind: a fault of the code that made it. Nothing was recorded.
+    #[error("a command of the origin {origin} does not come on this word")]
+    NotFit { origin: &'static str },
+
     /// Submitted against a revision that is no longer current, or against a record of its number
     /// that does not run, as from before a restore. `submitted` names what was sent.
     ///
@@ -378,6 +394,8 @@ impl CommandError {
                 settings::error::Logged::new(format!("command {id} was already refused"))
             }
             Self::Moved { .. }
+            | Self::NotAllowed { .. }
+            | Self::NotFit { .. }
             | Self::AlreadyApplied(_)
             | Self::Unfinished { .. }
             | Self::NotARevision { .. }
@@ -483,6 +501,7 @@ mod taken;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod telemetry_place;
+mod touched;
 pub mod view;
 mod withheld;
 mod witness;
@@ -1221,8 +1240,16 @@ impl ConfigManager {
     /// For a route that checks the state of the server before it submits. A repeat of a command
     /// that landed must get its first answer, whatever the state is now, so the route reads this
     /// first. Review found a retry of a creation refused because the defaults moved after it.
-    pub fn repeat_of(&self, id: &CommandId) -> Result<Option<CommandError>, CommandError> {
-        Ok(self.control.newest_attempt(id)?.map(repeat_answer))
+    ///
+    /// The word of `command` is asked first, for what its names touch and for what the first try did
+    /// (`command/touched.rs`), so a caller who lost the right gets no answer of before.
+    pub fn repeat_of(&self, command: &Command) -> Result<Option<CommandError>, CommandError> {
+        self.ask_names(command)?;
+        let Some(recorded) = self.control.newest_attempt(&command.id)? else {
+            return Ok(None);
+        };
+        self.ask_stored(&command.authority, &recorded, is_rollback(&command.payload))?;
+        Ok(Some(repeat_answer(recorded)))
     }
 
     /// Apply `command` where revision `base` still runs: the revision that the caller checked
@@ -1276,9 +1303,9 @@ impl ConfigManager {
         // A payload that makes no revision is refused by its name first, whatever the base and the
         // ledger say, so neither a stale base nor a repeat answers for it.
         refuse_no_revision(&command.payload, &self.roots)?;
-        let mut tried = self.hold_for_tried(Purpose::Command)?;
-        tried.clear(&command.id, again)?;
+        let mut tried = self.hold_applying_asked(&command, again)?;
         if let Some(recorded) = self.control.answer_of(&command.id, again)? {
+            self.ask_stored(&command.authority, &recorded, is_rollback(&command.payload))?;
             return Err(repeat_answer(recorded));
         }
         if self.generations.current().map_err(CommandError::Invalid)? != Some(Revision::new(base)) {
@@ -1330,10 +1357,13 @@ impl ConfigManager {
             self.refuse_any_sync(&command.payload)?;
         }
         let applying = self.hold_for(Purpose::Command)?;
-        if let Some(command) = keyed
-            && let Some(recorded) = self.control.newest_attempt(&command.id)?
-        {
-            return Err(repeat_answer(recorded));
+        // Without a key nothing is recorded and no answer of before goes out.
+        if let Some(command) = keyed {
+            self.ask_names(command)?;
+            if let Some(recorded) = self.control.newest_attempt(&command.id)? {
+                self.ask_stored(&command.authority, &recorded, is_rollback(&command.payload))?;
+                return Err(repeat_answer(recorded));
+            }
         }
         // The refusal of a new key is a row at its end, so it waits as a change does, and so does a
         // refusal without a key: the revision that it was judged on can still go.
@@ -1680,6 +1710,7 @@ impl ConfigManager {
         let command = Command {
             id,
             origin: ChangeOrigin::Filesystem,
+            authority: Authority::Server,
             revision: None,
             payload: Payload::Adopt,
         };
@@ -1757,8 +1788,7 @@ impl ConfigManager {
     /// ```
     pub fn submit(&self, command: Command, now: UnixSeconds) -> Result<Applied, CommandError> {
         // Held for the whole command, which is what makes the ordering true.
-        let mut tried = self.hold_for_tried(Purpose::Command)?;
-        tried.clear(&command.id, Again::Never)?;
+        let mut tried = self.hold_applying_asked(&command, Again::Never)?;
         self.apply_locked(tried.generation()?, command, Again::Never, now.value())
     }
 
@@ -1798,8 +1828,7 @@ impl ConfigManager {
     ) -> Result<Applied, CommandError> {
         // A payload that makes no revision is no change of files that a revision can hold already.
         refuse_no_revision(&command.payload, &self.roots)?;
-        let mut tried = self.hold_for_tried(Purpose::Command)?;
-        tried.clear(&command.id, again)?;
+        let mut tried = self.hold_applying_asked(&command, again)?;
         if let Some(applied) = self.already_running(&command)? {
             return Err(CommandError::AlreadyApplied(applied));
         }
@@ -1875,6 +1904,8 @@ impl ConfigManager {
             )));
         }
         let applying = self.hold_for(Purpose::Read)?;
+        // The word of the command, before each answer that says something of the state.
+        let asked = applying.locked().ask_rights(command, again, now)?;
         if if_changed && let Some(applied) = self.already_running(command)? {
             return Ok(CheckedChange::Unchanged {
                 revision: applied.revision,
@@ -1891,12 +1922,10 @@ impl ConfigManager {
         *results_owed = self.owes_a_try();
         // The gate of a weaker channel, before the check of a stale tag, as in a save. Its build,
         // a refusal included, is the one this judges.
-        let built = self.downgrade_gate(&applying.locked(), command, again, now)?;
+        let built = self.downgrade_gate(&applying.locked(), command, again, now, asked)?;
         hooks::after_the_gate(&built);
         let current = self.generations.current().map_err(CommandError::Invalid)?;
-        let mut next = applying
-            .locked()
-            .next_set_from(command, current, now, built)?;
+        let mut next = applying.locked().next_set(command, current, now, built)?;
         // The number that the save of this change gets, which a refusal before it moved past the
         // number after the running revision.
         let revision = self.control.next_revision()?;
@@ -1964,6 +1993,8 @@ impl ConfigManager {
             false => Again::Always,
         };
         let applying = self.hold_for(Purpose::Read)?;
+        // A caller who lacks a right on a part hears that, and not which list needs an admin.
+        let asked = applying.locked().ask_rights(command, again, now.value())?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let nothing = Granting {
             revision: current,
@@ -1983,7 +2014,10 @@ impl ConfigManager {
         // command, so a retry of the key answers `already-refused` and the row says `failed`.
         // The refusal is dropped here: the save gives
         // its own.
-        let Ok(mut next) = applying.locked().next_set(command, current, now.value()) else {
+        let Ok(mut next) = applying
+            .locked()
+            .next_set(command, current, now.value(), asked)
+        else {
             return Ok(nothing);
         };
         let revision = self.control.next_revision()?;
@@ -2175,6 +2209,10 @@ impl ConfigManager {
         refuse_no_revision(&command.payload, &self.roots)?;
         // A sync of a catalog zone is built under the lock by its own entry, before any row.
         self.refuse_unprepared_sync(&command.payload)?;
+        // Whether the word of the command allows each thing that it touches, before anything that a
+        // zone or the ledger answers. A refusal has no row and no revision number, so a restart
+        // finds nothing of it to finish. The build that was judged is the one that is staged.
+        let asked = tried.locked().ask_rights(&command, again, now)?;
         // A rollback over a frozen zone meets the freeze first, even where the record of the running
         // revision does not read and the gate below refuses for that: the blind check of
         // `command/hand_edit.rs`. Review found such a rollback answered as a record that does not
@@ -2194,7 +2232,7 @@ impl ConfigManager {
         self.no_waiting_thaw_for(&command.payload)?;
         // The gate of a weaker channel, before the record, so its refusal records nothing. Its
         // build, a refusal included, is the one the stage takes.
-        let built = self.downgrade_gate(&tried.locked(), &command, again, now)?;
+        let built = self.downgrade_gate(&tried.locked(), &command, again, now, asked)?;
         hooks::after_the_gate(&built);
         hooks::crash_before_in_tests(hooks::CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A
@@ -2468,7 +2506,7 @@ impl crate::command::Locked<'_> {
         // The build of the gate of a weaker channel, where it built one: the set that this stages,
         // or the refusal that it got. A sync lowered here never meets the gate.
         let built = built.filter(|_| !syncing);
-        let mut next = self.next_set_from(command, current, now, built)?;
+        let mut next = self.next_set(command, current, now, built)?;
         // What the set changes goes into the row of the command once, after the checks: the set as
         // the serve gate left it, with each serial that it moved, or the set as the command asked
         // for it where a check refuses it, so a refusal keeps it. A dry run never comes here.
@@ -2674,20 +2712,11 @@ impl crate::command::Locked<'_> {
     /// what it deletes. A command written against a revision that is not `current` is refused
     /// first. It writes nothing. A checkpoint takes the build that
     /// [`ZonesHandle::checkpoint`] prepared under this lock, so a second call builds again.
+    ///
+    /// `built` is what [`Locked::build_set`] gave for the same command under the same lock, as the
+    /// check of the rights and the gate of a weaker channel build it: its set, or its refusal. Either
+    /// is taken as it is, with no second build. The check of a stale tag comes first either way.
     fn next_set(
-        &self,
-        command: &Command,
-        current: Option<Revision>,
-        now: i64,
-    ) -> Result<NextSet, CommandError> {
-        self.next_set_from(command, current, now, None)
-    }
-
-    /// [`Locked::next_set`], where `built` is what [`Locked::build_set`] gave for the same
-    /// command under the same lock, as the gate of a weaker channel builds it: its set, or its
-    /// refusal. Either is taken as it is, with no second build. The check of a stale tag comes
-    /// first either way.
-    fn next_set_from(
         &self,
         command: &Command,
         current: Option<Revision>,
@@ -4277,6 +4306,11 @@ fn may_grant(payload: &Payload) -> bool {
     })
 }
 
+/// Whether `payload` puts back an older revision, which names no file.
+fn is_rollback(payload: &Payload) -> bool {
+    matches!(payload, Payload::Rollback { .. })
+}
+
 fn is_hand_edit(payload: &Payload) -> bool {
     // Every variant is named, so a new one says here whether a person makes it.
     match payload {
@@ -4780,6 +4814,28 @@ pub fn edit_text(file: &Path, text: &str, payload: &Payload) -> Result<String, C
         }
     };
     settings::edit::edit_text(file, text, &edit).map_err(CommandError::Invalid)
+}
+
+/// The words of a refusal for the right on `missing`, with no name of a zone.
+fn not_allowed(missing: &Touched) -> String {
+    match missing {
+        Touched::Section(section, level) => format!(
+            "this change needs the right `{}` on `{}`",
+            level.label(),
+            section.label()
+        ),
+        Touched::Zone(_, level) => format!(
+            "this change needs the right `{}` on a zone that it touches",
+            level.label()
+        ),
+        Touched::AdminOnly { proof: false } => String::from(
+            "this change needs an admin: it changes a setting that an admin alone changes",
+        ),
+        Touched::AdminOnly { proof: true } => String::from(
+            "this change needs an admin and a fresh proof of who they are: it changes a setting that \
+             decides who gets in",
+        ),
+    }
 }
 
 /// What a repeat of the command of `recorded` answers.

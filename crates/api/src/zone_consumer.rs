@@ -24,14 +24,14 @@ pub mod release;
 #[derive(Debug, Clone)]
 pub struct CatalogEnds {
     reports: Published<CatalogReports>,
-    releases: tokio::sync::mpsc::Sender<zone::catalog::CatalogRelease>,
+    releases: tokio::sync::mpsc::Sender<config::CatalogRelease>,
 }
 
 impl CatalogEnds {
     /// The ends over `reports`, which the task stores, and `releases`, whose receiver it holds.
     pub fn new(
         reports: Published<CatalogReports>,
-        releases: tokio::sync::mpsc::Sender<zone::catalog::CatalogRelease>,
+        releases: tokio::sync::mpsc::Sender<config::CatalogRelease>,
     ) -> Self {
         Self { reports, releases }
     }
@@ -42,7 +42,7 @@ impl CatalogEnds {
     }
 
     /// The queue of the releases.
-    pub(crate) fn releases(&self) -> &tokio::sync::mpsc::Sender<zone::catalog::CatalogRelease> {
+    pub(crate) fn releases(&self) -> &tokio::sync::mpsc::Sender<config::CatalogRelease> {
         &self.releases
     }
 }

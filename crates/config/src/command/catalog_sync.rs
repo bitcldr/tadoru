@@ -29,16 +29,19 @@
 //! gives it the generation of the new revision, so the refresh task follows it as a new zone.
 
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 use tadoru_core::UnixSeconds;
+use tadoru_core::rights::{Authority, Touched};
 
 use dns_proto::{Name, Serial};
 use tadoru_core::{Again, ChangeOrigin, Revision};
 use zone::ZoneId;
 use zone::catalog::{
-    Broken, Budget, Catalog, CatalogPlan, Held, InForce, Inputs, Label, MemberChange, NewMember,
-    Other, Over, PlanDigest, Planned, Role,
+    Broken, Budget, Catalog, CatalogPlan, Held, InForce, Inputs, Label, LastSync, MemberChange,
+    NewMember, Other, Over, PlanDigest, Planned, Role,
 };
 
 use super::copies::{STOP_EXPIRED, served_zone};
@@ -184,6 +187,50 @@ pub enum PlanRead {
     },
 }
 
+/// An ask of the operator to release the plan of `catalog` that waits, for `digest` alone.
+pub struct CatalogRelease {
+    pub catalog: ZoneId,
+    pub digest: PlanDigest,
+    /// On whose word the members change.
+    pub authority: Authority,
+    /// Takes what the release did. The refresh task calls it once on every path.
+    pub reply: Box<dyn FnOnce(CatalogReleased) + Send>,
+}
+
+impl fmt::Debug for CatalogRelease {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        out.debug_struct("CatalogRelease")
+            .field("catalog", &self.catalog)
+            .field("digest", &self.digest)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What a release did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CatalogReleased {
+    /// The plan applied as a revision.
+    Synced(LastSync),
+    /// No plan of the catalog zone waits.
+    NotHeld,
+    /// The plan that waits has another digest now: this one, or none.
+    Moved(Option<Held>),
+    /// The zone is no secondary catalog zone that the task knows.
+    NotCatalog,
+    /// A bound of the day holds the catalog zone until `frees_at`. Where `frees_at` is `None`, the
+    /// pace is not known yet: the clock gate does not trust the wall clock since the start, or the
+    /// ledger did not read since a result that was not certain, so no moment can be named.
+    Paced { frees_at: Option<SystemTime> },
+    /// Too many releases wait already.
+    Busy,
+    /// The word of the release does not allow this part of the plan. Nothing changed.
+    NotAllowed(Touched),
+    /// The release did not run, for this reason.
+    Failed(String),
+    /// The release ran, and its outcome is not known: the revision can run or not.
+    Unknown,
+}
+
 /// One try of the sync of a secondary catalog zone, as its caller asks for it. The step makes the
 /// command under the lock of the applier, with an id from the plan that it reads
 /// ([`ZonesHandle::submit_catalog_sync`]).
@@ -191,12 +238,21 @@ pub enum PlanRead {
 pub struct SyncTry {
     /// The secondary catalog zone.
     pub catalog: ZoneId,
-    /// The digest of the plan that waits, which the try releases.
-    pub release: Option<PlanDigest>,
+    /// The plan that waits, which the try releases, and who released it. `None` for a sync that the
+    /// server makes for itself.
+    pub release: Option<SyncRelease>,
     /// The number of the try, from 1. A try that a check refused is spent: the ledger answers it
     /// again with [`CommandError::AlreadyFailed`], and the caller takes the next number. A retry
     /// after a crash between the submit and its answer keeps its number.
     pub attempt: u32,
+}
+
+/// The release of a held plan by a person.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncRelease {
+    pub digest: PlanDigest,
+    /// On whose word the members change. The applier asks it for each of them.
+    pub authority: Authority,
 }
 
 /// What [`ZonesHandle::submit_catalog_sync`] did.
@@ -361,6 +417,10 @@ impl ZonesHandle<'_> {
             release,
             attempt,
         } = sync;
+        let (release, authority) = match release {
+            Some(SyncRelease { digest, authority }) => (Some(digest), authority),
+            None => (None, Authority::Server),
+        };
         hooks::before_sync_lock(manager);
         let mut tried = manager.hold_for_tried(Purpose::Command)?;
         let now = clock();
@@ -370,11 +430,16 @@ impl ZonesHandle<'_> {
         if let Err(shut) = locked.nothing_open() {
             let sync = SyncTry {
                 catalog,
-                release,
+                release: release.map(|digest| SyncRelease {
+                    digest,
+                    authority: authority.clone(),
+                }),
                 attempt,
             };
             if let Some(id) = locked.id_on_served(&sync, added_in_window, now.value()) {
-                tried.clear(&id, Again::Never)?;
+                tried.clear(&id, Again::Never, |row| {
+                    manager.ask_stored(&authority, row, false)
+                })?;
             }
             return Err(shut.into());
         }
@@ -416,6 +481,7 @@ impl ZonesHandle<'_> {
             origin: ChangeOrigin::Catalog {
                 zone: catalog.as_str().to_string(),
             },
+            authority,
             revision: None,
             payload: Payload::CatalogSync {
                 catalog: catalog.clone(),
@@ -656,7 +722,11 @@ impl Locked<'_> {
             .plan_on(&published, &sync.catalog, added_in_window, now)
             .ok()?
             .ok()?;
-        let planned = planned_for(basis.plan, sync.release).ok()?;
+        let planned = planned_for(
+            basis.plan,
+            sync.release.as_ref().map(|release| release.digest),
+        )
+        .ok()?;
         (!planned.is_empty()).then(|| {
             catalog_sync_id(&SyncParts {
                 catalog: &sync.catalog,
@@ -664,7 +734,10 @@ impl Locked<'_> {
                 copy: basis.copy,
                 base: basis.base,
                 plan: *planned.digest().as_bytes(),
-                release: sync.release.map(|release| *release.as_bytes()),
+                release: sync
+                    .release
+                    .as_ref()
+                    .map(|release| *release.digest.as_bytes()),
                 attempt: sync.attempt,
             })
         })

@@ -94,7 +94,8 @@ pub use command::convert::{
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use command::catalog_sync::fail_next_activation_for_tests;
 pub use command::catalog_sync::{
-    PlanRead, Ran, SyncClock, SyncEnded, SyncRows, SyncSeen, SyncTry, Synced, Unplanned,
+    CatalogRelease, CatalogReleased, PlanRead, Ran, SyncClock, SyncEnded, SyncRelease, SyncRows,
+    SyncSeen, SyncTry, Synced, Unplanned,
 };
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use command::catalog_sync::{
@@ -133,6 +134,7 @@ pub use generation::{ConfigGeneration, FileEntry, Generations, Ownership, Scope,
 pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 // Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.
+pub use tadoru_core::rights::Authority;
 pub use tadoru_core::{ChangeOrigin, CommandId, Forwarder};
 // The state root's owner, re-exported so a caller that claims it does not need
 // `state` for one type.

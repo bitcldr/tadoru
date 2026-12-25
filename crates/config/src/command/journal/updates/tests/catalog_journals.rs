@@ -184,7 +184,12 @@ fn a_freeze_a_thaw_and_a_checkpoint_of_a_catalog_are_refused() {
     kind_refusal(
         manager
             .zones()
-            .freeze(&zone, id("freeze"), by_hand(), UnixSeconds::new(200))
+            .freeze(
+                &zone,
+                id("freeze"),
+                (by_hand(), tadoru_core::rights::Authority::Socket),
+                UnixSeconds::new(200),
+            )
             .expect_err("a freeze of a catalog"),
     );
     kind_refusal(
@@ -193,7 +198,7 @@ fn a_freeze_a_thaw_and_a_checkpoint_of_a_catalog_are_refused() {
             .thaw(
                 &zone,
                 id("thaw"),
-                by_hand(),
+                (by_hand(), tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(210),
                 ThawSerial::AsWritten,
             )
@@ -202,7 +207,11 @@ fn a_freeze_a_thaw_and_a_checkpoint_of_a_catalog_are_refused() {
     kind_refusal(
         manager
             .zones()
-            .checkpoint(&zone, by_hand(), UnixSeconds::new(220))
+            .checkpoint(
+                &zone,
+                (by_hand(), tadoru_core::rights::Authority::Socket),
+                UnixSeconds::new(220),
+            )
             .expect_err("a checkpoint of a catalog"),
     );
     no_journal(&dir);

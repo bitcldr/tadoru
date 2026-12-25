@@ -221,6 +221,7 @@ async fn a_check_on_a_view_behind_checks_again() {
             config::Command {
                 id: config::CommandId::new("static-to-stub").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     config::Payload::ReplaceFile {

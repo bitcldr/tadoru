@@ -47,6 +47,7 @@ fn no_policy_reads_a_record_change() {
         origin: tadoru_core::ChangeOrigin::Api {
             user: String::from("operator"),
         },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload,
     };

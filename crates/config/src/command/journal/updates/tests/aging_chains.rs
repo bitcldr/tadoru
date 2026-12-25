@@ -620,7 +620,10 @@ fn a_checkpoint_after_a_time_dropped_by_frames_takes_the_mark_away() {
         );
         let applied = made(manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(300),
         ));
         let text = checkpointed_text(&manager, &applied);
@@ -652,7 +655,10 @@ fn a_checkpoint_after_frames_of_times_alone_gives_the_times_of_the_head() {
     assert_eq!(times_in(&live), after(5));
     let applied = made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     let text = checkpointed_text(&manager, &applied);

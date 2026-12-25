@@ -416,6 +416,7 @@ impl ZonesHandle<'_> {
             origin: ChangeOrigin::Acme {
                 zone: record.zone.as_str().to_owned(),
             },
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: Payload::AcmeRecord(record),
         };

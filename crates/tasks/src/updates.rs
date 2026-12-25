@@ -428,6 +428,7 @@ mod tests {
         let add_zone = config::Command {
             id: config::CommandId::new("add-zone").unwrap(),
             origin: config::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: config::Payload::Batch(vec![
                 files("zone.toml", zone_toml),
@@ -567,7 +568,10 @@ mod tests {
             .freeze(
                 &id,
                 config::CommandId::new("freeze").unwrap(),
-                config::ChangeOrigin::Filesystem,
+                (
+                    config::ChangeOrigin::Filesystem,
+                    tadoru_core::rights::Authority::Server,
+                ),
                 UnixSeconds::new(200),
             )
             .unwrap();
@@ -638,7 +642,10 @@ mod tests {
                 manager.zones().freeze(
                     &zone::ZoneId::new("home-arpa").unwrap(),
                     config::CommandId::new("freeze").unwrap(),
-                    config::ChangeOrigin::Filesystem,
+                    (
+                        config::ChangeOrigin::Filesystem,
+                        tadoru_core::rights::Authority::Server,
+                    ),
                     UnixSeconds::new(300),
                 )
             }
@@ -1224,6 +1231,7 @@ mod tests {
         let command = config::Command {
             id: config::CommandId::new(name).unwrap(),
             origin: config::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: config::Payload::ReplaceFile {
                 path: std::path::PathBuf::from("zones/home-arpa/zone.toml"),

@@ -176,10 +176,11 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
                 other => Err(format!("{other:?}")),
             }
         }
-        "checkpoint" => match manager
-            .zones()
-            .checkpoint(id, by_hand(), UnixSeconds::new(130))
-        {
+        "checkpoint" => match manager.zones().checkpoint(
+            id,
+            (by_hand(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(130),
+        ) {
             Ok(crate::command::zone_files::checkpoint::Checkpointed::Made(_)) => Ok(()),
             Ok(other) => Err(format!("{other:?}")),
             Err(error) => Err(words(&error)),
@@ -187,7 +188,7 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
         "freeze" => match manager.zones().freeze(
             id,
             tadoru_core::CommandId::new("f7").unwrap(),
-            by_hand(),
+            (by_hand(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(130),
         ) {
             Ok(crate::command::zone_files::freeze::Freeze::Made(_)) => Ok(()),
@@ -200,7 +201,7 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
             .thaw(
                 id,
                 tadoru_core::CommandId::new("t7").unwrap(),
-                by_hand(),
+                (by_hand(), tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(130),
                 crate::command::zone_files::thaw::ThawSerial::AsWritten,
             )
@@ -241,6 +242,41 @@ fn each_writer_settles_what_its_zone_owes_and_goes_on() {
             "{writer}"
         );
         assert!(LEDGER_CALLS.with(std::cell::Cell::get) >= 1, "{writer}");
+    }
+}
+
+/// A command that its names refuse settles nothing, because its word is asked before the try. One that
+/// the files refuse comes after the try: what an earlier change owed settles, as for every writer, and
+/// nothing of the refused command is there. Break: try before the names, or record before the files.
+#[test]
+fn a_refused_command_leaves_nothing_of_its_own_beside_an_owed_result() {
+    use tadoru_core::rights::{Authority, Level, Rights, Section};
+    let few = Authority::Account {
+        rights: Rights::on_section(Section::Zones, Level::Modify).unwrap(),
+        proved: false,
+    };
+    let rename = crate::Payload::ReplaceFile {
+        path: std::path::PathBuf::from("zones/example-test/zone.toml"),
+        content: crate::command::tests::ZONE_META.replace("example.test", "other.test"),
+    };
+    let server = crate::command::tests::replace("server.toml", "max_retries = 7\n");
+    for (payload, settles) in [(server, false), (rename, true)] {
+        let owing = owing(false);
+        let manager = &owing.manager;
+        let next = manager.control.next_revision().unwrap();
+        let sent = crate::Command {
+            authority: few.clone(),
+            ..crate::command::tests::command("refused", payload)
+        };
+        let refused = manager.submit(sent, UnixSeconds::new(130));
+        assert!(
+            matches!(refused, Err(crate::CommandError::NotAllowed { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(owing.owed(), !settles);
+        let id = crate::command::tests::id("refused");
+        assert!(manager.command_of(&id).unwrap().is_none());
+        assert_eq!(manager.control.next_revision().unwrap(), next);
     }
 }
 
@@ -448,7 +484,10 @@ fn the_checkpoint_with_the_server_stopped_settles_nothing() {
         .stopped()
         .checkpoint_with_server_stopped(
             &example(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(130),
         )
         .expect_err("the zone owes a result");
@@ -500,7 +539,10 @@ fn a_freeze_tries_again_at_its_second_lock() {
         let frozen = manager.zones().freeze(
             &example(),
             tadoru_core::CommandId::new("f1").unwrap(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(200),
         );
         match settles {
@@ -578,14 +620,24 @@ fn a_stop_at_the_try_is_answered_as_a_stop() {
             owing
                 .manager
                 .zones()
-                .checkpoint_keyed(&example(), id("cp-9"), by_hand(), UnixSeconds::new(130))
+                .checkpoint_keyed(
+                    &example(),
+                    id("cp-9"),
+                    (by_hand(), tadoru_core::rights::Authority::Socket),
+                    UnixSeconds::new(130),
+                )
                 .map(drop)
         }),
         ("f-9", &|| {
             owing
                 .manager
                 .zones()
-                .freeze_keyed(&example(), id("f-9"), by_hand(), UnixSeconds::new(130))
+                .freeze_keyed(
+                    &example(),
+                    id("f-9"),
+                    (by_hand(), tadoru_core::rights::Authority::Socket),
+                    UnixSeconds::new(130),
+                )
                 .map(drop)
         }),
         ("t-9", &|| {
@@ -595,7 +647,7 @@ fn a_stop_at_the_try_is_answered_as_a_stop() {
                 .thaw_keyed(
                     &example(),
                     id("t-9"),
-                    by_hand(),
+                    (by_hand(), tadoru_core::rights::Authority::Socket),
                     UnixSeconds::new(130),
                     crate::command::zone_files::thaw::ThawSerial::AsWritten,
                 )
@@ -1012,7 +1064,10 @@ fn a_checkpoint_with_the_server_stopped_tries_nothing_once_a_server_runs() {
             });
             stopped.stopped().checkpoint_with_server_stopped(
                 &zone::ZoneId::new("other-test").unwrap(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(130),
             )
         });

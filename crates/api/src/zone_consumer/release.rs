@@ -10,8 +10,9 @@ use axum::Json;
 use axum::extract::{Path, State, rejection::PathRejection};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse as _, Response};
+use config::{CatalogRelease, CatalogReleased};
 use serde::Serialize;
-use zone::catalog::{CatalogRelease, CatalogReleased, PlanDigest};
+use zone::catalog::PlanDigest;
 
 use super::{HeldRow, LastSyncRow, PACED_UNKNOWN};
 use crate::problem::Problem;
@@ -178,6 +179,7 @@ async fn released(
     let ask = CatalogRelease {
         catalog: id.clone(),
         digest,
+        authority: caller.authority(),
         reply: Box::new(move |released| {
             // The route can be gone, and nothing waits for the answer then.
             let _ = answer.send(released);
@@ -196,6 +198,9 @@ async fn released(
         Ok(Err(_)) => return Err(not_running().into_response()),
         Err(_) => return Err(late(&id).into_response()),
     };
+    if let CatalogReleased::NotAllowed(missing) = &released {
+        caller.lacked(state, missing);
+    }
     answer_of(&id, released)
 }
 
@@ -304,6 +309,9 @@ fn answer_of(id: &zone::ZoneId, released: CatalogReleased) -> Result<LastSyncRow
     };
     let problem = match released {
         CatalogReleased::Synced(last) => return Ok(LastSyncRow::of(&last)),
+        CatalogReleased::NotAllowed(missing) => {
+            Problem::from(&config::CommandError::NotAllowed { missing })
+        }
         CatalogReleased::NotHeld => conflict(
             "catalog-not-held",
             "No plan of the catalog zone waits",

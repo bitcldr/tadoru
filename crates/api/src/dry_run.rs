@@ -31,7 +31,7 @@ use axum::extract::rejection::PathRejection;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse as _;
-use config::{Command, CommandError, Payload};
+use config::{CommandError, Payload};
 use serde::Serialize;
 use tadoru_core::Revision;
 
@@ -208,14 +208,7 @@ pub(crate) async fn check_file(
         },
         Err(problem) => return problem.into_response(),
     };
-    let command = Command {
-        id,
-        origin: config::ChangeOrigin::Api {
-            user: caller.name.clone(),
-        },
-        revision: against,
-        payload,
-    };
+    let command = caller.command(id, against, payload);
     // A place among the changes that wait, as a save takes one: a check waits for the same lock.
     // Both places go back when the check ends on its blocking thread.
     let place = match admit(state) {
@@ -317,7 +310,10 @@ fn answer(
             | CommandError::Exists(_)
             | CommandError::Missing(_)),
         ) if results_owed => return owing(Problem::from(&error)),
-        Err(error) => return Problem::from(&error).into_response(),
+        Err(error) => {
+            caller.heard(state, &error);
+            return Problem::from(&error).into_response();
+        }
     };
     (StatusCode::OK, Json(answer)).into_response()
 }
@@ -737,7 +733,7 @@ pub(crate) async fn check_zone(
         // With a key, the ledger first at each try, as the `PATCH` reads it: a change that landed
         // or was refused under the key answers so, whatever the zones are now.
         if let Some(named) = &keyed
-            && let Some(answer) = ledger_answer(&state, &caller, named, deadline).await
+            && let Some(answer) = ledger_answer(&state, &caller, (named, &payload), deadline).await
         {
             return answer;
         }
@@ -767,14 +763,7 @@ pub(crate) async fn check_zone(
             (None, Some(against)) => config::command_id_against("api", &payload, against),
             (None, None) => config::command_id("api", &payload, base),
         };
-        let command = Command {
-            id,
-            origin: config::ChangeOrigin::Api {
-                user: caller.name.clone(),
-            },
-            revision: against.clone(),
-            payload: payload.clone(),
-        };
+        let command = caller.command(id, against.clone(), payload.clone());
         let config = Arc::clone(&state.config);
         let now = now_seconds();
         let held = Arc::clone(&place);
@@ -831,12 +820,12 @@ fn judged_elsewhere(
 async fn ledger_answer(
     state: &ApiState,
     caller: &auth::Caller,
-    named: &config::CommandId,
+    (named, payload): (&config::CommandId, &Payload),
     deadline: tokio::time::Instant,
 ) -> Option<axum::response::Response> {
     let config = Arc::clone(&state.config);
-    let named = named.clone();
-    let reading = tokio::task::spawn_blocking(move || config.repeat_of(&named));
+    let command = caller.command(named.clone(), None, payload.clone());
+    let reading = tokio::task::spawn_blocking(move || config.repeat_of(&command));
     match tokio::time::timeout_at(deadline, reading).await {
         Ok(Ok(Ok(None) | Ok(Some(CommandError::Unfinished { .. })))) => None,
         Ok(Ok(Ok(Some(error)))) => {
@@ -846,7 +835,10 @@ async fn ledger_answer(
             };
             Some(answer(state, caller, dry))
         }
-        Ok(Ok(Err(error))) => Some(Problem::from(&error).into_response()),
+        Ok(Ok(Err(error))) => {
+            caller.heard(state, &error);
+            Some(Problem::from(&error).into_response())
+        }
         Ok(Err(error)) => Some(task_ended(&error)),
         Err(_) => Some(crate::routes::ledger_unread().into_response()),
     }

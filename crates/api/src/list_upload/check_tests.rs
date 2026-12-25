@@ -420,6 +420,7 @@ fn revise(manager: &config::ConfigManager, command: &str, id: &str, text: &str, 
     let command = config::Command {
         id: config::CommandId::new(command).unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: config::Payload::Batch(payloads),
     };

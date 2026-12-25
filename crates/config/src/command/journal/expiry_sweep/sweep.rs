@@ -297,6 +297,7 @@ impl crate::command::Locked<'_> {
             origin: ChangeOrigin::Expiry {
                 zone: id.as_str().to_owned(),
             },
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: Payload::RecordExpiry {
                 zone: id.clone(),

@@ -396,6 +396,7 @@ fn with_members() -> Served {
             config::Command {
                 id: config::CommandId::new("member").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: "zones/plain-test/zone.toml".into(),

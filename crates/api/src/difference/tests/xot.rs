@@ -24,6 +24,7 @@ async fn a_history_shows_no_key_name_of_a_rule_of_transfers() {
         Command {
             id: CommandId::new("unknown-key").unwrap(),
             origin: tadoru_core::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: replace("server.toml", &format!("[zones.transfer]\n{S}x = 1\n")),
         },
@@ -40,6 +41,7 @@ async fn a_history_shows_no_key_name_of_a_rule_of_transfers() {
         Command {
             id: CommandId::new("deep-key").unwrap(),
             origin: tadoru_core::ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload: replace("server.toml", &deep),
         },

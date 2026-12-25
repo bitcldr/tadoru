@@ -410,7 +410,10 @@ fn a_frozen_zone_gets_its_row_at_the_serial_that_it_serves() {
         .freeze(
             &zone::ZoneId::new("example-test").unwrap(),
             crate::command::tests::id("freeze-1"),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(150),
         )
         .unwrap();

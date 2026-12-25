@@ -384,6 +384,7 @@ pub fn update_command(
         origin: tadoru_core::ChangeOrigin::DynamicUpdate {
             zone: zone.as_str().to_string(),
         },
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ZoneUpdate {
             zone,

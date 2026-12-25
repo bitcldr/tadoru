@@ -40,6 +40,7 @@ fn served() -> (tempfile::TempDir, Router) {
             config::Command {
                 id: config::CommandId::new("filter-zone").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(files),
             },

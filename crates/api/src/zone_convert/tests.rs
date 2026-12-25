@@ -73,6 +73,7 @@ pub(crate) fn add_stubs(manager: &config::ConfigManager) {
             config::Command {
                 id: config::CommandId::new("two-stubs").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     file("zones/lab/zone.toml", LAB),
@@ -794,6 +795,7 @@ async fn the_applier_refuses_in_the_words_of_the_route() {
             config::Command {
                 id: config::CommandId::new("gone").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     config::Payload::DeleteFile {
@@ -939,6 +941,7 @@ async fn a_convert_that_settles_near_its_deadline_answers_its_lists() {
             config::Command {
                 id: config::CommandId::new("one-zone").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     config::Payload::CreateFile {
@@ -1012,6 +1015,7 @@ pub(super) fn exposed(manager: &config::ConfigManager) {
             config::Command {
                 id: config::CommandId::new("exposed").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     set(

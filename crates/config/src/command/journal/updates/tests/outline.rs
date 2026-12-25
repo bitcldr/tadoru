@@ -204,7 +204,10 @@ fn measure_a_start_and_an_update() {
         if checkpoint {
             made(manager.zones().checkpoint(
                 &example_test(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(300),
             ));
             let running = manager.generations.current().unwrap().unwrap();

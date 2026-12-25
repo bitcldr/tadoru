@@ -15,6 +15,7 @@ fn trust_the_test_peer(manager: &config::ConfigManager) {
             config::Command {
                 id: config::CommandId::new("trust-the-peer").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: PathBuf::from("node.toml"),
@@ -126,6 +127,7 @@ fn trust_list(manager: &config::ConfigManager, id: &str, list: &str) {
             config::Command {
                 id: config::CommandId::new(id).unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: PathBuf::from("node.toml"),

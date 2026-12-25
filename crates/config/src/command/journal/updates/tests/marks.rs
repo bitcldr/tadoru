@@ -322,7 +322,7 @@ fn each_mark_rebuilds_one_state() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -340,7 +340,10 @@ fn each_mark_rebuilds_one_state() {
             .zones()
             .checkpoint(
                 &example_test(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket
+                ),
                 UnixSeconds::new(420)
             )
             .unwrap(),
@@ -1104,6 +1107,7 @@ fn an_unsettled_zone_stopped_for_its_journal_counts_by_its_name() {
         origin: ChangeOrigin::DynamicUpdate {
             zone: "third-test".into(),
         },
+        authority: tadoru_core::rights::Authority::Server,
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("third-test").unwrap(),
             update: update_in(b"\x05third\x04test\x00", &mx, b"\x02mx"),
@@ -1384,7 +1388,10 @@ fn only_marks_at_the_head_unlisted_leave_an_earlier_head_unnamed() {
         .zones()
         .checkpoint(
             &example_test(),
-            ChangeOrigin::Filesystem,
+            (
+                ChangeOrigin::Filesystem,
+                tadoru_core::rights::Authority::Server,
+            ),
             UnixSeconds::new(210),
         )
         .unwrap();

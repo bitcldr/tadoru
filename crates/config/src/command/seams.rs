@@ -196,7 +196,7 @@ pub trait UpdatesWaiting: Send + Sync {
 mod tests {
     use super::{MachineRefusal, SettingRefusal};
     use crate::command::CommandError;
-    use crate::command::tests::{command, id, manager, replace};
+    use crate::command::tests::{command, manager, replace};
     use tadoru_core::UnixSeconds;
 
     /// How a stage makes its refusal from its words.
@@ -256,8 +256,9 @@ mod tests {
                 error.to_string().ends_with(&format!(": {words}")),
                 "{error}"
             );
-            let Some(CommandError::AlreadyFailed { problem, .. }) =
-                manager.repeat_of(&id("refused")).unwrap()
+            let Some(CommandError::AlreadyFailed { problem, .. }) = manager
+                .repeat_of(&command("refused", crate::Payload::Adopt))
+                .unwrap()
             else {
                 panic!("a refusal in the ledger: {words}");
             };

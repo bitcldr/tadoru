@@ -260,6 +260,7 @@ fn served() -> Served {
     let command = config::Command {
         id: config::CommandId::new("setup").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: setup,
     };
@@ -311,6 +312,7 @@ async fn keeps_its_charge_past_its_answer(case: &Case) {
             let command = config::Command {
                 id: config::CommandId::new("held").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: note,
             };

@@ -126,6 +126,7 @@ pub(super) fn acme_serving() -> (
         let command = Command {
             id: id(name),
             origin: ChangeOrigin::Filesystem,
+            authority: tadoru_core::rights::Authority::Server,
             revision: None,
             payload,
         };
@@ -206,9 +207,12 @@ fn an_acme_add_retried_with_its_id_answers_from_its_row() {
         let freeze = manager.zones().freeze(
             &zone::ZoneId::new("example-test").unwrap(),
             id("freeze-1"),
-            ChangeOrigin::Api {
-                user: String::from("operator"),
-            },
+            (
+                ChangeOrigin::Api {
+                    user: String::from("operator"),
+                },
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(200),
         );
         assert!(freeze.is_ok(), "{label}: {freeze:?}");
@@ -242,9 +246,12 @@ fn an_acme_add_refused_under_a_clock_behind_answers_for_7_days() {
     let freeze = manager.zones().freeze(
         &zone::ZoneId::new("example-test").unwrap(),
         id("freeze-1"),
-        ChangeOrigin::Api {
-            user: String::from("operator"),
-        },
+        (
+            ChangeOrigin::Api {
+                user: String::from("operator"),
+            },
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(behind + DAY),
     );
     assert!(freeze.is_ok(), "{freeze:?}");

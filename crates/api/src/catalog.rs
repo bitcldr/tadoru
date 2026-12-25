@@ -238,6 +238,7 @@ mod tests {
                     ))
                     .unwrap(),
                     origin: tadoru_core::ChangeOrigin::Filesystem,
+                    authority: tadoru_core::rights::Authority::Server,
                     revision: None,
                     payload: config::Payload::ReplaceFile {
                         path: PathBuf::from("blocking.toml"),

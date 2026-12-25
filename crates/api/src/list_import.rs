@@ -205,7 +205,15 @@ pub async fn import_entries(
         Err(problem) => return problem.into_response(),
     };
     let unkeyed = keyed.is_none();
-    if let Some(first) = landing::repeat(&state.config, keyed, deadline, Act::Import).await {
+    if let Some(first) = landing::repeat(
+        &state.config,
+        keyed.map(|id| caller.command(id, None, identity.clone())),
+        deadline,
+        Act::Import,
+        |error| caller.heard(&state, error),
+    )
+    .await
+    {
         return match first {
             Ok(landed) => answer(landed, None),
             Err(problem) => problem.into_response(),

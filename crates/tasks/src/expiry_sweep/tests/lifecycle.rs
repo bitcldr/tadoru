@@ -18,7 +18,10 @@ fn freeze(manager: &config::ConfigManager) {
         .freeze(
             &id("example-test"),
             tadoru_core::CommandId::new("freeze").unwrap(),
-            tadoru_core::ChangeOrigin::Filesystem,
+            (
+                tadoru_core::ChangeOrigin::Filesystem,
+                tadoru_core::rights::Authority::Server,
+            ),
             UnixSeconds::new(160),
         )
         .unwrap();

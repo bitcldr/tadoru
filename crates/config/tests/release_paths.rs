@@ -79,6 +79,7 @@ fn a_save_a_pass_and_a_start_go_through_every_fallback_of_the_applier() {
                 origin: ChangeOrigin::Api {
                     user: String::from("admin"),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: Payload::ReplaceFile {
                     path: PathBuf::from(settings::node::FILE),
@@ -154,6 +155,7 @@ fn the_store_the_walk_and_a_pass_go_through_the_fallbacks_that_they_reach() {
                 origin: ChangeOrigin::Api {
                     user: String::from("admin"),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: Payload::ReplaceFile {
                     path: PathBuf::from(settings::node::FILE),
@@ -179,6 +181,7 @@ fn the_store_the_walk_and_a_pass_go_through_the_fallbacks_that_they_reach() {
                 origin: ChangeOrigin::Api {
                     user: String::from("admin"),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: Payload::CreateFile {
                     path: PathBuf::from("notes/today.md"),
@@ -225,6 +228,7 @@ fn operator_command(name: &str, payload: Payload) -> Command {
     Command {
         id: CommandId::new(name).unwrap(),
         origin: operator(),
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload,
     }
@@ -251,6 +255,7 @@ fn add_host(name: &str, label: &[u8]) -> Command {
         origin: ChangeOrigin::DynamicUpdate {
             zone: zone.as_str().into(),
         },
+        authority: tadoru_core::rights::Authority::Server,
         revision: None,
         payload: Payload::ZoneUpdate {
             zone,
@@ -323,7 +328,7 @@ fn a_zone_frozen_thawed_checkpointed_and_remade_goes_through_every_fallback_of_i
         .freeze(
             &zone,
             CommandId::new("freeze-1").unwrap(),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
         )
         .unwrap()
@@ -338,7 +343,7 @@ fn a_zone_frozen_thawed_checkpointed_and_remade_goes_through_every_fallback_of_i
         .thaw(
             &zone,
             CommandId::new("thaw-1").unwrap(),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             config::ThawSerial::AsWritten,
         )
@@ -351,7 +356,11 @@ fn a_zone_frozen_thawed_checkpointed_and_remade_goes_through_every_fallback_of_i
         .unwrap();
     let checkpointed = manager
         .zones()
-        .checkpoint(&zone, operator(), UnixSeconds::new(600))
+        .checkpoint(
+            &zone,
+            (operator(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(600),
+        )
         .unwrap();
     assert!(
         matches!(checkpointed, config::Checkpointed::Made(_)),
@@ -372,7 +381,11 @@ fn a_zone_frozen_thawed_checkpointed_and_remade_goes_through_every_fallback_of_i
     );
     let stopped = manager
         .stopped()
-        .checkpoint_with_server_stopped(&zone, operator(), UnixSeconds::new(660))
+        .checkpoint_with_server_stopped(
+            &zone,
+            (operator(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(660),
+        )
         .unwrap();
     assert!(
         matches!(stopped.checkpointed, config::Checkpointed::Made(_)),
@@ -728,7 +741,11 @@ fn a_tick_of_prunes_and_the_reads_of_the_syncs_go_through_every_fallback_of_thei
         .unwrap();
     manager
         .zones()
-        .checkpoint(&zone, operator(), UnixSeconds::new(seconds(now)))
+        .checkpoint(
+            &zone,
+            (operator(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(seconds(now)),
+        )
         .unwrap();
     for turn in 0..11 {
         let path = PathBuf::from("notes/a.md");
@@ -861,6 +878,7 @@ fn a_pass_that_owes_a_list_writes_its_record_through_the_fallbacks() {
         origin: ChangeOrigin::Api {
             user: String::from("admin"),
         },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload: Payload::CreateFile {
             path: PathBuf::from(path),
@@ -889,6 +907,7 @@ fn a_pass_that_owes_a_list_writes_its_record_through_the_fallbacks() {
                 origin: ChangeOrigin::Api {
                     user: String::from("admin"),
                 },
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload,
             },

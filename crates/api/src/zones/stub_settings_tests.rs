@@ -36,6 +36,7 @@ fn served(stubs: &[(&str, &str)]) -> (tempfile::TempDir, Router) {
             config::Command {
                 id: config::CommandId::new("stub-settings").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
+                authority: tadoru_core::rights::Authority::Server,
                 revision: None,
                 payload: config::Payload::Batch(batch),
             },

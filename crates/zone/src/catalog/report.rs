@@ -1,13 +1,12 @@
 //! The report of the sync of each secondary catalog zone, which the refresh task stores and the API
-//! reads with no lock, and the release of a plan of a catalog zone that waits for the operator.
+//! reads with no lock.
 
 use std::collections::BTreeMap;
-use std::fmt;
 use std::time::SystemTime;
 
 use dns_proto::Serial;
 
-use super::{Held, Moving, PlanDigest, Refused};
+use super::{Held, Moving, Refused};
 use crate::ZoneId;
 
 /// The refusals that the report of one catalog zone keeps. [`CatalogReport::refused_more`] counts
@@ -136,46 +135,6 @@ impl SyncOutcome {
             Self::Unknown => "unknown",
         }
     }
-}
-
-/// An ask of the operator to release the plan of `catalog` that waits, for `digest` alone.
-pub struct CatalogRelease {
-    pub catalog: ZoneId,
-    pub digest: PlanDigest,
-    /// Takes what the release did. The refresh task calls it once on every path.
-    pub reply: Box<dyn FnOnce(CatalogReleased) + Send>,
-}
-
-impl fmt::Debug for CatalogRelease {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        out.debug_struct("CatalogRelease")
-            .field("catalog", &self.catalog)
-            .field("digest", &self.digest)
-            .finish_non_exhaustive()
-    }
-}
-
-/// What a release did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CatalogReleased {
-    /// The plan applied as a revision.
-    Synced(LastSync),
-    /// No plan of the catalog zone waits.
-    NotHeld,
-    /// The plan that waits has another digest now: this one, or none.
-    Moved(Option<Held>),
-    /// The zone is no secondary catalog zone that the task knows.
-    NotCatalog,
-    /// A bound of the day holds the catalog zone until `frees_at`. Where `frees_at` is `None`, the
-    /// pace is not known yet: the clock gate does not trust the wall clock since the start, or the
-    /// ledger did not read since a result that was not certain, so no moment can be named.
-    Paced { frees_at: Option<SystemTime> },
-    /// Too many releases wait already.
-    Busy,
-    /// The release did not run, for this reason.
-    Failed(String),
-    /// The release ran, and its outcome is not known: the revision can run or not.
-    Unknown,
 }
 
 #[cfg(test)]

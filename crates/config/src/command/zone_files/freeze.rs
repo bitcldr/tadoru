@@ -9,6 +9,7 @@
 use state::Outcome;
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
+use tadoru_core::rights::Authority;
 use tadoru_core::{ChangeOrigin, CommandState};
 use zone::journal::Frozen;
 
@@ -56,10 +57,11 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         id: CommandId,
-        origin: ChangeOrigin,
+        (origin, authority): (ChangeOrigin, Authority),
         now: UnixSeconds,
     ) -> Result<Freeze, CommandError> {
-        self.manager.freeze_as(zone, id, origin, now.value(), false)
+        self.manager
+            .freeze_as(zone, id, (origin, authority), now.value(), false)
     }
 
     /// [`ZonesHandle::freeze`] of a request that carries a key, so `id` names every try of it.
@@ -69,10 +71,11 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         id: CommandId,
-        origin: ChangeOrigin,
+        (origin, authority): (ChangeOrigin, Authority),
         now: UnixSeconds,
     ) -> Result<Freeze, CommandError> {
-        self.manager.freeze_as(zone, id, origin, now.value(), true)
+        self.manager
+            .freeze_as(zone, id, (origin, authority), now.value(), true)
     }
 }
 
@@ -82,17 +85,21 @@ impl ConfigManager {
         &self,
         zone: &zone::ZoneId,
         id: CommandId,
-        origin: ChangeOrigin,
+        by: (ChangeOrigin, Authority),
         now: i64,
         keyed: bool,
     ) -> Result<Freeze, CommandError> {
         let summary = format!("zone freeze {zone}, refused");
+        let origin = by.0.clone();
         // The refusals that need no journal come before the queue of the zone closes: a freeze that
         // is refused at once holds no update back and waits for nothing. A freeze that stands is
         // answered only as the journal reads, below. Its zone takes no update in the query path,
         // so its queue is empty and the wait returns at once.
         {
             let applying = self.hold_for(Purpose::Write)?;
+            // The word of the freeze covers all that it does: the checkpoint that it makes first is a
+            // command of the server.
+            self.ask_zone(&by, zone)?;
             // A change of signed zones that is not at its end has a row that waits, which refuses a
             // freeze below and keeps that refusal under the key. So its gate comes first.
             applying.locked().nothing_open()?;
@@ -108,8 +115,9 @@ impl ConfigManager {
         self.wait_for_updates(zone);
         hooks::between_locks(self);
         // Every owed result is tried again with the lock, as for every generation, a result that
-        // the zone came to owe between the two locks included.
-        let mut tried = self.hold_for_tried(Purpose::Write)?;
+        // the zone came to owe between the two locks included. The zone can have another name by
+        // now, so its word is asked again.
+        let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Write)?;
         tried.locked().nothing_open()?;
         self.signing_refusal(zone)?;
         self.owed_refusal(zone)?;

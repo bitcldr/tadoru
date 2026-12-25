@@ -17,7 +17,7 @@ fn a_thaw_past_the_room_of_the_set_is_refused() {
     let refused = manager.zones().thaw(
         &example_test(),
         id("thaw-1"),
-        operator(),
+        (operator(), tadoru_core::rights::Authority::Socket),
         UnixSeconds::new(400),
         crate::ThawSerial::AsWritten,
     );
@@ -66,7 +66,10 @@ fn a_thaw_of_a_zone_whose_journal_differs_stops_it() {
         manager.zones().freeze(
             &example_test(),
             tadoru_core::CommandId::new("f1").unwrap(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket
+            ),
             UnixSeconds::new(210),
         ),
         Ok(crate::command::zone_files::freeze::Freeze::Made(_))
@@ -77,7 +80,10 @@ fn a_thaw_of_a_zone_whose_journal_differs_stops_it() {
         .thaw(
             &example_test(),
             tadoru_core::CommandId::new("t1").unwrap(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(250),
             crate::command::zone_files::thaw::ThawSerial::AsWritten,
         )
@@ -287,7 +293,7 @@ fn a_thaw_names_no_zone_of_a_tree_behind_a_link() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -475,7 +481,7 @@ fn a_record_turned_off_is_a_change_for_the_serial() {
         .freeze(
             &example_test(),
             id("freeze-max"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(200),
         )
         .unwrap()
@@ -594,7 +600,7 @@ fn a_thaw_with_a_new_record_and_a_larger_serial_serves_it() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -659,7 +665,7 @@ fn a_thaw_holds_a_changed_zone_to_a_larger_serial() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -686,7 +692,7 @@ fn a_thaw_holds_a_changed_zone_to_a_larger_serial() {
         .thaw(
             &example_test(),
             id("thaw-2"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(410),
             crate::ThawSerial::AsWritten,
         )
@@ -710,7 +716,7 @@ fn a_thaw_whose_append_fails_says_that_the_start_finishes_it() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -769,7 +775,7 @@ fn a_bumped_thaw_keeps_no_copy_of_the_edit_that_it_took() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
@@ -800,7 +806,7 @@ fn a_bumped_thaw_keeps_no_copy_of_the_edit_that_it_took() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
@@ -877,7 +883,7 @@ fn frozen_static() -> (
         .freeze(
             &id,
             id_of("freeze-static"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(320),
         )
         .unwrap()
@@ -954,7 +960,7 @@ fn a_crash_past_the_flip_of_a_bumped_thaw_of_a_static_zone_keeps_the_bump() {
         manager.zones().thaw(
             &zone::ZoneId::new("static-test").unwrap(),
             id_of("thaw-static"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
@@ -984,7 +990,7 @@ fn a_bumped_thaw_whose_projection_fails_is_not_imported_back() {
         .thaw(
             &zone::ZoneId::new("static-test").unwrap(),
             id_of("thaw-static"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
@@ -1011,7 +1017,7 @@ fn the_old_text_after_the_projection_of_a_bumped_thaw_is_an_edit() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
@@ -1186,7 +1192,7 @@ fn a_crash_before_the_record_of_a_bumped_thaw_writes_nothing() {
         .thaw(
             &example_test(),
             id("thaw-2"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(410),
             crate::ThawSerial::Bump,
         )
@@ -1214,7 +1220,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
@@ -1257,7 +1263,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
@@ -1273,7 +1279,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
@@ -1294,7 +1300,7 @@ fn a_serial_bump_moves_only_the_serial_of_the_file() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
@@ -1323,7 +1329,7 @@ fn an_aname_alone_is_a_change_of_the_records() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -1335,7 +1341,7 @@ fn an_aname_alone_is_a_change_of_the_records() {
         .thaw(
             &example_test(),
             id("thaw-2"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(410),
             crate::ThawSerial::Bump,
         )
@@ -1364,7 +1370,7 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
         .thaw_keyed(
             &zone,
             id("thaw-k"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
             crate::ThawSerial::AsWritten,
         )
@@ -1373,11 +1379,21 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
     assert!(failed("thaw-k").contains("not frozen"));
     manager
         .zones()
-        .freeze(&zone, id("freeze-1"), operator(), UnixSeconds::new(310))
+        .freeze(
+            &zone,
+            id("freeze-1"),
+            (operator(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(310),
+        )
         .unwrap();
     let again = manager
         .zones()
-        .freeze_keyed(&zone, id("freeze-k"), operator(), UnixSeconds::new(320))
+        .freeze_keyed(
+            &zone,
+            id("freeze-k"),
+            (operator(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(320),
+        )
         .unwrap();
     assert!(
         matches!(again, crate::command::Freeze::Already(_)),
@@ -1386,7 +1402,12 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
     assert!(failed("freeze-k").contains("frozen already"));
     let plain = manager
         .zones()
-        .freeze(&zone, id("freeze-p"), operator(), UnixSeconds::new(330))
+        .freeze(
+            &zone,
+            id("freeze-p"),
+            (operator(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(330),
+        )
         .unwrap();
     assert!(
         matches!(plain, crate::command::Freeze::Already(_)),
@@ -1403,7 +1424,7 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
         .thaw_keyed(
             &zone,
             id("thaw-s"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(340),
             crate::ThawSerial::AsWritten,
         )
@@ -1411,12 +1432,22 @@ fn a_keyed_freeze_or_thaw_keeps_its_refusal() {
     assert!(failed("thaw-s").contains("stopped"), "{error}");
     manager
         .zones()
-        .freeze_keyed(&zone, id("freeze-s"), operator(), UnixSeconds::new(350))
+        .freeze_keyed(
+            &zone,
+            id("freeze-s"),
+            (operator(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(350),
+        )
         .expect_err("a stopped zone");
     assert!(failed("freeze-s").contains("stopped"));
     manager
         .zones()
-        .freeze(&zone, id("freeze-q"), operator(), UnixSeconds::new(360))
+        .freeze(
+            &zone,
+            id("freeze-q"),
+            (operator(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(360),
+        )
         .expect_err("a stopped zone");
     assert!(manager.control.get(&id("freeze-q")).unwrap().is_none());
 }
@@ -1464,7 +1495,7 @@ fn a_restore_holds_only_a_frozen_zone_that_a_thaw_takes() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -1514,7 +1545,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
             crate::ThawSerial::AsWritten,
         )
@@ -1548,7 +1579,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
             .thaw(
                 &example_test(),
                 id("thaw-1"),
-                operator(),
+                (operator(), tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(400),
                 crate::ThawSerial::AsWritten,
             )
@@ -1568,7 +1599,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
         .thaw(
             &example_test(),
             id("freeze-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -1583,7 +1614,7 @@ fn a_thaw_of_a_zone_that_cannot_take_one_is_refused() {
             .thaw(
                 &example_test(),
                 id("thaw-9"),
-                operator(),
+                (operator(), tadoru_core::rights::Authority::Socket),
                 UnixSeconds::new(400),
                 crate::ThawSerial::AsWritten,
             )
@@ -1654,6 +1685,7 @@ fn a_thaw_that_cannot_be_appended_stops_the_zone_and_holds_back_generations() {
             Command {
                 id: id("later"),
                 origin: operator(),
+                authority: tadoru_core::rights::Authority::Socket,
                 revision: None,
                 payload: note(),
             },
@@ -1693,7 +1725,7 @@ fn a_thaw_takes_a_new_apex_with_its_records() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -1736,7 +1768,12 @@ fn a_static_zone_with_an_include_freezes_and_thaws() {
     let inc = zone::ZoneId::new("inc-test").unwrap();
     manager
         .zones()
-        .freeze(&inc, id("freeze-inc"), operator(), UnixSeconds::new(200))
+        .freeze(
+            &inc,
+            id("freeze-inc"),
+            (operator(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(200),
+        )
         .unwrap();
     generation(&manager, "note", note(), 210);
     let root = dir.path().join("config/zones/inc-test");
@@ -1751,7 +1788,7 @@ fn a_static_zone_with_an_include_freezes_and_thaws() {
         .thaw(
             &inc,
             id("thaw-inc"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
             crate::ThawSerial::AsWritten,
         )
@@ -1794,7 +1831,7 @@ fn a_thaw_that_waits_holds_back_every_change_in_every_process() {
         .freeze(
             &example_test(),
             id("freeze-2"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(510),
         )
         .expect_err("a thaw waits");
@@ -1804,7 +1841,7 @@ fn a_thaw_that_waits_holds_back_every_change_in_every_process() {
         .thaw(
             &example_test(),
             id("thaw-2"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(520),
             crate::ThawSerial::AsWritten,
         )
@@ -2097,7 +2134,7 @@ fn thaw_then_freeze(manager: &ConfigManager, not_named: &str) {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
         )
         .expect_err("a zone at its files takes no freeze")
@@ -2111,7 +2148,7 @@ fn thaw_then_freeze(manager: &ConfigManager, not_named: &str) {
         manager.zones().thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(310),
             crate::ThawSerial::AsWritten,
         ),
@@ -2121,7 +2158,7 @@ fn thaw_then_freeze(manager: &ConfigManager, not_named: &str) {
         manager.zones().freeze(
             &example_test(),
             id("freeze-2"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(320)
         ),
         Ok(crate::command::Freeze::Made(_))
@@ -2150,7 +2187,11 @@ fn a_freeze_of_a_frozen_listed_zone_names_the_thaw() {
     assert!(replayed.at_files[0].1.contains("unmarked"), "control");
     let checkpoint = manager
         .zones()
-        .checkpoint(&example_test(), operator(), UnixSeconds::new(305))
+        .checkpoint(
+            &example_test(),
+            (operator(), tadoru_core::rights::Authority::Socket),
+            UnixSeconds::new(305),
+        )
         .map(drop)
         .expect_err("control: a frozen zone takes no checkpoint")
         .to_string();

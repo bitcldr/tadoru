@@ -1165,7 +1165,10 @@ fn a_zone_stopped_for_a_journal_that_differs_refuses_each_change_of_it() {
             .zones()
             .checkpoint(
                 &example_test(),
-                crate::command::tests::by_hand(),
+                (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                ),
                 UnixSeconds::new(540),
             )
             .unwrap_err()

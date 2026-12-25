@@ -21,11 +21,12 @@ use std::time::SystemTime;
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
+use config::CatalogReleased;
 use config::{CommandError, ConfigManager, PlanRead, SyncEnded, SyncTry, Synced, Unplanned};
 use dns_proto::Serial;
 use tokio::time::Instant;
 use zone::ZoneId;
-use zone::catalog::{CatalogPlan, CatalogReleased, Held, Over, Planned};
+use zone::catalog::{CatalogPlan, Held, Over, Planned};
 
 use super::super::{Shared, Wall, seconds};
 use super::pace::{Accounting, DAY, Gate, Pace};

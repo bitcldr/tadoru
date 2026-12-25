@@ -197,7 +197,10 @@ fn a_checkpoint_after_a_carry_keeps_the_time_of_the_carry() {
         }
         let applied = made(manager.zones().checkpoint(
             &example_test(),
-            crate::command::tests::by_hand(),
+            (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+            ),
             UnixSeconds::new(300),
         ));
         let text = records_of(&manager, &applied);
@@ -252,7 +255,10 @@ fn a_kept_checkpoint_takes_away_a_mark_whose_time_the_zone_dropped() {
     assert_eq!(times_of(&live), std::slice::from_ref(&web), "the head");
     let applied = made(manager.zones().checkpoint(
         &example_test(),
-        crate::command::tests::by_hand(),
+        (
+            crate::command::tests::by_hand(),
+            tadoru_core::rights::Authority::Socket,
+        ),
         UnixSeconds::new(300),
     ));
     let text = records_of(&manager, &applied);
@@ -410,7 +416,7 @@ fn a_thaw_of_marks_alone_keeps_the_serial() {
         manager.zones().freeze(
             &example_test(),
             id("freeze-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(200)
         ),
         Ok(crate::command::Freeze::Made(_))
@@ -429,7 +435,7 @@ fn a_thaw_of_marks_alone_keeps_the_serial() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            operator(),
+            (operator(), tadoru_core::rights::Authority::Socket),
             UnixSeconds::new(300),
             crate::ThawSerial::AsWritten,
         )

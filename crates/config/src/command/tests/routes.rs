@@ -363,6 +363,7 @@ fn command(name: &str, payload: crate::command::Payload) -> crate::command::Comm
         origin: tadoru_core::ChangeOrigin::Api {
             user: "operator".into(),
         },
+        authority: tadoru_core::rights::Authority::Socket,
         revision: None,
         payload,
     }
