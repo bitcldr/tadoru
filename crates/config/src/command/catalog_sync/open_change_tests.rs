@@ -11,7 +11,7 @@ use crate::command::applying::owner::tests::{STATES, disk, hold, waits};
 /// A try that the preflight refused has its row. In each state of the change that try gets its
 /// stored answer, and a new try waits: no row, no revision and no file changes, the staged
 /// directories included. After the end the new try applies. Breaks: the gate before the stored
-/// answer; the gate after the plan.
+/// answer; the gate after the plan; the gate before the question for the right.
 #[test]
 fn a_sync_waits_and_a_known_try_keeps_its_answer() {
     let server = Server::new("");
@@ -35,6 +35,28 @@ fn a_sync_waits_and_a_known_try_keeps_its_answer() {
         );
         let new = server.sync_try(None, 2);
         assert!(new.as_ref().is_err_and(waits), "{state:?}: {new:?}");
+        // A release by an account with no right hears that alone, and nothing of the change.
+        let none = crate::Authority::Account {
+            rights: tadoru_core::rights::Rights::default(),
+            proved: false,
+            read: std::time::Instant::now(),
+        };
+        let digest = zone::catalog::PlanDigest::of(&catalog_id(), [], [], []);
+        let release = crate::SyncTry {
+            catalog: catalog_id(),
+            release: Some(crate::SyncRelease {
+                digest,
+                authority: none,
+            }),
+            attempt: 1,
+        };
+        let now = tadoru_core::UnixSeconds::new(server.now());
+        let zones = server.manager().zones();
+        let hidden = zones.submit_catalog_sync(release, 0, now);
+        assert!(
+            matches!(hidden, Err(CommandError::NotAllowed { .. })),
+            "{state:?}: {hidden:?}"
+        );
         assert_eq!((rows(&server), server.revision()), (count, revision));
         assert!(
             disk(server.dir.path()) == files,

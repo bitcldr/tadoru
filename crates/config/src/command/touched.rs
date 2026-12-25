@@ -106,6 +106,18 @@ fn ask(authority: &Authority, touched: &[Touched]) -> Result<(), CommandError> {
     }
 }
 
+/// Whether `authority` allows a sync of a catalog zone at all, before anything of its plan or of a try
+/// before it goes out. What the plan touches is judged with the command.
+pub(in crate::command) fn ask_sync(authority: &Authority) -> Result<(), CommandError> {
+    match authority {
+        Authority::Account { .. } => ask(
+            authority,
+            &[Touched::Section(Section::Zones, Level::Modify)],
+        ),
+        Authority::Socket | Authority::Server => Ok(()),
+    }
+}
+
 /// The highest level of each section: what a change needs whose effect nobody can tell.
 fn everything() -> impl Iterator<Item = Touched> {
     Section::ALL.iter().filter_map(|section| {

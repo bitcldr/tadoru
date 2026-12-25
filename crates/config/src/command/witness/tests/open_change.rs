@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use tadoru_core::ChangeOrigin;
 use tadoru_core::acme::AcmeOutcome;
-use tadoru_core::rights::{Authority, Rights};
+use tadoru_core::rights::{Authority, Level, Rights, Section};
 use zone_store::secondary_copies::Checked;
 
 use super::copies::*;
@@ -368,6 +368,7 @@ fn the_staged_row_of_the_open_change_refuses_nothing() {
                 .err(),
         );
         hidden(zones.checkpoint_keyed(zone, id("ck0"), none(), now).err());
+        hidden(zones.freeze_keyed(zone, id("fk"), none(), now).err());
         hidden(manager.submit(gone(none().1), now).err());
         let repeat = manager.submit(gone(Authority::Socket), now);
         assert!(
@@ -383,6 +384,41 @@ fn the_staged_row_of_the_open_change_refuses_nothing() {
     zones
         .freeze_keyed(zone, id("fk"), on_the_socket(), now)
         .unwrap();
+}
+
+/// The answer that the gate of an open change gives a repeat is judged by what the first try did. A
+/// rollback names no part that it changes, so the names in the request do not say it. Break: give the
+/// stored answer without the question.
+#[test]
+fn the_answer_of_a_rollback_takes_the_rights_of_its_first_try() {
+    let world = world();
+    let (manager, now) = (&world.manager, UnixSeconds::new(NOW + 200));
+    let before = manager.generations.current().unwrap().unwrap();
+    let change = crate::command::tests::command("s0", replace("server.toml", "# first\n"));
+    manager.submit(change, now).unwrap();
+    let back = |authority| crate::command::Command {
+        authority,
+        ..crate::command::tests::command("rb0", Payload::Rollback { to: before })
+    };
+    manager.submit(back(Authority::Socket), now).unwrap();
+    for (state, _) in STATES {
+        hold(manager, Some(state));
+        let history = Authority::Account {
+            rights: Rights::on_section(Section::History, Level::Modify).unwrap(),
+            proved: false,
+            read: Instant::now(),
+        };
+        let hidden = manager.submit(back(history), now);
+        assert!(
+            matches!(hidden, Err(CommandError::NotAllowed { .. })),
+            "{state:?}: {hidden:?}"
+        );
+        let repeat = manager.submit(back(Authority::Socket), now);
+        assert!(
+            matches!(repeat, Err(CommandError::AlreadyApplied(_))),
+            "{state:?}: {repeat:?}"
+        );
+    }
 }
 
 /// While the change bars every other writer, each reader answers, each prune of the ledger runs,

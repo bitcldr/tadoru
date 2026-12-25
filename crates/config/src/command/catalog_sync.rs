@@ -424,9 +424,9 @@ impl ZonesHandle<'_> {
             None => (None, Authority::Server),
         };
         hooks::before_sync_lock(manager);
-        let mut tried = manager
-            .hold_applying_by(Purpose::Command, &authority, None)?
-            .tried();
+        let applying = manager.hold_applying_by(Purpose::Command, &authority, None)?;
+        crate::command::touched::ask_sync(&authority)?;
+        let mut tried = applying.tried();
         let now = clock();
         let locked = tried.locked();
         // While a change of signed zones is not at its end, no plan of now counts: the pointer can
