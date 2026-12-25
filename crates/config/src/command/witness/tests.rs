@@ -1227,6 +1227,8 @@ mod root_loads;
 mod root_revisions;
 mod root_starts;
 #[cfg(debug_assertions)]
+mod signed;
+#[cfg(debug_assertions)]
 mod spent;
 mod start;
 mod stated;

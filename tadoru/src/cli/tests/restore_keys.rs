@@ -339,6 +339,39 @@ fn another_archive_with_the_same_key_holds_its_zone_too() {
     }
 }
 
+/// A zone with a policy alone, with no row, no key and no hold, comes back beside a plain zone from an
+/// archive that marks the history lost. The lines of the merge say that `accept` takes the plain one
+/// alone. The control: with no policy, they do not. Break: the sentence for a held zone alone.
+#[test]
+fn the_merge_names_accept_for_no_zone_with_a_policy_alone() {
+    let _open = settings::open_signing_for_tests();
+    for policy in ["", "[signing]\nenabled = true\n"] {
+        let (dir, roots) = adopted_with_zones(&[("home.arpa", policy), ("lab.arpa", "")], ZONE);
+        let passphrase = dir.path().join("passphrase");
+        std::fs::write(&passphrase, "a long enough passphrase\n").unwrap();
+        super::witness_commands::a_start(&roots);
+        state::testing::witness_dropped(&roots.state.path).unwrap();
+        super::witness_commands::a_start(&roots);
+        let source = Node {
+            dir,
+            roots,
+            passphrase,
+        };
+        let archive = source.dir.path().join("a.tar.gz");
+        let _ = source.backed(&archive);
+        let dir = tempfile::tempdir().unwrap();
+        let roots = super::restore_witness::empty_roots(dir.path());
+        let said = restored_at(&roots, &archive, Some(&source.passphrase), true).unwrap();
+        assert!(
+            said.contains("stops until `tadoru zone witness accept`"),
+            "{said}"
+        );
+        assert!(!said.contains("is held"), "{said}");
+        let accept = "`tadoru zone witness accept` writes no row of a signed zone";
+        assert_eq!(said.contains(accept), !policy.is_empty(), "{said}");
+    }
+}
+
 /// An archive of a node with a damaged witness takes over a new machine where a key was placed: the
 /// zone is held and has no row under the mark of a lost history, so its steps raise first. Break:
 /// name a raise for a fenced row alone.
@@ -358,10 +391,15 @@ fn a_zone_with_no_row_after_a_loss_is_raised_first() {
     node.stopped_at(&first, STEPS[2]);
     let preview = node.taken_over(&second, false).unwrap();
     let raise = "to serve the zone signed again, with the server stopped, run `tadoru zone witness \
-                 raise home.arpa. <serial>` with a serial past each serial that a secondary holds. \
-                 Then start the server. Then run `tadoru zone signing override home.arpa. --serve`";
+                 raise home.arpa. <serial>`. Ask each secondary for its SOA. After a raise the zone \
+                 serves the serial one past the one that you give";
     assert!(preview.contains(raise), "{preview}");
-    node.taken_over(&second, true).unwrap();
+    let next = "Then start the server. Then run `tadoru zone signing override home.arpa. --serve`";
+    assert!(preview.contains(next), "{preview}");
+    let accept = "`tadoru zone witness accept` writes no row of a signed zone";
+    assert!(preview.contains(accept), "{preview}");
+    let said = node.taken_over(&second, true).unwrap();
+    assert!(said.contains(accept), "{said}");
     assert_eq!(word(&node.roots), Some(HoldWord::Archive));
     assert!(signing(&node.roots).lost.is_some());
 }
@@ -387,7 +425,7 @@ fn runs_as_it_says(command: &config::PrintedCommand<'_>) {
     use crate::cli::zone_command::{ZoneCommand, ZoneJournalCommand, ZoneWitnessCommand};
 
     let text = command.to_string();
-    let words = arguments(&text.replace("<serial>", "8"));
+    let words = arguments(&text.replace("<serial>", "8").replace("<seconds>", "9"));
     let zone_command = || {
         let read = <crate::Args as clap::Parser>::try_parse_from(&words);
         match read.map(|args| args.command) {
@@ -408,16 +446,24 @@ fn runs_as_it_says(command: &config::PrintedCommand<'_>) {
         assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
     };
     match command {
-        Printed::Raise { apex } => match zone_command() {
+        Printed::Raise {
+            apex,
+            serial,
+            max_expire,
+        } => match zone_command() {
             ZoneCommand::Witness {
                 what:
                     ZoneWitnessCommand::Raise {
                         apex: read,
-                        serial: 8,
-                        max_expire: None,
+                        serial: to,
+                        max_expire: expire,
                         old_serials: None,
                     },
-            } => same(&read, apex),
+            } => {
+                same(&read, apex);
+                assert_eq!(to, serial.map_or(8, dns_proto::Serial::value), "{text}");
+                assert_eq!(expire, max_expire.then_some(9), "{text}");
+            }
             read => panic!("{text}: {read:?}"),
         },
         Printed::Reset { apex } => match zone_command() {
@@ -478,7 +524,6 @@ fn each_printed_command_does_what_its_step_says() {
         let to = format!("{from}.aside");
         let apex = apex.as_str();
         let mut known = vec![
-            Printed::Raise { apex },
             Printed::Reset { apex },
             Printed::Import,
             Printed::Serve { apex },
@@ -490,6 +535,14 @@ fn each_printed_command_does_what_its_step_says() {
         ];
         known.extend([false, true].map(|bump| Printed::Thaw { zone: &id, bump }));
         known.push(Printed::Remake { zone: &id });
+        let (lowest, highest) = (dns_proto::Serial::new(8), dns_proto::Serial::new(1 << 30));
+        for serial in [None, Some(lowest), Some(dns_proto::Serial::new(10_007))] {
+            known.extend([false, true].map(|max_expire| Printed::Raise {
+                apex,
+                serial,
+                max_expire,
+            }));
+        }
         known.iter().for_each(runs_as_it_says);
         let known: Vec<String> = known.iter().map(ToString::to_string).collect();
 
@@ -513,19 +566,23 @@ fn each_printed_command_does_what_its_step_says() {
             journal: PathBuf::from(&from),
             aside: PathBuf::from(&to),
         });
-        let serial = dns_proto::Serial::new(7);
         let rows = [
             HeldRow::Serves,
+            HeldRow::Fenced { lowest, highest },
             HeldRow::Fenced {
-                lowest: serial,
-                highest: serial,
+                lowest,
+                highest: lowest,
             },
-            HeldRow::Missing,
+            HeldRow::Missing {
+                wrote: [None, Some(highest)],
+            },
             HeldRow::Ended,
-        ];
+        ]
+        .into_iter()
+        .flat_map(|row| [(row, false), (row, true)]);
         for zone in &zones {
             for slot in &slots {
-                for row in rows {
+                for row in rows.clone() {
                     let mut steps = config::hold_steps(apex, zone, slot, row);
                     // A name can hold the mark that stands around a command, so each known command
                     // goes out of the text first.
@@ -536,7 +593,9 @@ fn each_printed_command_does_what_its_step_says() {
                             steps = steps.replace(&marked, "");
                         }
                     }
-                    let rest = steps.replacen(apex, "", 1);
+                    let rest = steps
+                        .replacen(apex, "", 1)
+                        .replace("As <seconds>, give", "");
                     assert!(!rest.contains(['`', '\'', '<']), "{rest}");
                     assert!(!rest.contains("tadoru "), "{rest}");
                 }

@@ -720,6 +720,14 @@ pub(super) fn archive_with_no_witness(roots: &Roots, archive: &Path) {
 /// [`adopted`] of a config root that holds the zone `home-arpa` at `home.arpa`, with no update
 /// rule and with `records` as its `records.zone`, as a first boot takes it.
 pub(super) fn adopted_with_zone(records: &str) -> (tempfile::TempDir, Roots) {
+    adopted_with_zones(&[("home.arpa", "")], records)
+}
+
+/// [`adopted_with_zone`] for each zone of `zones`, by its name and the rest of its `zone.toml`.
+pub(super) fn adopted_with_zones(
+    zones: &[(&str, &str)],
+    records: &str,
+) -> (tempfile::TempDir, Roots) {
     let dir = tempfile::tempdir().unwrap();
     let decided = |name: &str| Decided {
         path: dir.path().join(name),
@@ -734,14 +742,13 @@ pub(super) fn adopted_with_zone(records: &str) -> (tempfile::TempDir, Roots) {
     state::testing::state_file(&roots.state.path).unwrap();
     // A start makes the lock of the state root, and the commands take it with no create.
     drop(crate::cli::tests::owned(&roots.state.path));
-    let zone = roots.config.path.join("zones/home-arpa");
-    std::fs::create_dir_all(&zone).unwrap();
-    std::fs::write(
-        zone.join("zone.toml"),
-        "name = \"home.arpa\"\nkind = \"primary\"\n",
-    )
-    .unwrap();
-    std::fs::write(zone.join("records.zone"), records).unwrap();
+    for (name, rest) in zones {
+        let zone = roots.config.path.join("zones").join(name.replace('.', "-"));
+        std::fs::create_dir_all(&zone).unwrap();
+        let meta = format!("name = \"{name}\"\nkind = \"primary\"\n{rest}");
+        std::fs::write(zone.join("zone.toml"), meta).unwrap();
+        std::fs::write(zone.join("records.zone"), records).unwrap();
+    }
     let adopted = ConfigManager::open(&roots)
         .unwrap()
         .adopt(UnixSeconds::new(100))

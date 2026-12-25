@@ -15,7 +15,7 @@
 //! On a server that signs nothing the store protects no name, and each part ends at its first look.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,7 +26,7 @@ use state::DecisionHead;
 use tadoru_core::{Revision, UnixSeconds};
 use zone::{Origin, Zone, ZoneId, Zones};
 
-use crate::command::witness::{Held, apex_key};
+use crate::command::witness::{Held, apex_key, each_meta};
 use crate::command::{CommandError, ConfigManager, Locked};
 use crate::generation::{ConfigGeneration, FileSet};
 
@@ -138,6 +138,8 @@ pub(in crate::command) struct Protected {
     decisions: Vec<DecisionHead>,
     /// The last restore, and when the facts of the signing were lost, for the next write.
     stands: (Option<state::RestoreId>, Option<UnixSeconds>),
+    /// Those whose row in the witness belongs to an open change, whatever their cause.
+    changing: BTreeSet<Vec<u8>>,
 }
 
 /// What stands at a name that the guard judges.
@@ -166,7 +168,7 @@ impl Candidate<'_> {
 
     /// Whether the candidate is a primary with a signing policy. Its type stops it until its signed
     /// form is there. The kind counts too, so a policy on any other kind protects nothing.
-    fn is_signed(self) -> bool {
+    pub(in crate::command) fn is_signed(self) -> bool {
         matches!(self, Self::Zone(zone) if zone.overrides().signing().is_some())
             && self.is_primary()
     }
@@ -188,6 +190,7 @@ impl Protected {
             open: None,
             decisions: rows.decisions.clone(),
             stands: (rows.last_restore, rows.lost),
+            changing: rows.open.iter().cloned().collect(),
         }
     }
 
@@ -209,6 +212,17 @@ impl Protected {
     /// The last restore and the loss of the facts, as the store gave them.
     pub(in crate::command) fn stands(&self) -> (Option<state::RestoreId>, Option<UnixSeconds>) {
         self.stands
+    }
+
+    /// Whether a change of the signing of `name` did not end.
+    pub(in crate::command) fn is_changing(&self, name: &Name<'_>) -> bool {
+        !self.changing.is_empty() && self.changing.contains(&apex_key(name))
+    }
+
+    /// Whether `name` is the apex of a signed zone where `candidate` stands: the candidate has a
+    /// policy, or the store protects the name.
+    pub(in crate::command) fn signs(&self, name: &Name<'_>, candidate: Candidate<'_>) -> bool {
+        candidate.is_signed() || self.cause(name).is_some()
     }
 
     pub(in crate::command) fn is_empty(&self) -> bool {
@@ -289,6 +303,27 @@ impl Protected {
             })
             .collect()
     }
+}
+
+/// Whether this server has a signed zone: the witness with `rows` protects a name, or a zone of the
+/// generation in the directory `running` has a signing policy. A generation that does not read has
+/// none.
+pub(in crate::command) fn has_signed(rows: &state::SigningRows, running: Option<&Path>) -> bool {
+    if !Protected::of(rows).is_empty() {
+        return true;
+    }
+    let Some(running) = running.filter(|_| settings::zones::signing_is_open()) else {
+        return false;
+    };
+    let mut signed = false;
+    each_meta(running, &mut |_, meta| {
+        let policy = std::str::from_utf8(meta).map(|text| {
+            let read = settings::zones::signing_in(text, Path::new(settings::zones::META));
+            read.is_ok_and(|(_, policy)| policy.is_some())
+        });
+        signed |= policy.unwrap_or(false);
+    });
+    signed
 }
 
 /// The generation that a new one is judged against.

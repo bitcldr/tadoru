@@ -42,12 +42,14 @@ mod restore_frozen;
 mod restore_keys;
 mod serial_move;
 mod thaw;
+mod way_out;
 pub(super) mod writer;
 
 use crate::command::WitnessHandle;
 use crate::command::copies::STOP_WITNESS_BEHIND;
-use crate::command::signing::guard::{Candidate, Protected};
+use crate::command::signing::guard::{Candidate, Protected, has_signed};
 use crate::command::signing::lost::OpenedBy;
+pub(super) use command::each_meta;
 pub use command::{
     OpenedWitness, WitnessAccepted, WitnessCommandDone, WitnessCommandError, WitnessListing,
     witness_list,
@@ -70,11 +72,11 @@ pub use restore_frozen::{FrozenPastRestore, RunningKind, frozen_past_restore};
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use restore_keys::key_file_for_tests;
 pub use restore_keys::{
-    Archived, HeldFacts, HeldRow, HeldSlot, HeldZone, PrintedCommand, RestoreKeys, hold_steps,
-    key_file_reads,
+    Archived, HeldFacts, HeldSlot, HeldZone, RestoreKeys, hold_steps, key_file_reads,
 };
 pub use serial_move::MoveOutcome;
 pub(super) use thaw::{ThawCause, ThawJudged};
+pub use way_out::{HeldRow, PrintedCommand};
 pub(super) use writer::{Written, log_moved};
 
 /// The reason of a stop for a row past the bound.
@@ -228,16 +230,17 @@ pub(super) fn apex_key(name: &dns_proto::Name<'_>) -> Vec<u8> {
 
 /// The reason of the stop of a zone at `name` whose row lies at or past the bound: its first
 /// serial `first` and its serial `serial`. The start and the answer of a statement of a freeze
-/// state share it.
+/// state share it. An apex of `protected` whose row belongs to an open change has another way out.
 pub(super) fn past_bound_reason(
     name: &dns_proto::Name<'_>,
     first: Serial,
     serial: Serial,
+    protected: &Protected,
 ) -> String {
     format!(
         "{STOP_BOUND}: the serial witness holds serial {serial} for {name}, at or past 2^31 from \
-         its first serial {first}, so the zone serves nothing. Stop the server, and run `tadoru \
-         zone witness reset {name}` to start its history again on purpose"
+         its first serial {first}, so the zone serves nothing. {}",
+        way_out::reset_way(name, protected)
     )
 }
 
@@ -245,12 +248,17 @@ pub(super) fn past_bound_reason(
 /// a journal writer found no next serial past `serial` inside 2^31 from the first
 /// serial `first`. The start, a generation, the answer of a statement and the preview of a restore
 /// give it, with the way out.
-pub(super) fn spent_reason(name: &dns_proto::Name<'_>, first: Serial, serial: Serial) -> String {
+pub(super) fn spent_reason(
+    name: &dns_proto::Name<'_>,
+    first: Serial,
+    serial: Serial,
+    protected: &Protected,
+) -> String {
     format!(
         "{STOP_BOUND}: the serial witness marks the history of {name} spent at serial {serial}, \
          from its first serial {first}: a change found no next serial inside 2^31 from the first \
-         serial, so the zone takes no change and serves nothing. Stop the server, and run `tadoru \
-         zone witness reset {name}` to start its history again on purpose"
+         serial, so the zone takes no change and serves nothing. {}",
+        way_out::reset_way(name, protected)
     )
 }
 
@@ -545,7 +553,7 @@ impl Held {
     /// gives comes before the one of an apex that this server signed, and that one before the wait
     /// for the seed.
     fn stop_at(&self, name: &dns_proto::Name<'static>, candidate: Candidate<'_>) -> Option<Stop> {
-        let row = self.row_stop_at(name);
+        let row = self.row_stop_at(name, candidate);
         match row {
             None | Some(Stop::Waits(_)) => {
                 let signing = self.signing.stop(name, candidate);
@@ -560,14 +568,19 @@ impl Held {
         Arc::clone(&self.signing)
     }
 
-    /// The stop that the row of the apex `name` gives, with its reason, or `None`.
-    fn row_stop_at(&self, name: &dns_proto::Name<'static>) -> Option<Stop> {
+    /// The stop that the row of the apex `name` gives `candidate`, with its reason, or `None`.
+    fn row_stop_at(
+        &self,
+        name: &dns_proto::Name<'static>,
+        candidate: Candidate<'_>,
+    ) -> Option<Stop> {
         let apex = apex_key(name);
         if let Some(past) = self.past_bound.get(&apex) {
             return Some(Stop::Lasting(past_bound_reason(
                 name,
                 past.first,
                 past.serial,
+                &self.signing,
             )));
         }
         if let Some(reason) = self.spent.get(&apex) {
@@ -578,21 +591,23 @@ impl Held {
         // whichever zone serves the apex, worked out at each publish by the apex and never kept by
         // a zone id. It comes before a fence: `accept` keeps the mark, and only the reset lifts it.
         if let Some(row) = self.rows.get(&apex).filter(|row| row.spent_at.is_some()) {
-            return Some(Stop::Spent(spent_reason(name, row.first, row.serial)));
+            return Some(Stop::Spent(spent_reason(
+                name,
+                row.first,
+                row.serial,
+                &self.signing,
+            )));
         }
         match self.rows.get(&apex) {
-            Some(row) if row.state == WitnessState::Fenced => Some(Stop::Lasting(format!(
-                "{STOP_FENCED}: the row of {name} in the serial witness came from a restore, \
-                 and nothing says which serials its secondaries hold. Stop the server, and run \
-                 `tadoru zone witness accept`, or `tadoru zone witness raise {name} <serial>` \
-                 with the serial that its secondaries hold"
-            ))),
+            Some(row) if row.state == WitnessState::Fenced => Some(Stop::Lasting(
+                gate::row_stop_text(name, candidate, Some(row), &self.signing),
+            )),
             Some(_) => None,
-            None if self.lost => Some(Stop::Lasting(format!(
-                "{STOP_HISTORY_LOST}: the serial witness was lost, so nothing says which serials \
-                 {name} served. Stop the server, and run `tadoru zone witness raise {name} \
-                 <serial>` with the serial that its secondaries hold, or `tadoru zone witness \
-                 accept` where none holds a serial ahead of the one that the zone serves now"
+            None if self.lost => Some(Stop::Lasting(gate::row_stop_text(
+                name,
+                candidate,
+                None,
+                &self.signing,
             ))),
             None if self.seed_owed => Some(Stop::Waits(format!(
                 "{STOP_WAITS}: the start writes the row of {name} in the serial witness before \
@@ -790,6 +805,14 @@ impl WitnessHandle<'_> {
             })?
             .history_lost
             .is_some();
+        let mut way_out = String::from(WAY_OUT);
+        if lost {
+            let running = self.manager.generations.current().ok().flatten();
+            let running = running.map(|revision| self.manager.generations.directory(revision));
+            if has_signed(&signing, running.as_deref()) {
+                way_out = format!("{way_out}. {}", way_out::NO_ACCEPT_FOR_SIGNED);
+            }
+        }
         let path = path.display().to_string();
         let shown = |moved: &[std::path::PathBuf]| -> Vec<String> {
             moved
@@ -802,18 +825,18 @@ impl WitnessHandle<'_> {
                 %path,
                 moved = ?shown(moved),
                 %problem,
-                way_out = WAY_OUT,
+                way_out = way_out.as_str(),
                 "the serial witness is lost, and every zone with no row stops"
             ),
             WitnessFound::Lost { moved } => tracing::error!(
                 %path,
                 moved = ?shown(moved),
-                way_out = WAY_OUT,
+                way_out = way_out.as_str(),
                 "the serial witness is lost, and every zone with no row stops"
             ),
             _ if lost => tracing::error!(
                 %path,
-                way_out = WAY_OUT,
+                way_out = way_out.as_str(),
                 "the serial witness is lost, and every zone with no row stops"
             ),
             _ => {}

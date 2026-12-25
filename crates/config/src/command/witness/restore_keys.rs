@@ -11,15 +11,16 @@ use std::fmt::Display;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
-use dns_proto::{Name, Serial};
+use dns_proto::Name;
 use signer::{KeyFile, KeyFileError, KeyFileId, KeyFileVerdict};
 use state::backup::StagedKey;
 use state::{HoldWord, SigningRows, WitnessRows};
-use zone::{RowState, Witnessed, ZoneId};
+use zone::{Witnessed, ZoneId};
 use zone_store::journal::FrozenJournal;
 
-use super::command::raise_room;
+use super::way_out::{HeldRow, PrintedCommand, needs_max_expire};
 use super::{WitnessPreflight, apex_key, apex_shown, thaw, witnessed_of};
+use crate::command::signing::guard::Candidate;
 use crate::command::{KeyCommit, KeyFileFault, KeyFiles, KeyStand};
 
 /// What stands at the slot of a zone on this node.
@@ -327,6 +328,10 @@ impl RestoreKeys {
     /// The way out of the hold of `apex`: see [`hold_steps`].
     pub fn steps(&self, apex: &[u8], facts: &HeldFacts<'_>, state_root: &Path) -> String {
         let (zone, row) = facts.judged(state_root);
+        let candidate = facts
+            .zone
+            .map_or(Candidate::Nothing, |(zone, _)| Candidate::Zone(zone));
+        let row = (row, needs_max_expire(candidate));
         let archived = match self.slot(apex).map(|slot| &slot.archive) {
             Some(FromArchive::Reads(_) | FromArchive::Sealed) => Archived::Yes,
             Some(FromArchive::Later) => Archived::ByLaterBuild,
@@ -402,21 +407,24 @@ impl HeldFacts<'_> {
     }
 
     fn judged(&self, state_root: &Path) -> (HeldZone, HeldRow) {
-        // The steps end the freeze of a damaged journal before the row, so its head bounds nothing.
-        let (zone, head) = match self.zone {
-            None => (HeldZone::Gone, None),
-            Some((_, None)) => (HeldZone::There, None),
+        let row = HeldRow::of(self.row.as_ref(), self.ended, self.lost);
+        let row = match self.zone {
+            None => row,
+            Some((zone, _)) => row.with_wrote(state_root, zone.id(), zone.apex()),
+        };
+        let zone = match self.zone {
+            None => HeldZone::Gone,
+            Some((_, None)) => HeldZone::There,
             Some((zone, Some(FrozenJournal::Damaged(_)))) => {
                 let id = zone.id().clone();
                 let journal = state_root.join(crate::ZONES_DIR).join(id.as_str());
                 let journal = journal.join(zone_store::journal::FILE);
                 let aside = free_name(&journal);
-                let zone = HeldZone::Damaged {
+                HeldZone::Damaged {
                     zone: id,
                     journal,
                     aside,
-                };
-                (zone, None)
+                }
             }
             Some((zone, Some(FrozenJournal::Whole(freeze)))) => {
                 let head = freeze.serial;
@@ -426,90 +434,10 @@ impl HeldFacts<'_> {
                 let bump = (self.ended && self.row.is_none())
                     || thaw::needs_bump(zone, head, (self.row.as_ref(), self.lost));
                 let zone = zone.id().clone();
-                (HeldZone::Frozen { zone, bump }, Some(head))
+                HeldZone::Frozen { zone, bump }
             }
         };
-        let row = HeldRow::of((self.row.as_ref(), self.ended, self.lost), head);
         (zone, row)
-    }
-}
-
-/// A command that the steps of a restore print. Its `Display` is the one place that writes such a
-/// command, so each argument of it passes [`quoted`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum PrintedCommand<'a> {
-    /// With a place for the serial, which the person fills in.
-    Raise {
-        apex: &'a str,
-    },
-    Reset {
-        apex: &'a str,
-    },
-    Thaw {
-        zone: &'a ZoneId,
-        bump: bool,
-    },
-    /// Make the journal again, empty, with no freeze.
-    Remake {
-        zone: &'a ZoneId,
-    },
-    /// The argument of the import comes with the command itself.
-    Import,
-    Serve {
-        apex: &'a str,
-    },
-    Leave {
-        apex: &'a str,
-    },
-    /// A file that came to `to` since then stays.
-    Move {
-        from: &'a str,
-        to: &'a str,
-    },
-}
-
-impl Display for PrintedCommand<'_> {
-    fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        // The command line takes an argument with a dash in front for an option.
-        let name = |apex: &str| match apex.strip_prefix('-') {
-            Some(rest) => quoted(&format!("\\045{rest}")),
-            None => quoted(apex),
-        };
-        let id = |zone: &ZoneId| {
-            let dash = match zone.as_str().starts_with('-') {
-                true => "-- ",
-                false => "",
-            };
-            format!("{dash}{}", quoted(zone.as_str()))
-        };
-        match self {
-            Self::Raise { apex } => {
-                write!(out, "tadoru zone witness raise {} <serial>", name(apex))
-            }
-            Self::Reset { apex } => write!(out, "tadoru zone witness reset {}", name(apex)),
-            Self::Thaw { zone, bump } => {
-                let bump = if *bump { " --serial-bump" } else { "" };
-                write!(out, "tadoru zone thaw{bump} {}", id(zone))
-            }
-            Self::Remake { zone } => write!(out, "tadoru zone journal remake {}", id(zone)),
-            Self::Import => out.write_str("tadoru zone signing import"),
-            Self::Serve { apex } => {
-                write!(out, "tadoru zone signing override {} --serve", name(apex))
-            }
-            Self::Leave { apex } => {
-                write!(out, "tadoru zone signing override {} --leave", name(apex))
-            }
-            Self::Move { from, to } => write!(out, "mv -n -- {} {}", quoted(from), quoted(to)),
-        }
-    }
-}
-
-/// `text` as one argument for a shell, which takes it as it is.
-fn quoted(text: &str) -> String {
-    let plain = |byte: u8| byte.is_ascii_alphanumeric() || b"-._/".contains(&byte);
-    match !text.is_empty() && text.bytes().all(plain) {
-        true => String::from(text),
-        false => format!("'{}'", text.replace('\'', r"'\''")),
     }
 }
 
@@ -559,63 +487,6 @@ pub enum Archived {
     ByLaterBuild,
 }
 
-/// What the serial witness says of a zone that is held, after the restore. In each case but the
-/// first, the zone answers nothing before a command of the witness, on either way out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HeldRow {
-    Serves,
-    /// The restore brought the row. A raise takes a serial from `lowest` to `highest`.
-    Fenced {
-        lowest: Serial,
-        highest: Serial,
-    },
-    /// The history was lost, and the apex has no row.
-    Missing,
-    /// The history of the apex has no serial left for a raise.
-    Ended,
-}
-
-impl HeldRow {
-    /// By the row of the apex, by `ended` and `lost` of [`HeldFacts`], and by `head`, where the zone
-    /// is frozen. The order is that of the stops. A fenced row that no raise can pass needs the
-    /// reset, as the raise itself says.
-    fn of((row, ended, lost): (Option<&Witnessed>, bool, bool), head: Option<Serial>) -> Self {
-        match row {
-            _ if ended => Self::Ended,
-            Some(row) if row.state() == RowState::Fenced => {
-                match raise_room(row.first(), row.serial(), head) {
-                    Some((lowest, highest)) => Self::Fenced { lowest, highest },
-                    None => Self::Ended,
-                }
-            }
-            None if lost => Self::Missing,
-            Some(_) | None => Self::Serves,
-        }
-    }
-
-    fn step(self, apex: &str) -> Option<String> {
-        let (raise, reset) = (
-            PrintedCommand::Raise { apex },
-            PrintedCommand::Reset { apex },
-        );
-        let step = match self {
-            Self::Serves => return None,
-            // A reset starts the history again at the serial of the row, so a raise after it
-            // reaches further.
-            Self::Fenced { lowest, highest } => format!(
-                "run `{raise}` with a serial from {lowest} to {highest} that is past each serial \
-                 that a secondary holds. If no serial of that range is past each of them, first \
-                 run `{reset}`, and then the raise"
-            ),
-            Self::Missing => {
-                format!("run `{raise}` with a serial past each serial that a secondary holds")
-            }
-            Self::Ended => format!("run `{reset}`"),
-        };
-        Some(format!("with the server stopped, {step}"))
-    }
-}
-
 /// The end of the damaged journal of `zone`, where it has one.
 fn repair(zone: &HeldZone) -> Option<String> {
     let HeldZone::Damaged {
@@ -636,11 +507,22 @@ fn repair(zone: &HeldZone) -> Option<String> {
 
 /// What a person does to end the hold of the zone `apex`, in order, in one line. It comes from what
 /// is there and not from the word of the hold, which only says whether evidence can end it.
-pub fn hold_steps(apex: &str, zone: &HeldZone, slot: &HeldSlot, row: HeldRow) -> String {
+///
+/// `row` comes with whether a raise needs `--max-expire`.
+pub fn hold_steps(
+    apex: &str,
+    zone: &HeldZone,
+    slot: &HeldSlot,
+    (row, max_expire): (HeldRow, bool),
+) -> String {
     let leave = format!("run `{}`", PrintedCommand::Leave { apex });
     if *zone == HeldZone::Gone {
         return format!("{apex}: the zone is gone. To end its hold, {leave}");
     }
+    let witness = || {
+        let step = row.step(apex, max_expire)?;
+        Some(format!("with the server stopped, {step}"))
+    };
     // The server serves only once it runs again, and only then can it sign.
     let start = || String::from("start the server");
     let mut steps = Vec::new();
@@ -673,7 +555,7 @@ pub fn hold_steps(apex: &str, zone: &HeldZone, slot: &HeldSlot, row: HeldRow) ->
     let again = archived == Archived::Yes;
     if !again {
         steps.extend(repair(zone));
-        steps.extend(row.step(apex));
+        steps.extend(witness());
         if *slot != HeldSlot::Reads {
             steps.push(format!(
                 "bring the key with `{}`, or make a new key and put its DS at the parent of the \
@@ -696,7 +578,7 @@ pub fn hold_steps(apex: &str, zone: &HeldZone, slot: &HeldSlot, row: HeldRow) ->
     if *zone != HeldZone::There || !again {
         let mut steps: Vec<_> = repair(zone)
             .into_iter()
-            .chain(row.step(apex))
+            .chain(witness())
             .chain([start()])
             .collect();
         steps.extend(thaw.map(|thaw| format!("run `{thaw}`")));

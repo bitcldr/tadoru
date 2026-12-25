@@ -1,6 +1,7 @@
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::sync::Mutex;
 
+use dns_proto::Serial;
 use state::{RestoreId, ServedSigned, SigningHold, WitnessRow, WitnessState};
 use tadoru_core::UnixSeconds;
 
@@ -716,7 +717,8 @@ const STOPPED: &str = "with the server stopped";
 const START: &str = "start the server";
 const SERVE: &str = "`tadoru zone signing override example.com --serve`";
 const LEAVE: &str = "`tadoru zone signing override example.com --leave`";
-const RAISE: &str = "`tadoru zone witness raise example.com <serial>`";
+/// Up to its serial.
+const RAISE: &str = "`tadoru zone witness raise example.com ";
 const RESET: &str = "`tadoru zone witness reset example.com`";
 const THAW: &str = "`tadoru zone thaw home-1`";
 const BUMP: &str = "`tadoru zone thaw --serial-bump home-1`";
@@ -755,22 +757,29 @@ fn blocked(archived: Archived) -> HeldSlot {
 /// Every slot, zone and row of the witness: each command of the steps in full and in its order. The
 /// table beside it is written out from the rule: a file goes out of the way, a run again or the row
 /// of the witness, a key, and then the start before `--serve`. The way out with no key has the row,
-/// the start and the thaw of its own, and stands beside each of the others but a run again. A damaged
-/// journal is moved away before the row, and needs no thaw then. Breaks: a thaw of such a zone, a step that points at another one, no start before `--serve`, a row of the witness that the steps
-/// pass over, and no `--leave` beside a key that reads.
+/// the start and the thaw of its own, and stands beside each of the others but a run again. A
+/// damaged journal is moved away before the row, and needs no thaw then. Breaks: a thaw of such a
+/// zone, a step that points at another one, no start before `--serve`, a row of the witness that
+/// the steps pass over, and no `--leave` beside a key that reads.
 #[test]
 fn the_steps_of_each_hold_are_whole_and_in_order() {
+    let fenced = |highest| HeldRow::Fenced {
+        lowest: Serial::new(8),
+        highest: Serial::new(highest),
+    };
+    let missing = HeldRow::Missing {
+        wrote: [Some(Serial::new(5)), None],
+    };
     let rows = [
-        (HeldRow::Serves, &[][..]),
+        (HeldRow::Serves, &[][..], None),
+        (fenced(9), &[STOPPED, RAISE, RESET], Some("9")),
         (
-            HeldRow::Fenced {
-                lowest: Serial::new(8),
-                highest: Serial::new(9),
-            },
+            fenced(1 << 30),
             &[STOPPED, RAISE, RESET],
+            Some("10007 --max-expire <seconds>"),
         ),
-        (HeldRow::Missing, &[STOPPED, RAISE]),
-        (HeldRow::Ended, &[STOPPED, RESET]),
+        (missing, &[STOPPED, RAISE], Some("<serial>")),
+        (HeldRow::Ended, &[STOPPED, RESET], None),
     ];
     let slots = [
         (HeldSlot::Reads, &[][..], true, &[][..]),
@@ -807,7 +816,8 @@ fn the_steps_of_each_hold_are_whole_and_in_order() {
             &[IMPORT],
         ),
     ];
-    for (row, witness) in rows {
+    for (row, witness, serial) in rows {
+        let row = (row, serial.is_some_and(|serial| serial.contains("expire")));
         for (slot, first, serves, key) in &slots {
             let steps = hold_steps("example.com", &HeldZone::Gone, slot, row);
             assert_eq!(commands(&steps), [LEAVE], "{steps}");
@@ -842,19 +852,19 @@ fn the_steps_of_each_hold_are_whole_and_in_order() {
                     steps.contains("Or, to end its signing, "),
                     wanted.contains(&LEAVE)
                 );
-                let past = steps.contains("a serial from 8 to 9 that is past each serial");
-                let raises = wanted.contains(&RAISE) && row != HeldRow::Missing;
-                assert_eq!(past, raises, "{steps}");
+                let raise = serial.map(|serial| format!("{RAISE}{serial}`"));
+                let raises = raise.map_or(0, |raise| steps.matches(&raise).count());
+                let each = wanted.iter().filter(|command| **command == RAISE);
+                assert_eq!(raises, each.count(), "{steps}");
             }
         }
     }
 }
 
 /// The row of a hold comes from the witness in the order of its stops. A fenced row that no raise can
-/// pass is reset: the last serial that a raise takes still needs one after it, and a frozen head
-/// bounds it too. Where a raise has room, the step has the whole range, also of one serial. Breaks: a
-/// range that leaves out its end, a fence before the mark of a spent history, whose reset ends the fence too,
-/// and a raise by the bound of the row alone.
+/// pass is reset: the last serial that a raise takes still needs one after it. The head of a frozen
+/// journal is of the source, so it bounds nothing. Breaks: a range that leaves out its end, a fence
+/// before the mark of a spent history, whose reset ends the fence too, and a range from the head.
 #[test]
 fn the_row_of_a_hold_is_the_stop_of_the_witness() {
     const LAST: u32 = (1 << 31) - 1;
@@ -877,15 +887,17 @@ fn the_row_of_a_hold_is_the_stop_of_the_witness() {
             (7, None, fenced(8, LAST)),
             (LAST - 1, None, fenced(LAST, LAST)),
             (LAST, None, HeldRow::Ended),
-            // Past the head by the most that a frame reaches, and by one less.
-            (LAST - 1, Some(0), HeldRow::Ended),
-            (LAST - 1, Some(1), fenced(LAST, LAST)),
+            (LAST - 1, Some(0), fenced(LAST, LAST)),
+            (7, Some(20), fenced(8, LAST)),
         ] {
             let row = row(WitnessState::Fenced, (1, serial));
             assert_eq!(says(head, row, lost), wanted, "{serial} {head:?}");
         }
     }
-    assert_eq!(says(None, None, true), HeldRow::Missing);
+    let missing = HeldRow::Missing {
+        wrote: [None, None],
+    };
+    assert_eq!(says(None, None, true), missing);
     assert_eq!(says(None, None, false), HeldRow::Serves);
     let past = state::PastBoundRow {
         apex: apex_key(zone.apex()),

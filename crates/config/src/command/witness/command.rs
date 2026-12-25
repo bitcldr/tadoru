@@ -18,11 +18,14 @@ use state::{
 use tadoru_core::UnixSeconds;
 
 use super::super::ConfigManager;
+use super::way_out::{EXPIRE_TO_GIVE, PrintedCommand, StoppedAt, needs_max_expire, open_change};
 use super::{WitnessStartError, hooks};
 use crate::command::WitnessHandle;
+use crate::command::signing::guard::{Candidate, Protected, has_signed};
 
 pub(in crate::command) mod secondaries;
 
+pub(in crate::command) use secondaries::each_meta;
 use secondaries::secondaries_in_generation;
 use secondaries::{AtHead, SecondaryAtHead, raise_way};
 
@@ -46,6 +49,8 @@ pub enum WitnessListing {
         file: WitnessFile,
         rows: WitnessRows,
         copies: Result<Vec<ListedCopy>, String>,
+        /// Whether the history is lost and this server has a signed zone.
+        signed: bool,
     },
     /// No mark, and a file that does not read or the log of a store with no file. A store existed,
     /// and its mark is gone too. The commands refuse it, so that none of them gives up a history
@@ -192,6 +197,7 @@ impl CopyCleanup {
     /// lost history needs before the next copy loads.
     pub fn line(&self) -> String {
         let (zone, apex) = (&self.zone, &self.apex);
+        let reset = PrintedCommand::Reset { apex };
         let mut line = match &self.deleted {
             CopyDeleted::Gone(true) => format!(
                 "the copy of secondary zone {zone} on the disk is deleted, so the next start serves \
@@ -205,12 +211,12 @@ impl CopyCleanup {
             ),
             CopyDeleted::Failed(why) => format!(
                 "the copy of secondary zone {zone} on the disk could not be deleted: {why}. Run \
-                 `tadoru zone witness reset {apex}` again before you start the server, which \
+                 `{reset}` again before you start the server, which \
                  deletes it: else the next start serves the old copy and its serial again"
             ),
             CopyDeleted::Owed => format!(
                 "the copy of secondary zone {zone} on the disk is not deleted yet, since nothing \
-                 proves that the row is gone. Run `tadoru zone witness reset {apex}` again before \
+                 proves that the row is gone. Run `{reset}` again before \
                  you start the server: it settles the command first, and then deletes the copy"
             ),
         };
@@ -298,6 +304,16 @@ pub(in crate::command) struct ZoneAtHead {
     pub expire: Option<u32>,
     /// Whether the zone is the copy of a secondary, whose serial is its primary's and never moves.
     pub copied: bool,
+}
+
+impl ZoneAtHead {
+    /// The zone as the guard of the signed names judges it.
+    fn candidate(&self) -> Candidate<'_> {
+        match &self.zone {
+            AtHead::Zone(zone) if !self.copied => Candidate::Zone(zone),
+            AtHead::Zone(_) | AtHead::Root(_) => Candidate::Copy,
+        }
+    }
 }
 
 /// What `accept` did: the rows that it wrote, and each zone that it left out with its reason and
@@ -411,7 +427,18 @@ pub fn witness_list(roots: &crate::Roots) -> Result<WitnessListing, WitnessComma
         (true, WitnessLook::Older { version }) => WitnessListing::Older { version },
         (true, WitnessLook::Store { file, rows }) => {
             let copies = listed_copies(state_root, &rows);
-            WitnessListing::Read { file, rows, copies }
+            let signed = file.history_lost.is_some() && {
+                let generations = crate::generation::Generations::new(state_root);
+                let running = generations.current().ok().flatten();
+                let running = running.map(|revision| generations.directory(revision));
+                has_signed(&rows.signing, running.as_deref())
+            };
+            WitnessListing::Read {
+                file,
+                rows,
+                copies,
+                signed,
+            }
         }
     };
     hooks::listed(state_root);
@@ -497,6 +524,8 @@ fn accepted_write(
             "another zone of this accept serves {apex}, which the serial witness keys one row by"
         ));
     }
+    let shown = apex.to_string();
+    let reset = PrintedCommand::Reset { apex: &shown };
     let frozen = match held.head {
         state::FreezeHead::Unknown => return Err(unknown_head(id.as_str()).to_string()),
         state::FreezeHead::FrozenAt(head) => Some(head),
@@ -515,13 +544,13 @@ fn accepted_write(
         if serial == row.serial && other_records {
             return Err(format!(
                 "zone {id} serves serial {serial} with other records than {apex} served at \
-                 {serial}, so one serial would name two contents. Run `tadoru zone witness raise \
-                 {apex} <serial>` to a serial ahead of {serial}, or `tadoru zone witness reset \
-                 {apex}`"
+                 {serial}, so one serial would name two contents. Run `{}` to a serial ahead of \
+                 {serial}, or `{reset}`",
+                PrintedCommand::raise(&shown)
             ));
         }
         if serial != row.serial && !serial.is_ahead_of(row.serial) {
-            let way = way_past(id, &apex.to_string(), (row.first, row.serial), frozen);
+            let way = way_past(id, &shown, (row.first, row.serial), frozen);
             return Err(match frozen {
                 Some(head) => format!(
                     "zone {id} is frozen at serial {head}, and {apex} served serial {}, ahead of \
@@ -537,7 +566,7 @@ fn accepted_write(
         if !zone::is_inside_bound(serial, row.first) {
             return Err(format!(
                 "zone {id} serves serial {serial}, at or past 2^31 from the first serial {} of \
-                 {apex}. Run `tadoru zone witness reset {apex}`",
+                 {apex}. Run `{reset}`",
                 row.first
             ));
         }
@@ -567,8 +596,10 @@ fn copy_checks(held: &ZoneAtHead, row: &state::WitnessRow) -> Result<(), String>
     let zone = &held.zone;
     let (id, apex) = (zone.id(), zone.apex());
     let serial = zone.serial();
+    let shown = apex.to_string();
+    let command = PrintedCommand::Reset { apex: &shown };
     let reset = format!(
-        "run `tadoru zone witness reset {apex}`, which deletes the row and the copy, and start the \
+        "run `{command}`, which deletes the row and the copy, and start the \
          server: the zone transfers again and starts a new history at the serial of its primary"
     );
     let digest = zone.digest();
@@ -591,7 +622,7 @@ fn copy_checks(held: &ZoneAtHead, row: &state::WitnessRow) -> Result<(), String>
     if !zone::is_inside_bound(serial, row.first) {
         return Err(format!(
             "the copy of secondary zone {id} holds serial {serial}, at or past 2^31 from the first \
-             serial {} of {apex}. Run `tadoru zone witness reset {apex}`, which deletes the row and \
+             serial {} of {apex}. Run `{command}`, which deletes the row and \
              the copy, and start the server: the zone transfers again",
             row.first
         ));
@@ -650,16 +681,17 @@ fn way_past(
     (first, witness): (Serial, Serial),
     head: Option<Serial>,
 ) -> String {
-    let reset = format!("`tadoru zone witness reset {apex}`");
+    let reset = format!("`{}`", PrintedCommand::Reset { apex });
+    let raise = PrintedCommand::raise(apex);
     let thaw = format!("`tadoru zone thaw {id} --serial-bump`");
     match (raise_room(first, witness, head), head) {
         (Some((lowest, highest)), None) => format!(
-            "Run `tadoru zone witness raise {apex} <serial>` with the serial that its secondaries \
+            "Run `{raise}` with the serial that its secondaries \
              hold, from {lowest} to {highest}, and start the server: the start moves the zone past \
              it"
         ),
         (Some((lowest, highest)), Some(_)) => format!(
-            "Run `tadoru zone witness raise {apex} <serial>` with the serial that its secondaries \
+            "Run `{raise}` with the serial that its secondaries \
              hold, from {lowest} to {highest}, start the server, and thaw it with {thaw}"
         ),
         (None, None) => format!(
@@ -721,15 +753,19 @@ impl WitnessHandle<'_> {
         self.manager.next_start_decides()?;
         let opened = self.manager.open_for_command("reset", now.value())?;
         let rows = opened.store.read_all()?;
+        let protected = Protected::of(&rows.signing);
+        if protected.is_changing(&name) {
+            return Err(WitnessCommandError::Refused(open_change(&name)));
+        }
         let lost = opened.store.file()?.history_lost.is_some();
         let secondary = self.manager.secondary_holding(&wire)?;
         let held = rows.rows.iter().any(|row| row.apex == wire)
             || rows.past_bound.iter().any(|row| row.apex == wire);
         if !held {
-            let mut primaries_of_secondary = None;
+            let mut uncopied = None;
             if let Some((zone, primary)) = secondary {
                 let copy = self.manager.copy_cleanup(zone, &name, primary, lost);
-                primaries_of_secondary = Some(copy.primary.clone());
+                uncopied = Some((copy.zone.clone(), copy.primary.clone()));
                 // The quarantine row that a reset keeps: a reset again after one whose delete
                 // failed finds no copy, and its sync made the deletes durable, so it ends there.
                 let reset_before = rows.quarantine.iter().any(|row| row.apex == wire);
@@ -751,18 +787,13 @@ impl WitnessHandle<'_> {
                     });
                 }
             }
-            let raise = match (lost, primaries_of_secondary) {
-                // A secondary with no copy holds no EXPIRE, so its raise names one.
-                (true, Some(primary)) => format!(
-                    ". The serial witness was lost, and {name} is served by a secondary zone with \
-                     no copy on the disk. {}",
-                    secondaries::raise_way(&name.to_string(), &primary)
+            let raise = match lost {
+                true => format!(
+                    ". {}",
+                    self.manager
+                        .raise_after_loss(&protected, &name, uncopied, now.value())
                 ),
-                (true, None) => format!(
-                    ". The serial witness was lost, so run `tadoru zone witness raise {name} \
-                     <serial>` with the serial that its secondaries hold"
-                ),
-                (false, _) => String::new(),
+                false => String::new(),
             };
             return Err(WitnessCommandError::Refused(format!(
                 "the serial witness holds no row of {name}, so there is no history to start \
@@ -883,6 +914,55 @@ impl ConfigManager {
         Ok(Some((zone, primary)))
     }
 
+    /// The raise of `name` after a loss of the witness that took its row, in whole sentences.
+    /// `uncopied` is the secondary at the apex, with no copy.
+    fn raise_after_loss(
+        &self,
+        protected: &Protected,
+        name: &dns_proto::Name<'_>,
+        uncopied: Option<(zone::ZoneId, secondaries::PrimaryRead)>,
+        now: i64,
+    ) -> String {
+        let wire = name.wire().to_ascii_lowercase();
+        // A head that does not read gives no EXPIRE, so the raise then says the largest one.
+        let (heads, _) = self.heads_and_copies(Some(&wire), now).unwrap_or_default();
+        let held = heads
+            .iter()
+            .filter(|held| held.zone.wire() == wire)
+            .max_by_key(|held| held.zone.witnessed());
+        let candidate = held.map_or(Candidate::Nothing, ZoneAtHead::candidate);
+        let mut at = StoppedAt::of(protected, name, candidate, None);
+        let zone = uncopied.as_ref().map(|(zone, _)| zone);
+        if let Some(zone) = zone.or_else(|| held.map(|held| held.zone.id())) {
+            at = at.with_wrote(&self.roots.state.path, zone, name);
+        }
+        if let Some(way) = at.words(name, "The serial witness was lost, so ") {
+            return way;
+        }
+        let apex = name.to_string();
+        if let Some((_, primary)) = uncopied {
+            return format!(
+                "The serial witness was lost, and {name} is served by a secondary zone with no copy \
+                 on the disk. {}",
+                secondaries::raise_way(&apex, &primary)
+            );
+        }
+        let max_expire = needs_max_expire(candidate);
+        let raise = PrintedCommand::Raise {
+            apex: &apex,
+            serial: None,
+            max_expire,
+        };
+        let expire = match max_expire {
+            true => format!(". {EXPIRE_TO_GIVE}"),
+            false => String::new(),
+        };
+        format!(
+            "The serial witness was lost, so run `{raise}` with the serial that its secondaries \
+             hold{expire}"
+        )
+    }
+
     /// Delete `secondary.zone` and `secondary.checked` of the secondary `zone` at `apex`, whose row
     /// a reset forgot, and sync its directory. The caller holds the lock of the state root, so no
     /// server reads or writes the copy.
@@ -948,10 +1028,10 @@ impl WitnessHandle<'_> {
     /// hold, `max_expire`, or the EXPIRE of the SOA of the zone at the apex where it is left out. A
     /// new row takes F and W at `serial`. A row that exists keeps F, and takes W at `serial`, with
     /// W plus 1 still inside the bound. On a zone that is frozen or `freeze-uncertain`, `serial`
-    /// stays less than 2^31 - 1 ahead of H. `old_serials` is the arc that `--old-serials` states:
-    /// every serial that a secondary of the apex can still hold. The quarantine row takes it in
-    /// place of its arc, and `None` writes every serial. The server cannot check it, as it cannot
-    /// check `max_expire`.
+    /// stays less than 2^31 - 1 ahead of H, unless the zone is signed. `old_serials` is the arc
+    /// that `--old-serials` states: every serial that a secondary of the apex can still hold. The
+    /// quarantine row takes it in place of its arc, and `None` writes every serial. The server
+    /// cannot check it, as it cannot check `max_expire`.
     ///
     /// # Errors
     ///
@@ -976,14 +1056,24 @@ impl WitnessHandle<'_> {
             .iter()
             .find(|held| held.zone.witnessed() && held.zone.wire() == wire);
         let rows = opened.store.read_all()?;
+        let protected = Protected::of(&rows.signing);
+        if protected.is_changing(&name) {
+            return Err(WitnessCommandError::Refused(open_change(&name)));
+        }
+        let shown = name.to_string();
+        let reset = PrintedCommand::Reset { apex: &shown };
         if let Some(past) = rows.past_bound.iter().find(|row| row.apex == wire) {
             return Err(WitnessCommandError::Refused(format!(
                 "the serial witness holds serial {} for {name}, at or past 2^31 from its first \
-                 serial {}. Run `tadoru zone witness reset {name}` first",
+                 serial {}. Run `{reset}` first",
                 past.serial, past.first
             )));
         }
-        let head = at_apex.map_or(state::FreezeHead::NotFrozen, |held| held.head);
+        // The head is a serial of the source, and the serial of a signed zone does not count from it.
+        let head = match at_apex {
+            Some(held) if !protected.signs(&name, held.candidate()) => held.head,
+            _ => state::FreezeHead::NotFrozen,
+        };
         // The secondary with no copy at the apex, which the row names too.
         let uncopied = uncopied.first();
         let id = at_apex
@@ -1000,22 +1090,17 @@ impl WitnessHandle<'_> {
                 let way = match at_apex {
                     Some(held) if held.copied => format!(
                         "No raise past {} has room inside 2^31 from the first serial {}. Run \
-                         `tadoru zone witness reset {name}`, which deletes the row and the copy of \
+                         `{reset}`, which deletes the row and the copy of \
                          secondary zone {}, and start the server: the zone transfers again and \
                          starts a new history at the serial of its primary",
                         row.serial,
                         row.first,
                         held.zone.id()
                     ),
-                    Some(held) => way_past(
-                        held.zone.id(),
-                        &name.to_string(),
-                        (row.first, row.serial),
-                        frozen,
-                    ),
+                    Some(held) => way_past(held.zone.id(), &shown, (row.first, row.serial), frozen),
                     None => format!(
                         "No raise past {} has room inside 2^31 from the first serial {}. Run \
-                         `tadoru zone witness reset {name}` to start its history again on \
+                         `{reset}` to start its history again on \
                          purpose, then raise again",
                         row.serial, row.first
                     ),
@@ -1218,9 +1303,10 @@ impl WitnessHandle<'_> {
     /// `accept` at `now` by `actor`: the row of each zone of the running revision that the witness
     /// stops with `witness-fenced` or `witness-history-lost`, from its serial and its digest now,
     /// with `max_expire` as the largest EXPIRE that a secondary can hold, or the EXPIRE of its SOA.
-    /// A zone with a served row is left to the start. On a zone that is
-    /// frozen or `freeze-uncertain`, the serial is H. A zone that cannot be written is left out
-    /// with its reason, and the rest land in one audited command.
+    /// A zone with a served row is left to the start. On a zone that is frozen or
+    /// `freeze-uncertain`, the serial is H. A signed zone is left out with its raise, because its
+    /// files hold the serial of the source and not the one that it served. A zone that cannot be
+    /// written is left out with its reason, and the rest land in one audited command.
     ///
     /// # Errors
     ///
@@ -1242,6 +1328,7 @@ impl WitnessHandle<'_> {
             Some(row) => row.state == state::WitnessState::Fenced,
             None => lost && !rows.past_bound.iter().any(|past| past.apex == apex),
         };
+        let protected = Protected::of(&rows.signing);
         let mut writes: Vec<WitnessWrite> = Vec::new();
         let mut left_out = Vec::new();
         for held in heads.iter().filter(|held| held.zone.witnessed()) {
@@ -1249,6 +1336,19 @@ impl WitnessHandle<'_> {
             let apex = zone.wire();
             let row = rows.rows.iter().find(|row| row.apex == apex);
             if !stopped_by_witness(&apex) {
+                continue;
+            }
+            let at = StoppedAt::of(&protected, zone.apex(), held.candidate(), row);
+            let at = at.with_wrote(&self.manager.roots.state.path, zone.id(), zone.apex());
+            if let Some(way) = at.words(zone.apex(), "To lift its stop, ") {
+                left_out.push((
+                    zone.id().clone(),
+                    format!(
+                        "zone {} is signed, so its files do not say which serial its secondaries \
+                         hold. {way}",
+                        zone.id()
+                    ),
+                ));
                 continue;
             }
             let write = match accepted_write(held, row, writes.as_slice(), max_expire, now.value())
@@ -1276,13 +1376,22 @@ impl WitnessHandle<'_> {
             secondary.enabled && stopped_by_witness(&secondary.apex.wire().to_ascii_lowercase())
         }) {
             let why = secondary.copy.as_ref().err().map_or("", String::as_str);
-            let apex = secondary.apex.to_string();
+            let apex = secondary.apex.wire().to_ascii_lowercase();
+            let row = rows.rows.iter().find(|row| row.apex == apex);
+            let at = StoppedAt::of(&protected, &secondary.apex, Candidate::Nothing, row);
+            let way = at
+                .with_wrote(
+                    &self.manager.roots.state.path,
+                    &secondary.id,
+                    &secondary.apex,
+                )
+                .words(&secondary.apex, "To lift its stop, ")
+                .unwrap_or_else(|| raise_way(&secondary.apex.to_string(), &secondary.primary));
             left_out.push((
                 secondary.id.clone(),
                 format!(
-                    "secondary zone {} {why}, so accept has nothing to lift. {}",
-                    secondary.id,
-                    raise_way(&apex, &secondary.primary)
+                    "secondary zone {} {why}, so accept has nothing to lift. {way}",
+                    secondary.id
                 ),
             ));
         }

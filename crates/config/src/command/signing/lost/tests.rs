@@ -585,3 +585,27 @@ fn a_start_takes_nothing_for_granted() {
     let failed = run(&other, OpenedBy::Server { knows_keys: true }).unwrap_err();
     assert!(matches!(failed, WitnessStartError::Signing(_)), "{failed}");
 }
+
+/// The log of a lost witness counts the holds that this same start makes: `accept` leaves out the
+/// name of a key file. The control: with no key file, the log says nothing of a signed zone.
+/// Break: the log judges the rows from before the holds.
+#[cfg(debug_assertions)]
+#[test]
+fn the_log_of_a_lost_witness_knows_the_new_holds() {
+    for signed in [true, false] {
+        let dir = adopted(ZONE_META, &wide());
+        drop(start_with(&dir, NOW, Keys::default()));
+        state::testing::witness_dropped(&state_root(&dir)).unwrap();
+        let keys = match signed {
+            true => Keys::default().of("example-test", "example.test"),
+            false => Keys::default(),
+        };
+        let logs = crate::testing::logged(|| drop(start_with(&dir, NOW + 10, keys)));
+        assert!(logs.contains("the serial witness is lost"), "{logs}");
+        assert_eq!(
+            logs.contains("writes no row of a signed zone"),
+            signed,
+            "{logs}"
+        );
+    }
+}

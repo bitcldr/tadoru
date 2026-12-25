@@ -152,18 +152,20 @@ impl Keys {
         self.plan.word(apex, own)
     }
 
-    /// How a person ends each hold that stands after the restore of `restored`.
+    /// How a person ends each hold that stands after the restore of `restored`, and what `accept` does
+    /// for a signed zone.
     pub(super) fn hold_lines(
         &self,
         preflight: &config::WitnessPreflight,
         restored: &settings::Unserved,
         state_root: &Path,
     ) -> Vec<String> {
-        let Some(signing) = &preflight.signing else {
-            return Vec::new();
-        };
-        let facts = |apex: &[u8]| HeldFacts::after(preflight, apex);
-        self.steps(&signing.held, &facts, restored, state_root)
+        let mut lines: Vec<String> = preflight.signed_line(restored).into_iter().collect();
+        if let Some(signing) = &preflight.signing {
+            let facts = |apex: &[u8]| HeldFacts::after(preflight, apex);
+            lines.extend(self.steps(&signing.held, &facts, restored, state_root));
+        }
+        lines
     }
 
     /// The lines of the slots and of the holds of a published state file under the state root of

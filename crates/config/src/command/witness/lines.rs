@@ -8,7 +8,9 @@ use state::{
     WitnessState,
 };
 
+use super::way_out::{NO_ACCEPT_FOR_SIGNED, PrintedCommand};
 use super::{WitnessAccepted, WitnessCommandDone, WitnessListing};
+use crate::command::signing::guard::Protected;
 
 /// Who settles an audited command that the last run left, for the words of its line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,13 +190,24 @@ fn opened_lines(settled: &[SettledCommand]) -> Vec<String> {
     settled.iter().map(command_settle_line).collect()
 }
 
+/// What ends the stop of a row whose history has no serial left.
+fn until_reset(apex: &[u8], protected: &Protected) -> String {
+    let shown = apex_shown(apex);
+    match dns_proto::Name::parse(apex, 0) {
+        Ok((name, _)) if protected.is_changing(&name) => {
+            String::from("the server ends the open step of its signing")
+        }
+        _ => format!("`{}`", PrintedCommand::Reset { apex: &shown }),
+    }
+}
+
 impl WitnessListing {
     /// The lines that `tadoru zone witness list` prints: what stands of the witness, and for a store
     /// that reads, its store row, each row with its first and last serial, whether it has a digest,
     /// its state, its zone, its time and its largest EXPIRE, each row past the bound with its way
     /// out, and the end of the whole-zone time of each apex that has a quarantine row.
     pub fn lines(&self) -> Vec<String> {
-        let (file, rows, copies) = match self {
+        let (file, rows, copies, signed) = match self {
             Self::NotMade => {
                 return vec![String::from(
                     "the serial witness does not exist yet: no start of the server made it",
@@ -226,8 +239,14 @@ impl WitnessListing {
                      lost witness and makes it again"
                 )];
             }
-            Self::Read { file, rows, copies } => (file, rows, copies),
+            Self::Read {
+                file,
+                rows,
+                copies,
+                signed,
+            } => (file, rows, copies, signed),
         };
+        let protected = Protected::of(&rows.signing);
         let mut lines = vec![format!(
             "the serial witness was made at {}, lineage {}",
             utc_text(file.made_at.value()),
@@ -239,6 +258,9 @@ impl WitnessListing {
                  zone witness accept` or `tadoru zone witness raise`",
                 utc_text(lost.value())
             ));
+            if *signed {
+                lines.push(String::from(NO_ACCEPT_FOR_SIGNED));
+            }
         }
         if rows.rows.is_empty() && rows.past_bound.is_empty() {
             lines.push(String::from("it holds no row"));
@@ -271,9 +293,9 @@ impl WitnessListing {
             }
             if let Some(spent) = row.spent_at {
                 line.push_str(&format!(
-                    ", history spent at {}: its zone stops until `tadoru zone witness reset {}`",
+                    ", history spent at {}: its zone stops until {}",
                     utc_text(spent.value()),
-                    apex_shown(&row.apex)
+                    until_reset(&row.apex, &protected)
                 ));
             }
             lines.push(line);
@@ -282,8 +304,10 @@ impl WitnessListing {
             let apex = apex_shown(&row.apex);
             lines.push(format!(
                 "{apex}: first {}, serial {}, at or past 2^31 from its first serial: its zone \
-                 stops until `tadoru zone witness reset {apex}`",
-                row.first, row.serial
+                 stops until {}",
+                row.first,
+                row.serial,
+                until_reset(&row.apex, &protected)
             ));
         }
         lines.extend(rows.quarantine.iter().map(quarantine_line));

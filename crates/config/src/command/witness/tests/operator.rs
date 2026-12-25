@@ -10,7 +10,7 @@ use crate::telemetry::{SERIAL_MOVES, WITNESS_STOPS};
 
 /// What `run` logs at a warning and above, and the metrics that it records, in the text that
 /// `/metrics` serves.
-fn seen(run: impl FnOnce()) -> (String, String) {
+pub(super) fn seen(run: impl FnOnce()) -> (String, String) {
     let recorder = PrometheusBuilder::new().build_recorder();
     let handle = recorder.handle();
     let logged = metrics::with_local_recorder(&recorder, || crate::testing::logged(run));
@@ -412,7 +412,7 @@ fn the_gauges_reach_a_recorder_that_comes_after_the_witness_is_read() {
 /// of them starts with, and this fails.
 #[test]
 fn each_reason_of_a_stop_reads_as_its_word() {
-    let (_dir, _manager, live) = running(1);
+    let (dir, _manager, live) = running(1);
     let snapshot = live.load();
     let zone = snapshot
         .zones
@@ -422,26 +422,29 @@ fn each_reason_of_a_stop_reads_as_its_word() {
     let unread = state::StoreError::Refused {
         problem: String::from("the disk"),
     };
+    let none = crate::command::signing::guard::Protected::default();
+    let mut fenced = row(&rows_of(&dir), "lab.test").unwrap().clone();
+    fenced.state = WitnessState::Fenced;
     let reasons: Vec<(String, &str)> = vec![
         (
-            past_bound_reason(zone.apex(), Serial::new(1), Serial::new(1 << 31)),
+            past_bound_reason(zone.apex(), Serial::new(1), Serial::new(1 << 31), &none),
             STOP_BOUND,
         ),
         (
-            spent_reason(zone.apex(), Serial::new(1), Serial::new(5)),
+            spent_reason(zone.apex(), Serial::new(1), Serial::new(5), &none),
             STOP_BOUND,
         ),
         (unread_reason(&unread), STOP_WAITS),
         (
-            super::super::gate::stop_text(zone, None, zone::WitnessStop::Bound),
+            super::super::gate::stop_text(zone, None, zone::WitnessStop::Bound, &none),
             STOP_BOUND,
         ),
         (
-            super::super::gate::stop_text(zone, None, zone::WitnessStop::Fenced),
+            super::super::gate::stop_text(zone, Some(&fenced), zone::WitnessStop::Fenced, &none),
             STOP_FENCED,
         ),
         (
-            super::super::gate::stop_text(zone, None, zone::WitnessStop::HistoryLost),
+            super::super::gate::stop_text(zone, None, zone::WitnessStop::HistoryLost, &none),
             STOP_HISTORY_LOST,
         ),
         (

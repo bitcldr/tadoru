@@ -88,6 +88,7 @@ fn each_case_of_list_gives_its_words() {
         ..served.clone()
     };
     let listing = WitnessListing::Read {
+        signed: false,
         copies: Ok(Vec::new()),
         file,
         rows: WitnessRows {
@@ -130,6 +131,7 @@ fn each_case_of_list_gives_its_words() {
         ]
     );
     let empty = WitnessListing::Read {
+        signed: false,
         copies: Ok(Vec::new()),
         file: WitnessFile {
             history_lost: None,
@@ -151,6 +153,7 @@ fn the_line_of_a_quarantine_row_names_what_passes_its_arc() {
     let half = 1_u32 << 31;
     let line = |old: state::OldSerials| {
         let listing = WitnessListing::Read {
+            signed: false,
             copies: Ok(Vec::new()),
             file: WitnessFile {
                 made_at: UnixSeconds::new(NOW),

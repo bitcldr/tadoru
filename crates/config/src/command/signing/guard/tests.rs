@@ -25,7 +25,7 @@ const SIGNING: &str = "[signing]\nenabled = true\n";
 const ID: &str = "example-test";
 
 #[cfg(debug_assertions)]
-fn signed_meta() -> String {
+pub(in crate::command) fn signed_meta() -> String {
     format!("{ZONE_META}{SIGNING}")
 }
 

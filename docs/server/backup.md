@@ -820,13 +820,21 @@ print the steps that end each hold, in order. They depend on the key file at its
 The serial witness can stop the zone too. The steps then name its command first, with the server
 stopped: `tadoru zone witness raise` where the zone is fenced or has no row after a loss, and
 `tadoru zone witness reset` where its history has no serial left for a raise. For a fenced zone, the
-step gives the range of serials that the raise takes. If a secondary holds a serial that no serial of
-the range is past, run the reset first, and then the raise. A frozen zone is thawed before you end its
-signing. The step gives the thaw `--serial-bump` where the serial witness needs a new serial. Where a
-damaged frame follows the freeze in the journal of the zone, the start stops the zone, and after a
-restore no thaw and no command of the journal takes it. The steps then move the journal to another
-name, and make an empty one with `tadoru zone journal remake`. The commands `tadoru zone signing` that
-the steps name come with the build that signs zones.
+raise has a serial 10,000 past the last one that the serial witness has, or the last serial with
+room. This serial is an estimate, so ask each secondary for its SOA. After the raise, the zone
+serves the serial one past the one that you give. That serial has to be ahead of the serial of each
+secondary: 1 to 2147483647 past it, where 0 follows 4294967295. If the range of the step has no such
+serial, run the reset first, and then the raise. If no serial is ahead of all of them, a secondary
+needs a fresh transfer, so delete its copy of the zone there. For a zone with no row, the step has
+no number. It names the serials that this node wrote for the zone, which are no proof of what a
+secondary holds. Where the server serves no zone at the name, the raise needs `--max-expire` too.
+`tadoru zone witness accept` writes no row of a signed zone, because the files hold the serial of
+the source. A frozen zone is thawed before you end its signing. The step gives the thaw
+`--serial-bump` where the serial witness needs a new serial. Where a damaged frame follows the
+freeze in the journal of the zone, the start stops the zone, and after a restore no thaw and no
+command of the journal takes it. The steps then move the journal to another name, and make an empty
+one with `tadoru zone journal remake`. The commands `tadoru zone signing` that the steps name come
+with the build that signs zones.
 
 A restore that stopped can have put a key in place. A restore over it keeps that key, says that it is
 not known to be of this node, and holds its zone.
@@ -947,6 +955,9 @@ the server stopped, run `tadoru zone journal cut` or `tadoru zone journal remake
 `tadoru zone journal settle-freeze` with `--not-frozen`, or with `--frozen-at <serial>` where the
 zone was frozen. Then restore. For a zone that is not here, or that runs as a stub, the way out is
 the one of the list above. Each refusal names the zone, and comes before anything is replaced.
+
+For a zone with a signing policy, only a damaged frame after a freeze out of reach refuses the restore,
+because the thaw of such a zone counts from its source alone.
 
 A restore reads each journal file of the state root to find a freeze. It reads only a regular
 file, and it follows no link at the journal, at the folder of its zone or at `zones`. A named pipe,
@@ -1493,7 +1504,8 @@ On a new machine, with no witness of its own, the restore makes one with the mar
 history. So each restored zone comes in fenced, and answers SERVFAIL until `tadoru zone witness
 accept` or `raise` with the server stopped. The machine cannot tell which serials the secondaries of
 the old one hold. Read them with `dig soa @secondary <apex>`, and `raise` an apex where a secondary
-holds a serial ahead of the zone. An archive of a node whose witness was lost carries that mark,
+holds a serial ahead of the zone. For a signed zone, only `raise` ends the stop. An archive of a node
+whose witness was lost carries that mark,
 and a restore keeps it. An archive with no copy and no mark onto a node with no witness and no
 mark makes none. The next start is a first start, which starts the history of each zone at the
 serial that it serves. A lone `state.sqlite-wal`, `-shm` or `-journal` with no state file says

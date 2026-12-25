@@ -20,6 +20,7 @@ use super::remake::{JournalCommandError, Prepared, Work, hex};
 use crate::command::ConfigManager;
 use crate::command::StoppedHandle;
 use crate::command::journal::updates::{Append, Bound, ReadFor, Stop, command_digest};
+use crate::command::signing::guard::Protected;
 
 pub use state::Stated;
 
@@ -839,7 +840,9 @@ impl ConfigManager {
                 .iter()
                 .find(|row| row.apex == apex && row.spent_at.is_some())
                 .map(|row| {
-                    crate::command::witness::spent_reason(zone.apex(), row.first, row.serial)
+                    let protected = Protected::of(&rows.signing);
+                    let (first, serial) = (row.first, row.serial);
+                    crate::command::witness::spent_reason(zone.apex(), first, serial, &protected)
                 }),
             _ => None,
         };
@@ -861,11 +864,13 @@ impl ConfigManager {
             }
             _ => return NextStart::Unknown,
         };
+        let protected = Protected::of(&rows.signing);
         if let Some(past) = rows.past_bound.iter().find(|row| row.apex == apex) {
             return NextStart::Stopped(vec![crate::command::witness::past_bound_reason(
                 zone.apex(),
                 past.first,
                 past.serial,
+                &protected,
             )]);
         }
         let row = rows.rows.iter().find(|row| row.apex == apex);
@@ -902,7 +907,7 @@ impl ConfigManager {
             (zone::Judgment::MovePast { .. }, None) => NextStart::Unknown,
             (zone::Judgment::Stop(stop), row) => {
                 NextStart::Stopped(vec![crate::command::witness::judged_stop_reason(
-                    &zone, row, stop, frozen, candidate,
+                    &zone, row, stop, frozen, candidate, &protected,
                 )])
             }
         }

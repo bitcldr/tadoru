@@ -9,6 +9,7 @@
 //! EXPIRE of its SOA after the clamps, or the time from its transfer to the deadline that its load
 //! set, where that is longer.
 
+use crate::command::witness::way_out::PrintedCommand;
 use std::net::SocketAddr;
 use std::path::Path;
 
@@ -354,8 +355,13 @@ pub(in crate::command) fn raise_way(apex: &str, primary: &PrimaryRead) -> String
             )
         }
     };
+    let raise = PrintedCommand::Raise {
+        apex,
+        serial: None,
+        max_expire: true,
+    };
     format!(
-        "Run `tadoru zone witness raise {apex} <serial> --max-expire <seconds>` with the serial that \
+        "Run `{raise}` with the serial that \
          its primary serves now, read {read}.{after} As <seconds>, give the largest SOA EXPIRE that \
          a secondary of this node can hold for {apex}: the EXPIRE of that SOA, or the refresh plus \
          the retry of this node where that is longer"
@@ -370,13 +376,27 @@ pub(in crate::command) fn raise_way(apex: &str, primary: &PrimaryRead) -> String
 pub(in crate::command) fn secondaries_in_generation(
     generation: &Path,
 ) -> Option<Vec<(ZoneId, Name<'static>)>> {
+    let mut found = Vec::new();
+    each_meta(generation, &mut |id, meta| {
+        if let Some(apex) = secondary_apex(meta) {
+            found.push((id, apex));
+        }
+    })?;
+    Some(found)
+}
+
+/// Call `visit` with the id and the `zone.toml` of each zone of the generation in `generation`, as
+/// [`secondaries_in_generation`] opens them. A `zone.toml` that cannot be read is passed over.
+pub(in crate::command) fn each_meta(
+    generation: &Path,
+    visit: &mut dyn FnMut(ZoneId, &[u8]),
+) -> Option<()> {
     let top = crate::walk::Directory::root(generation).ok()?;
     let zones = match top.open(std::ffi::OsStr::new(crate::ZONES_DIR)) {
         Ok(zones) => zones,
-        Err(crate::walk::Refused::Missing(_)) => return Some(Vec::new()),
+        Err(crate::walk::Refused::Missing(_)) => return Some(()),
         Err(_) => return None,
     };
-    let mut found = Vec::new();
     for name in zones.names().ok()? {
         let Some(id) = name
             .ok()
@@ -399,11 +419,9 @@ pub(in crate::command) fn secondaries_in_generation(
         else {
             continue;
         };
-        if let Some(apex) = secondary_apex(&bytes) {
-            found.push((id, apex));
-        }
+        visit(id, &bytes);
     }
-    Some(found)
+    Some(())
 }
 
 /// The apex of the `zone.toml` with the bytes `meta`, where it says `kind = "secondary"`,

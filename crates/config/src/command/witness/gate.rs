@@ -17,8 +17,10 @@ use tadoru_core::CommandId;
 use zone::{ContentDigest, Judgment, MoveReason, RowState, WitnessStop, Witnessed};
 
 use super::super::{CommandError, ConfigManager};
+use super::way_out::{PrintedCommand, StoppedAt, reset_way};
 use super::{Held, STOP_BOUND, STOP_FENCED, STOP_HISTORY_LOST, STOP_WAITS, apex_of, witnessed};
 use crate::command::journal::updates::Head;
+use crate::command::signing::guard::{Candidate, Protected};
 
 /// Why a zone waits for the witness before it serves.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,9 +286,10 @@ impl BoundLine {
     /// Log the line.
     pub(in crate::command) fn log(&self) {
         let way_out = format!(
-            "stop the server, and run `tadoru zone witness reset {}` to start the history of the \
-             apex again on purpose",
-            self.apex
+            "stop the server, and run `{}` to start the history of the apex again on purpose",
+            PrintedCommand::Reset {
+                apex: &self.apex.to_string()
+            }
         );
         tracing::error!(
             zone = %self.zone,
@@ -309,8 +312,9 @@ pub(in crate::command) fn judged_stop_reason(
     stop: WitnessStop,
     frozen: bool,
     candidate: Serial,
+    protected: &Protected,
 ) -> String {
-    let mut reason = stop_text(zone, row, stop);
+    let mut reason = stop_text(zone, row, stop, protected);
     if let (true, WitnessStop::Bound, Some(row)) = (frozen, stop, row)
         && !zone::thaw_reaches(candidate, row.serial)
     {
@@ -334,7 +338,7 @@ impl Held {
         row: Option<&WitnessRow>,
         stop: WitnessStop,
     ) -> String {
-        stop_text(zone, row, stop)
+        stop_text(zone, row, stop, &self.signing)
     }
 
     /// The judgment of `zone` against its row at `now`, with the scheme `scheme`, and what the
@@ -376,7 +380,8 @@ impl Held {
                 })
             }
             Judgment::Stop(stop) => {
-                let reason = judged_stop_reason(zone, row, stop, frozen, candidate.0);
+                let reason =
+                    judged_stop_reason(zone, row, stop, frozen, candidate.0, &self.signing);
                 Gated::Stop(
                     reason,
                     (stop == WitnessStop::Bound).then(|| BoundLine::of(zone, row)),
@@ -579,32 +584,71 @@ impl ConfigManager {
     }
 }
 
-/// [`Held::stop_text`], which reads nothing of the witness that the process holds.
-pub(super) fn stop_text(zone: &zone::Zone, row: Option<&WitnessRow>, stop: WitnessStop) -> String {
+/// The reason of the stop of `candidate` at `name` by its row alone: the fenced `row`, or no row in a
+/// store that lost its history. The start, a generation and the preview of a restore share it.
+pub(super) fn row_stop_text(
+    name: &dns_proto::Name<'_>,
+    candidate: Candidate<'_>,
+    row: Option<&WitnessRow>,
+    protected: &Protected,
+) -> String {
+    let apex = name.to_string();
+    let raise = PrintedCommand::raise(&apex);
+    let signed =
+        StoppedAt::of(protected, name, candidate, row).words(name, "Stop the server, and ");
+    match row {
+        Some(_) => {
+            let way = signed.unwrap_or_else(|| {
+                format!(
+                    "Stop the server, and run `tadoru zone witness accept`, or `{raise}` with the \
+                     serial that its secondaries hold"
+                )
+            });
+            format!(
+                "{STOP_FENCED}: the row of {name} in the serial witness came from a restore, and \
+                 nothing says which serials its secondaries hold. {way}"
+            )
+        }
+        None => {
+            let way = signed.unwrap_or_else(|| {
+                format!(
+                    "Stop the server, and run `{raise}` with the serial that its secondaries hold, \
+                     or `tadoru zone witness accept` where none holds a serial ahead of the one \
+                     that the zone serves now"
+                )
+            });
+            format!(
+                "{STOP_HISTORY_LOST}: the serial witness was lost, so nothing says which serials \
+                 {name} served. {way}"
+            )
+        }
+    }
+}
+
+/// [`Held::stop_text`], which reads nothing of the witness that the process holds but `protected`.
+pub(super) fn stop_text(
+    zone: &zone::Zone,
+    row: Option<&WitnessRow>,
+    stop: WitnessStop,
+    protected: &Protected,
+) -> String {
     let name = zone.apex();
-    let (first, witness) = row.map_or((Serial::new(0), Serial::new(0)), |row| {
-        (row.first, row.serial)
-    });
+    let candidate = Candidate::Zone(zone);
     match stop {
-        WitnessStop::Bound => format!(
-            "{STOP_BOUND}: zone {} serves serial {}, and the serial witness holds the first \
+        WitnessStop::Bound => {
+            let (first, witness) = row.map_or((Serial::new(0), Serial::new(0)), |row| {
+                (row.first, row.serial)
+            });
+            format!(
+                "{STOP_BOUND}: zone {} serves serial {}, and the serial witness holds the first \
                  serial {first} and the serial {witness} for {name}: the zone cannot serve or \
-                 move inside 2^31 from its first serial, so it serves nothing. Stop the server, \
-                 and run `tadoru zone witness reset {name}` to start its history again on purpose",
-            zone.id(),
-            zone.soa().serial
-        ),
-        WitnessStop::Fenced => format!(
-            "{STOP_FENCED}: the row of {name} in the serial witness came from a restore, and \
-                 nothing says which serials its secondaries hold. Stop the server, and run \
-                 `tadoru zone witness accept`, or `tadoru zone witness raise {name} <serial>` \
-                 with the serial that its secondaries hold"
-        ),
-        WitnessStop::HistoryLost => format!(
-            "{STOP_HISTORY_LOST}: the serial witness was lost, so nothing says which serials \
-                 {name} served. Stop the server, and run `tadoru zone witness raise {name} \
-                 <serial>` with the serial that its secondaries hold, or `tadoru zone witness \
-                 accept` where none holds a serial ahead of the one that the zone serves now"
-        ),
+                 move inside 2^31 from its first serial, so it serves nothing. {}",
+                zone.id(),
+                zone.soa().serial,
+                reset_way(name, protected)
+            )
+        }
+        WitnessStop::Fenced => row_stop_text(name, candidate, row, protected),
+        WitnessStop::HistoryLost => row_stop_text(name, candidate, None, protected),
     }
 }

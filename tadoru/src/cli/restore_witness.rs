@@ -584,7 +584,7 @@ pub(super) fn preflight(
             &scratch(staged, "witness-preflight")?,
         )
         .map_err(|refused| refused_with_lines(refused, run))?;
-    judged(roots, staged, (&node_at, run), (&preflight, keys))?;
+    let signed_line = judged(roots, staged, (&node_at, run), (&preflight, keys))?;
     let witness = kept_or_lost(preflight.decision(UnixSeconds::new(now)), unknown, now);
     let accounts = staged.accounts();
     let query_log_part = staged.query_log_part();
@@ -616,6 +616,7 @@ pub(super) fn preflight(
     let mut restored = merging
         .merge_built(&node.store)
         .map_err(|refused| refused_with_lines(refused, run))?;
+    restored.signed_line = signed_line;
     if absent && let Some(state::WitnessFound::Lost { moved }) = &restored.found {
         restored.found = Some(state::WitnessFound::Unowned {
             moved: moved.clone(),
@@ -741,13 +742,14 @@ fn kept_ledger_checked(node: &state::NodeCopy) -> Result<(), String> {
 
 /// The thaws of the restored revision and the frozen journals, judged against the rows after the
 /// restore from the ledgers of the preflight: L, the ledger that the restore puts in place, and
-/// N, the copy of the ledger of this node at `node_at`. It prints the lines of the preflight.
+/// N, the copy of the ledger of this node at `node_at`. It prints the lines of the preflight, and
+/// gives the line of the signed zones that a lost history stops, for the lines of the merge.
 fn judged(
     roots: &Roots,
     staged: &state::backup::Staged,
     (node_at, run): (&Path, super::restore::Run),
     (preflight, keys): (&config::WitnessPreflight, &Keys),
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let put_back = match super::restore::carries_ledger(&staged.manifest) {
         true => staged.directory.path().join("state"),
         false => node_at.to_path_buf(),
@@ -792,8 +794,9 @@ fn judged(
         if !refused.is_empty() {
             return Err(refused.join("\n"));
         }
+        return Ok(preflight.signed_line(&restored));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Each thaw of revision `revision`, the revision that the restore puts back, that no journal here

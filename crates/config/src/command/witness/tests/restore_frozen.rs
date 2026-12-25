@@ -15,10 +15,10 @@ use crate::command::witness::{
 };
 
 /// The serial at which [`frozen_node`] freezes `lab.test`.
-const HEAD: u32 = 3;
+pub(super) const HEAD: u32 = 3;
 
 /// `lab.test` frozen at [`HEAD`] by its journal, with the server stopped.
-fn frozen_node() -> tempfile::TempDir {
+pub(super) fn frozen_node() -> tempfile::TempDir {
     let dir = seeded_pair();
     let (manager, live, _) = a_start(&dir, NOW);
     freeze(&manager, "lab-test", NOW + 10);
@@ -27,7 +27,7 @@ fn frozen_node() -> tempfile::TempDir {
 }
 
 /// The journal of `lab.test` in `dir`.
-fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
+pub(super) fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
         .join(crate::ZONES_DIR)
         .join("lab-test")
@@ -35,14 +35,14 @@ fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
 }
 
 /// The running revision of `dir`, as the revision that a restore puts back.
-fn revision_of(dir: &tempfile::TempDir) -> settings::Unserved {
+pub(super) fn revision_of(dir: &tempfile::TempDir) -> settings::Unserved {
     let manager = ConfigManager::open(&roots_of(dir)).unwrap();
     let running = manager.generations.current().unwrap().unwrap();
     manager.snapshot_of(running).unwrap()
 }
 
 /// A preflight that leaves a witness, with a served row for each apex of `rows` at its serial.
-fn preflight_of(rows: &[(&str, u32)]) -> WitnessPreflight {
+pub(super) fn preflight_of(rows: &[(&str, u32)]) -> WitnessPreflight {
     let rows: BTreeMap<Vec<u8>, RestoredRow> = rows
         .iter()
         .map(|(apex, serial)| {
@@ -76,7 +76,7 @@ fn preflight_of(rows: &[(&str, u32)]) -> WitnessPreflight {
 }
 
 /// The serial 2^31 - 1 ahead of [`HEAD`], the nearest that no thaw frame from it passes.
-const FAR: u32 = HEAD.wrapping_add((1 << 31) - 1);
+pub(super) const FAR: u32 = HEAD.wrapping_add((1 << 31) - 1);
 
 /// [`frozen_node`] after a thaw of `lab.test` at its serial, so its journal reads whole and thawed.
 fn thawed_node() -> tempfile::TempDir {
@@ -90,7 +90,7 @@ fn thawed_node() -> tempfile::TempDir {
 
 /// The check of the journals of `dir` against the revision of `dir` and `preflight`, with the
 /// manager of `dir` where `manager`.
-fn checked(
+pub(super) fn checked(
     dir: &tempfile::TempDir,
     preflight: &WitnessPreflight,
     manager: bool,
@@ -110,7 +110,7 @@ fn past_bound_of(apex: &str, serial: u32) -> WitnessPreflight {
 }
 
 /// Append a damaged tail to the journal of `lab.test`, after its whole frames.
-fn damage_tail(dir: &tempfile::TempDir) {
+pub(super) fn damage_tail(dir: &tempfile::TempDir) {
     let mut bytes = std::fs::read(lab_journal(dir)).unwrap();
     bytes.extend_from_slice(&[0xff; 64]);
     std::fs::write(lab_journal(dir), &bytes).unwrap();

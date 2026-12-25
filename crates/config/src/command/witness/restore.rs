@@ -26,6 +26,8 @@ use state::{
 
 use super::hooks;
 use super::lines::{Settler, apex_shown, content_words, settle_line};
+use super::way_out::{NO_ACCEPT_FOR_SIGNED, PrintedCommand};
+use crate::command::signing::guard::{Candidate, Protected};
 
 /// Why the serial witness refused a restore, with the way out of each. A refusal of the preflight
 /// of a first run comes before the mark of the restore, so nothing was replaced.
@@ -207,6 +209,24 @@ impl WitnessPreflight {
         }
     }
 
+    /// Whether the restore leaves a hold of the signed zone at `apex`.
+    fn holds(&self, apex: &[u8]) -> bool {
+        let signing = self.signing.as_ref();
+        signing.is_some_and(|signing| signing.held.iter().any(|hold| hold.apex == apex))
+    }
+
+    /// The line that a restore of `restored` adds where a lost history stops each zone with no row and
+    /// one of them is signed.
+    pub fn signed_line(&self, restored: &settings::Unserved) -> Option<String> {
+        let stops = |zone: &zone::Zone| {
+            let apex = super::apex_of(zone);
+            let signed = Candidate::Zone(zone).is_signed() || self.holds(&apex);
+            signed && !self.rows.contains_key(&apex) && !self.past_bound.contains_key(&apex)
+        };
+        let told = self.witnessed && self.lost && restored.zones.iter().any(stops);
+        told.then(|| String::from(NO_ACCEPT_FOR_SIGNED))
+    }
+
     /// The row of the apex `apex` after the restore, as the judgment reads it, for the build of a
     /// catalog zone of the revision that the restore puts back ([`settings::zones::Rows`]). `None`
     /// where the apex has no row there, or a row past the bound.
@@ -243,6 +263,9 @@ pub struct WitnessRestored {
     pub merge: Option<WitnessMerge>,
     /// What the restore did with the holds and the decisions of the signing, where a store stands.
     pub signing: Option<RestoredSigning>,
+    /// What the preflight says of the signed zones ([`WitnessPreflight::signed_line`]), which the
+    /// caller puts here, because the merge does not read the restored revision.
+    pub signed_line: Option<String>,
     /// Whether the restore wrote the mark `witness_since` into the restored ledger, or found it.
     pub marked: bool,
 }
@@ -624,6 +647,7 @@ impl WitnessRestore<'_> {
                 settled: Vec::new(),
                 merge: None,
                 signing: None,
+                signed_line: None,
                 marked: false,
             });
         };
@@ -661,6 +685,7 @@ impl WitnessRestore<'_> {
             settled: Vec::new(),
             merge,
             signing: Some(signing),
+            signed_line: None,
             marked: true,
         })
     }
@@ -1050,6 +1075,7 @@ impl WitnessRestored {
         if let Some(merge) = &self.merge {
             lines.extend(merge_lines(merge, false));
         }
+        lines.extend(self.signed_line.clone());
         if let Some(signing) = &self.signing {
             lines.extend(signing_lines(signing, false));
         }
@@ -1157,8 +1183,15 @@ fn signing_lines(signing: &RestoredSigning, preview: bool) -> Vec<String> {
 /// `copy` and less than 2^31 past it.
 fn past_copy_way_out(apex: &str, witness: Serial, copy: Serial) -> String {
     let past = copy.plus(1);
-    let reset = format!("`tadoru zone witness reset {apex}`");
-    let raise = |serial: Serial| format!("`tadoru zone witness raise {apex} {serial}`");
+    let reset = format!("`{}`", PrintedCommand::Reset { apex });
+    let raise = |serial: Serial| {
+        let raise = PrintedCommand::Raise {
+            apex,
+            serial: Some(serial),
+            max_expire: false,
+        };
+        format!("`{raise}`")
+    };
     match copy.distance_from(witness) < (1 << 31) - 2 {
         true => format!(
             "with the server stopped, run {reset}, then {}, and start the server",
@@ -1313,8 +1346,15 @@ pub fn restore_judgments(
             apex: name.to_string(),
             outcome: RestoreOutcome::Stops(reason),
         };
+        // The steps of a hold say all of a held zone.
+        if preflight.holds(&apex) {
+            continue;
+        }
+        // A restore ends each open change of the signing, so the row of no apex belongs to one.
+        let protected = Protected::default();
         if let Some((first, serial)) = preflight.past_bound.get(&apex) {
-            judged.push(stop(super::past_bound_reason(name, *first, *serial)));
+            let reason = super::past_bound_reason(name, *first, *serial, &protected);
+            judged.push(stop(reason));
             continue;
         }
         let row = preflight.rows.get(&apex).map(|row| state::WitnessRow {
@@ -1331,7 +1371,18 @@ pub fn restore_judgments(
         });
         // The mark of a spent history stops the zone, whatever its text, as the start stops it.
         if let Some(row) = row.as_ref().filter(|row| row.spent_at.is_some()) {
-            judged.push(stop(super::spent_reason(name, row.first, row.serial)));
+            let reason = super::spent_reason(name, row.first, row.serial, &protected);
+            judged.push(stop(reason));
+            continue;
+        }
+        let candidate = Candidate::Zone(zone);
+        if candidate.is_signed() {
+            // The serial and the records of the source say nothing of what the zone serves.
+            let fenced = |row: &state::WitnessRow| row.state == state::WitnessState::Fenced;
+            if row.as_ref().map_or(preflight.lost, fenced) {
+                let reason = super::gate::row_stop_text(name, candidate, row.as_ref(), &protected);
+                judged.push(stop(reason));
+            }
             continue;
         }
         let held = row.as_ref().and_then(super::witnessed_of);
@@ -1370,7 +1421,8 @@ pub fn restore_judgments(
                 },
             }),
             zone::Judgment::Stop(why) => {
-                judged.push(stop(super::gate::stop_text(zone, row.as_ref(), why)));
+                let reason = super::gate::stop_text(zone, row.as_ref(), why, &protected);
+                judged.push(stop(reason));
             }
         }
     }

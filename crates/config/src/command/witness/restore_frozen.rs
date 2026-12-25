@@ -17,6 +17,7 @@ use zone::Origin;
 
 use super::super::ConfigManager;
 use super::WitnessPreflight;
+use crate::command::signing::guard::Candidate;
 
 /// A journal of the state root that refuses a restore, with the way out.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,11 +196,14 @@ impl ConfigManager {
 /// rows `preflight` gives: a journal of a zone of the operator in `restored`, by its id, whose apex
 /// in `restored` has a row after the restore, and that ends in a freeze whose head that row leaves
 /// out of reach of a thaw frame, or that does not say whether it ends in one. A row behind the head
-/// needs nothing of the thaw, since any serial ahead of the head is ahead of it. A journal of a
-/// zone id that `restored` does not hold is not checked: a later revision that makes the zone over
-/// it judges it. A row past the bound counts as a row: the zone stops `witness-bound` after the
-/// restore, and its reset keeps that serial, which a thaw from the head must still pass. Nothing
-/// where no witness stands after the restore.
+/// needs nothing of the thaw, since any serial ahead of the head is ahead of it. A zone with a
+/// signing policy refuses only by a freeze out of reach that a damaged frame follows, because no
+/// command brings that journal back after the restore. In each other case its thaw counts from its
+/// source alone, and its row is of the signed serial. A journal of a zone id that `restored` does
+/// not hold is not checked: a later revision that makes the zone over it judges it. A row past the
+/// bound counts as a row: the zone stops `witness-bound` after the restore, and its reset keeps
+/// that serial, which a thaw from the head must still pass. Nothing where no witness stands after
+/// the restore.
 ///
 /// A journal whose whole frames read thawed and whose last frame is damaged can have lost a freeze
 /// there, so it does not say. A whole thawed journal that a cut or a remake made without reading
@@ -328,5 +332,15 @@ pub fn frozen_past_restore(
             });
         }
     }
+    let signed = |id: &zone::ZoneId| {
+        restored
+            .zones
+            .iter()
+            .any(|zone| zone.id() == id && Candidate::Zone(zone).is_signed())
+    };
+    refused.retain(|refusal| {
+        matches!(refusal, FrozenPastRestore::PastReach { damaged: true, .. })
+            || !signed(refusal.zone())
+    });
     refused
 }

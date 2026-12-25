@@ -1493,6 +1493,16 @@ writes the others in one command, and then exits 1. It changes nothing, and exit
 is stopped so. On a zone that is frozen or `freeze-uncertain`, it writes the serial at the head of
 the journal.
 
+`accept` writes no row of a zone that this server signs, or that it served signed before. The files
+of such a zone hold the serial of its source, and the zone served another one. So `accept` leaves
+the zone out, prints its `raise`, and exits 1. No build signs a zone yet, so no zone is left out for
+this cause now. The `raise` has a serial where the witness has a row: 10,000 past the last serial of
+the row, or the last serial with room where that is nearer. This serial is an estimate. Where the
+witness has no row, the command has `<serial>` in the place of the serial. To find the serial, ask
+each secondary for the SOA of the zone. After the raise, the zone serves the serial one past the one
+that you give, and that one has to be ahead of the serial of each secondary. If no serial is ahead
+of all of them, a secondary needs a fresh transfer.
+
 `zone witness raise <APEX> <SERIAL>` writes the row of one apex at a serial ahead of its row, with
 no digest. Run it with the serial that the secondaries of the apex hold. Read it from a secondary,
 as with `dig soa @secondary home.arpa`. The server cannot check it. The next start moves the zone at
@@ -1500,8 +1510,12 @@ the apex past it. For an apex with no row, the serial is its first and its last 
 with a row, the first serial stays, and the serial must leave one more serial inside 2^31 from it.
 From a first serial of 0, the highest that it takes is 2^31 - 2. On a zone that is frozen or
 `freeze-uncertain`, the serial must also stay less than 2^31 - 1 ahead of the head of its journal.
-The refusal names the thaw first. It refuses a row at or past 2^31 from its first serial, and names
+The refusal names the thaw first. This last rule does not hold for a signed zone, because the journal
+has the serials of its source. `raise` refuses a row at or past 2^31 from its first serial, and names
 `reset`.
+
+`raise`, `reset` and `accept` change no row of an apex while a step of its signing is open. They say
+that the server must run first, which ends the step.
 
 `zone witness reset <APEX>` starts the history of one apex again on purpose. The first serial of its
 row becomes its last serial, which lifts a stop at the end of its history. Where no zone of the
