@@ -173,14 +173,12 @@ fn a_link_a_directory_or_a_pipe_is_no_record() {
     assert!(unusable(dir.path()).contains("not a regular file"));
     std::fs::remove_dir(&path).unwrap();
 
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        &path,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::from_raw_mode(0o600),
-        0,
-    )
-    .unwrap();
+    // rustix has no `mknodat` on macOS, so the tool makes the pipe.
+    let made = std::process::Command::new("mkfifo")
+        .arg(&path)
+        .status()
+        .expect("mkfifo runs on every Unix");
+    assert!(made.success(), "mkfifo said {made}");
     assert!(unusable(dir.path()).contains("not a regular file"));
 }
 

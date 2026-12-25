@@ -10,6 +10,9 @@ mod pass;
 /// A list of bytes whose source the save takes away survives a stop.
 mod owed;
 
+/// A rename in case alone, and back.
+mod case;
+
 /// A whole file and a hand edit with a setting of transfers over TLS of a wrong shape.
 mod xot_words;
 

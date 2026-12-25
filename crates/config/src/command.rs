@@ -6678,6 +6678,22 @@ impl ConfigManager {
             .map(|entry| (entry.path.clone(), entry.digest))
             .collect();
         let mut waiting = Waiting::new(self, &digests, generation.revision);
+        // On a disk that ignores case, the old name of a file that was renamed in case alone still
+        // finds the file. Its entry goes, or a rename back to it reads as this server's own text,
+        // and the removal of the new name then takes the file with it. Before the rest, because a
+        // step that fails leaves the record as it is by then.
+        // The record of a file of a frozen zone stays, as the file does, until the thaw.
+        let renamed: Vec<PathBuf> = written
+            .paths()
+            .filter(|path| renamed_in_case(root, path, &digests) && waiting.waits(path).is_none())
+            .map(|path| path.to_path_buf())
+            .collect();
+        if recording && !renamed.is_empty() {
+            for path in renamed {
+                written.remove(&path);
+            }
+            written.write(state)?;
+        }
         for entry in &generation.manifest {
             wanted.insert(entry.path.clone());
 
@@ -6896,8 +6912,11 @@ impl ConfigManager {
         let stale: Vec<PathBuf> = written
             .paths()
             .filter(|path| {
-                // A path that cannot be looked at keeps its record, which forgets nothing.
-                !wanted.contains(path) && !crate::walk::there_below(root, path).unwrap_or(true)
+                // A path that cannot be looked at keeps its record, which forgets nothing. A file
+                // can also be renamed in case alone while this projection runs.
+                !wanted.contains(path)
+                    && (!crate::walk::there_below(root, path).unwrap_or(true)
+                        || renamed_in_case(root, path, &digests))
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -6956,6 +6975,22 @@ const RESCUED: &str = state::backup::COPIES;
 /// thousand copies of one file is somebody's runaway loop. Past them no copy is kept, and the edit
 /// stays in its file, because a copy written over another is the loss this prevents.
 const COPIES: usize = 10_000;
+
+/// Whether `path`, which this server recorded and the running generation does not hold, is the old
+/// name of a file that was renamed in ASCII case alone: the generation holds the same path in
+/// another case, and no entry of the disk has the name of `path` any more. A file that is still
+/// there under its own name is no such one, and neither is a path that cannot be looked at.
+fn renamed_in_case(
+    root: &std::path::Path,
+    path: &std::path::Path,
+    held: &crate::generation::Digests,
+) -> bool {
+    !held.contains_key(path)
+        && held
+            .keys()
+            .any(|other| other.as_os_str().eq_ignore_ascii_case(path))
+        && !crate::walk::named_below(root, path).unwrap_or(true)
+}
 
 /// Keep a copy of `contents`, the edit at `path` of the config root, in `overwritten` of the
 /// state root `state`, and answer the path of the copy.

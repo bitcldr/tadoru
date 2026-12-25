@@ -272,6 +272,35 @@ pub(crate) fn there_below(root: &Path, relative: &Path) -> Result<bool, Refused>
     }
 }
 
+/// Whether each step of `relative` under `root` is the name of an entry, byte for byte. On a disk
+/// that ignores case, [`there_below`] finds `Old.md` under the name `old.md`, and this does not:
+/// it reads the names that the directory holds. A step that cannot be looked at answers with its
+/// refusal.
+pub(crate) fn named_below(root: &Path, relative: &Path) -> Result<bool, Refused> {
+    let mut names = names_of(root, relative)?;
+    let last = names.pop().unwrap_or_default();
+    let holds = |directory: &Directory, name: &OsString| {
+        for entry in directory.names()? {
+            if entry? == *name {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let mut directory = Directory::root(root)?;
+    for name in &names {
+        if !holds(&directory, name)? {
+            return Ok(false);
+        }
+        directory = match directory.open(name) {
+            Ok(below) => below,
+            Err(Refused::Missing(_)) => return Ok(false),
+            Err(refused) => return Err(refused),
+        };
+    }
+    holds(&directory, &last)
+}
+
 /// The bytes of the regular file at `relative` under `root`, at most `limit` of them.
 pub(crate) fn read_below(root: &Path, relative: &Path, limit: u64) -> Result<Vec<u8>, Refused> {
     let (directory, name) = parent_of(root, relative)?;
