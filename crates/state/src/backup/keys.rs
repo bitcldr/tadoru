@@ -22,9 +22,10 @@ const NAME: &str = "dnssec";
 
 const PARTS: [&str; 2] = ["secrets", NAME];
 
-/// Why an archive that holds a path there is refused, after the path.
-pub(super) const REFUSAL: &str =
-    "is in the directory of the keys of the signed zones, which no backup writes";
+/// Why an archive that holds another path there than the key file of a zone
+/// ([`super::key_files::zone_of`]) is refused, after the path.
+pub(super) const REFUSAL: &str = "is in the directory of the keys of the signed zones, where a \
+     backup writes only the file keys.toml of a zone";
 
 /// Whether `path` of an archive, relative to the state root, is the directory of these keys or below
 /// it. In any case, because a volume that ignores case takes `secrets/DNSSEC` for it.

@@ -73,6 +73,40 @@ pub(super) fn query_log_carried(
     }
 }
 
+/// The entry that says that the node had key files of signed zones and no serial witness that reads,
+/// so the archive has neither. An entry and no field of the manifest: a build that does not know
+/// what it says refuses the archive, where it passes over a field.
+const SIGNING_LOST: &str = "signing-lost";
+
+/// The entry [`SIGNING_LOST`] with its file, written into the staging folder `staging`.
+pub(super) fn signing_lost(staging: &Path) -> Result<(PathBuf, PathBuf), StoreError> {
+    let entry = Path::new(PARTS_DIRECTORY).join(SIGNING_LOST);
+    let file = staging.join(&entry);
+    std::fs::create_dir_all(staging.join(PARTS_DIRECTORY))
+        .and_then(|()| {
+            std::fs::write(
+                &file,
+                "The node had keys of signed zones and no serial witness that reads. This archive \
+                 has neither.\n",
+            )
+        })
+        .map_err(|error| StoreError::failed("writing a part of the backup", &error))?;
+    Ok((entry, file))
+}
+
+impl super::Manifest {
+    /// Whether the archive says that its node had key files of signed zones and no serial witness
+    /// that reads. A restore then marks that the facts of the signing are not known.
+    pub fn signing_lost(&self) -> bool {
+        self.entries.iter().any(says_signing_lost)
+    }
+}
+
+/// Whether `entry` is the one of [`super::Manifest::signing_lost`].
+pub(super) fn says_signing_lost(entry: &super::Entry) -> bool {
+    named(&entry.path, &[PARTS_DIRECTORY, SIGNING_LOST])
+}
+
 impl super::Staged {
     /// The staged database of the part `query_log`, `parts/query_log.sqlite`, for the build of a
     /// restore that places the tree of the archive, or `None` where the manifest names none.
@@ -98,7 +132,8 @@ pub(super) fn under_parts(path: &Path) -> bool {
 }
 
 /// Refuse an entry `path` under `parts/` that is not a part that a backup of this build writes,
-/// the accounts, the ledger, the serial witness and the part of the query log. Refuse also the file
+/// the accounts, the ledger, the serial witness, the part of the query log and the word that the
+/// facts of the signing are lost. Refuse also the file
 /// of the accounts, the file of the ledger, the copy of the witness and the part of the query log
 /// in its tree of an older build, which kept each in a file of its own: no code of this build reads
 /// an archive of such a build.
@@ -154,6 +189,7 @@ pub(super) fn written_part(path: &Path) -> Result<(), StoreError> {
         || part(crate::state_file::LEDGER_ENTRY_NAME)
         || part(crate::state_file::WITNESS_ENTRY_NAME)
         || part(crate::state_file::QUERY_LOG_ENTRY_NAME)
+        || part(SIGNING_LOST)
     {
         return Ok(());
     }

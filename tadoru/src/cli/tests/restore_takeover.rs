@@ -504,8 +504,14 @@ fn a_takeover_that_stops_at_the_secrets_leaves_the_signing_keys() {
     cut_at(&roots, &a, &Cut::Files);
     let secrets = roots.state.path.join("secrets");
     let key = secrets.join("dnssec/lab-test/keys.toml");
-    std::fs::create_dir_all(key.parent().unwrap()).unwrap();
+    // As the server makes them, because a restore refuses a wider mode there.
+    use std::os::unix::fs::DirBuilderExt as _;
+    let mut builder = std::fs::DirBuilder::new();
+    let builder = builder.recursive(true).mode(0o700);
+    builder.create(key.parent().unwrap()).unwrap();
     std::fs::write(&key, "a signing key").unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    std::fs::set_permissions(&key, mode).unwrap();
     let node = secrets.join("node");
     std::fs::create_dir_all(&node).unwrap();
     std::fs::write(node.join("outbound_proxy_password"), "a password").unwrap();

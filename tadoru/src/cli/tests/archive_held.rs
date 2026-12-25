@@ -33,7 +33,7 @@ fn backed_beside(roots: &Roots, archive: &Path) -> (Result<(), String>, String) 
         "0.1.0",
         &mut said,
     );
-    (backed, String::from_utf8(said).unwrap())
+    (backed.map(drop), String::from_utf8(said).unwrap())
 }
 
 /// Whether another process or thread can take the lock of the prune of `roots` now.
@@ -772,7 +772,8 @@ fn the_prune_of_the_generations_needs_a_missing_lock_to_go_on_with_none() {
 /// words of the marker of a start for every marker, and those of a run again for a first run.
 #[test]
 fn the_words_after_a_swap_say_what_the_finish_did() {
-    use crate::cli::restore::{Run, swapped_after_the_finish};
+    use crate::cli::restore::Run;
+    use crate::cli::restore_watch::swapped_after_the_finish;
     use state::publish::{Finished, RestoreFinished};
     let error = "the path no longer names it";
     let nothing = swapped_after_the_finish(error, &RestoreFinished::Nothing, Run::Again);

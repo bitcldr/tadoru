@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use super::{
     Manifest, Message, OUTSIDE_ASCII_REFUSAL, SIDE_FILE_REFUSAL, StoreError, UNLISTED_REFUSAL,
-    database_place, keys, query_log, reserved, side_file,
+    database_place, key_files, keys, query_log, reserved, side_file,
 };
 
 /// Refuse what `tar` unpacked beside the manifest, whether the manifest lists it or not, before any
@@ -139,7 +139,9 @@ pub(super) fn unpacked_entries(
                 }
             }
             // Before the entries that no manifest lists: the words of the keys say more.
-            if kind != FileType::Symlink && keys::holds(&inside) {
+            let above = kind == FileType::Directory && holding.contains(inside.as_path());
+            let of_a_key = above || key_files::zone_of(&inside).is_some();
+            if kind != FileType::Symlink && keys::holds(&inside) && !of_a_key {
                 return Err(refused(&inside, keys::REFUSAL));
             }
             match kind {

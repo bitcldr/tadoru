@@ -21,6 +21,7 @@ pub(in crate::command) const RESTORE: state::RestoreSigning<'static> = state::Re
     keeps_ledger: false,
     audits: &|_| false,
     word: &|_, _| state::HoldWord::None,
+    unproved: &[],
 };
 
 /// The message of the line of a stop at the bound.

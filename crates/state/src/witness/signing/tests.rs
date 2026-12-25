@@ -306,6 +306,7 @@ fn restore_of<'a>(
         keeps_ledger,
         audits: &|audit| *audit != NO_AUDIT,
         word,
+        unproved: &[],
     }
 }
 

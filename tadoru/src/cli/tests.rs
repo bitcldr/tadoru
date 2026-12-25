@@ -209,6 +209,10 @@ mod restore_inputs;
 /// A place of a journal here that cannot be read, which refuses a restore without a wait.
 #[cfg(target_os = "linux")]
 mod restore_journal_place;
+/// The key files of the signed zones in a backup and a restore.
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod restore_keys;
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]
 mod restore_ledger;
@@ -407,6 +411,7 @@ fn a_stopped_command_refuses_a_root_that_no_start_made_and_makes_nothing() {
                 "backup",
                 Box::new(|| {
                     super::archive::backup(&roots, Some(archive.clone()), false, None, "0.1.0")
+                        .map(drop)
                 }),
             ),
             (

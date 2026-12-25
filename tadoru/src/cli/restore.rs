@@ -4,6 +4,7 @@
 use super::archive::passphrase_in;
 use super::config_command::setting_off_line;
 use super::restore_claim::{Claimed, aside_warned, claimed, rooted, setup_checked, stage_checked};
+use super::restore_keys::Keys;
 use super::restore_lines::{
     END_OF_A_TAKEOVER_OVER_A_MARKER, END_OF_DRY_RUN, END_OVER_A_MARKER, MARK_STAYS, Previewed,
     ROOTS_STAY, blocked_restore, blocker_lines, deletion_lines, entry_blocker_lines,
@@ -14,7 +15,7 @@ use super::restore_lines::{
 use super::restore_pkcs12::{Pkcs12Checked, Pkcs12Password};
 use super::restore_query_log::{query_log_source, redactions_reported, tree_lines};
 use super::restore_usable::usable;
-use super::restore_watch::Watching;
+use super::restore_watch::{SOME_ROOT, Watching, swapped_after_the_finish};
 use super::restore_zones::{
     Judged, frozen_at_restore, frozen_preview, places_readable, stubs_preview,
 };
@@ -419,14 +420,37 @@ fn rest_of_run(
         }
         false => None,
     };
+    let mut resumed = None;
+    let held = (&claimed.pinned, &claimed.claim);
+    let concern = super::restore_keys::concern(&claimed.pinned, staged);
+    let mut resume = || {
+        super::restore_keys::resumed(roots, held, (staged, &concern))
+            .map(|keys| resumed = Some(keys))
+    };
     let finished_first = match publication(
         (claimed, watching),
         &restored,
         (yes, run, taken.as_ref()),
-        report,
+        (concern.keys, report),
+        &mut resume,
     )? {
         Publication::Reported => return Ok(()),
-        Publication::Published => {
+        Publication::Published => 'again: {
+            // A key file that came or went since the stop can need another hold than the published
+            // one.
+            if let Some(keys) = resumed {
+                if !keys.fits(&roots.state.path)? {
+                    println!(
+                        "the state file that a stopped run published does not hold each zone that \
+                         this run holds, or not with the key files as they are now, so this run \
+                         builds again"
+                    );
+                    break 'again true;
+                }
+                for line in keys.published_lines(roots, staged)? {
+                    reported(report, &line)?;
+                }
+            }
             // The run that left the marker was past its mark, and this one says the line of the
             // old query log here, since it takes no mark of its own.
             if let Some(line) = super::restore_query_log::old_log_line(staged) {
@@ -482,6 +506,10 @@ fn rest_of_run(
         // The copy of the serial witness, which the restore merges and puts in no place. It opens
         // once, from its manifest entry alone, and before anything else opens it.
         let copy = restore_witness::copy_of(staged)?;
+        let keys = Keys::planned(roots, held, (staged, &concern), run)?;
+        for line in keys.lines(&roots.state.path) {
+            reported(report, &line)?;
+        }
         let at = state::backup::now().value();
         // A run first deletes the folders of a check that a crash left, which hold copies of the
         // accounts of the node. A dry run deletes none.
@@ -496,6 +524,7 @@ fn rest_of_run(
             staging: staged.directory.path(),
             marks: restore_witness::marks(&dry),
             copy: copy.is_some(),
+            lost: copy.is_none() && keys.known(),
             now: at,
         };
         let (times, here) =
@@ -521,6 +550,7 @@ fn rest_of_run(
                 named: &named,
                 run,
                 plan: &plan,
+                keys: &keys,
             };
             let witness = (dry, here);
             return dry_run(roots, staged, copy.as_ref(), at, witness, &checked, report);
@@ -532,7 +562,7 @@ fn rest_of_run(
             roots,
             (claimed, watching),
             staged,
-            copy.as_ref(),
+            (copy.as_ref(), &keys),
             (at, line, run),
             report,
         )?;
@@ -557,7 +587,7 @@ fn rest_of_run(
             query_log_lines,
             report,
         )?;
-        files_placed(&claimed.pinned, prune.as_ref(), staged, query_log)?;
+        files_placed(&claimed.pinned, prune.as_ref(), (staged, &keys), query_log)?;
         published(claimed, restored, &preflown.built)?;
         let holds = config::restore_holds_witness(&preflown.restored, &roots.state.path);
         let lost = matches!(keep, super::restore_query_log::Keep::LegacyLost);
@@ -661,12 +691,14 @@ enum Publication {
 
 /// The marker of a publication that stands, by the rule of a restore: a preview reports it and
 /// changes nothing. A run with `--yes` finishes it, and a marker of another archive refuses. With
-/// no marker, it deletes a marker that was never placed.
+/// no marker, it deletes a marker that was never placed. `resume` runs before a finish of
+/// `restored`.
 fn publication(
     (claimed, watching): (&Claimed, &Watching),
     restored: &state::publish::Restored,
     (yes, run, taken): (bool, Run, Option<&(String, Option<state::publish::Marker>)>),
-    report: &mut dyn std::io::Write,
+    (keys, report): (bool, &mut dyn std::io::Write),
+    resume: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Publication, String> {
     use super::restore_takeover::no_mark_refusal;
     use state::publish::PublishError;
@@ -678,6 +710,12 @@ fn publication(
         _ => other(error),
     };
     let root = claimed.pinned.path();
+    let ended = |end: &str, report: &mut dyn std::io::Write| {
+        if keys {
+            reported(report, super::restore_keys::OVER_A_MARKER)?;
+        }
+        preview_ended(&claimed.pinned, end, report)
+    };
     // A preview of a run that replaces a restore names the marker that it read under its claim,
     // and that this run with --yes finishes it first: no start runs under the mark, and the restore
     // that the run replaces is the one that cannot finish.
@@ -696,7 +734,7 @@ fn publication(
                 root.join(state::publish::MARKER).display()
             ),
         )?;
-        preview_ended(&claimed.pinned, END_OF_A_TAKEOVER_OVER_A_MARKER, report)?;
+        ended(END_OF_A_TAKEOVER_OVER_A_MARKER, report)?;
         return Ok(Publication::Reported);
     }
     if !yes {
@@ -710,7 +748,7 @@ fn publication(
             Ok(_) | Err(PublishError::OtherArchive { .. }) => {}
             Err(refused @ PublishError::NoMark { .. }) => {
                 reported(report, &refusal_with_yes(&no_mark_refusal(&refused)))?;
-                preview_ended(&claimed.pinned, END_OVER_A_MARKER, report)?;
+                ended(END_OVER_A_MARKER, report)?;
                 return Ok(Publication::Reported);
             }
             // The run with --yes can meet the same error, so the preview names no run.
@@ -720,7 +758,7 @@ fn publication(
         return match pending {
             Some(pending) => {
                 reported(report, &pending.to_string())?;
-                preview_ended(&claimed.pinned, END_OVER_A_MARKER, report)?;
+                ended(END_OVER_A_MARKER, report)?;
                 Ok(Publication::Reported)
             }
             None => Ok(Publication::Build { finished: false }),
@@ -757,14 +795,11 @@ fn publication(
             finished: finished_any,
         });
     }
-    // The run that left the marker can be one of a build that kept the next signed versions, or can
-    // have stopped before a sync. While the marker stands, so a clean-up that fails leaves the
-    // published file to the next run, which then builds nothing. The marker is read once, so no
-    // finish follows a read that failed.
+    // The marker is read once, so no finish follows a read that failed.
     let met = state::publish::restore_marker_met(root, restored)
         .map_err(|error| refused(&error, &PublishError::to_string))?;
     if run == Run::Again && met.seen() == state::publish::Seen::Same {
-        super::restore_zones::zones_cleaned(&claimed.pinned)?;
+        resume()?;
     }
     let finished = met
         .finish(root, &claimed.accounts)
@@ -818,45 +853,6 @@ fn publication(
         }
     };
     Ok(Publication::Build { finished })
-}
-
-/// The directory where a run by the path worked while the state root moved. The look tells no
-/// more: the state root can be back.
-const SOME_ROOT: &str = "the state root or in a directory that took its place";
-
-/// The refusal of a restore where the state root moved around the finish of a publication by the
-/// path, `error`, with what `finished` did, in the state root or in the other directory. The
-/// marker of a start or of a salvage there is finished as a start there would finish it. The marker
-/// of a restore of this archive there is one that a start refuses: its finish published a state
-/// file that an earlier run built from this archive, and the mark of that run there still stands.
-pub(super) fn swapped_after_the_finish(
-    error: &str,
-    finished: &state::publish::RestoreFinished,
-    run: Run,
-) -> String {
-    use state::publish::RestoreFinished;
-    match finished {
-        RestoreFinished::Nothing => format!("{error}. Nothing was replaced"),
-        RestoreFinished::Other(_) => format!(
-            "{error}. This run finished, in {SOME_ROOT}, the publication of a new state file that \
-             a start or a salvage there began, as a start there would finish it. Nothing of this \
-             archive was placed"
-        ),
-        RestoreFinished::Same(_) | RestoreFinished::Reselected { .. } if run == Run::First => {
-            format!(
-                "{error}. This run finished, in {SOME_ROOT}, the publication of a state file that \
-                 an earlier restore of this archive there began, and that a stop cut short. No \
-                 mark of a restore was there when this run started, so a start may not refuse. \
-                 Keep the server stopped until a restore finishes"
-            )
-        }
-        RestoreFinished::Same(_) | RestoreFinished::Reselected { .. } => format!(
-            "{error}. This run finished, in {SOME_ROOT}, the \
-             publication of a state file that an earlier restore of this archive there built, \
-             and that a stop cut short. A start refuses that publication. The mark of that \
-             restore there still stands, so a start there refuses until a restore there finishes"
-        ),
-    }
 }
 
 /// Which run of a restore this is, decided once by the mark that stands, and passed to each step
@@ -1263,9 +1259,9 @@ pub(super) fn times_planned(
     // The witness of the node, read from the same copy of the file, gives the decision that the
     // plan reads: the run decides again after its preflight.
     let (here_marked, put_back_marked) = witnessed.marks;
-    let leaves_witness = witnessed.copy || put_back_marked;
+    let leaves_witness = (witnessed.copy || put_back_marked, witnessed.lost);
     let decide = |here: &state::WitnessHere| {
-        config::decided_here(here, leaves_witness, UnixSeconds::new(witnessed.now))
+        restore_witness::decided_with(here, leaves_witness, witnessed.now)
     };
     let (file_plan, here) = match blockers.is_empty() {
         false => (None, None),
@@ -1276,7 +1272,10 @@ pub(super) fn times_planned(
             here_marked,
             &decide,
         ) {
-            Ok((planned, here)) => (Some(Ok(planned)), Some(here)),
+            Ok((planned, here)) => (
+                Some(Ok(planned)),
+                Some(restore_witness::with_loss(here, witnessed.lost)),
+            ),
             Err(error) => (Some(Err(unread_refusal(&error))), None),
         },
     };
@@ -1297,6 +1296,8 @@ pub(super) struct WitnessRead<'a> {
     pub(super) staging: &'a Path,
     pub(super) marks: (bool, bool),
     pub(super) copy: bool,
+    /// Whether a key file tells of a signed zone, and the archive has no copy of the witness.
+    pub(super) lost: bool,
     pub(super) now: i64,
 }
 
@@ -1417,6 +1418,8 @@ struct DryRun<'a> {
     run: Run,
     /// The lines of the plan of the state file, said once the build of the dry run ends.
     plan: &'a [String],
+    /// The plan for the key files of the signed zones.
+    keys: &'a Keys,
 }
 
 /// The dry run: the serial witness on scratch copies, the stub zones and the frozen journals as
@@ -1437,6 +1440,7 @@ fn dry_run(
         named,
         run,
         plan,
+        keys,
     } = checked;
     // The dry run of the serial witness, on scratch copies of its stores, while the claim of
     // the state root holds every writer of them off.
@@ -1457,7 +1461,8 @@ fn dry_run(
     // The ledger that the build of the dry run takes: the copy of the one that the restore puts in
     // place, which the dry run settles.
     let ledger = dry.ledger_file();
-    let preview = restore_witness::preview(roots, staged, copy, at, (dry, checked.run), here)?;
+    let preview =
+        restore_witness::preview(roots, staged, copy, at, (dry, checked.run), (here, keys))?;
     // The stub zones first, as the run with `--yes` judges them before the serial witness and
     // the frozen journals: over the copy of the ledger that the dry run settled, or not at all.
     let stub_refuses = match &preview.settled {
@@ -1571,7 +1576,7 @@ fn preflighted(
     roots: &Roots,
     (claimed, watching): (&Claimed, &Watching),
     staged: &state::backup::Staged,
-    copy: Option<&state::SerialWitness>,
+    copy: (Option<&state::SerialWitness>, &Keys),
     (at, line, run): (i64, Option<state::NodeMark>, Run),
     report: &mut dyn std::io::Write,
 ) -> Result<restore_witness::Preflown, String> {
@@ -1708,7 +1713,7 @@ fn unmarked(
 fn files_placed(
     pinned: &state::backup::PinnedRoot,
     backups: Option<&state::prune_lock::PruneLock>,
-    staged: &state::backup::Staged,
+    (staged, keys): (&state::backup::Staged, &Keys),
     query_log: Option<&state::backup::QueryLogPlan>,
 ) -> Result<(), String> {
     // The lock of the prune holds every backup off until the mark goes.
@@ -1722,6 +1727,7 @@ fn files_placed(
     state::backup::remove_pending_lists(pinned).map_err(|error| error.to_string())?;
     restore_step("before the copies")?;
     super::restore_zones::zones_cleaned(pinned)?;
+    keys.placed()?;
     // `telemetry.place` for the state root before the files, where the plan moves the place or the
     // file is missing: a run of the same archive after a crash then reads the state root as the
     // place that ran, and finds no move and no old copy to refuse.

@@ -113,6 +113,12 @@ pub use command::copies::{
     CheckDone, CheckRefused, Committed, CopyExpired, CopyGone, CopyLoad, CopyLoaded, CopyTransfer,
     HeldCopy, LoadRefused, Proof, STOP_EXPIRED, STOP_SETTINGS_UNREAD, STOP_WITNESS_BEHIND,
 };
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use command::key_file_for_tests;
+pub use command::{
+    Archived, HeldFacts, HeldRow, HeldSlot, HeldZone, PrintedCommand, RestoreKeys, hold_steps,
+    key_file_reads,
+};
 pub use command::{
     DryCopies, FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoredRow, RunningKind,
     WitnessHereKind, WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,

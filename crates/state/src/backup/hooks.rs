@@ -36,6 +36,9 @@ pub(in crate::backup) mod sweep {
     pub(in crate::backup) fn after_generations() {}
 
     #[inline(always)]
+    pub(in crate::backup) fn key_file_gone(_: &Path) {}
+
+    #[inline(always)]
     pub(in crate::backup) fn staging_asked(_: u64) {}
 
     #[inline(always)]
@@ -236,6 +239,10 @@ pub(crate) mod sweep {
         /// thread.
         pub(crate) static AFTER_DATABASES: RefCell<Option<Box<dyn FnOnce()>>> =
             const { RefCell::new(None) };
+        /// What a test runs in `write` where a zone had no key file at the first look, before the
+        /// second one.
+        pub(crate) static KEY_FILE_GONE: RefCell<Option<Box<dyn FnOnce()>>> =
+            const { RefCell::new(None) };
     }
 
     #[cfg(debug_assertions)]
@@ -252,6 +259,14 @@ pub(crate) mod sweep {
 
     pub(in crate::backup) fn after_databases() {
         AFTER_DATABASES.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
+    }
+
+    pub(in crate::backup) fn key_file_gone(_: &Path) {
+        KEY_FILE_GONE.with(|hook| {
             if let Some(hook) = hook.borrow_mut().take() {
                 hook();
             }

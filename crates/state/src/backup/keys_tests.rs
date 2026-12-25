@@ -1,11 +1,11 @@
-//! The keys of the signed zones over a backup and a restore: no archive holds one, an archive that
-//! names one is refused, and the keys of the node stay through a restore that owns `secrets/`. The
-//! paths of `zones/` are refused with them.
+//! The keys of the signed zones over a backup and a restore: an archive that names another path
+//! there than a key file is refused, and the keys of the node stay through a restore that owns
+//! `secrets/`. The paths of `zones/` are refused with them.
 
 use super::*;
 use std::path::PathBuf;
 
-use crate::backup::left::{Left, left_at};
+use crate::backup::left::{Left, Why, left_at};
 use crate::backup::tests::{a_server, placed, with_listed, with_unlisted};
 use crate::backup::{
     PinnedRoot, owned_names, stage, sweep_blockers, takeover, would_remove,
@@ -37,9 +37,10 @@ fn the_directory_of_the_keys_is_known_in_any_case() {
     }
 }
 
-/// An archive that lists and holds a key of a signed zone or a file of a zone, in any case, is
-/// refused with the words of its rule. The control: a zone of a generation stages. Breaks: leave
-/// out the test of the keys, or that of `zones`, in the check of the paths.
+/// An archive that lists and holds a path of the keys of the signed zones that no backup writes, or
+/// a file of a zone, in any case, is refused with the words of its rule. The control: a zone of a
+/// generation stages. Breaks: leave out the test of the keys, or that of `zones`, in the check of
+/// the paths.
 #[test]
 fn an_archive_with_a_key_or_a_file_of_a_zone_is_refused() {
     let (dir, what) = a_server();
@@ -48,7 +49,9 @@ fn an_archive_with_a_key_or_a_file_of_a_zone_is_refused() {
     let crafted = dir.path().join("crafted.tar.gz");
     let of_a_zone = "is a file of the zones of the node";
     for (path, words) in [
-        ("secrets/dnssec/a/keys.toml", REFUSAL),
+        ("secrets/dnssec/a/keys.toml.next", REFUSAL),
+        ("secrets/dnssec/a/keys.retired-1.toml", REFUSAL),
+        ("secrets/dnssec/A/keys.toml", REFUSAL),
         ("secrets/DNSSEC/a/keys.toml", REFUSAL),
         ("secrets/dnssec", REFUSAL),
         ("zones/a/signed.zone", of_a_zone),
@@ -91,11 +94,11 @@ fn with_keys(root: &Path) {
     std::os::unix::fs::symlink("a", root.join("secrets/dnssec/link")).unwrap();
 }
 
-/// A backup writes no key of a signed zone. A restore whose archive carries a TSIG key owns
-/// `secrets/`: it removes the other files there and keeps the keys, their directories and the link
-/// beside them, and neither the preview, the blockers, the look of a takeover nor `left_at` says
-/// otherwise. Breaks: leave the test of the keys out of the backup, `would_remove_directories`, the
-/// blockers, the sweep of a directory or the takeover, each alone.
+/// A backup with no judge writes no key of a signed zone. A restore whose archive carries a TSIG
+/// key owns `secrets/`: it removes the other files there and keeps the keys, their directories and
+/// the link beside them, and neither the preview, the blockers, the look of a takeover nor
+/// `left_at` says otherwise. Breaks: leave the test of the keys out of the backup,
+/// `would_remove_directories`, the blockers, the sweep of a directory or the takeover, each alone.
 #[test]
 fn a_restore_that_owns_the_secrets_keeps_the_keys_of_the_node() {
     let (dir, what) = a_server();
@@ -123,7 +126,8 @@ fn a_restore_that_owns_the_secrets_keeps_the_keys_of_the_node() {
     let pinned = PinnedRoot::open(root).unwrap();
     assert!(sweep_blockers(&staged, &pinned).unwrap().is_empty());
     assert!(takeover::secrets_left(&staged, &pinned).unwrap().is_empty());
-    assert_eq!(left_at(&staged, &pinned, Path::new(KEYS[0])), Left::Stays);
+    let decides = Left::Unknown(Why::SideEffect);
+    assert_eq!(left_at(&staged, &pinned, Path::new(KEYS[0])), decides);
 
     placed(&staged, root).unwrap();
     assert!(!other.exists());
@@ -133,8 +137,8 @@ fn a_restore_that_owns_the_secrets_keeps_the_keys_of_the_node() {
 }
 
 /// A staged archive whose one secret is a key of a signed zone owns no directory of the secrets and
-/// places nothing of it: each secret of the node stays. No archive stages so now, so the test
-/// takes the entries of another one out of a staged manifest. Breaks: leave the test of the keys
+/// places nothing of it: each secret of the node stays. The test takes the entry of another secret
+/// out of a staged manifest. Breaks: leave the test of the keys
 /// out of `owned_names`, `owned_directories` or `placed`, each alone.
 #[test]
 fn a_key_of_a_signed_zone_alone_owns_no_secret_of_the_node() {
@@ -249,7 +253,10 @@ fn the_keys_stay_where_the_listing_spells_their_directory_in_another_way() {
     let left = takeover::secrets_left(&staged, &pinned).unwrap();
     assert!(left.is_empty(), "{left:?}");
     let key = Path::new(&relative).join("a/keys.toml");
-    assert_eq!(left_at(&staged, &pinned, &key), Left::Stays);
+    assert_eq!(
+        left_at(&staged, &pinned, &key),
+        Left::Unknown(Why::SideEffect)
+    );
     placed(&staged, root).unwrap();
     crate::backup::hooks::KEYS_NAME.with(|name| name.set(None));
     assert!(!other.exists());
@@ -286,11 +293,11 @@ fn another_directory_in_upper_case_is_swept_where_the_disk_tells_them_apart() {
     }
 }
 
-/// A directory below the keys that this user cannot open, and one deeper than each bound, stop no
-/// part of a backup, a preview, a takeover or a restore: none opens the directory of the keys.
+/// A directory of the keys that this user cannot open stops no part of a backup, a preview, a
+/// takeover or a restore. The backup alone tries it, for the key files, and names it as left out.
 /// Break: leave out what is below it only after the walk of it, in any of them.
 #[test]
-fn nothing_opens_the_directory_of_the_keys() {
+fn a_directory_of_the_keys_that_does_not_open_stops_nothing() {
     use std::os::unix::fs::PermissionsExt as _;
     if rustix::process::geteuid().is_root() {
         return;

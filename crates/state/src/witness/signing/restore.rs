@@ -46,6 +46,10 @@ pub struct RestoreSigning<'a> {
     ///
     /// [`ServedSigned::key`]: super::ServedSigned::key
     pub word: &'a KeyFileWord<'a>,
+    /// Each apex whose key file on the disk can be one that an unfinished restore placed, with the
+    /// identity of that file. Each is held, also where no fact names it, unless it is the key file
+    /// with which this node last signed the zone.
+    pub unproved: &'a [(Vec<u8>, [u8; 32])],
 }
 
 impl std::fmt::Debug for RestoreSigning<'_> {
@@ -225,6 +229,17 @@ pub(in crate::witness) fn restored(
             })
             .map_err(failed)?;
     }
+    let own = |apex: &[u8]| {
+        here.served_signed
+            .binary_search_by(|served| served.apex.as_slice().cmp(apex))
+            .ok()
+            .and_then(|at| here.served_signed[at].key.as_ref())
+    };
+    let unproved = restore
+        .unproved
+        .iter()
+        .filter(|(apex, key)| own(apex) != Some(key))
+        .map(|(apex, _)| apex);
     let apexes: BTreeSet<&[u8]> = [Some(&here), archive.map(|archive| &archive.rows)]
         .into_iter()
         .flatten()
@@ -232,6 +247,7 @@ pub(in crate::witness) fn restored(
             let served = rows.served_signed.iter().map(|served| &served.apex);
             served.chain(rows.holds.iter().map(|hold| &hold.apex))
         })
+        .chain(unproved)
         .map(Vec::as_slice)
         .collect();
     let of_archive: BTreeSet<&[u8]> = here
@@ -246,14 +262,7 @@ pub(in crate::witness) fn restored(
         // that this node trusts.
         let word = match of_archive.contains(apex) {
             true => HoldWord::Archive,
-            false => {
-                let own = here
-                    .served_signed
-                    .binary_search_by(|served| served.apex.as_slice().cmp(apex))
-                    .ok()
-                    .and_then(|at| here.served_signed[at].key.as_ref());
-                (restore.word)(apex, own)
-            }
+            false => (restore.word)(apex, own(apex)),
         };
         held.push(holds::put(
             transaction,

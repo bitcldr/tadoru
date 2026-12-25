@@ -17,7 +17,7 @@ fn backed(roots: &Roots, archive: &Path) -> (Result<(), String>, String) {
         "0.1.0",
         &mut said,
     );
-    (done, String::from_utf8(said).unwrap())
+    (done.map(drop), String::from_utf8(said).unwrap())
 }
 
 /// A copy of the whole directory `from` at `to`.

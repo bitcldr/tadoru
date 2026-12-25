@@ -11,6 +11,7 @@ use tadoru_core::UnixSeconds;
 
 use config::{ConfigManager, Roots};
 
+use super::restore_keys::Keys;
 use super::restore_zones::restored_zones;
 
 /// The copy of the serial witness of the archive, from its manifest entry alone, opened once and
@@ -161,6 +162,15 @@ fn put_back_revision(
     staged: &state::backup::Staged,
     preflight: &config::WitnessPreflight,
 ) -> Result<settings::Unserved, String> {
+    put_back_with(roots, staged, &|apex| preflight.witnessed(apex))
+}
+
+/// [`put_back_revision`] with the rows of the witness that `rows` gives.
+pub(super) fn put_back_with(
+    roots: &Roots,
+    staged: &state::backup::Staged,
+    rows: settings::zones::Rows<'_>,
+) -> Result<settings::Unserved, String> {
     let refused = |error: String| {
         format!(
             "this archive holds a configuration this server cannot use, so nothing was replaced: \
@@ -172,8 +182,7 @@ fn put_back_revision(
         .current()
         .map_err(|error| refused(error.to_string()))?
         .ok_or_else(|| refused(String::from("it names no active configuration")))?;
-    let rows = |apex: &dns_proto::Name<'_>| preflight.witnessed(apex);
-    config::snapshot_in(&generations.directory(revision), roots, revision, &rows)
+    config::snapshot_in(&generations.directory(revision), roots, revision, rows)
         .map_err(|error| refused(error.to_string()))
 }
 
@@ -324,7 +333,7 @@ pub(super) fn preview(
     copy: Option<&state::SerialWitness>,
     now: i64,
     (dry, run): (DryStart, super::restore::Run),
-    here: Option<state::WitnessHere>,
+    (here, keys): (Option<state::WitnessHere>, &Keys),
 ) -> Result<Preview, String> {
     let unknown = dry.unknown();
     let DryStart {
@@ -356,12 +365,13 @@ pub(super) fn preview(
             )));
         return Ok(preview);
     }
+    let word = |apex: &[u8], own: Option<&[u8; 32]>| keys.word(apex, own);
     let preflight = match copies.and_then(|copies| {
         config::WitnessRestore::dry_run(
             copies,
             (here, unknown),
             copy,
-            restore_signing(&staged.manifest),
+            keys.signing(&staged.manifest, &word),
             UnixSeconds::new(now),
             &scratch,
         )
@@ -440,6 +450,9 @@ pub(super) fn preview(
         return Ok(preview);
     }
     let restored = restored?;
+    preview
+        .lines
+        .extend(keys.hold_lines(&preflight, &restored, &roots.state.path));
     preview.lines.extend(
         config::restore_judgments(&restored, &preflight, UnixSeconds::new(now))
             .iter()
@@ -496,7 +509,7 @@ pub(super) struct Preflown {
 pub(super) fn preflight(
     roots: &Roots,
     (pinned, staged): (&state::backup::PinnedRoot, &state::backup::Staged),
-    copy: Option<&state::SerialWitness>,
+    (copy, keys): (Option<&state::SerialWitness>, &Keys),
     (now, line, run): (i64, Option<state::NodeMark>, super::restore::Run),
     report: &mut dyn std::io::Write,
 ) -> Result<Preflown, String> {
@@ -525,8 +538,8 @@ pub(super) fn preflight(
         ),
         false => None,
     };
-    let decide =
-        |here: &state::WitnessHere| config::decided_here(here, false, UnixSeconds::new(now));
+    let lost = copy.is_none() && keys.known();
+    let decide = |here: &state::WitnessHere| decided_with(here, (false, lost), now);
     let here = state::state_file::restore_preview(
         pinned,
         staged.accounts().is_some(),
@@ -534,7 +547,7 @@ pub(super) fn preflight(
         mark != state::NodeMark::Known(None),
         &decide,
     )
-    .map(|(_, here)| here)
+    .map(|(_, here)| with_loss(here, lost))
     .map_err(|error| {
         format!(
             "{}. Nothing was replaced",
@@ -553,7 +566,8 @@ pub(super) fn preflight(
             format!("the ledger of this state root cannot be read: {error}. Nothing was replaced")
         })?;
     }
-    let signing = restore_signing(&staged.manifest);
+    let word = |apex: &[u8], own: Option<&[u8; 32]>| keys.word(apex, own);
+    let signing = keys.signing(&staged.manifest, &word);
     let restore = config::WitnessRestore {
         state_root,
         ledger: &node.store,
@@ -570,7 +584,7 @@ pub(super) fn preflight(
             &scratch(staged, "witness-preflight")?,
         )
         .map_err(|refused| refused_with_lines(refused, run))?;
-    judged(roots, staged, (&node_at, run), &preflight)?;
+    judged(roots, staged, (&node_at, run), (&preflight, keys))?;
     let witness = kept_or_lost(preflight.decision(UnixSeconds::new(now)), unknown, now);
     let accounts = staged.accounts();
     let query_log_part = staged.query_log_part();
@@ -636,15 +650,43 @@ pub(super) fn preflight(
     })
 }
 
-/// What this restore tells the witness for the signing of the zones, by the manifest of its archive:
-/// a new id. No build writes an audit row of the signing yet, and no restore places a key file yet,
-/// so each held zone gets none.
-fn restore_signing(manifest: &state::backup::Manifest) -> state::RestoreSigning<'static> {
-    state::RestoreSigning {
-        id: state::RestoreId::random(),
-        keeps_ledger: !super::restore::carries_ledger(manifest),
-        audits: &|_| false,
-        word: &|_, _| state::HoldWord::None,
+/// The rows of the serial witness under `state_root`, and whether its history was lost. `None` where
+/// no part reads.
+pub(super) fn rows_at(
+    state_root: &Path,
+) -> Result<Option<(state::WitnessRows, bool)>, state::StoreError> {
+    Ok(match state::SerialWitness::look(state_root)? {
+        state::WitnessLook::Store { rows, file } => Some((rows, file.history_lost.is_some())),
+        _ => None,
+    })
+}
+
+/// `here` as the restore takes it: a node with no witness has lost one where `lost` says that a key
+/// file, here or in the archive, tells of a signed zone and that the archive has no witness either.
+/// The part then comes back with the marks of a lost history and of lost facts of the signing.
+pub(super) fn with_loss(here: state::WitnessHere, lost: bool) -> state::WitnessHere {
+    match here {
+        state::WitnessHere::Absent if lost => state::WitnessHere::Lost {
+            problem: String::from(
+                "a key file of a signed zone is here or in the archive, and no serial witness says \
+                 which zones were served signed",
+            ),
+        },
+        here => here,
+    }
+}
+
+/// [`config::decided_here`] of [`with_loss`]. `witnessed` says whether the restore leaves a witness
+/// where the node has none.
+pub(super) fn decided_with(
+    here: &state::WitnessHere,
+    (witnessed, lost): (bool, bool),
+    now: i64,
+) -> state::state_file::RestoreWitness {
+    let at = UnixSeconds::new(now);
+    match here {
+        state::WitnessHere::Absent if lost => state::state_file::RestoreWitness::Lost { at },
+        here => config::decided_here(here, witnessed, at),
     }
 }
 
@@ -704,7 +746,7 @@ fn judged(
     roots: &Roots,
     staged: &state::backup::Staged,
     (node_at, run): (&Path, super::restore::Run),
-    preflight: &config::WitnessPreflight,
+    (preflight, keys): (&config::WitnessPreflight, &Keys),
 ) -> Result<(), String> {
     let put_back = match super::restore::carries_ledger(&staged.manifest) {
         true => staged.directory.path().join("state"),
@@ -734,6 +776,7 @@ fn judged(
     }
     if preflight.witnessed {
         let restored = restored?;
+        super::print_lines(&keys.hold_lines(preflight, &restored, &roots.state.path));
         let manager = match no_manager() {
             true => None,
             false => ConfigManager::open_beside_ledger_at(roots, node_at).ok(),

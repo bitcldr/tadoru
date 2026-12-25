@@ -75,14 +75,16 @@ pub fn archive(command: ArchiveCommand, roots: &Roots) -> std::process::ExitCode
             output,
             include_telemetry,
             passphrase_file,
-        } => backup(
-            roots,
-            output,
-            include_telemetry,
-            passphrase_file.as_deref(),
-            version,
-        )
-        .into(),
+        } => {
+            let passphrase_file = passphrase_file.as_deref();
+            match backup(roots, output, include_telemetry, passphrase_file, version) {
+                Ok(Kept::Whole) => Outcome::Done,
+                Ok(Kept::NoSigningKeys) => {
+                    return std::process::ExitCode::from(NO_SIGNING_KEYS);
+                }
+                Err(problem) => Outcome::Failed(problem),
+            }
+        }
         ArchiveCommand::Restore {
             archive,
             passphrase_file,
@@ -127,6 +129,20 @@ pub fn archive(command: ArchiveCommand, roots: &Roots) -> std::process::ExitCode
     }
 }
 
+/// The exit code of a backup whose archive is durable and lacks the signing keys of the node,
+/// because its serial witness does not read. A timer that sees it knows that the backup is not
+/// whole.
+const NO_SIGNING_KEYS: u8 = 3;
+
+/// What an archive that a backup wrote holds of the keys of the signed zones.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kept {
+    /// The key file of each zone that reads.
+    Whole,
+    /// No key file, because no copy of the serial witness is there to go with it.
+    NoSigningKeys,
+}
+
 /// Write one archive.
 ///
 /// It takes the state root's lock where that is free, and runs beside the server where it
@@ -138,7 +154,7 @@ pub(super) fn backup(
     telemetry: bool,
     passphrase_file: Option<&Path>,
     version: &str,
-) -> Result<(), String> {
+) -> Result<Kept, String> {
     backup_reporting(
         roots,
         output,
@@ -161,7 +177,7 @@ pub(super) fn backup_reporting(
     passphrase_file: Option<&Path>,
     version: &str,
     report: &mut dyn std::io::Write,
-) -> Result<(), String> {
+) -> Result<Kept, String> {
     // The lock of an older build before a root is made or narrowed, so its refusal changes nothing.
     // Then the state file: a state root that no start made has nothing to back up, and refuses
     // before a root is made. A running server made its state file at its start.
@@ -184,13 +200,17 @@ pub(super) fn backup_reporting(
     };
     let made = archived(&roots, wanted, &watched, report).map_err(|error| watched.said(error))?;
     made_said(&made, &roots, report)?;
+    let kept = match made.backed.keys_left_out.no_witness {
+        true => Kept::NoSigningKeys,
+        false => Kept::Whole,
+    };
     // The manager closes before the share goes: a restore that takes the lock next replaces the
     // state file, and an open connection would read it through the old side files.
     let Made { manager, share, .. } = made;
     drop(manager);
     hooks::before_the_share_goes();
     drop(share);
-    Ok(())
+    Ok(kept)
 }
 
 /// What a backup is asked for.
@@ -403,6 +423,7 @@ fn archived(
         watched,
         archive: &archive,
         skipped: Ok(Vec::new()),
+        apexes: apexes_of(roots, &manager, revision)?,
     };
     let held = share
         .as_ref()
@@ -484,6 +505,25 @@ fn made_said(made: &Made, roots: &Roots, report: &mut dyn std::io::Write) -> Res
              a restore can read: {why}. A restore of this archive keeps the witness of its node, \
              and merges no row into it",
             roots.state.path.join(state::STATE_FILE).display()
+        ))?;
+    }
+    // The key files of the signed zones that the archive lacks.
+    for (path, why) in &backed.keys_left_out.files {
+        say(format!(
+            "the archive does not carry the key file {}: {why}. A restore of this archive on \
+             another machine does not bring the keys of that zone",
+            path.display()
+        ))?;
+    }
+    if backed.keys_left_out.no_witness {
+        say(format!(
+            "warning: {} is written without the signing keys of this node, the key files below {}, \
+             because it has no copy of the serial witness, which says which zones were served \
+             signed. A restore of it holds that these facts are lost. To repair this, stop the \
+             server and start it again, which makes the serial witness again where it does not \
+             read, then run the backup again. The exit code is {NO_SIGNING_KEYS}",
+            backed.archive.display(),
+            roots.state.path.join("secrets/dnssec").display()
         ))?;
     }
     // A name of the store of the certificate that the node makes in another case, which is not
@@ -724,6 +764,8 @@ struct Said<'a> {
     archive: &'a Path,
     /// As in [`Made`].
     skipped: Result<Vec<String>, String>,
+    /// The apex of each zone of the running configuration, by its id.
+    apexes: std::collections::BTreeMap<String, dns_proto::Name<'static>>,
 }
 
 impl Said<'_> {
@@ -746,6 +788,13 @@ impl state::backup::Report for Said<'_> {
             "the query log writes its month files and holds {}. The backup waits for it to finish",
             lock.display()
         ));
+    }
+
+    fn key_file(&mut self, zone: &str, octets: &[u8]) -> Result<(), String> {
+        let apex = self.apexes.get(zone).ok_or_else(|| {
+            String::from("the running configuration has no zone with the id of its directory")
+        })?;
+        config::key_file_reads(apex, octets).map_err(|error| error.to_string())
     }
 
     fn stale(&mut self, stale: &state::backup::Stale) {
@@ -806,6 +855,26 @@ impl state::backup::Report for Said<'_> {
             ),
         ))
     }
+}
+
+/// The apex of each zone of the operator in `revision`, by its id, for the judge of the key files.
+/// Nothing is read where no key file can be.
+fn apexes_of(
+    roots: &Roots,
+    manager: &ConfigManager,
+    revision: Revision,
+) -> Result<std::collections::BTreeMap<String, dns_proto::Name<'static>>, String> {
+    if !roots.state.path.join("secrets/dnssec").exists() {
+        return Ok(std::collections::BTreeMap::new());
+    }
+    let running = manager
+        .snapshot_of(revision)
+        .map_err(|error| error.to_string())?;
+    let zones = running.zones.iter();
+    Ok(zones
+        .filter(|zone| zone.origin() == zone::Origin::Operator)
+        .map(|zone| (zone.id().to_string(), zone.apex().clone().into_owned()))
+        .collect())
 }
 
 /// A line for each revision in the archive of `manifest` whose record names a file under a name that

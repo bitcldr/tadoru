@@ -590,18 +590,13 @@ name stays too, and the preview says what it is. This list refuses no restore: w
 a `signed.zone` fails, a warning says so, and the restore goes on.
 
 A restore refuses an archive that names a file under `zones/`, in any case, because no backup writes
-one. It also refuses an archive that names a file under `secrets/dnssec/`, the directory for the keys
-of signed zones. No backup writes these keys yet. A restore leaves the keys of this machine as they
-are, also where it replaces the other secrets. Where that directory does not read, a backup and a
-restore still work.
+one. Under `secrets/dnssec/` it refuses each name but the key file of a zone, which
+[The keys of signed zones](#the-keys-of-signed-zones) describes.
 
-Change nothing below `secrets/` while a restore runs. A key that you move there in that time can be
-lost.
-
-A backup of an older version can hold a file under `secrets/dnssec/` that a person put there. This
-version refuses such an archive. To get its other files back, restore it with the version that wrote
-it, into a new and empty state root and config root. Then move `secrets/dnssec/` out of that state
-root, and make a new backup.
+A backup of an older version can hold another file under `secrets/dnssec/` that a person put there.
+This version refuses such an archive. To get its other files back, restore it with the version that
+wrote it, into a new and empty state root and config root. Then move `secrets/dnssec/` out of that
+state root, and make a new backup.
 
 Each refusal of a name of the machine covers two things. One is a name of the manifest. The other is
 a file that an archive unpacks and that its manifest does not list.
@@ -666,8 +661,7 @@ there.
 
 A passphrase encrypts the secrets. Give one, and the TSIG keys, the node key and the credentials
 database travel encrypted. Leave it out, and a state root that holds secrets is refused, so those
-never leave in the clear. The keys of signed zones, in `secrets/dnssec/`, are not in the archive.
-Keep a copy of them yourself.
+never leave in the clear. The keys of signed zones, in `secrets/dnssec/`, are secrets too.
 
 A server that gets its certificate through ACME holds the key of its account and the key of its
 certificate under `pki/acme/`. The server writes the account key when it starts its first order,
@@ -771,6 +765,74 @@ that an archive carries.
 
 A passphrase comes from a file rather than an argument. An argument is in the process list
 and in the shell's history.
+
+## The keys of signed zones
+
+No build signs a zone yet, so `secrets/dnssec/` is empty, unless you put a file there. The backup and
+the restore already have the rules for it.
+
+The key file of a zone is `secrets/dnssec/<zone id>/keys.toml`. A backup takes each one that reads
+as the keys of its zone, sealed with the passphrase. The next and the older key files of a zone stay
+out. The backup names each key file that it leaves out, with the cause. That can be a key file that
+the server took away while the backup ran.
+
+The serial witness says which zones were served signed. Where the archive has no copy of the
+witness, for example because its part of the state file is damaged, the backup leaves out all the
+keys. It writes the archive, says so with the repair, and ends with exit code 3. A backup that a
+timer runs then shows as failed, although its archive is there and whole in all else. To repair it,
+stop the server and start it again. The start makes the serial witness again where it does not read.
+Then run the backup again. An older version refuses such an archive before it replaces
+anything. A server with no `secrets/dnssec/` has no key to lose, so its backup ends with exit code 0
+as before.
+
+A restore puts a key of the archive in place only where this node has no key file of that zone. It
+moves, replaces and deletes no key file of this node, because the key of an archive can be older
+than the last change of the keys:
+
+| This node has, for the zone      | What the restore does                                                         |
+| -------------------------------- | ----------------------------------------------------------------------------- |
+| No key file                      | It puts the key of the archive in place, where the archive has one that reads |
+| A key file that reads            | It keeps it, and leaves the key of the archive out                            |
+| A damaged file                   | It keeps it, and leaves the key of the archive out. Nothing uses the file     |
+| Keys of another zone             | The same                                                                      |
+| A file that it cannot read now   | It refuses before it replaces anything. So it does for a file of a later version, and where `secrets/dnssec/` does not read |
+
+With no passphrase, the keys of the archive stay out too. So do the keys of a zone that the restored
+configuration does not have, and a key file that a later version wrote. Where a key of the archive
+does not load and this node has no key that reads for the zone, the restore refuses before it
+replaces anything, because the key can be good. Run it again. Where this node has such a key, the key
+of the archive stays out. The preview says what stays at each place, what comes from the archive, and what is left out
+and why.
+
+To take the key of the archive in place of a file here, stop the server, move that file to another
+name beside it, and restore again. The restore prints the command, with a name that no file has.
+Where the path of the state root is not plain text, it says in words which file to move. Do that only where you know that the archive has the newer key.
+
+A zone that was served signed is held after a restore, and answers SERVFAIL. The preview and the run
+print the steps that end each hold, in order. They depend on the key file at its place:
+
+| The key file of the zone | The steps                                                                                          |
+| ------------------------ | -------------------------------------------------------------------------------------------------- |
+| It reads                 | Start the server, then serve the zone signed with it. Or end its signing, for example where the zone never was signed |
+| It is damaged or foreign | Move it to another name with the server stopped, then go on as with no key file                    |
+| There is none            | Run the restore again with the passphrase, where the archive has the key. Where a later version wrote that key, run it with that version. Else import or make a key, start the server, and serve the zone signed |
+
+The serial witness can stop the zone too. The steps then name its command first, with the server
+stopped: `tadoru zone witness raise` where the zone is fenced or has no row after a loss, and
+`tadoru zone witness reset` where its history has no serial left for a raise. A frozen zone is thawed
+before you end its signing. The step gives the thaw `--serial-bump` where the serial witness needs a
+new serial. The commands `tadoru zone signing` that the
+steps name come with the build that signs zones.
+
+A restore that stopped can have put a key in place. A restore over it keeps that key, says that it is
+not known to be of this node, and holds its zone.
+
+A restore opens the secrets of the archive in a directory `.restore-stage-*` of the state root, which
+only the user of the server can open. Where a preview or a restore is killed, that directory stays
+until the next restore or the next start removes it.
+
+Change nothing below `secrets/` while a restore runs. A key that you move or copy there in that time
+can be lost.
 
 ## What a restore does
 
@@ -1409,7 +1471,8 @@ the rules for them:
   the archive has neither. After the restore, that command reads as not carried out, though the server carried it out.
   Only this word is false: the holds and the serials come from the copy of the witness, which has the change.
 - An archive with no readable copy of the witness does not say which zones were served signed. The restore then marks
-  these facts as lost.
+  these facts as lost. It also does so where neither this node nor the archive has a witness and a key file is here or
+  in the archive, or where the archive says that the backup left the keys out.
 - Each wait of a change of keys goes, so the wait starts again.
 
 The preview prints each hold, each decision that ends, and the mark of the lost facts. For each decision it says

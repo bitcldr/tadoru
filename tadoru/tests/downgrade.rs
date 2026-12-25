@@ -376,11 +376,12 @@ fn refused(binary: &Path, dir: &Path) -> String {
 }
 
 /// The part `serials` of a build from before the tables of the signing, up and back. This build
-/// starts on a copy of the node of that build: the part gets the new version, and each column of each
-/// row of its older tables stays. The older build then refuses that root with both versions, and changes no octet
-/// of the state file. This build also restores the archive of the older build into a fresh root,
-/// and the part there has the new version. The way back is the same archive in the older build, as
-/// for each other step of a schema. Breaks: a migration that changes a row, and a step of the
+/// starts on a copy of the node of that build: the part gets the new version, and each column of
+/// each row of its older tables stays. The older build then refuses that root with both versions,
+/// and changes no octet of the state file. This build also restores the archive of the older build
+/// into a fresh root, and the part there has the new version. The way back is the same archive in
+/// the older build, as for each other step of a schema. The older build refuses an archive of this
+/// build before it puts a file in place. Breaks: a migration that changes a row, and a step of the
 /// signing with no version of its own, which the older build starts on.
 #[test]
 #[ignore = "needs an older build, named by TADORU_OLD_BINARY_BEFORE_SIGNING"]
@@ -411,6 +412,52 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
     let server = Server::start(Path::new(NEW), &upgraded);
     server.stop();
     assert_eq!(serials(&upgraded, Some(&rows)), (8, rows));
+    let newer = dir.path().join("newer.tar.gz");
+    let newer = newer.to_str().unwrap();
+    let made = run(Path::new(NEW), &upgraded, &["backup", "--output", newer]);
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    // The archive of a node with a key and a damaged witness has no part `serials`, so another
+    // entry of it is what the older build refuses.
+    let damaged = dir.path().join("damaged");
+    copied(&upgraded, &damaged);
+    std::fs::create_dir_all(damaged.join("state/secrets/dnssec/home")).unwrap();
+    std::fs::write(damaged.join("state/secrets/dnssec/home/keys.toml"), "a key").unwrap();
+    rusqlite::Connection::open(damaged.join("state").join(state::STATE_FILE))
+        .unwrap()
+        .execute_batch("DROP TABLE served_signed")
+        .unwrap();
+    let passphrase = dir.path().join("passphrase");
+    std::fs::write(&passphrase, "a long enough passphrase\n").unwrap();
+    let passphrase = passphrase.to_str().unwrap();
+    let lost = dir.path().join("lost.tar.gz");
+    let lost = lost.to_str().unwrap();
+    let with_passphrase = ["--passphrase-file", passphrase];
+    let backup = [&["backup", "--output", lost], &with_passphrase[..]].concat();
+    let made = run(Path::new(NEW), &damaged, &backup);
+    let said = String::from_utf8_lossy(&made.stderr);
+    assert_eq!(made.status.code(), Some(3), "{said}");
+    for (archive, why, with) in [
+        (newer, "version 8", &[][..]),
+        (lost, "parts/signing-lost", &with_passphrase),
+        (lost, "parts/signing-lost", &[]),
+    ] {
+        let fresh = tempfile::tempdir().unwrap();
+        let answer = run(
+            &old,
+            fresh.path(),
+            &[&["restore", "--yes", archive], with].concat(),
+        );
+        let said = String::from_utf8_lossy(&answer.stderr);
+        assert!(!answer.status.success(), "{said}");
+        assert!(said.contains(why), "{said}");
+        let root = fresh.path().join("state");
+        assert!(!root.join(state::STATE_FILE).exists(), "{said}");
+        assert!(!root.join("generations").exists(), "{said}");
+    }
 
     let file = upgraded.join("state").join(state::STATE_FILE);
     let before = std::fs::read(&file).unwrap();

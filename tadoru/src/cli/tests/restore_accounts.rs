@@ -347,9 +347,9 @@ fn published_inode(root: &Path) -> u64 {
 /// The run that finishes a publication of its archive cleans the zones before it clears the mark: a
 /// build before this one, or a stop, can have left a `signed.next` past the files. At each act that
 /// leaves a marker, the preview names the file, and a read of the marker, a delete or a sync that
-/// fails keeps the mark and the marker. So the next run publishes the file that the marker names, deletes the next version,
-/// and keeps `signed.zone`. Breaks: no clean-up on this path, one after the finish, or a finish
-/// that reads the marker again.
+/// fails keeps the mark and the marker. So the next run publishes the file that the marker names,
+/// deletes the next version, and keeps `signed.zone`. Breaks: no clean-up on this path, one after
+/// the finish, or a finish that reads the marker again.
 #[cfg(debug_assertions)]
 #[test]
 fn a_run_that_finishes_a_publication_cleans_the_zones_first() {

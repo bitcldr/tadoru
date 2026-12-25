@@ -297,7 +297,8 @@ fn each_call_has_its_steps() {
     check(&commit, &[absent, &FILE, &[Step::CommitKeys], &SYNCED]);
     check(&commit, &[&FILE, &SYNCED]);
     let confirm = || assert_eq!(case.confirm(None, to), Ok(KeyStand::To));
-    check(&confirm, &[&FILE, &SYNCED]);
+    let above = [Step::SyncDnssec, Step::SyncSecrets, Step::SyncRoot];
+    check(&confirm, &[&FILE, &SYNCED, &above]);
     let name = case.retired_name(to).unwrap();
     let retire = || assert_eq!(case.retire(to, &name), KeyRetirement::Done);
     check(&retire, &[&FILE, absent, &[Step::RetireKeys], &SYNCED]);

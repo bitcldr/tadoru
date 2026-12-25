@@ -681,6 +681,7 @@ fn the_writes_of_the_serial_witness_go_through_every_fallback_of_the_witness() {
         keeps_ledger: true,
         audits: &|_| false,
         word: &|_, _| state::HoldWord::None,
+        unproved: &[],
     };
     store.preview_merge(&copy, &control, &restore, now).unwrap();
     store.merge(&copy, &control, &restore, now).unwrap();

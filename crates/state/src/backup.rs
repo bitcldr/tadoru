@@ -116,6 +116,8 @@ pub struct Backed {
     /// name in `pki/` that spells it in another case, and that is not the store. The archive does
     /// not carry it.
     pub transfer_client_left_out: Vec<PathBuf>,
+    /// The key files of the signed zones that the archive does not carry.
+    pub keys_left_out: KeysLeftOut,
     /// The path of `pki/acme/current` where the archive holds a copy of the ACME store in which
     /// `current` names no certificate whose files the copy holds: the last try of the copy that
     /// held still so, where no try held whole. It says what the archive holds, as the store stood
@@ -430,6 +432,9 @@ fn packed(
         }
     }
 
+    // Which zones have a key file now, for the look after the witness: one that went away in
+    // between is named, because the witness can say that its zone was served signed.
+    let expected = key_files::standing(&what.state_root);
     hooks::after_generations();
 
     // The second snapshot of the state file, after the generations: the serial witness, copied
@@ -481,6 +486,7 @@ fn packed(
     let mut encrypted_auth = false;
     let mut self_signed_left_out = Vec::new();
     let mut transfer_client_left_out = Vec::new();
+    let keys_left_out;
     let mut acme_unserved = None;
     // With a passphrase, one run of Argon2id makes the key that seals and the key of the MAC, also
     // where nothing is sealed, so an archive with a passphrase always has its MAC.
@@ -528,6 +534,24 @@ fn packed(
             seal(&full, &sealed, key, &relative)?;
             files.push((relative, sealed));
         }
+        let sealed_as = |files: &mut Vec<_>, relative: &Path, plain: &[u8]| {
+            let sealed = staging.path().join("sealed").join(relative);
+            if let Some(parent) = sealed.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    StoreError::failed("making a place for an encrypted secret", &error)
+                })?;
+            }
+            seal_bytes(plain, &sealed, key, relative)?;
+            files.push((relative.to_path_buf(), sealed));
+            Ok(())
+        };
+        let witnessed = files.iter().any(|(path, _)| *path == witness_entry());
+        keys_left_out = key_files::carried(
+            &what.state_root,
+            (witnessed, expected),
+            report,
+            &mut |relative, plain| sealed_as(&mut files, relative, plain),
+        )?;
         if secret_roots.contains(&pki) {
             let server = match what.carry {
                 Carry::These(_) => self_signed::Server::Running,
@@ -536,15 +560,7 @@ fn packed(
             let waiting = &mut |lock: &Path| report.certificate_waits(lock);
             let copied =
                 self_signed::copy(&what.state_root, server, waiting, &mut |relative, plain| {
-                    let sealed = staging.path().join("sealed").join(relative);
-                    if let Some(parent) = sealed.parent() {
-                        std::fs::create_dir_all(parent).map_err(|error| {
-                            StoreError::failed("making a place for an encrypted secret", &error)
-                        })?;
-                    }
-                    seal_bytes(plain, &sealed, key, relative)?;
-                    files.push((relative.to_path_buf(), sealed));
-                    Ok(())
+                    sealed_as(&mut files, relative, plain)
                 })?;
             self_signed_left_out = copied.left_out;
             transfer_client_left_out = copied.transfer_client_left_out;
@@ -564,6 +580,13 @@ fn packed(
                 );
             }
         }
+    } else {
+        // The keys can be all that `secrets/` held, and it can go whole while the backup runs.
+        let witnessed = files.iter().any(|(path, _)| *path == witness_entry());
+        keys_left_out = key_files::gone(&what.state_root, (witnessed, expected));
+    }
+    if keys_left_out.no_witness {
+        files.push(parts::signing_lost(staging.path())?);
     }
 
     // What proves an identity, encrypted when there is a passphrase to encrypt it
@@ -733,6 +756,7 @@ fn packed(
         query_log_left_out,
         self_signed_left_out,
         transfer_client_left_out,
+        keys_left_out,
         acme_unserved,
         tree,
         clashing_left_out,
@@ -1289,6 +1313,8 @@ fn staged_at(
 
         if entry.encrypted {
             match &sealing {
+                // It stays sealed, so no more than a key file can hold is opened.
+                Some(_) if key_files::too_long(entry) => {}
                 Some(sealing) => open_sealed(&staged, &sealing.seal, &entry.path)?,
                 // No passphrase, so the configuration is restored and the secrets
                 // are not. Said plainly rather than discovered later.
@@ -2320,7 +2346,7 @@ fn check_path(path: &Path) -> Result<(), StoreError> {
     if let Some(why) = reserved(first).or(query_log::below_old_log(path)) {
         return Err(refused(why));
     }
-    if keys::holds(path) {
+    if keys::holds(path) && key_files::zone_of(path).is_none() {
         return Err(refused(keys::REFUSAL));
     }
 
@@ -2698,6 +2724,8 @@ fn seal_bytes(plain: &[u8], to: &Path, key: &[u8; 32], name: &Path) -> Result<()
 fn open_sealed(path: &Path, key: &[u8; 32], name: &Path) -> Result<(), StoreError> {
     use chacha20poly1305::aead::{Aead, KeyInit};
     use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+    use std::io::Write as _;
+    use std::os::unix::fs::PermissionsExt as _;
 
     let sealed = std::fs::read(path)
         .map_err(|error| StoreError::failed("reading an encrypted secret", &error))?;
@@ -2731,9 +2759,18 @@ fn open_sealed(path: &Path, key: &[u8; 32], name: &Path) -> Result<(), StoreErro
                 )),
             )
         })?;
-    std::fs::write(path, &plain)
-        .map_err(|error| StoreError::failed("writing a decrypted secret", &error))?;
-    Ok(())
+    let plain = zeroize::Zeroizing::new(plain);
+    // The file has the mode that the archive names, so its owner alone reads it before the secret
+    // goes in.
+    let failed = |error| StoreError::failed("writing a decrypted secret", &error);
+    let mut file = std::fs::File::options()
+        .write(true)
+        .open(path)
+        .map_err(failed)?;
+    file.set_permissions(std::fs::Permissions::from_mode(ARCHIVE_MODE))
+        .and_then(|()| file.set_len(0))
+        .and_then(|()| file.write_all(&plain))
+        .map_err(failed)
 }
 
 /// Flush one file or directory, so a rename survives a power cut.
@@ -2832,12 +2869,14 @@ pub mod acme;
 mod clock;
 mod hooks;
 pub mod inputs;
+mod key_files;
 mod keys;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use hooks::stops;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::{names as names_testing, older_archive};
 pub mod kept_list;
+pub use key_files::{KEY_FILE_LIMIT, KeysLeftOut, StagedKey, StagedSigning, ZONE_ID_LIMIT};
 mod last;
 mod listed;
 use last::{changed_last, temporary_form};

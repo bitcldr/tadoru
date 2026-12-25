@@ -266,6 +266,11 @@ impl DnssecFiles {
             })
         })?;
         self.step(Step::SyncFile, || next.sync_all())?;
+        self.sync_directories(walk)
+    }
+
+    /// Sync each directory of `walk`, from the lowest one up to the state root.
+    fn sync_directories(&self, walk: &Walk) -> Result<(), Failed> {
         walk.steps()
             .rev()
             .try_for_each(|(directory, step)| self.step(step, || directory.sync_all()))
@@ -448,7 +453,9 @@ impl KeyFiles for DnssecFiles {
         let stand = match current {
             Some(current) if current.identity == to => {
                 self.step(Step::SyncKeys, || current.file.sync_all())?;
-                KeyStand::To
+                // Each directory: a call before can have made them and stopped before their syncs.
+                self.sync_directories(&walk)?;
+                return Ok(KeyStand::To);
             }
             current if current.as_ref().map(|current| current.identity) == from => KeyStand::From,
             _ => KeyStand::Other,

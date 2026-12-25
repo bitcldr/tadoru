@@ -9,6 +9,7 @@ pub(super) const RESTORE: RestoreSigning<'static> = RestoreSigning {
     keeps_ledger: false,
     audits: &|_| false,
     word: &|_, _| HoldWord::None,
+    unproved: &[],
 };
 
 const HALF: u32 = 1 << 31;

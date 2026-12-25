@@ -226,6 +226,13 @@ pub trait Report {
     fn months_wait(&mut self, lock: &Path) {
         let _ = lock;
     }
+    /// Judge `octets`, the key file of the signed zone `zone`: the archive carries it only where
+    /// they read as the keys of that zone, and an error says why it does not. A caller with no
+    /// judge takes no key file.
+    fn key_file(&mut self, zone: &str, octets: &[u8]) -> Result<(), String> {
+        let _ = (zone, octets);
+        Err(String::from("nothing here reads a key file"))
+    }
     /// A folder of the prefix of the staging that the backup removed or kept before it made its
     /// own.
     fn stale(&mut self, stale: &Stale) {

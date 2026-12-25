@@ -109,7 +109,7 @@ fn archive_of(kind: Archive, dir: &Path) -> PathBuf {
         // `tadoru backup` copies the witness wherever its part stands, and an older build wrote
         // the archives of a root with no state file with the ledger alone.
         Archive::Bare | Archive::FileGone => archive_with_no_witness(&roots, &archive),
-        _ => backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap(),
+        _ => drop(backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap()),
     }
     drop(source);
     archive

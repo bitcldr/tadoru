@@ -46,8 +46,10 @@ pub trait KeyFiles: Send + Sync {
     /// earlier call did that, this one only syncs.
     fn commit(&self, zone: &ZoneId, from: Option<KeyFileId>, to: KeyFileId) -> KeyCommit;
 
-    /// Which file stands, as a power cut leaves it: after a [`KeyCommit::Unknown`], and at a start.
-    /// It renames nothing. An error proves nothing, so the change is not settled.
+    /// Which file stands, as a power cut leaves it: after a [`KeyCommit::Unknown`], at a start, and
+    /// for a file that a restore keeps. Where it is `to`, this syncs the file and each directory
+    /// above it up to the state root. It renames nothing. An error proves nothing, so the change is
+    /// not settled.
     fn confirm(
         &self,
         zone: &ZoneId,

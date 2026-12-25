@@ -2464,6 +2464,9 @@ Run `restore` as the user of the server. Run as root, it refuses a state root th
 owns, before it makes a root or takes the lock. The files it writes would be root's, and the server
 could not open them.
 
+`backup` ends with exit code 3 where it wrote the archive without the keys of the signed zones, as
+[The keys of signed zones](backup.md#the-keys-of-signed-zones) says.
+
 `backup` carries a copy of the serial witness, the part `serials` of `state.sqlite`, as
 `parts/serials.sqlite`, and `restore` merges it into the witness of the node, as [The serial
 witness](backup.md#the-serial-witness) says. A restore of an archive with no copy keeps the witness

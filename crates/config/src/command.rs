@@ -544,8 +544,14 @@ pub use stopped::statement::{
 pub use stub_restore::{StubAtRestore, UnjudgedStub};
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use witness::hooks::{WitnessCommandStop, stop_next_witness_command_for_tests};
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use witness::key_file_for_tests;
 pub use witness::lists::DifferenceLists;
 pub(crate) use witness::owed_lists::{OwedLists, lists_of};
+pub use witness::{
+    Archived, HeldFacts, HeldRow, HeldSlot, HeldZone, PrintedCommand, RestoreKeys, hold_steps,
+    key_file_reads,
+};
 pub use witness::{
     DryCopies, FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoredRow, RunningKind,
     WitnessHereKind, WitnessPreflight, WitnessRestore, WitnessRestoreError, WitnessRestoreRefused,

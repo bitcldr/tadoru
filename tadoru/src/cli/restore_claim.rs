@@ -19,7 +19,8 @@ pub(super) struct Claimed {
     /// The hold of the accounts, which the finish of a publication and the publication of the
     /// build take.
     pub(super) accounts: state::auth_lock::AuthLock,
-    _claim: Owner,
+    /// The claim, which the key files of the signed zones hold too.
+    pub(super) claim: std::sync::Arc<Owner>,
 }
 
 /// The setup that a restore supports, checked on the pinned state root and the config root. Its
@@ -174,7 +175,7 @@ pub(super) fn claimed(
         }
     };
     watched.warn();
-    let _claim = claim_or_make(&roots, RESTORE_WAY_OUT)?;
+    let claim = std::sync::Arc::new(claim_or_make(&roots, RESTORE_WAY_OUT)?);
     // The gate and the lock of the accounts, exclusive, right after the claim and until the
     // restore returns (`Claimed` holds them), so the order is the claim, then these, then the lock
     // of the prune. A preview takes them too. An account command holds the lock shared for its
@@ -190,7 +191,7 @@ pub(super) fn claimed(
         roots,
         pinned,
         accounts,
-        _claim,
+        claim,
     })
 }
 

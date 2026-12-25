@@ -231,3 +231,42 @@ fn above_followed(path: &Path) -> Result<PathBuf, String> {
     }
     Ok(given)
 }
+
+/// The directory where a run by the path worked while the state root moved. The look tells no
+/// more: the state root can be back.
+pub(super) const SOME_ROOT: &str = "the state root or in a directory that took its place";
+
+/// The refusal of a restore where the state root moved around the finish of a publication by the
+/// path, `error`, with what `finished` did, in the state root or in the other directory. The
+/// marker of a start or of a salvage there is finished as a start there would finish it. The marker
+/// of a restore of this archive there is one that a start refuses: its finish published a state
+/// file that an earlier run built from this archive, and the mark of that run there still stands.
+pub(super) fn swapped_after_the_finish(
+    error: &str,
+    finished: &state::publish::RestoreFinished,
+    run: Run,
+) -> String {
+    use state::publish::RestoreFinished;
+    match finished {
+        RestoreFinished::Nothing => format!("{error}. Nothing was replaced"),
+        RestoreFinished::Other(_) => format!(
+            "{error}. This run finished, in {SOME_ROOT}, the publication of a new state file that \
+             a start or a salvage there began, as a start there would finish it. Nothing of this \
+             archive was placed"
+        ),
+        RestoreFinished::Same(_) | RestoreFinished::Reselected { .. } if run == Run::First => {
+            format!(
+                "{error}. This run finished, in {SOME_ROOT}, the publication of a state file that \
+                 an earlier restore of this archive there began, and that a stop cut short. No \
+                 mark of a restore was there when this run started, so a start may not refuse. \
+                 Keep the server stopped until a restore finishes"
+            )
+        }
+        RestoreFinished::Same(_) | RestoreFinished::Reselected { .. } => format!(
+            "{error}. This run finished, in {SOME_ROOT}, the \
+             publication of a state file that an earlier restore of this archive there built, \
+             and that a stop cut short. A start refuses that publication. The mark of that \
+             restore there still stands, so a start there refuses until a restore there finishes"
+        ),
+    }
+}

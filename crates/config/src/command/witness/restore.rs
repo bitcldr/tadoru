@@ -211,7 +211,12 @@ impl WitnessPreflight {
     /// catalog zone of the revision that the restore puts back ([`settings::zones::Rows`]). `None`
     /// where the apex has no row there, or a row past the bound.
     pub fn witnessed(&self, apex: &dns_proto::Name<'_>) -> Option<zone::Witnessed> {
-        let content = &self.rows.get(&apex.wire().to_ascii_lowercase())?.content;
+        self.witnessed_at(&super::apex_key(apex))
+    }
+
+    /// [`Self::witnessed`] by the apex in lowercased wire form.
+    pub(super) fn witnessed_at(&self, apex: &[u8]) -> Option<zone::Witnessed> {
+        let content = &self.rows.get(apex)?.content;
         let state = match content.state {
             state::WitnessState::Served => zone::RowState::Served,
             state::WitnessState::Fenced => zone::RowState::Fenced,

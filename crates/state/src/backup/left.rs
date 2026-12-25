@@ -33,8 +33,9 @@ pub enum Left {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Why {
     /// A side effect of the run writes, moves or deletes the name: a temporary of a placed file, a
-    /// side file of a database, a name at the top of the state root, a folder of a stage, the
-    /// generations that the adoption writes, or the copies of overwritten edits.
+    /// side file of a database, a name at the top of the state root, a folder of a stage, a key
+    /// file of a signed zone, the generations that the adoption writes, or the copies of
+    /// overwritten edits.
     SideEffect,
     /// An entry that is no regular file stands at the path, or a link or no directory stands on
     /// the way to it.
@@ -108,10 +109,11 @@ pub fn left_at(staged: &Staged, root: &PinnedRoot, relative: &Path) -> Left {
     let owned = owned_names(staged)
         .into_iter()
         .any(|owned| relative.starts_with(owned));
-    // The sweep passes over the directory of the keys of the signed zones and what it holds.
+    // The sweep passes over the directory of the keys of the signed zones and what it holds, and
+    // the step of the keys decides by itself what it puts there.
     match super::keys::OnDisk::under(root).and_then(|keys| keys.holds(root, relative)) {
         Err(_) => Left::Unknown(Why::Unread),
-        Ok(true) => Left::Stays,
+        Ok(true) => Left::Unknown(Why::SideEffect),
         Ok(false) => {
             let sweep = Sweep::of(staged, root.path(), super::keys::OnDisk::default());
             match owned && sweep.removes_file(relative) {

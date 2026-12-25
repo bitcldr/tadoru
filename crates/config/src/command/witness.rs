@@ -39,6 +39,7 @@ pub(super) mod lists;
 pub(super) mod owed_lists;
 mod restore;
 mod restore_frozen;
+mod restore_keys;
 mod serial_move;
 mod thaw;
 pub(super) mod writer;
@@ -65,6 +66,12 @@ pub use restore::{
     restore_holds_witness, restore_judgments, restore_settle_line,
 };
 pub use restore_frozen::{FrozenPastRestore, RunningKind, frozen_past_restore};
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use restore_keys::key_file_for_tests;
+pub use restore_keys::{
+    Archived, HeldFacts, HeldRow, HeldSlot, HeldZone, PrintedCommand, RestoreKeys, hold_steps,
+    key_file_reads,
+};
 pub use serial_move::MoveOutcome;
 pub(super) use thaw::{ThawCause, ThawJudged};
 pub(super) use writer::{Written, log_moved};

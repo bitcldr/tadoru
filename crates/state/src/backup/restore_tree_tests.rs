@@ -359,6 +359,9 @@ fn the_start_removes_the_stale_staging_of_a_restore() {
     let stale = folder(&target.join(".restore-stage-0123456789abcdef"), 0o700);
     folder(&stale.join("state/telemetry"), 0o700);
     std::fs::write(stale.join("state/telemetry/state.sqlite"), b"a copy").unwrap();
+    // An opened secret that a killed run left.
+    folder(&stale.join("state/secrets/dnssec/a"), 0o700);
+    std::fs::write(stale.join("state/secrets/dnssec/a/keys.toml"), b"a key").unwrap();
     let outside = folder(&dir.path().join("outside"), 0o700);
     std::fs::write(outside.join("kept"), b"kept").unwrap();
     std::os::unix::fs::symlink(&outside, target.join(".restore-stage-link")).unwrap();
