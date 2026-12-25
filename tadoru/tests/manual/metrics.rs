@@ -303,9 +303,10 @@ fn names_it(path: &str, source: &Source, one: &Declared) -> bool {
 }
 
 /// Whether `text` is the whole name of a metric: `dns_`, or `process_` as Prometheus clients write
-/// it, and then lower case, digits and underscores. `dns_proto` is a crate and a target of the log.
+/// it, and then lower case, digits and underscores. `dns_proto` is a crate and a target of the log,
+/// and `dns_client` is a section of the rights.
 fn is_metric(text: &str) -> bool {
-    text != "dns_proto"
+    !matches!(text, "dns_proto" | "dns_client")
         && (text.starts_with("dns_") || text.starts_with("process_"))
         && text.chars().all(|character| {
             character.is_ascii_lowercase() || character.is_ascii_digit() || character == '_'
@@ -738,7 +739,8 @@ fn a_description_can_have_its_text_on_the_next_line() {
     );
 }
 
-/// The target of the log of a crate is no metric. Break: take each text that starts with `dns_`.
+/// The target of the log of a crate is no metric, and neither is a section of the rights. Break: take
+/// each text that starts with `dns_`.
 #[test]
 fn a_target_of_the_log_is_no_metric() {
     let file = source(
@@ -748,6 +750,7 @@ fn a_target_of_the_log_is_no_metric() {
     );
     assert_eq!(declared_in(&file), []);
     assert!(is_metric("dns_proto_total"));
+    assert!(!is_metric("dns_client") && is_metric("dns_client_total"));
 }
 
 /// The file of a module under `#[cfg(test)]` is no code that runs. Break: read each file whose name
