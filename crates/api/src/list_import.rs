@@ -210,7 +210,7 @@ pub async fn import_entries(
         keyed.map(|id| caller.command(id, None, identity.clone())),
         deadline,
         Act::Import,
-        |error| caller.heard(&state, error),
+        |error| caller.heard_and_told(&state, error),
     )
     .await
     {

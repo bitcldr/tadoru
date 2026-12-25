@@ -24,9 +24,28 @@ pub const WITH_FILES: [Section; 5] = [
     Section::Node,
 ];
 
+/// Whether whoever has the word `authority` can view each part of the configuration that has a file, so
+/// no refusal has to be kept from them.
+pub fn views_every_file(authority: &tadoru_core::rights::Authority) -> bool {
+    let mut parts = WITH_FILES.into_iter();
+    parts.all(|section| authority.allows(&Touched::Section(section, Level::View)))
+}
+
 /// How many old revisions an answer holds at once, beside the kept ones. A page of the history walks
 /// from a revision to the one that it was made from, and a record can name each file of a thousand zones.
 const HELD: usize = 2;
+
+/// The section that the file at `path`, relative to the configuration root, belongs to by its name
+/// alone. `None` for a file of a zone, and for one that only a `blocking.toml` can explain.
+pub fn section_of(path: &Path) -> Option<Section> {
+    match path.to_str() {
+        Some(settings::server::FILE) => Some(Section::Resolver),
+        Some(settings::node::FILE) => Some(Section::Node),
+        Some(settings::blocking::FILE) => Some(Section::Blocking),
+        Some(settings::clients::FILE) => Some(Section::Clients),
+        _ => settings::is_list_file(path).then_some(Section::Blocking),
+    }
+}
 
 /// Which revision a file is compared with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,19 +101,9 @@ impl<'m> Parts<'m> {
         if let Ok(Placement::Part(id, _)) = placement_of(path) {
             return self.zone_needed(&id, before, after);
         }
-        let own = match path.to_str() {
-            Some(settings::server::FILE) => Some(Section::Resolver),
-            Some(settings::node::FILE) => Some(Section::Node),
-            Some(settings::blocking::FILE) => Some(Section::Blocking),
-            Some(settings::clients::FILE) => Some(Section::Clients),
-            _ => None,
-        };
-        let own = own.or_else(|| {
-            let list = settings::is_list_file(path)
-                || self
-                    .both(before, after)
-                    .into_iter()
-                    .any(|revision| self.names_list(revision, path));
+        let own = section_of(path).or_else(|| {
+            let mut both = self.both(before, after).into_iter();
+            let list = both.any(|revision| self.names_list(revision, path));
             list.then_some(Section::Blocking)
         });
         match own {

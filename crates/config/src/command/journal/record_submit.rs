@@ -383,6 +383,19 @@ pub const RECOVERY_LATER_BUILD: &str = "An earlier change with this key waits fo
                                         health names the change, and \
                                         docs/server/troubleshooting.md says what to do.";
 
+/// The detail of a refusal of the checks across the files, for an account that cannot view each part of
+/// the configuration.
+pub const CROSS_FILE_WITHHELD: &str = "The records do not fit the rest of the configuration, for a \
+                                       reason that reads a part of it that this account cannot \
+                                       view. An account that can view all of it reads the reason in \
+                                       the audit of the changes of records.";
+
+/// The detail of `unsettled` where an earlier change holds every zone, for an account that cannot view
+/// each part of the configuration.
+pub const OWED_WITHHELD: &str = "An earlier change has not settled, and it holds every zone, so no \
+                                 change of records goes in until the server settles it. An account \
+                                 that can view every part of the configuration reads which one.";
+
 /// The detail of the `500` of a change of records that stopped inside the server: it can have
 /// landed, so the client sends the same key again, which answers what it did.
 pub const PANICKED: &str = "the change stopped inside the server, and it can have landed. Send it \
@@ -761,6 +774,19 @@ impl ConfigManager {
         // pending row that a start left waits for a start.
         match applying.locked().tried_barrier(change.zone(), clock) {
             Barrier::Open => {}
+            // An entry that holds every zone names a command of any zone.
+            Barrier::Owed { .. }
+                if self.owes_for_every_zone()
+                    && !crate::command::parts::views_every_file(&by.1) =>
+            {
+                return answered(RecordChangeAnswer::Again {
+                    status: 503,
+                    rule: Some("unsettled"),
+                    detail: String::from(OWED_WITHHELD),
+                    retry_after: None,
+                    command: None,
+                });
+            }
             Barrier::Owed { command, reason } => {
                 return answered(RecordChangeAnswer::Again {
                     status: 503,
@@ -1285,14 +1311,15 @@ impl ConfigManager {
         };
         // The body quotes the line of the row, so the two say one thing.
         let line = stored.line().cloned();
+        // A check across the files can name any zone. The row keeps its reason.
+        let told = match refusal.rule {
+            "cross-file" if !crate::command::parts::views_every_file(&submission.by().1) => {
+                CROSS_FILE_WITHHELD
+            }
+            _ => refusal.detail.as_str(),
+        };
         let body_for = |command: &CommandId| {
-            record_answer::problem_body(
-                refusal.rule,
-                refusal.status,
-                &refusal.detail,
-                command,
-                line.as_ref(),
-            )
+            record_answer::problem_body(refusal.rule, refusal.status, told, command, line.as_ref())
         };
         let problem = refusal.detail.clone();
         self.start_settled(

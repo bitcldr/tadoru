@@ -410,7 +410,7 @@ async fn a_record_of_a_refusal_past_the_deadline_names_its_command() {
             Some(ask(id.clone())),
             later(),
             landing::Act::Upload,
-            |_| {},
+            Problem::in_full,
         )
         .await
             && problem.kind == "/problems/already-refused"
@@ -453,9 +453,15 @@ async fn a_refusal_stands_is_recorded_under_its_key_or_meets_a_repeat() {
     let stands = refuse(&with_key, "no", "the list holds no rule").await;
     assert!(matches!(stands, Err(Refusal::Stands("no"))), "{stands:?}");
     let id = crate::routes::keyed_id(&keyed, &identity, &ana).unwrap();
-    let looked = landing::repeat(&manager, id.map(ask), later(), landing::Act::Upload, |_| {})
-        .await
-        .unwrap();
+    let looked = landing::repeat(
+        &manager,
+        id.map(ask),
+        later(),
+        landing::Act::Upload,
+        Problem::in_full,
+    )
+    .await
+    .unwrap();
     let refused = problem(looked);
     assert_eq!(refused.kind, "/problems/already-refused");
     assert_eq!(refused.detail, "the list holds no rule");

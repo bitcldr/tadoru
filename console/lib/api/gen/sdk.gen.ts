@@ -721,7 +721,11 @@ export const readForwarderCatalog = <ThrowOnError extends boolean = false>(optio
  * Open: no credentials, because a monitoring system has to be able to ask whether the
  * server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an
  * account without the right `view` on `node`, such as one with the role `limited`. Each other role
- * gets the whole report. A credential that proves nobody is 401 there,
+ * gets the whole report. An account with that right and not with `view` on each section gets the
+ * report of the parts that it can view: `blocking` and `blocking_disabled` take `blocking`,
+ * `upstreams`, `negative_trust_anchors`, `signatures_stripped` and `no_answer` take `resolver`,
+ * `local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the
+ * `problem` of `last_failure` is fixed words. A credential that proves nobody is 401 there,
  * and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
  * socket answers the whole report to every caller.
  */

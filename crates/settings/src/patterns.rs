@@ -114,7 +114,7 @@ pub fn compile(
 pub fn program(file: &Path, blocking: &Blocking) -> Result<Arc<blocklist::Programs>, ConfigError> {
     let rules = blocking.patterns();
     let programs = blocklist::Programs::compile(rules.iter().map(|rule| rule.pattern.as_str()))
-        .map_err(|error| ConfigError::invalid(file, "regex", format!("{error}")))?;
+        .map_err(|error| ConfigError::invalid(file, "regex", format!("{error}")).from_its_file())?;
     Ok(Arc::new(programs))
 }
 

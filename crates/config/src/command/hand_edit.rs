@@ -1070,7 +1070,7 @@ impl crate::command::Locked<'_> {
             ));
         }
         if before.policy().is_some() {
-            return Err(refusal(
+            return Err(own_refusal(
                 self,
                 id,
                 &format!(
@@ -1082,7 +1082,7 @@ impl crate::command::Locked<'_> {
         }
         match journal {
             Changes::None | Changes::Unbound | Changes::Unread(_) | Changes::Place(_) => Ok(()),
-            Changes::Past => Err(refusal(
+            Changes::Past => Err(own_refusal(
                 self,
                 id,
                 &format!(
@@ -1244,6 +1244,11 @@ pub(super) fn zone_of(path: &Path) -> Option<zone::ZoneId> {
 /// The refusal of a hand edit of zone `id`, naming its directory in the configuration root.
 pub(super) fn refusal(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> CommandError {
     CommandError::Invalid(refused(manager, id, problem))
+}
+
+/// [`refusal`], in words that name zone `id` alone, so whoever can view the zone can read them.
+fn own_refusal(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> CommandError {
+    CommandError::Invalid(refused(manager, id, problem).from_its_file())
 }
 
 /// The words of a refusal of zone `id`, whose freeze state is in doubt: `what` it

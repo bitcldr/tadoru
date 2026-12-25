@@ -996,7 +996,14 @@ pub struct ClientGroup {
     /// Beside the word rather than instead of it. `all` follows a source added tomorrow and a
     /// list does not, so an answer holding the resolved list alone cannot say whether the next
     /// revision changes this group.
+    ///
+    /// Empty for `all` where the account cannot view `blocking`, which names those sources, and `hidden`
+    /// says so.
     pub resolved_sources: Vec<String>,
+    /// `true` where `resolved_sources` leaves out what the account cannot view. Absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub hidden: bool,
     /// Whether anything is tested for this group at all. `false` blocks nothing, including the
     /// names the group itself names.
     pub blocking: bool,
@@ -1080,7 +1087,7 @@ pub(super) async fn clients(
     // The kernel's word on the socket proves a reader here, for `tadoru config show clients.toml`
     // against a running server. Of the routes of `blocking.toml` and `clients.toml`, the socket's
     // word counts for these eight alone.
-    if let Err(problem) = auth::reader_or_socket(
+    let read = auth::reader_or_socket(
         &state,
         &headers,
         local,
@@ -1088,10 +1095,11 @@ pub(super) async fn clients(
         Needs::view(Section::Clients),
         now_seconds,
     )
-    .await
-    {
-        return problem.into_response();
-    }
+    .await;
+    let caller = match read {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
 
     // From the snapshot, so this answers the policy the query path is using. The text, `file` and
     // the tag are of its revision, read from its generation and not from the config root, which
@@ -1116,6 +1124,7 @@ pub(super) async fn clients(
         .iter()
         .map(|source| String::from(source.id().as_str()))
         .collect();
+    let hides = !caller.covers(Needs::view(Section::Blocking));
     let groups: Vec<ClientGroup> = snapshot
         .clients
         .groups()
@@ -1124,6 +1133,7 @@ pub(super) async fn clients(
             name: String::from(group.name.as_str()),
             sources: GroupSources::from(&group.sources),
             resolved_sources: match &group.sources {
+                settings::clients::Selection::AllEnabled if hides => Vec::new(),
                 settings::clients::Selection::AllEnabled => every.clone(),
                 // Every id here names a source this revision defines, because a group naming one
                 // nothing defines is a refused revision.
@@ -1131,6 +1141,7 @@ pub(super) async fn clients(
                     named.iter().map(|id| String::from(id.as_str())).collect()
                 }
             },
+            hidden: hides && matches!(group.sources, settings::clients::Selection::AllEnabled),
             blocking: group.blocking,
             blocks: group.entries.block_rules(),
             allows: group.entries.allow_rules(),

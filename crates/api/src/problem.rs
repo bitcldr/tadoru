@@ -297,13 +297,80 @@ impl Problem {
     }
 }
 
-impl From<&CommandError> for Problem {
-    /// A failure from the write path, as the client sees it.
+/// The words of a refusal whose reason a caller cannot read.
+const WITHHELD: &str = "the check of the whole configuration refused this change, for a reason that \
+                        can read a part of the configuration that this account cannot view. An \
+                        account that can view all of it gets the reason from the same change";
+
+impl Problem {
+    /// The answer of `error` for a caller who cannot read its words: the same status and the same
+    /// type, with fixed words, and no file, no setting and no line. A refusal of a check keeps the type
+    /// of every such refusal and not the type of its rule, because a rule is a reason too. An error
+    /// that carries nothing of the configuration keeps its words, so a place with no caller at hand
+    /// takes this one.
+    pub(crate) fn withheld(error: &CommandError) -> Self {
+        let full = Self::in_full(error);
+        let words = match error {
+            CommandError::Invalid(_) => {
+                return Self::new(
+                    StatusCode::UNPROCESSABLE_ENTITY,
+                    "invalid-configuration",
+                    "The configuration would not be valid",
+                    WITHHELD,
+                );
+            }
+            CommandError::AlreadyFailed { .. } => {
+                "this change was refused before, for a reason that can read a part of the \
+                 configuration that this account cannot view. Send it with another Idempotency-Key, \
+                 or with none, to have it judged again"
+            }
+            CommandError::NotSettled { .. } => {
+                "an earlier change of signed zones has not settled, so this change waits and nothing \
+                 was recorded. Send it again"
+            }
+            CommandError::Storage(_) => {
+                "the server could not record the change. The log of the server has the reason"
+            }
+            CommandError::Downgrade { .. } => {
+                "the change weakens how a zone asks its primaries. Such a change needs a strong \
+                 entity tag of the running revision: send it again with If-Match of a read of the \
+                 configuration"
+            }
+            CommandError::ZoneState(_) => {
+                "the state of the zone, or of a part of the configuration that this account cannot \
+                 view, is in the way of this change. A read of the zone says where it stands"
+            }
+            CommandError::Frozen(_) | CommandError::Exists(_) | CommandError::Missing(_) => {
+                "the state of a part of the configuration that this account cannot view is in the \
+                 way of this change"
+            }
+            // Fixed words, a revision, or the id of the command of the caller.
+            CommandError::Moved { .. }
+            | CommandError::NotAllowed { .. }
+            | CommandError::TooLate
+            | CommandError::NotFit { .. }
+            | CommandError::Stale { .. }
+            | CommandError::AlreadyApplied(_)
+            | CommandError::Unfinished { .. }
+            | CommandError::NotARevision { .. }
+            | CommandError::Stopping => return full,
+        };
+        Self::new(
+            full.status(),
+            full.kind.trim_start_matches("/problems/"),
+            &full.title,
+            words,
+        )
+    }
+
+    /// A failure from the write path, with each word of it. Its words can name any part of the
+    /// configuration, so a route gives them through [`crate::auth::Caller::told`], which knows what
+    /// its caller can view.
     ///
     /// The mapping is the point of this: a stale revision is a conflict a client
     /// can retry after reading again, a bad configuration is the caller's mistake
     /// and names the setting, and a storage failure is ours.
-    fn from(error: &CommandError) -> Self {
+    pub(crate) fn in_full(error: &CommandError) -> Self {
         match error {
             CommandError::Invalid(inner) => Self::invalid(inner),
             // The zone waits for its thaw, so the same change can go through after it. A 409 rather
@@ -813,12 +880,12 @@ mod tests {
                 ),
             )
         };
-        let frozen = Problem::from(&CommandError::Frozen(refused()));
+        let frozen = Problem::in_full(&CommandError::Frozen(refused()));
         assert_eq!(frozen.status, 409);
         assert_eq!(frozen.kind, "/problems/zone-frozen");
         assert_eq!(frozen.file.as_deref(), Some("zones/home-arpa"));
         assert!(frozen.detail.contains("is frozen"), "{}", frozen.detail);
-        let invalid = Problem::from(&CommandError::Invalid(refused()));
+        let invalid = Problem::in_full(&CommandError::Invalid(refused()));
         assert_eq!(invalid.status, 422);
     }
 
@@ -831,7 +898,7 @@ mod tests {
                 "this change takes zone corp from TLS or QUIC checked by pins to plain DNS",
             ),
         };
-        let problem = Problem::from(&refused);
+        let problem = Problem::in_full(&refused);
         assert_eq!(problem.status, 428);
         assert_eq!(problem.kind, "/problems/channel-downgrade");
         assert!(problem.detail.contains("zone corp"), "{}", problem.detail);
@@ -851,7 +918,7 @@ mod tests {
             )
             .with_rule(rule);
             error.setting = setting.map(str::to_owned);
-            Problem::from(&CommandError::Invalid(error))
+            Problem::in_full(&CommandError::Invalid(error))
         };
         let kind = refused(settings::Rule::ZoneKind, Some("kind"));
         assert_eq!(kind.status, 409);
@@ -874,7 +941,7 @@ mod tests {
         let root = std::path::Path::new("/etc/tadoru");
         let error = config::check_file_name(std::path::Path::new("notes~"), root)
             .expect_err("a name that ends with ~");
-        let problem = Problem::from(&CommandError::Invalid(error));
+        let problem = Problem::in_full(&CommandError::Invalid(error));
         assert_eq!(problem.status, 422);
         assert_eq!(problem.kind, "/problems/invalid-configuration");
         assert_eq!(problem.file.as_deref(), Some("/etc/tadoru/notes~"));
@@ -910,7 +977,7 @@ mod tests {
             let mut set = vec![std::path::Path::new("s.md"), std::path::Path::new(new)];
             set.sort();
             let error = config::check_set_names(root, held, set).expect_err(new);
-            let problem = Problem::from(&CommandError::Invalid(error));
+            let problem = Problem::in_full(&CommandError::Invalid(error));
             assert_eq!(problem.status, 422, "{new}");
             assert_eq!(problem.kind, "/problems/invalid-configuration", "{new}");
             assert_eq!(
@@ -986,7 +1053,7 @@ mod tests {
             .check(&command, false, UnixSeconds::new(200))
             .outcome
             .expect_err("the record does not fit");
-        let problem = Problem::from(&refused);
+        let problem = Problem::in_full(&refused);
         assert_eq!(problem.status, 422);
         assert_eq!(problem.kind, "/problems/invalid-configuration");
         assert!(

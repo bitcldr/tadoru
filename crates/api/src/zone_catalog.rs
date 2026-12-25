@@ -156,6 +156,19 @@ pub(crate) fn in_use(id: &zone::ZoneId, members: Vec<String>) -> Problem {
     }
 }
 
+/// [`in_use`] for a caller who cannot view each of those zones, so it names none.
+pub(crate) fn in_use_unnamed(id: &zone::ZoneId) -> Problem {
+    Problem::new(
+        StatusCode::CONFLICT,
+        "catalog-in-use",
+        "Zones name this catalog zone",
+        format!(
+            "zones name the catalog zone {id} in catalog or catalog_leaving, and this account cannot \
+             view each of them. An account that can view every zone reads which ones"
+        ),
+    )
+}
+
 /// The words of a refusal of a route that changes the records of the catalog zone `id`.
 pub(crate) fn kind_words(id: &zone::ZoneId) -> String {
     format!(

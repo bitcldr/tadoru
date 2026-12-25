@@ -519,7 +519,7 @@ fn answered(
             return refused.into_response();
         }
     }
-    answer::response_of(answer, id)
+    answer::response_of(answer, id, caller.views_every_file())
 }
 
 /// The steps of a change of records after its reading and its settled lookup, which the merge of a
@@ -629,7 +629,7 @@ impl RecordProblem {
     /// The `403` `not-permitted` of a change that the caller has no right to make, in the words of the
     /// write path, which name no zone. No key keeps it.
     pub(crate) fn not_permitted(refused: &config::CommandError) -> Self {
-        let problem = crate::problem::Problem::from(refused);
+        let problem = crate::problem::Problem::withheld(refused);
         let status = StatusCode::from_u16(problem.status).unwrap_or(StatusCode::FORBIDDEN);
         let kind = problem.kind.trim_start_matches("/problems/").to_owned();
         Self::new(status, &kind, &problem.title, problem.detail)

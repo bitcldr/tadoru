@@ -94,7 +94,7 @@ impl crate::command::Locked<'_> {
                 clock,
                 &self.roots.config.path.join(settings::server::FILE),
             )
-            .map_err(CommandError::Invalid)?;
+            .map_err(|refused| CommandError::Invalid(refused.from_its_file()))?;
         }
         // The least room of a store in memory, judged on the node where the command changes the
         // place that `node.toml` asks for. Not for `Adopt` and a rollback, for the reasons of the

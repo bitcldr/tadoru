@@ -281,7 +281,7 @@ impl ConfigManager {
                 },
                 _,
             ) => {
-                return Err(refused(
+                return Err(own_refused(
                     self,
                     zone,
                     &thaw_stop_problem(
@@ -295,7 +295,7 @@ impl ConfigManager {
             (&ThawJudged::Move { to, witness, cause }, ThawSerial::AsWritten)
                 if cause != ThawCause::Head =>
             {
-                return Err(refused(
+                return Err(own_refused(
                     self,
                     zone,
                     &behind_problem(
@@ -623,9 +623,11 @@ impl ConfigManager {
                     line,
                     problem: zone::Problem::DanglingEscape,
                 };
-                return CommandError::Invalid(settings::zones::refused(&path, &error));
+                return CommandError::Invalid(
+                    settings::zones::refused(&path, &error).from_its_file(),
+                );
             }
-            refused(
+            own_refused(
                 self,
                 zone,
                 "the serial cannot be moved in the text of its records.zone, for example where \
@@ -695,7 +697,7 @@ impl ConfigManager {
         let root = &self.roots.config.path;
         let parts = settings::zones::parts_in_set(root, edited, zone)?;
         if parts.meta.is_none() || parts.records.is_none() {
-            return Err(refused(
+            return Err(own_refused(
                 self,
                 zone,
                 "its directory in the config root has no zone.toml or no records.zone, so it \
@@ -704,7 +706,7 @@ impl ConfigManager {
         }
         let thawed = settings::zones::one(root, zone, &parts)?;
         if !thawed.enabled() {
-            return Err(refused(
+            return Err(own_refused(
                 self,
                 zone,
                 "the edit turns the zone off. Thaw it first, then turn it off",
@@ -712,7 +714,7 @@ impl ConfigManager {
         }
         let serial = thawed.soa().serial;
         if !settings::zones::same_records(&thawed, at_freeze) && !serial.is_ahead_of(frozen) {
-            return Err(refused(
+            return Err(own_refused(
                 self,
                 zone,
                 &format!(
@@ -1450,6 +1452,15 @@ fn thaw_stop_problem(
         (zone::ThawStop::OutOfReach, false) => format!("Stop the server, run {stopped_thaw}"),
     };
     format!("{why}. {way_out}")
+}
+
+/// [`refused`] in words that come from the files, the freeze and the serials of `zone` alone, so whoever
+/// can view the zone can read them. The other refusals of a thaw can name another zone or its command.
+fn own_refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> CommandError {
+    match refused(manager, zone, problem) {
+        CommandError::Invalid(error) => CommandError::Invalid(error.from_its_file()),
+        other => other,
+    }
 }
 
 /// The refusal of a thaw of `zone`, naming its `zone.toml` in the config root.

@@ -1757,3 +1757,8 @@ mod zone_kind_tests;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 mod history_tests;
+
+#[cfg(test)]
+#[path = "guard/refusal_tests.rs"]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod refusal_tests;

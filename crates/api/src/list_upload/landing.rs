@@ -108,14 +108,13 @@ pub enum Sent {
 /// nothing. Either is `503 ledger-unread`: an earlier try may have landed, so the same key again
 /// reads the ledger again.
 ///
-/// `heard` gets an answer that is an error, so the caller of the request can say in the log what it
-/// lacked.
+/// `tell` gives the answer of an error, in the words that the caller of the request can read.
 pub async fn repeat(
     config: &Arc<ConfigManager>,
     keyed: Option<Command>,
     deadline: tokio::time::Instant,
     act: Act,
-    heard: impl Fn(&CommandError),
+    tell: impl Fn(&CommandError) -> Problem,
 ) -> Option<Result<Landed, Problem>> {
     let command = keyed?;
     if tokio::time::Instant::now() >= deadline {
@@ -132,10 +131,7 @@ pub async fn repeat(
         Ok(Ok(Ok(Some(CommandError::AlreadyApplied(first))))) => {
             Some(Ok(Landed::Repeat(Repeated { first })))
         }
-        Ok(Ok(Ok(Some(error)))) | Ok(Ok(Err(error))) => {
-            heard(&error);
-            Some(Err(Problem::from(&error)))
-        }
+        Ok(Ok(Ok(Some(error)))) | Ok(Ok(Err(error))) => Some(Err(tell(&error))),
         Ok(Err(error)) => Some(Err(unjoined(&error, "the read of the ledger", act))),
     }
 }
@@ -198,6 +194,7 @@ pub fn applied(
     result: Result<Applied, CommandError>,
     base: u64,
     act: Act,
+    tell: impl Fn(&CommandError) -> Problem,
 ) -> Result<Landed, Problem> {
     match (sent, result) {
         (_, Ok(applied)) => Ok(Landed::Applied(applied)),
@@ -213,7 +210,7 @@ pub fn applied(
         }
         (Sent::Unkeyed, Err(CommandError::AlreadyApplied(_))) => Err(moved(base, act)),
         (_, Err(CommandError::Moved { .. })) => Err(moved(base, act)),
-        (_, Err(error)) => Err(Problem::from(&error)),
+        (_, Err(error)) => Err(tell(&error)),
     }
 }
 
@@ -238,12 +235,13 @@ pub fn refused<R>(
     refusal: R,
     base: u64,
     act: Act,
+    tell: impl Fn(&CommandError) -> Problem,
 ) -> Result<Landed, Refusal<R>> {
     match result {
         Ok(()) => Err(Refusal::Stands(refusal)),
         Err(CommandError::AlreadyApplied(first)) => Ok(Landed::Repeat(Repeated { first })),
         Err(CommandError::Moved { .. }) => Err(Refusal::Problem(Box::new(moved(base, act)))),
-        Err(error) => Err(Refusal::Problem(Box::new(Problem::from(&error)))),
+        Err(error) => Err(Refusal::Problem(Box::new(tell(&error)))),
     }
 }
 

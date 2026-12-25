@@ -273,7 +273,7 @@ fn answer(
             command: None,
             waits_for_restart: crate::info::waits_for_restart(state, &node, &server),
             results_owed,
-            warnings,
+            warnings: caller.warned(state, warnings),
         },
         // What waits for a restart, of the revision that the check found, and not of one that a
         // save made since.
@@ -290,7 +290,7 @@ fn answer(
                 None => running(),
             },
             results_owed: false,
-            warnings,
+            warnings: caller.warned(state, warnings),
         },
         // The answer of the repeat of a command that the ledger holds, as the save gives it again.
         Err(CommandError::AlreadyApplied(applied)) => CheckedChange {
@@ -299,7 +299,7 @@ fn answer(
             command: Some(applied.id.to_string()),
             waits_for_restart: running(),
             results_owed: false,
-            warnings: state.live.warnings(),
+            warnings: caller.warned(state, state.live.warnings()),
         },
         // A refusal of the checks that the try of the save can change carries the flag. A stale
         // revision, a repeat, a stop and a failure of the ledger do not depend on the try.
@@ -309,10 +309,10 @@ fn answer(
             | CommandError::ZoneState(_)
             | CommandError::Exists(_)
             | CommandError::Missing(_)),
-        ) if results_owed => return owing(Problem::from(&error)),
+        ) if results_owed => return owing(caller.told(state, &error)),
         Err(error) => {
             caller.heard(state, &error);
-            return Problem::from(&error).into_response();
+            return caller.told(state, &error).into_response();
         }
     };
     (StatusCode::OK, Json(answer)).into_response()
@@ -355,7 +355,12 @@ pub(crate) struct Judging {
 /// longer runs is a check again. The check records nothing, so no command goes with it. The task
 /// waits for the lock of the applier, so it holds the places of the check and the charge of the
 /// body until it ends.
-pub(crate) async fn judged_in_view(state: &ApiState, judging: Judging, problem: Problem) -> Step {
+pub(crate) async fn judged_in_view(
+    state: &ApiState,
+    caller: &auth::Caller,
+    judging: Judging,
+    problem: Problem,
+) -> Step {
     let Judging {
         against,
         base,
@@ -381,7 +386,7 @@ pub(crate) async fn judged_in_view(state: &ApiState, judging: Judging, problem: 
     match tokio::time::timeout_at(deadline, judging).await {
         Ok(Ok(Ok(()))) => Step::Answer(problem.into_response()),
         Ok(Ok(Err(config::CommandError::Moved { .. }))) => Step::Again,
-        Ok(Ok(Err(error))) => Step::Answer(Problem::from(&error).into_response()),
+        Ok(Ok(Err(error))) => Step::Answer(caller.told(state, &error).into_response()),
         Ok(Err(error)) => Step::Answer(task_ended(&error)),
         Err(_) => Step::Answer(still_checking().into_response()),
     }
@@ -751,7 +756,7 @@ pub(crate) async fn check_zone(
                 held: Arc::clone(&place),
                 keep: keep.clone(),
             };
-            match judged_in_view(&state, judging, problem).await {
+            match judged_in_view(&state, &caller, judging, problem).await {
                 Step::Answer(answer) => return answer,
                 Step::Again => continue,
             }
@@ -837,7 +842,7 @@ async fn ledger_answer(
         }
         Ok(Ok(Err(error))) => {
             caller.heard(state, &error);
-            Some(Problem::from(&error).into_response())
+            Some(caller.told(state, &error).into_response())
         }
         Ok(Err(error)) => Some(task_ended(&error)),
         Err(_) => Some(crate::routes::ledger_unread().into_response()),

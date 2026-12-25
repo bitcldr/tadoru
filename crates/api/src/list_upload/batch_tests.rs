@@ -441,6 +441,7 @@ async fn each_batch_lands_as_one_revision() {
             sent,
             base.value(),
             crate::list_upload::landing::Act::Upload,
+            Problem::in_full,
         ) {
             Ok(crate::list_upload::landing::Landed::Applied(applied)) => {
                 assert_eq!(applied.revision, base.value() + 1);
@@ -530,6 +531,7 @@ async fn a_change_of_action_through_the_applier_keeps_every_other_source() {
             sent,
             base.value(),
             crate::list_upload::landing::Act::Upload,
+            Problem::in_full,
         );
         assert!(
             matches!(landed, Ok(crate::list_upload::landing::Landed::Applied(_))),

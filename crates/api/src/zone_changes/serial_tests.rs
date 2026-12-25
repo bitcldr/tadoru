@@ -143,7 +143,7 @@ async fn a_new_zone_takes_the_day_of_its_clock() {
         ))
         .unwrap();
         let config::Payload::Batch(files) =
-            super::new_zone(&asked, &view.snapshot, at(now)).unwrap()
+            super::new_zone(&asked, &view.snapshot, (at(now), false)).unwrap()
         else {
             panic!("a primary is one batch");
         };

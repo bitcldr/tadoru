@@ -149,7 +149,8 @@ pub struct Search {
     /// The type, as its number.
     #[schema(example = 1)]
     pub qtype: u16,
-    /// The client, and `default` where no selector picks one.
+    /// The client, and `default` where no selector picks one. The word `hidden`, here and in `group`,
+    /// where the account cannot view `clients`. Such an answer has no `rule` for an entry of the group.
     pub client: String,
     /// The group of that client.
     pub group: String,
@@ -183,6 +184,29 @@ pub enum Decided {
 }
 
 impl Search {
+    /// This answer for an account that cannot view `clients.toml`: no client, no group, and no entry of
+    /// the group, which are names of that file.
+    fn with_no_client(self) -> Self {
+        let own = |origin: BlockOrigin| origin == BlockOrigin::Group;
+        Self {
+            client: String::from("hidden"),
+            group: String::from("hidden"),
+            by: self.by.map(|by| SearchRule {
+                rule: by.rule.filter(|_| !own(by.origin)),
+                ..by
+            }),
+            matches: self
+                .matches
+                .into_iter()
+                .map(|one| SearchMatch {
+                    rule: one.rule.filter(|_| !own(one.origin)),
+                    ..one
+                })
+                .collect(),
+            ..self
+        }
+    }
+
     /// The answer, with `decision` and `by` both from `decided`. The action of `by` follows the
     /// decision: `block` for `blocked` and `allow` for `allowed`.
     #[allow(clippy::too_many_arguments)] // One per field of the answer, each a different type.
@@ -382,17 +406,19 @@ pub(crate) async fn search(
     client: crate::guard::Client,
     asked: Result<Query<SearchQuery>, QueryRejection>,
 ) -> Response {
-    if let Err(problem) = auth::reader(
+    let read = auth::reader(
         &state,
         &headers,
         client,
         Needs::view(Section::Blocking),
         crate::routes::now_seconds,
     )
-    .await
-    {
-        return problem.into_response();
-    }
+    .await;
+    let caller = match read {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
+    let views_clients = caller.covers(Needs::view(Section::Clients));
     let Ok(Query(asked)) = asked else {
         return Problem::bad_request(
             "the search is asked with `name`, `client` or `client_name`, and `qtype`, each once",
@@ -403,11 +429,23 @@ pub(crate) async fn search(
         Ok(read) => read,
         Err(detail) => return Problem::bad_request(detail).into_response(),
     };
+    // One answer for a name that is there and one that is not.
+    if !views_clients && matches!(whom, SearchFor::Name(_)) {
+        caller.refused(&state, "the right `view` on `clients`");
+        return Problem::forbidden(
+            "a search by `client_name` needs the right `view` on `clients`. Search by an address",
+        )
+        .into_response();
+    }
     let Some(control) = state.search.as_ref() else {
         return unavailable("nothing answers searches on this server").into_response();
     };
     match control.search(name, qtype, whom).await {
-        Ok(Searched::Found(found)) => Json(found).into_response(),
+        Ok(Searched::Found(found)) => Json(match views_clients {
+            true => found,
+            false => found.with_no_client(),
+        })
+        .into_response(),
         Ok(Searched::NoClient) => Problem::new(
             StatusCode::NOT_FOUND,
             "no-client",
@@ -534,6 +572,37 @@ mod tests {
             decided,
             matches,
         )
+    }
+
+    /// An answer for who cannot view `clients.toml` has no client, no group and no entry of the group,
+    /// and keeps each rule of a list. Break: keep the rule of an entry of the group.
+    #[test]
+    fn an_answer_with_no_client_names_nothing_of_the_clients() {
+        let entry = rule(
+            Action::Allow,
+            BlockOrigin::Group,
+            None,
+            Some("secret.example"),
+        );
+        let list = rule(
+            Action::Block,
+            BlockOrigin::Source,
+            Some("b"),
+            Some("*.example"),
+        );
+        let search = found(
+            Decided::Allowed(entry.clone()),
+            vec![
+                SearchMatch::new(entry, Effect::Decides),
+                SearchMatch::new(list, Effect::Unused),
+            ],
+        );
+        let answer = serde_json::to_value(search.with_no_client()).unwrap();
+        for hidden in ["secret", "kids", "strict"] {
+            assert!(!answer.to_string().contains(hidden), "{answer}");
+        }
+        assert_eq!(answer["by"]["origin"], "group", "{answer}");
+        assert_eq!(answer["matches"][1]["rule"], "*.example", "{answer}");
     }
 
     /// A scoped search, a pattern and a built-in, with every field in its words.

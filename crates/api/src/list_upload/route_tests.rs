@@ -502,7 +502,7 @@ async fn the_ledger_of_a_manager_opened_again_answers_the_key() {
         }),
         deadline,
         crate::list_upload::landing::Act::Upload,
-        |_| {},
+        crate::Problem::in_full,
     )
     .await
     {

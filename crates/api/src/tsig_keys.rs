@@ -325,6 +325,10 @@ pub struct TsigKeyEntry {
     /// Each setting of the revision in force that names the key. One revision answers the whole
     /// list.
     pub used_by: Vec<TsigKeyUse>,
+    /// `true` where a zone that the account cannot view names the key too. Absent otherwise.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[schema(required = false)]
+    pub hidden: bool,
 }
 
 /// One setting that names a key.
@@ -481,9 +485,10 @@ pub(crate) async fn read_tsig_keys(
         now_seconds,
     )
     .await;
-    if let Err(problem) = read {
-        return problem.into_response();
-    }
+    let caller = match read {
+        Ok(caller) => caller,
+        Err(problem) => return problem.into_response(),
+    };
     let Some(control) = state.tsig_control.clone() else {
         return nobody_answers().into_response();
     };
@@ -512,13 +517,24 @@ pub(crate) async fn read_tsig_keys(
         KeyList::Keys(keys) => {
             // One snapshot and one walk of its rules for the whole list, so no list mixes two
             // revisions.
-            let uses = config::tsig_uses::KeyUses::of(&state.live.snapshot());
+            let snapshot = state.live.snapshot();
+            let uses = config::tsig_uses::KeyUses::of(&snapshot);
+            // A setting of `server.toml` belongs to the resolver, and one of a zone to the zone.
+            let sees = |of: &TsigKeyUse| match of.zone.as_deref().map(zone::ZoneId::new) {
+                Some(Ok(id)) => caller.sees(&snapshot, &id),
+                Some(Err(_)) => caller.views_every_zone(),
+                None => caller.covers(Needs::view(Section::Resolver)),
+            };
             TsigKeyList {
                 keys: keys
                     .into_iter()
                     .map(|key| {
+                        let mut used_by = uses_of(&uses, &key.name);
+                        let all = used_by.len();
+                        used_by.retain(sees);
                         let row = TsigKeyEntry {
-                            used_by: uses_of(&uses, &key.name),
+                            hidden: used_by.len() < all,
+                            used_by,
                             name: presented(&key.name),
                             algorithm: key.algorithm.into(),
                             secret_octets: key.secret_octets,

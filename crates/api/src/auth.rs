@@ -178,6 +178,170 @@ impl Caller {
         parts.all(|section| self.on_section(section, Level::View))
     }
 
+    /// The answer of `error` for this caller: its words, where the caller can view each part that they
+    /// can come from, and else fixed words of the same status and type.
+    pub(crate) fn told(&self, state: &ApiState, error: &config::CommandError) -> Problem {
+        match self.hears(state, error) {
+            true => Problem::in_full(error),
+            false => {
+                // Nothing else keeps why the ledger failed.
+                if let config::CommandError::Storage(failed) = error {
+                    self.reason(failed);
+                }
+                Problem::withheld(error)
+            }
+        }
+    }
+
+    /// [`Caller::told`], with the line of a right that was missing in the log.
+    pub(crate) fn heard_and_told(&self, state: &ApiState, error: &config::CommandError) -> Problem {
+        self.heard(state, error);
+        self.told(state, error)
+    }
+
+    /// [`Caller::told`], in the words that `refine` gives `error` where the caller can read them.
+    pub(crate) fn told_in(
+        &self,
+        state: &ApiState,
+        error: &config::CommandError,
+        refine: crate::routes::Refinement,
+    ) -> Problem {
+        let own = self.hears(state, error).then(|| refine(error)).flatten();
+        own.unwrap_or_else(|| self.told(state, error))
+    }
+
+    /// The words of `error`, a failure of this server that an answer quotes: the whole of it for who can
+    /// view each part of the configuration, because it can name a file of any part. The log keeps it for
+    /// the others.
+    pub(crate) fn reason(&self, error: &dyn std::fmt::Display) -> String {
+        let words = error.to_string();
+        if self.views_every_file() {
+            return words;
+        }
+        tracing::warn!(
+            error = words.as_str(),
+            "a request failed, and its account cannot read why"
+        );
+        String::from("the log of the server has the reason")
+    }
+
+    /// Whether this caller can read the words of `error`. A route that gives a refusal words of its own
+    /// asks it first. Each error is named, so a new one says here what its words can hold.
+    pub(crate) fn hears(&self, state: &ApiState, error: &config::CommandError) -> bool {
+        use config::CommandError as Refused;
+        use settings::error::Reads;
+        if self.views_every_file() {
+            return true;
+        }
+        match error {
+            Refused::Invalid(inner) | Refused::ZoneState(inner) => match inner.reads {
+                Reads::File => self.views_file(state, &inner.file),
+                Reads::Groups => {
+                    self.on_section(Section::Clients, Level::View)
+                        && self.on_section(Section::Blocking, Level::View)
+                }
+                // A rule with a name of its own is about the zone of its file.
+                Reads::Unknown => inner.rule.is_some() && self.views_file(state, &inner.file),
+            },
+            Refused::Frozen(inner) | Refused::Exists(inner) | Refused::Missing(inner) => {
+                self.views_file(state, &inner.file)
+            }
+            Refused::AlreadyFailed { .. }
+            | Refused::NotSettled { .. }
+            | Refused::Storage(_)
+            | Refused::Downgrade { .. } => false,
+            // Fixed words, a revision, or the id of the command of this caller.
+            Refused::Moved { .. }
+            | Refused::NotAllowed { .. }
+            | Refused::TooLate
+            | Refused::NotFit { .. }
+            | Refused::Stale { .. }
+            | Refused::AlreadyApplied(_)
+            | Refused::Unfinished { .. }
+            | Refused::NotARevision { .. }
+            | Refused::Stopping => true,
+        }
+    }
+
+    /// The warnings of `list` that this caller can read: those about a file that it can view, whose words
+    /// come from no part that it cannot view. A warning about a file outside the directory of a zone can
+    /// name a zone, so it takes the right to view each of them, unless it is one of the exposures of the
+    /// node. The entry that counts the rest stays, with no count, so the caller knows that the list was
+    /// cut.
+    pub(crate) fn warned(
+        &self,
+        state: &ApiState,
+        list: Vec<settings::revision_warnings::RevisionWarning>,
+    ) -> Vec<settings::revision_warnings::RevisionWarning> {
+        use settings::revision_warnings::{RevisionWarning, WarningCode};
+        if self.views_every_file() {
+            return list;
+        }
+        let snapshot = state.live.snapshot();
+        // A member takes rules and targets from the secondary catalog zone that made it, so a warning
+        // about it can hold values of that zone.
+        let sees_the_catalog = |file: &std::path::Path| {
+            let id = file.components().nth(1).map(|id| id.as_os_str());
+            let zone = snapshot
+                .zones
+                .iter()
+                .find(|zone| id == Some(zone.id().as_str().as_ref()));
+            zone.and_then(|zone| zone.overrides().consumer())
+                .is_none_or(|made| self.sees(&snapshot, made.catalog()))
+        };
+        let shown = |warning: RevisionWarning| {
+            if warning.code == WarningCode::More {
+                return Some(RevisionWarning {
+                    detail: String::from("the list of the warnings of this server was cut"),
+                    ..warning
+                });
+            }
+            let of_a_zone = warning.file.starts_with(tadoru_core::zone_folder::DIR);
+            let of_the_node = matches!(
+                warning.code,
+                WarningCode::ExposurePrivateRange
+                    | WarningCode::ExposureOpenRecursion
+                    | WarningCode::ExposureOpenBypass
+            );
+            let mut beside = warning.code.reads_beside().iter();
+            let reads = self.views_file(state, &warning.file)
+                && beside.all(|section| self.on_section(*section, Level::View))
+                && (of_a_zone || of_the_node || self.views_every_zone())
+                && (!of_a_zone || sees_the_catalog(&warning.file));
+            reads.then_some(warning)
+        };
+        list.into_iter().filter_map(shown).collect()
+    }
+
+    /// Whether this caller can view the part that `file` belongs to: one zone of the revision that runs,
+    /// or a section. A file that belongs to no part is one that the caller cannot view.
+    fn views_file(&self, state: &ApiState, file: &std::path::Path) -> bool {
+        let root = &state.config.roots().config.path;
+        let file = file.strip_prefix(root).unwrap_or(file);
+        // The refusal of a zone can name its directory.
+        let mut names = file.components().map(std::path::Component::as_os_str);
+        if names.next() == Some(tadoru_core::zone_folder::DIR.as_ref()) {
+            let id = names.next().and_then(std::ffi::OsStr::to_str);
+            let id = id.and_then(|id| zone::ZoneId::new(id).ok());
+            return id.is_some_and(|id| self.sees(&state.live.snapshot(), &id));
+        }
+        config::command::parts::section_of(file)
+            .is_some_and(|section| self.on_section(section, Level::View))
+    }
+
+    /// The words for `reason`, why a zone that this caller views is not served as usual. Where the zone
+    /// waits for an earlier change, `waits`, or such a change holds every zone, the reason can name a
+    /// change of a zone that is hidden from the caller, so it is fixed words.
+    pub(crate) fn state_reason(&self, state: &ApiState, waits: bool, reason: String) -> String {
+        match self.views_every_zone() || !(waits || state.config.zones().held_whole()) {
+            true => reason,
+            false => String::from(
+                "an earlier change has not settled, so the zone takes no change until the server \
+                 settles it. An account that can view every zone reads which one",
+            ),
+        }
+    }
+
     /// Whether this caller can view the zone `id` of `snapshot`.
     pub(crate) fn sees(&self, snapshot: &settings::Snapshot, id: &zone::ZoneId) -> bool {
         self.views_every_zone()
@@ -246,7 +410,9 @@ impl Caller {
             }
         };
         self.lacked(state, &missing);
-        Err(Problem::from(&config::CommandError::NotAllowed { missing }))
+        Err(Problem::withheld(&config::CommandError::NotAllowed {
+            missing,
+        }))
     }
 
     /// Whether this caller has the role `admin`, of its own or from a group. The word of the kernel
@@ -313,11 +479,11 @@ impl Caller {
         error: &config::CommandError,
     ) -> Problem {
         if !matches!(error, config::CommandError::NotAllowed { .. }) {
-            return Problem::from(error);
+            return self.told(state, error);
         }
         self.heard(state, error);
         match self.zone(state, id, Needs::Zone(Level::Modify)) {
-            Ok(()) => Problem::from(error),
+            Ok(()) => self.told(state, error),
             Err(refused) => refused,
         }
     }

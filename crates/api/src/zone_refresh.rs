@@ -258,7 +258,7 @@ async fn refreshed_by(
     if kind != Refreshed::Secondary {
         caller
             .may_change_zones(state)
-            .map_err(|refused| Problem::from(&refused))?;
+            .map_err(|refused| caller.told(state, &refused))?;
     }
     let apex = config::apex_in(&view.snapshot, &id);
     let ended = match kind {

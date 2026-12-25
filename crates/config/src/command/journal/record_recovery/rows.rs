@@ -195,10 +195,16 @@ impl crate::command::Locked<'_> {
         for row in &stray {
             if Settled::of(row.result()).is_some() {
                 self.stop_every_zone_at_start(&format!(
-                    "the journal of the change of records {} is not of its zone {id}, so the \
-                     start cannot tell which journal it can change",
+                    "the journal of the change of records {} is not of its zone, so the start \
+                     cannot tell which journal it can change",
                     row.command()
                 ));
+                tracing::error!(
+                    zone = id.as_str(),
+                    command = row.command().as_str(),
+                    "the journal of a change of records is not of the zone that its row names, so \
+                     every zone is stopped"
+                );
             }
         }
         self.hold_rows(None, stray, recovered);

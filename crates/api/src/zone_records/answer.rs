@@ -8,6 +8,7 @@
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use config::command::record_answer::Stored;
+use config::command::record_submit::PANICKED;
 use config::command::record_submit::{AUDIT_RETRY, RecordChangeAnswer};
 
 use super::RecordProblem;
@@ -50,10 +51,19 @@ pub fn retry_after(status: u16, rule: Option<&str>, seconds: Option<u64>) -> Opt
     }
 }
 
+/// The detail of a `503` whose reason the caller cannot read.
+const WAITS: &str = "The change did not go in, for a reason that can read a part of the configuration \
+                     that this account cannot view. The log of the server has the reason. Send the \
+                     change again later.";
+
 /// The answer of a change of records of zone `zone`. A `500` that no row keeps, and `ids-taken`,
 /// are defects of this server, so the log names each, with the rule and the zone, and never the
 /// key, the body or `If-Match`.
-pub fn response_of(answer: RecordChangeAnswer, zone: &zone::ZoneId) -> Response {
+///
+/// `whole` says that the caller can view each part of the configuration. For another caller, an answer
+/// with no rule and a defect of the server get fixed words, because they can name another zone: one zone
+/// whose journal does not read holds each change of records back. The log has the reason.
+pub fn response_of(answer: RecordChangeAnswer, zone: &zone::ZoneId, whole: bool) -> Response {
     match answer {
         RecordChangeAnswer::Stored(stored) => stored_response(stored),
         RecordChangeAnswer::KeyReused { body, .. } => (
@@ -72,6 +82,17 @@ pub fn response_of(answer: RecordChangeAnswer, zone: &zone::ZoneId) -> Response 
             if rule == Some("ids-taken") {
                 tracing::error!(%zone, rule, %detail, "a change of records found no free command id");
             }
+            let detail = match rule {
+                None if !whole => {
+                    tracing::warn!(
+                        zone = zone.as_str(),
+                        detail = detail.as_str(),
+                        "a change of records waits, and its account cannot read why"
+                    );
+                    String::from(WAITS)
+                }
+                _ => detail,
+            };
             let token = rule.unwrap_or("unavailable");
             let code = StatusCode::from_u16(status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
             let problem = RecordProblem::new(code, token, title_of(token), detail);
@@ -88,6 +109,10 @@ pub fn response_of(answer: RecordChangeAnswer, zone: &zone::ZoneId) -> Response 
         }
         RecordChangeAnswer::Internal { rule, detail } => {
             tracing::error!(%zone, rule, %detail, "a change of records answered with a defect of the server");
+            let detail = match whole || detail == PANICKED {
+                true => detail,
+                false => String::from("The log of the server has the reason."),
+            };
             RecordProblem::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 rule,

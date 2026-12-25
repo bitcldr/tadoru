@@ -23,6 +23,7 @@
 use std::path::PathBuf;
 
 use tadoru_core::Exposure;
+use tadoru_core::rights::Section;
 
 use crate::notify::NotifyWarning;
 use crate::transfer::{CatalogWarning, LOGGED_WARNINGS, TransferWarning};
@@ -153,6 +154,49 @@ impl WarningCode {
         Self::ExposureOpenBypass,
         Self::More,
     ];
+
+    /// The sections that the words of this code can come from beside the part of the file of the
+    /// warning. Each code is named, so a new one says here whether it names another zone or counts
+    /// zones.
+    pub const fn reads_beside(self) -> &'static [Section] {
+        match self {
+            // One zone and its own rules, or one setting of the node.
+            Self::TransferWholeFamily
+            | Self::TransferWideNetwork
+            | Self::TransferPastQueryFrom
+            | Self::TransferAname
+            | Self::TransferOversized
+            | Self::TransferUnheldKey
+            | Self::TransferUnheldNotifyKey
+            | Self::TransferUnheldPrimaryKey
+            | Self::CatalogUnread
+            | Self::CatalogRenamed
+            | Self::CatalogUnsigned
+            | Self::CatalogMembersUnsigned
+            | Self::NotifyRefused
+            | Self::NotifyAname
+            | Self::NotifyWide
+            | Self::ForwardHeldKey
+            | Self::TransferMixedChannels
+            | Self::TransferUnprovenClient
+            | Self::TransferPlainCopy
+            | Self::ExposurePrivateRange
+            | Self::ExposureOpenRecursion
+            | Self::ExposureOpenBypass => &[],
+            // What the node listens on.
+            Self::TransferNoEncryptedListener => &[Section::Node],
+            // What the node sends from, and the targets, which can come from `[zones]`.
+            Self::NotifyNoSource => &[Section::Node, Section::Resolver],
+            // The rules of the catalog zone, which can come from `[zones]`.
+            Self::CatalogRefuses => &[Section::Zones, Section::Resolver],
+            // Another zone, or a count of zones.
+            Self::TransferPastDescendants
+            | Self::CatalogAname
+            | Self::ZoneReachDefault
+            | Self::ZoneReachUncovered
+            | Self::More => &[Section::Zones],
+        }
+    }
 
     /// The code of the exposure `found`.
     pub fn of(found: &Exposure) -> Self {

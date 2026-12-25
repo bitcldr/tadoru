@@ -715,6 +715,39 @@ fn a_stored_answer_outlives_the_files_of_its_revision() {
     );
 }
 
+/// A repeat asks for no source again, whatever files of the two revisions are still there. Break: take each
+/// source for a new one where the older `blocking.toml` went.
+#[test]
+fn a_repeat_asks_for_no_source_that_was_there() {
+    let (_dir, manager) = two_zones();
+    let source = "[[source]]\nid = \"probe\"\npath = \"zones/a/records.zone\"\n";
+    submit(&manager, "source", replace("blocking.toml", source));
+    let word = account(&[(Section::Blocking, Level::Modify)], &[]);
+    let edit = || replace("blocking.toml", &format!("{source}min_rules = 1\n"));
+    let landed = passes(&manager, on(&word, "edit", edit()));
+    let parent = Revision::new(landed.value() - 1);
+    let mut seen = std::collections::BTreeSet::new();
+    for count in 0..14 {
+        let there = |revision| manager.generations.directory(revision).exists();
+        seen.insert((there(parent), there(landed)));
+        let again = manager.submit(on(&word, "edit", edit()), NOW);
+        assert!(
+            matches!(&again, Err(CommandError::AlreadyApplied(applied)) if applied.revision == landed),
+            "{count}: {again:?}"
+        );
+        let text = format!("# {count}\n");
+        submit(
+            &manager,
+            &format!("later-{count}"),
+            replace("clients.toml", &text),
+        );
+    }
+    assert!(
+        seen.contains(&(false, true)) && seen.contains(&(false, false)),
+        "{seen:?}"
+    );
+}
+
 /// A repeat is judged by what its first try did, and not by what the same rollback is after a change of
 /// somebody else. Break: compare the target with the revision that runs now.
 #[test]

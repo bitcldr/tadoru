@@ -2688,6 +2688,7 @@ impl ConfigManager {
                         line: invalid.line,
                         problem,
                         rule: invalid.rule,
+                        reads: invalid.reads,
                     }
                     .to_string(),
                     (None, true) => settings::error::ConfigError {
@@ -2696,6 +2697,7 @@ impl ConfigManager {
                         line: invalid.line,
                         problem,
                         rule: invalid.rule,
+                        reads: invalid.reads,
                     }
                     .to_string(),
                     (None, false) => error.to_string(),
@@ -2722,7 +2724,13 @@ impl ConfigManager {
             Some(setting) => (self.roots.config.path.join(settings::node::FILE), setting),
             None => (self.roots.config.path.clone(), "configuration"),
         };
-        CommandError::Invalid(ConfigError::invalid(&file, setting, problem.to_string()))
+        let refused = ConfigError::invalid(&file, setting, problem.to_string());
+        // One of a setting of the machine names that setting alone. One with no setting is a rule
+        // across the files, or the trust store.
+        CommandError::Invalid(match problem.setting() {
+            Some(_) => refused.from_its_file(),
+            None => refused,
+        })
     }
 }
 
@@ -4175,11 +4183,12 @@ fn validate(
                     || name == settings::clients::FILE
                     || is_zone_file =>
             {
-                return Err(CommandError::Invalid(ConfigError::invalid(
+                let refused = ConfigError::invalid(
                     &roots.config.path.join(path),
                     "content",
                     "is not text, so it cannot be a configuration file",
-                )));
+                );
+                return Err(CommandError::Invalid(refused.from_its_file()));
             }
             Err(_) => continue,
         };
@@ -4187,20 +4196,27 @@ fn validate(
         let full = roots.config.path.join(path);
         if name == settings::node::FILE {
             let raw: settings::raw::Node = toml::from_str(text)
-                .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            node = Some(settings::node::Node::validate(raw, &full)?);
+                .map_err(|error| ConfigError::unparsable(&full, &error, text).from_its_file())?;
+            node = Some(
+                settings::node::Node::validate(raw, &full).map_err(ConfigError::from_its_file)?,
+            );
         } else if name == settings::server::FILE {
             let raw: settings::raw::Server = toml::from_str(text)
-                .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            server = Some(settings::server::Server::validate_unrouted(raw, &full)?);
+                .map_err(|error| ConfigError::unparsable(&full, &error, text).from_its_file())?;
+            server = Some(
+                settings::server::Server::validate_unrouted(raw, &full)
+                    .map_err(ConfigError::from_its_file)?,
+            );
         } else if name == settings::blocking::FILE {
             let raw: settings::raw::Blocking = toml::from_str(text)
-                .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            blocking = settings::Blocking::validate(raw, &full)?;
+                .map_err(|error| ConfigError::unparsable(&full, &error, text).from_its_file())?;
+            blocking =
+                settings::Blocking::validate(raw, &full).map_err(ConfigError::from_its_file)?;
         } else if name == settings::clients::FILE {
             let raw: settings::raw::Clients = toml::from_str(text)
-                .map_err(|error| ConfigError::unparsable(&full, &error, text))?;
-            clients = settings::clients::validate(raw, &full)?;
+                .map_err(|error| ConfigError::unparsable(&full, &error, text).from_its_file())?;
+            clients =
+                settings::clients::validate(raw, &full).map_err(ConfigError::from_its_file)?;
         } else {
             settings::zones::put(&placed, text, &mut zone_parts);
         }
@@ -5197,7 +5213,7 @@ impl crate::command::Locked<'_> {
 impl ConfigManager {
     /// The refusal of a writer of zone `id` that a result owed is in the way of, as `reason` says.
     fn refusal_in_the_way(&self, id: &zone::ZoneId, reason: String) -> CommandError {
-        CommandError::ZoneState(ConfigError::invalid(
+        let refused = ConfigError::invalid(
             &self
                 .roots
                 .config
@@ -5206,7 +5222,12 @@ impl ConfigManager {
                 .join(id.as_str()),
             "zone",
             reason,
-        ))
+        );
+        // An entry that holds every zone names a command of any zone.
+        CommandError::ZoneState(match self.owes_for_every_zone() {
+            true => refused,
+            false => refused.from_its_file(),
+        })
     }
 
     /// Hold the head of each zone that owes a result `Unsettled` at the place that it serves, so a

@@ -78,7 +78,7 @@ pub struct RevisionRow {
 }
 
 /// The `problem` of a refused change for an account that cannot view each part of the configuration.
-const REFUSED: &str =
+pub(super) const REFUSED: &str =
     "it was refused, and the reason can name something that this account cannot view";
 
 /// The most files that a summary names.

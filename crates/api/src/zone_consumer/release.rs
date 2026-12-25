@@ -311,9 +311,9 @@ fn answer_of(id: &zone::ZoneId, released: CatalogReleased) -> Result<LastSyncRow
     let problem = match released {
         CatalogReleased::Synced(last) => return Ok(LastSyncRow::of(&last)),
         CatalogReleased::NotAllowed(missing) => {
-            Problem::from(&config::CommandError::NotAllowed { missing })
+            Problem::withheld(&config::CommandError::NotAllowed { missing })
         }
-        CatalogReleased::TooLate => Problem::from(&config::CommandError::TooLate),
+        CatalogReleased::TooLate => Problem::withheld(&config::CommandError::TooLate),
         CatalogReleased::NotHeld => conflict(
             "catalog-not-held",
             "No plan of the catalog zone waits",

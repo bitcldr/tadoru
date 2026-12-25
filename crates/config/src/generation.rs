@@ -304,7 +304,16 @@ impl ConfigGeneration {
             ConfigError::invalid(
                 Path::new("generation"),
                 "generation",
-                format!("could not be read back: {error}"),
+                // The line and the kind of the fault. The words of the parser quote the line, which
+                // names a file of the configuration, and an answer gives this to an account that can
+                // be one who cannot view that file.
+                format!(
+                    "could not be read back: line {}: {}",
+                    error
+                        .span()
+                        .map_or(0, |span| file_io::toml_line::line_at(text, span.start)),
+                    settings::decode_words::words(error.message())
+                ),
             )
         })
     }

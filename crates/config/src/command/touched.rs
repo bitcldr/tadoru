@@ -394,6 +394,34 @@ fn touch_file(out: &mut Vec<Touched>, lists: &Lists, path: &Path) {
     }
 }
 
+/// What a caller must be able to view to make the block lists read the file at `path`, which no source of
+/// the revision before reads: the search and the read of a list show its lines. The file of a zone takes
+/// the right on every zone, because the word for one zone would say that the zone is there.
+///
+/// A path in another case can be another file on the disk, so it is judged by the file that it can be. A
+/// file that no part owns takes each of them, as a read of its change does, whether it is there or not:
+/// the answer does not say so, and somebody can make it later. So does a path outside ASCII, which some
+/// file systems take for another one. A list of its own under `blocklists/` takes nothing more.
+fn touch_source(out: &mut Vec<Touched>, path: &Path) {
+    let view = |section| Touched::Section(section, Level::View);
+    let text = path.to_string_lossy();
+    let path = PathBuf::from(text.to_ascii_lowercase());
+    let part = match placement_of(&path) {
+        Ok(Placement::Part(..)) | Err(_) => Some(Section::Zones),
+        Ok(Placement::Elsewhere) => super::parts::section_of(&path),
+    };
+    match part.filter(|_| text.is_ascii()) {
+        Some(Section::Blocking) => {}
+        Some(section) => out.push(view(section)),
+        None => out.extend(super::parts::WITH_FILES.map(view)),
+    }
+}
+
+/// Whether `side` is the files of a change, and not of a revision that was made.
+fn fresh_set(side: &Side<'_>) -> bool {
+    matches!(side.source, Source::Set(_))
+}
+
 /// What the names in `payload` say that it touches, with the apexes and the lists of `running`. A
 /// rollback names nothing, and the second step knows. `None` for a payload that no account sends.
 fn named(payload: &Payload, running: &Side<'_>, lists: &Lists) -> Option<Vec<Touched>> {
@@ -507,6 +535,17 @@ fn differing(before: &Side<'_>, after: &Side<'_>) -> Vec<Touched> {
         // A file of the zone that a source reads, where the name of the zone stays.
         if lists.hold_of(id) {
             out.push(Touched::Section(Section::Blocking, Level::Modify));
+        }
+    }
+    // A new source of the block lists. A stored answer whose older `blocking.toml` went holds no line of a
+    // file, and its first try was asked for the sources, so nothing is asked again.
+    let blocking = Path::new(settings::blocking::FILE);
+    if before.digests.get(blocking) != after.digests.get(blocking) {
+        let was = Lists::of(&[before]);
+        let sources = Lists::of(&[after]);
+        let new = sources.named.difference(&was.named);
+        for path in new.filter(|_| fresh_set(after) || was.read()) {
+            touch_source(&mut out, path);
         }
     }
     for (file, key, proof) in ADMIN_KEYS {

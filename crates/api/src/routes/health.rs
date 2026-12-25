@@ -30,8 +30,10 @@ pub struct Health {
     /// Each entry of `listen`, as `node.toml` writes it back: the address with its port, and `@`
     /// with the device after them for an entry that names one, such as `"192.0.2.1:53@eth0"`.
     pub listen: Vec<String>,
-    /// How many upstreams are configured.
-    pub upstreams: usize,
+    /// How many upstreams are configured. Absent for an account that cannot view `resolver`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub upstreams: Option<usize>,
     /// The newest change that was refused, when there is one.
     ///
     /// A monitoring system asks this: something tried to change the
@@ -1016,7 +1018,11 @@ pub struct Liveness {
 /// Open: no credentials, because a monitoring system has to be able to ask whether the
 /// server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an
 /// account without the right `view` on `node`, such as one with the role `limited`. Each other role
-/// gets the whole report. A credential that proves nobody is 401 there,
+/// gets the whole report. An account with that right and not with `view` on each section gets the
+/// report of the parts that it can view: `blocking` and `blocking_disabled` take `blocking`,
+/// `upstreams`, `negative_trust_anchors`, `signatures_stripped` and `no_answer` take `resolver`,
+/// `local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the
+/// `problem` of `last_failure` is fixed words. A credential that proves nobody is 401 there,
 /// and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
 /// socket answers the whole report to every caller.
 #[utoipa::path(
@@ -1042,6 +1048,8 @@ pub(super) async fn health(
     // socket the whole report goes to every caller, and the text of a failure to a caller that sent
     // no credential and whom the kernel names, or to an admin that a credential proves.
     let mut sees = Sees::Coarse;
+    // What the account of a TCP door can view. The report on the socket is whole for every caller.
+    let mut part = None;
     if door == crate::Door::Socket {
         sees = match auth::presented(door, &headers) {
             false if local.0.is_some() => Sees::Full,
@@ -1068,6 +1076,7 @@ pub(super) async fn health(
             if !caller.rights.allows(&node) {
                 return Json(Liveness { live: true }).into_response();
             }
+            part = Some(caller.clone()).filter(|caller| !caller.views_every_file());
         }
         if let Err(problem) = read {
             let status = problem.status;
@@ -1087,6 +1096,19 @@ pub(super) async fn health(
     }
     let snapshot = state.live.snapshot();
 
+    // The report holds what each section says of itself, so an account reads the entries of the parts
+    // that it can view.
+    let views = |section| {
+        part.as_ref()
+            .is_none_or(|caller| caller.covers(crate::guard::Needs::view(section)))
+    };
+    let sees_zone = |id: &str| {
+        part.as_ref().is_none_or(|caller| {
+            let id = zone::ZoneId::new(id).ok();
+            id.is_some_and(|id| caller.sees(&snapshot, &id))
+        })
+    };
+
     // On a blocking thread, because SQLite is synchronous. One row, found by an
     // index, so a monitoring system polling this costs almost nothing.
     let config = std::sync::Arc::clone(&state.config);
@@ -1097,7 +1119,10 @@ pub(super) async fn health(
             .zip(row.revision)
             .map(|(problem, revision)| Failure {
                 revision,
-                problem,
+                problem: match part {
+                    Some(_) => String::from(super::revisions::REFUSED),
+                    None => problem,
+                },
                 at: row.finished_at.unwrap_or(row.received_at),
             }),
         Ok(Ok(None)) => None,
@@ -1137,6 +1162,21 @@ pub(super) async fn health(
         .as_ref()
         .map(|gate| seconds(gate.report(wall, instant).floor));
     let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
+    let zones = zones
+        .into_iter()
+        .filter(|entry| sees_zone(&entry.zone))
+        .map(|entry| match &part {
+            None => entry,
+            Some(caller) => ZoneHealth {
+                reason: caller.state_reason(
+                    &state,
+                    entry.state == ZoneHealthState::Unsettled,
+                    entry.reason,
+                ),
+                ..entry
+            },
+        })
+        .collect();
     // The state of the query log, its reports and the health of its flow in one read, so
     // `query_log` and `telemetry` never disagree.
     let reports = state.queries.as_ref().map(query_log::LogStore::reports);
@@ -1149,7 +1189,7 @@ pub(super) async fn health(
             .iter()
             .map(ToString::to_string)
             .collect(),
-        upstreams: snapshot.server.forwarders().len(),
+        upstreams: views(Section::Resolver).then(|| snapshot.server.forwarders().len()),
         query_log: QueryLogHealth::of(reports.as_ref().map(|(reports, _)| reports.lifecycle)),
         telemetry: reports.as_ref().map(|(reports, health)| {
             crate::telemetry_health::TelemetryHealth::of(&snapshot.node, reports, health.as_ref())
@@ -1158,6 +1198,7 @@ pub(super) async fn health(
         blocking: state
             .blocking
             .as_ref()
+            .filter(|_| views(Section::Blocking))
             .map(|blocking| blocking_health(blocking, snapshot.blocking.sources(), sees)),
         dnssec: state
             .signatures
@@ -1176,14 +1217,24 @@ pub(super) async fn health(
                     .map(|published| anchors_health(&published.load(), wall, clock));
                 DnssecHealth {
                     ok: report.ok() && anchors.as_ref().is_none_or(|anchors| anchors.ok),
-                    signatures_stripped: report.stripping,
-                    no_answer: report.no_answer,
-                    negative_trust_anchors: negative_health(
-                        snapshot.server.negative_anchors(),
-                        wall,
-                        clock,
-                        &state.lifted.load(),
-                    ),
+                    // The suffixes of the forwards of `server.toml`.
+                    signatures_stripped: match views(Section::Resolver) {
+                        true => report.stripping,
+                        false => Vec::new(),
+                    },
+                    no_answer: match views(Section::Resolver) {
+                        true => report.no_answer,
+                        false => Vec::new(),
+                    },
+                    negative_trust_anchors: match views(Section::Resolver) {
+                        true => negative_health(
+                            snapshot.server.negative_anchors(),
+                            wall,
+                            clock,
+                            &state.lifted.load(),
+                        ),
+                        false => Vec::new(),
+                    },
                     anchors,
                 }
             }),
@@ -1204,9 +1255,22 @@ pub(super) async fn health(
         discovery: state
             .discovery
             .as_ref()
-            .and_then(|report| discovery_health(&report.load())),
+            .and_then(|report| discovery_health(&report.load()))
+            .map(|found| match views(Section::Zones) {
+                true => found,
+                // The addresses come from the records of a zone of this server, and the rest of the
+                // report says which addresses it holds, or which zone is in the way.
+                false => DiscoveryHealth {
+                    local_answer: Vec::new(),
+                    sets: Vec::new(),
+                    problems: Vec::new(),
+                    certificate: None,
+                    ..found
+                },
+            }),
         zones,
-        local_root: crate::zone_local_root::health_of(&state, &snapshot, (wall, instant)),
+        local_root: crate::zone_local_root::health_of(&state, &snapshot, (wall, instant))
+            .filter(|_| views(Section::Zones)),
         expiry: crate::expiry::health_of(
             state
                 .expiry
@@ -1220,8 +1284,19 @@ pub(super) async fn health(
                 .map(|clock| clock.snapshot())
                 .as_deref(),
             crate::expiry::timed_zones(snapshot.zones.iter()),
-        ),
-        catalogs: crate::zone_consumer::health_of(&snapshot, state.secondary_refresh.as_ref()),
+        )
+        .map(|found| crate::expiry::ExpiryHealth {
+            zones: found
+                .zones
+                .into_iter()
+                .filter(|entry| sees_zone(&entry.zone))
+                .collect(),
+            ..found
+        }),
+        catalogs: crate::zone_consumer::health_of(&snapshot, state.secondary_refresh.as_ref())
+            .into_iter()
+            .filter(|entry| sees_zone(&entry.zone))
+            .collect(),
         secrets: state.secrets.as_ref().map_or_else(Vec::new, |published| {
             published
                 .load()
@@ -1253,7 +1328,8 @@ pub(super) async fn health(
             **state.switch.load(),
             snapshot.blocking.enabled(),
             std::time::Instant::now(),
-        ),
+        )
+        .filter(|_| views(Section::Blocking)),
         exposure: exposure_health(&snapshot.node),
         guessed_accounts: match sees {
             Sees::Full => state

@@ -1428,6 +1428,10 @@ export type ClientGroup = {
      */
     cname_blocking?: boolean | null;
     /**
+     * `true` where `resolved_sources` leaves out what the account cannot view. Absent otherwise.
+     */
+    hidden?: boolean;
+    /**
      * What a blocked answer is for this group: `zero`, `nodata`, `nxdomain` or `address`.
      *
      * Absent where the group names no mode, and then the `blocking.toml` answer applies. This is
@@ -1451,6 +1455,9 @@ export type ClientGroup = {
      * Beside the word rather than instead of it. `all` follows a source added tomorrow and a
      * list does not, so an answer holding the resolved list alone cannot say whether the next
      * revision changes this group.
+     *
+     * Empty for `all` where the account cannot view `blocking`, which names those sources, and `hidden`
+     * says so.
      */
     resolved_sources: Array<string>;
     /**
@@ -3366,9 +3373,9 @@ export type Health = {
      */
     tsig_keys?: TsigKeysHealth;
     /**
-     * How many upstreams are configured.
+     * How many upstreams are configured. Absent for an account that cannot view `resolver`.
      */
-    upstreams: number;
+    upstreams?: number;
     /**
      * Each zone that takes no dynamic update as its journal says, with the reason, and each zone
      * turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every
@@ -7193,7 +7200,8 @@ export type Search = {
      */
     bypass: SearchBypass;
     /**
-     * The client, and `default` where no selector picks one.
+     * The client, and `default` where no selector picks one. The word `hidden`, here and in `group`,
+     * where the account cannot view `clients`. Such an answer has no `rule` for an entry of the group.
      */
     client: string;
     /**
@@ -9677,6 +9685,10 @@ export type TsigKeyEntry = {
      * When the key was added, in Unix seconds.
      */
     created_at: number;
+    /**
+     * `true` where a zone that the account cannot view names the key too. Absent otherwise.
+     */
+    hidden?: boolean;
     /**
      * Whether the server made the secret.
      */

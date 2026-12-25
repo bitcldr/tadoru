@@ -608,9 +608,11 @@ fn a_row_with_no_journal_of_its_zone_stops_every_zone() {
             .unwrap_or_else(|| panic!("{case}: {recovered:?}"));
         let part = match case {
             "no zone id" => "Not A Zone, which is no zone id",
-            _ => "is not of its zone example-test",
+            _ => "is not of its zone, so",
         };
         assert!(every.contains(part), "{case}: {every}");
+        // Every zone shows the reason, and who reads it can be one who cannot view this zone.
+        assert!(!every.contains("example-test"), "{case}: {every}");
         for zone in [id(), other_id()] {
             assert_eq!(
                 stop_of(&live, &zone).as_deref(),

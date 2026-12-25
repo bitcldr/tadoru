@@ -107,7 +107,7 @@ async fn a_landed_upload_answers_its_first_revision_after_others_land() {
             Some(ask(id.clone())),
             later(),
             Act::Upload,
-            |_| {}
+            Problem::in_full
         )
         .await
         .is_none()
@@ -125,20 +125,32 @@ async fn a_landed_upload_answers_its_first_revision_after_others_land() {
     other_change(&manager, "later");
     assert_eq!(current(&manager), base + 2);
 
-    let found = repeat(&manager, Some(ask(id)), later(), Act::Upload, |_| {})
-        .await
-        .unwrap();
+    let found = repeat(
+        &manager,
+        Some(ask(id)),
+        later(),
+        Act::Upload,
+        Problem::in_full,
+    )
+    .await
+    .unwrap();
     assert_eq!(landed_of(found), Landed::Repeat(Repeated { first }));
     assert!(
-        repeat(&manager, None, later(), Act::Upload, |_| {})
+        repeat(&manager, None, later(), Act::Upload, Problem::in_full)
             .await
             .is_none()
     );
     let other = keyed(&identity("b.example\n"));
     assert!(
-        repeat(&manager, Some(ask(other)), later(), Act::Upload, |_| {})
-            .await
-            .is_none()
+        repeat(
+            &manager,
+            Some(ask(other)),
+            later(),
+            Act::Upload,
+            Problem::in_full
+        )
+        .await
+        .is_none()
     );
 }
 
@@ -160,9 +172,15 @@ async fn a_refused_upload_under_its_key_answers_already_refused() {
         )
         .unwrap();
     let problem = problem_of(
-        repeat(&manager, Some(ask(id)), later(), Act::Upload, |_| {})
-            .await
-            .unwrap(),
+        repeat(
+            &manager,
+            Some(ask(id)),
+            later(),
+            Act::Upload,
+            Problem::in_full,
+        )
+        .await
+        .unwrap(),
     );
     assert_eq!(problem.status, 409);
     assert_eq!(problem.kind, "/problems/already-refused");
@@ -186,15 +204,27 @@ async fn a_deadline_that_passed_answers_ledger_unread() {
         .unwrap();
     let past = tokio::time::Instant::now();
     let problem = problem_of(
-        repeat(&manager, Some(ask(id.clone())), past, Act::Upload, |_| {})
-            .await
-            .unwrap(),
+        repeat(
+            &manager,
+            Some(ask(id.clone())),
+            past,
+            Act::Upload,
+            Problem::in_full,
+        )
+        .await
+        .unwrap(),
     );
     assert_eq!(problem.status, 503);
     assert_eq!(problem.kind, "/problems/ledger-unread");
-    let found = repeat(&manager, Some(ask(id)), later(), Act::Upload, |_| {})
-        .await
-        .unwrap();
+    let found = repeat(
+        &manager,
+        Some(ask(id)),
+        later(),
+        Act::Upload,
+        Problem::in_full,
+    )
+    .await
+    .unwrap();
     assert!(matches!(landed_of(found), Landed::Repeat(_)));
 }
 
@@ -211,7 +241,7 @@ async fn a_repeat_that_lands_between_the_look_and_the_submit_is_a_repeat() {
             Some(ask(id.clone())),
             later(),
             Act::Upload,
-            |_| {}
+            Problem::in_full
         )
         .await
         .is_none()
@@ -233,13 +263,25 @@ async fn a_repeat_that_lands_between_the_look_and_the_submit_is_a_repeat() {
         UnixSeconds::new(200),
     );
     assert_eq!(
-        landed_of(applied(Sent::Keyed, this, base, Act::Upload)),
+        landed_of(applied(
+            Sent::Keyed,
+            this,
+            base,
+            Act::Upload,
+            Problem::in_full
+        )),
         Landed::Repeat(Repeated {
             first: first.clone()
         })
     );
     assert_eq!(
-        landed_of(applied(Sent::Keyed, Ok(first.clone()), base, Act::Upload)),
+        landed_of(applied(
+            Sent::Keyed,
+            Ok(first.clone()),
+            base,
+            Act::Upload,
+            Problem::in_full
+        )),
         Landed::Applied(first)
     );
 }
@@ -269,12 +311,18 @@ async fn a_repeat_that_lands_between_the_look_and_the_refusal_is_a_repeat() {
         UnixSeconds::new(200),
     );
     let unusable = Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "list-unusable", "t", "d");
-    match refused(recorded, unusable.clone(), base, Act::Upload) {
+    match refused(
+        recorded,
+        unusable.clone(),
+        base,
+        Act::Upload,
+        Problem::in_full,
+    ) {
         Ok(landed) => assert_eq!(landed, Landed::Repeat(Repeated { first })),
         Err(other) => panic!("a repeat, and not {other:?}"),
     }
     // The control: a refusal that stands is the answer.
-    match refused(Ok(()), unusable, base, Act::Upload) {
+    match refused(Ok(()), unusable, base, Act::Upload, Problem::in_full) {
         Err(Refusal::Stands(answer)) => assert_eq!(answer.kind, "/problems/list-unusable"),
         other => panic!("the refusal, and not {other:?}"),
     }
@@ -294,7 +342,13 @@ async fn a_moved_base_is_the_conflict_of_the_upload() {
         Some(Revision::new(base)),
         UnixSeconds::new(200),
     );
-    let problem = problem_of(applied(Sent::Unkeyed, sent, base, Act::Upload));
+    let problem = problem_of(applied(
+        Sent::Unkeyed,
+        sent,
+        base,
+        Act::Upload,
+        Problem::in_full,
+    ));
     assert_eq!(problem.status, 409);
     assert_eq!(problem.kind, "/problems/stale-revision");
     assert_eq!(
@@ -316,7 +370,7 @@ async fn a_moved_base_is_the_conflict_of_the_upload() {
         UnixSeconds::new(200),
     );
     let refusal = Problem::new(StatusCode::UNPROCESSABLE_ENTITY, "list-unusable", "t", "d");
-    match refused(recorded, refusal, base, Act::Upload) {
+    match refused(recorded, refusal, base, Act::Upload, Problem::in_full) {
         Err(Refusal::Problem(problem)) => assert_eq!(problem.status, 409),
         other => panic!("the 409 of a moved base, and not {other:?}"),
     }
@@ -340,7 +394,13 @@ async fn a_moved_base_is_the_conflict_of_the_upload() {
         UnixSeconds::new(200),
     );
     assert_eq!(
-        landed_of(applied(Sent::Keyed, again, landed_base, Act::Upload)),
+        landed_of(applied(
+            Sent::Keyed,
+            again,
+            landed_base,
+            Act::Upload,
+            Problem::in_full
+        )),
         Landed::Repeat(Repeated { first })
     );
 }
@@ -364,7 +424,13 @@ async fn the_same_text_with_no_key_is_unchanged_under_the_lock() {
         UnixSeconds::new(200),
     );
     assert_eq!(
-        landed_of(applied(Sent::Unkeyed, sent, base, Act::Upload)),
+        landed_of(applied(
+            Sent::Unkeyed,
+            sent,
+            base,
+            Act::Upload,
+            Problem::in_full
+        )),
         Landed::Unchanged(NoChange { revision: base })
     );
     assert_eq!(current(&manager), base);
@@ -379,7 +445,7 @@ async fn the_same_text_with_no_key_is_unchanged_under_the_lock() {
         Some(Revision::new(base)),
         UnixSeconds::new(200),
     );
-    match applied(Sent::Unkeyed, sent, base, Act::Upload) {
+    match applied(Sent::Unkeyed, sent, base, Act::Upload, Problem::in_full) {
         Ok(Landed::Applied(applied)) => assert_eq!(applied.revision, base + 1),
         other => panic!("a new revision, and not {other:?}"),
     }
@@ -410,7 +476,13 @@ async fn a_replacement_after_the_snapshot_is_a_conflict_and_not_unchanged() {
         Some(Revision::new(base)),
         UnixSeconds::new(200),
     );
-    let problem = problem_of(applied(Sent::Unkeyed, sent, base, Act::Upload));
+    let problem = problem_of(applied(
+        Sent::Unkeyed,
+        sent,
+        base,
+        Act::Upload,
+        Problem::in_full,
+    ));
     assert_eq!(problem.kind, "/problems/stale-revision");
 }
 
@@ -441,7 +513,7 @@ async fn a_damaged_generation_is_never_unchanged() {
         Some(Revision::new(base)),
         UnixSeconds::new(200),
     );
-    let answer = applied(Sent::Unkeyed, sent, base, Act::Upload);
+    let answer = applied(Sent::Unkeyed, sent, base, Act::Upload, Problem::in_full);
     assert!(!matches!(answer, Ok(Landed::Unchanged(_))), "{answer:?}");
     assert_eq!(current(&manager), base);
 }
@@ -453,7 +525,13 @@ fn another_error_is_the_problem_of_the_write_path() {
         id: CommandId::new("api:x").unwrap(),
         problem: String::from("no"),
     };
-    let problem = problem_of(applied(Sent::Keyed, Err(error), 4, Act::Upload));
+    let problem = problem_of(applied(
+        Sent::Keyed,
+        Err(error),
+        4,
+        Act::Upload,
+        Problem::in_full,
+    ));
     assert_eq!(problem.kind, "/problems/already-refused");
     assert_eq!(problem.detail, "no");
 }
@@ -470,12 +548,18 @@ fn a_failure_the_applier_answered_names_no_command() {
         })
     };
     for sent in [Sent::Keyed, Sent::Unkeyed] {
-        let problem = problem_of(applied(sent, Err(storage()), 4, Act::Upload));
+        let problem = problem_of(applied(
+            sent,
+            Err(storage()),
+            4,
+            Act::Upload,
+            Problem::in_full,
+        ));
         assert_eq!(problem.status, 500, "{problem:?}");
         assert_eq!(problem.kind, "/problems/storage");
         assert_eq!(problem.command, None, "{problem:?}");
     }
-    match refused(Err(storage()), "no", 4, Act::Upload) {
+    match refused(Err(storage()), "no", 4, Act::Upload, Problem::in_full) {
         Err(Refusal::Problem(problem)) => {
             assert_eq!(problem.status, 500, "{problem:?}");
             assert_eq!(problem.command, None, "{problem:?}");
@@ -556,7 +640,13 @@ async fn an_equal_request_that_landed_first_is_a_conflict_and_not_unchanged() {
         Some(Revision::new(base)),
         UnixSeconds::new(200),
     );
-    let problem = problem_of(applied(Sent::Unkeyed, duplicate, base, Act::Upload));
+    let problem = problem_of(applied(
+        Sent::Unkeyed,
+        duplicate,
+        base,
+        Act::Upload,
+        Problem::in_full,
+    ));
     assert_eq!(problem.kind, "/problems/stale-revision");
 
     // Another change after the first: the same answer, and nothing lands.
@@ -566,7 +656,13 @@ async fn an_equal_request_that_landed_first_is_a_conflict_and_not_unchanged() {
         Some(Revision::new(base)),
         UnixSeconds::new(200),
     );
-    let problem = problem_of(applied(Sent::Unkeyed, again, base, Act::Upload));
+    let problem = problem_of(applied(
+        Sent::Unkeyed,
+        again,
+        base,
+        Act::Upload,
+        Problem::in_full,
+    ));
     assert_eq!(problem.kind, "/problems/stale-revision");
     assert_eq!(current(&manager), base + 2);
 
@@ -578,7 +674,13 @@ async fn an_equal_request_that_landed_first_is_a_conflict_and_not_unchanged() {
         Some(Revision::new(now)),
         UnixSeconds::new(200),
     );
-    let landed = landed_of(applied(Sent::Unkeyed, same, now, Act::Upload));
+    let landed = landed_of(applied(
+        Sent::Unkeyed,
+        same,
+        now,
+        Act::Upload,
+        Problem::in_full,
+    ));
     let Landed::Unchanged(unchanged) = landed else {
         panic!("unchanged, and not {landed:?}");
     };
@@ -610,9 +712,15 @@ async fn an_unsettled_command_of_the_key_is_no_repeat_for_the_look() {
         Some(config::CommandError::Unfinished { .. })
     ));
     assert!(
-        repeat(&manager, Some(ask(id)), later(), Act::Upload, |_| {})
-            .await
-            .is_none()
+        repeat(
+            &manager,
+            Some(ask(id)),
+            later(),
+            Act::Upload,
+            Problem::in_full
+        )
+        .await
+        .is_none()
     );
 }
 
@@ -636,7 +744,7 @@ async fn a_repeat_gives_the_revision_and_the_command_of_the_first_try() {
             Some(ask(id.clone())),
             later(),
             Act::Upload,
-            |_| {},
+            Problem::in_full,
         )
         .await
         .unwrap(),

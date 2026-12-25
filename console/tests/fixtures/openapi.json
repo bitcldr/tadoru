@@ -4808,7 +4808,7 @@
       "get": {
         "tags": ["health"],
         "summary": "Liveness, and what is running.",
-        "description": "Open: no credentials, because a monitoring system has to be able to ask whether the\nserver is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an\naccount without the right `view` on `node`, such as one with the role `limited`. Each other role\ngets the whole report. A credential that proves nobody is 401 there,\nand a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The\nsocket answers the whole report to every caller.",
+        "description": "Open: no credentials, because a monitoring system has to be able to ask whether the\nserver is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an\naccount without the right `view` on `node`, such as one with the role `limited`. Each other role\ngets the whole report. An account with that right and not with `view` on each section gets the\nreport of the parts that it can view: `blocking` and `blocking_disabled` take `blocking`,\n`upstreams`, `negative_trust_anchors`, `signatures_stripped` and `no_answer` take `resolver`,\n`local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the\n`problem` of `last_failure` is fixed words. A credential that proves nobody is 401 there,\nand a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The\nsocket answers the whole report to every caller.",
         "operationId": "health",
         "responses": {
           "200": {
@@ -15376,6 +15376,10 @@
             "type": ["boolean", "null"],
             "description": "Whether this group tests the names inside an answer as well as the name asked for.\n\nAbsent where the group names no answer, and then the `blocking.toml` answer applies. The\ngroup's own setting rather than the answer resolved out of the two files, the same as\n`mode`."
           },
+          "hidden": {
+            "type": "boolean",
+            "description": "`true` where `resolved_sources` leaves out what the account cannot view. Absent otherwise."
+          },
           "mode": {
             "$ref": "#/components/schemas/BlockedMode",
             "description": "What a blocked answer is for this group: `zero`, `nodata`, `nxdomain` or `address`.\n\nAbsent where the group names no mode, and then the `blocking.toml` answer applies. This is\nthe group's own setting rather than the answer resolved out of the two files."
@@ -15393,7 +15397,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Which sources that is in this revision, in the order they are tried.\n\nBeside the word rather than instead of it. `all` follows a source added tomorrow and a\nlist does not, so an answer holding the resolved list alone cannot say whether the next\nrevision changes this group."
+            "description": "Which sources that is in this revision, in the order they are tried.\n\nBeside the word rather than instead of it. `all` follows a source added tomorrow and a\nlist does not, so an answer holding the resolved list alone cannot say whether the next\nrevision changes this group.\n\nEmpty for `all` where the account cannot view `blocking`, which names those sources, and `hidden`\nsays so."
           },
           "sources": {
             "$ref": "#/components/schemas/GroupSources",
@@ -17564,7 +17568,7 @@
       "Health": {
         "type": "object",
         "description": "Whether the server is answering, and what it is answering with.",
-        "required": ["live", "revision", "listen", "upstreams", "query_log"],
+        "required": ["live", "revision", "listen", "query_log"],
         "properties": {
           "blocking": {
             "oneOf": [
@@ -17717,7 +17721,7 @@
           },
           "upstreams": {
             "type": "integer",
-            "description": "How many upstreams are configured.",
+            "description": "How many upstreams are configured. Absent for an account that cannot view `resolver`.",
             "minimum": 0
           },
           "zones": {
@@ -21877,7 +21881,7 @@
           },
           "client": {
             "type": "string",
-            "description": "The client, and `default` where no selector picks one."
+            "description": "The client, and `default` where no selector picks one. The word `hidden`, here and in `group`,\nwhere the account cannot view `clients`. Such an answer has no `rule` for an entry of the group."
           },
           "decision": {
             "$ref": "#/components/schemas/SearchDecision",
@@ -24409,6 +24413,10 @@
             "format": "int64",
             "description": "When the key was added, in Unix seconds.",
             "minimum": 0
+          },
+          "hidden": {
+            "type": "boolean",
+            "description": "`true` where a zone that the account cannot view names the key too. Absent otherwise."
           },
           "made": {
             "type": "boolean",

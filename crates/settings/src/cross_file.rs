@@ -123,8 +123,9 @@ pub fn check_groups(
     blocking: &Blocking,
     clients: &Checked,
 ) -> Result<(), ConfigError> {
-    every_source_a_group_names_exists(root, blocking, clients)?;
-    every_group_a_pattern_names_exists(root, blocking, clients)
+    every_source_a_group_names_exists(root, blocking, clients)
+        .and_then(|()| every_group_a_pattern_names_exists(root, blocking, clients))
+        .map_err(ConfigError::from_the_groups)
 }
 
 /// Check `server.toml`, and the recursion lists and the listeners of `node.toml`, against the zones
@@ -264,11 +265,7 @@ pub fn telemetry_memory_holds_log(
             most = Room::MOST,
         ),
     };
-    Err(ConfigError::invalid(
-        &root.join(crate::node::FILE),
-        setting,
-        problem,
-    ))
+    Err(ConfigError::invalid(&root.join(crate::node::FILE), setting, problem).from_its_file())
 }
 
 /// Check `server.toml` against the stub zones of the set.

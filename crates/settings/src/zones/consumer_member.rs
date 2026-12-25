@@ -315,11 +315,12 @@ impl Consumers {
                 continue;
             };
             let meta_path = meta_of(root, id);
-            let raw: raw::Zone = toml::from_str(meta)
-                .map_err(|error| ConfigError::unparsable(&meta_path, &error, meta))?;
-            if let ZoneKind::SecondaryCatalog(catalog) =
-                super::validate_meta(&raw, &meta_path)?.kind
-            {
+            let raw: raw::Zone = toml::from_str(meta).map_err(|error| {
+                ConfigError::unparsable(&meta_path, &error, meta).from_its_file()
+            })?;
+            let checked =
+                super::validate_meta(&raw, &meta_path).map_err(ConfigError::from_its_file)?;
+            if let ZoneKind::SecondaryCatalog(catalog) = checked.kind {
                 catalogs.insert(id.clone(), *catalog);
             }
         }

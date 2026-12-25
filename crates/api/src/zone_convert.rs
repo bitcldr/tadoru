@@ -193,13 +193,14 @@ pub async fn convert(
         )
         .await
         {
-            return converted(&state, &zone, keyed, answer).await;
+            return converted(&state, &caller, &zone, keyed, answer).await;
         }
         let Some(view) = state.config.zones().zone_view() else {
             return unpublished();
         };
         let base = view.snapshot.revision;
-        let refusal = |problem: Problem| crate::routes::Refused {
+        let refusal = |problem: Problem, reason: Option<String>| crate::routes::Refused {
+            reason,
             identity: &identity,
             summary: Some(summary(&id, &asked)),
             caller: &caller,
@@ -209,7 +210,7 @@ pub async fn convert(
             keep: charge.clone(),
             warned: crate::routes::Warned::Unlisted,
         };
-        let step = match built_on(&state, &asked, &id, &view.snapshot, deadline).await {
+        let step = match built_on(&state, &caller, &asked, &id, &view.snapshot, deadline).await {
             Built::Payload(payload) => {
                 let change = crate::routes::Change {
                     payload,
@@ -225,12 +226,16 @@ pub async fn convert(
                 crate::routes::change_on(&state, &headers, change).await
             }
             Built::Refused(problem) => {
-                crate::routes::refuse_keyed_as(&state, &headers, refusal(problem)).await
+                crate::routes::refuse_keyed_as(&state, &headers, refusal(problem, None)).await
+            }
+            Built::Withheld(problem, reason) => {
+                let refusal = refusal(problem, Some(reason));
+                crate::routes::refuse_keyed_as(&state, &headers, refusal).await
             }
             Built::Answer(answer) => return answer,
         };
         if let Step::Answer(answer) = step {
-            return converted(&state, &zone, keyed, answer).await;
+            return converted(&state, &caller, &zone, keyed, answer).await;
         }
     }
     crate::routes::moving().into_response()
@@ -353,16 +358,16 @@ pub async fn check(
         )
         .await
     {
-        return repeat_checked(&state, &zone, keyed, answer).await;
+        return repeat_checked(&state, &caller, &zone, keyed, answer).await;
     }
     for _ in 0..ATTEMPTS {
         let Some(view) = state.config.zones().zone_view() else {
             return unpublished();
         };
         let base = view.snapshot.revision;
-        let payload = match built_on(&state, &asked, &id, &view.snapshot, deadline).await {
+        let payload = match built_on(&state, &caller, &asked, &id, &view.snapshot, deadline).await {
             Built::Payload(payload) => payload,
-            Built::Refused(problem) => {
+            Built::Refused(problem) | Built::Withheld(problem, _) => {
                 let judging = crate::dry_run::Judging {
                     against: against.clone(),
                     base: base.value(),
@@ -370,7 +375,7 @@ pub async fn check(
                     held: Arc::clone(&place),
                     keep: charge.clone(),
                 };
-                match crate::dry_run::judged_in_view(&state, judging, problem).await {
+                match crate::dry_run::judged_in_view(&state, &caller, judging, problem).await {
                     Step::Answer(answer) => return answer,
                     Step::Again => continue,
                 }
@@ -438,6 +443,7 @@ pub async fn check(
 /// `unchanged`, with its command and the lists of its record. Every other answer goes out as it is.
 async fn repeat_checked(
     state: &ApiState,
+    caller: &auth::Caller,
     zone: &str,
     keyed: bool,
     answer: axum::response::Response,
@@ -449,17 +455,18 @@ async fn repeat_checked(
         Ok(landed) => landed,
         Err(problem) => return problem.into_response(),
     };
-    unchanged(state, zone, keyed, landed).await
+    unchanged(state, caller, zone, keyed, landed).await
 }
 
 /// The answer of a convert that landed as `landed`, as a check gives it.
 async fn unchanged(
     state: &ApiState,
+    caller: &auth::Caller,
     zone: &str,
     keyed: bool,
     landed: Landed,
 ) -> axum::response::Response {
-    match lists_of(state, &landed, zone, keyed).await {
+    match lists_of(state, caller, &landed, zone, keyed).await {
         Ok(lists) => (
             StatusCode::OK,
             Json(ConvertChecked {
@@ -563,7 +570,7 @@ pub(crate) async fn checked_of(
                 revision: applied.revision.value(),
                 command: applied.id.to_string(),
             };
-            unchanged(state, zone, keyed, landed).await
+            unchanged(state, caller, zone, keyed, landed).await
         }
         Err(
             error @ (config::CommandError::Invalid(_)
@@ -571,11 +578,9 @@ pub(crate) async fn checked_of(
             | config::CommandError::ZoneState(_)
             | config::CommandError::Exists(_)
             | config::CommandError::Missing(_)),
-        ) if results_owed => {
-            crate::dry_run::owing(convert_refined(&error).unwrap_or_else(|| Problem::from(&error)))
-        }
-        Err(error) => convert_refined(&error)
-            .unwrap_or_else(|| Problem::from(&error))
+        ) if results_owed => crate::dry_run::owing(caller.told_in(state, &error, convert_refined)),
+        Err(error) => caller
+            .told_in(state, &error, convert_refined)
             .into_response(),
     };
     Step::Answer(answer)
@@ -610,6 +615,7 @@ type Before = config::ConvertSource;
 /// answers 404.
 pub(crate) async fn built_on(
     state: &ApiState,
+    caller: &auth::Caller,
     asked: &ConvertZone,
     id: &zone::ZoneId,
     snapshot: &settings::Snapshot,
@@ -631,7 +637,8 @@ pub(crate) async fn built_on(
         // A kind outside the zones of the view, such as the local root, is still the kind of a
         // zone: its refusal comes before the answer that no zone is there. Any read that fails
         // leaves that answer.
-        if let Ok(Some(meta)) = old_meta(state, id, snapshot.revision.value(), deadline).await
+        if let Ok(Some(meta)) =
+            old_meta(state, caller, id, snapshot.revision.value(), deadline).await
             && let Err(config::NoPair(words)) = config::convert_source(id, &meta, to_stub)
         {
             return Built::Refused(kind_refused(words));
@@ -643,11 +650,11 @@ pub(crate) async fn built_on(
     if crate::zone_catalog::is_catalog(snapshot, id) {
         return Built::Refused(kind_refused(crate::zone_catalog::kind_words(id)));
     }
-    let files = match files_of(state, id, snapshot.revision.value(), deadline).await {
+    let files = match files_of(state, caller, id, snapshot.revision.value(), deadline).await {
         Ok(files) => files,
         Err(built) => return built,
     };
-    let meta = match old_meta(state, id, snapshot.revision.value(), deadline).await {
+    let meta = match old_meta(state, caller, id, snapshot.revision.value(), deadline).await {
         Ok(Some(meta)) => meta,
         // The record holds no such zone, as the applier answers.
         Ok(None) => return Built::Refused(Problem::not_found(format!("no zone {id}"))),
@@ -669,7 +676,8 @@ pub(crate) async fn built_on(
         apex: &apex,
         unloaded,
     };
-    match planned(asked, id, &view, snapshot, now) {
+    let hide = !caller.covers(Needs::view(tadoru_core::rights::Section::Resolver));
+    match planned(asked, id, &view, snapshot, (now, hide)) {
         Ok(Planned {
             target,
             to,
@@ -681,7 +689,13 @@ pub(crate) async fn built_on(
             records,
             files,
         })),
-        Err(problem) => Built::Refused(problem),
+        Err(problem) => {
+            let full = planned(asked, id, &view, snapshot, (now, false)).err();
+            match full.filter(|full| hide && full.detail != problem.detail) {
+                Some(full) => Built::Withheld(problem, full.detail),
+                None => Built::Refused(problem),
+            }
+        }
     }
 }
 
@@ -726,7 +740,7 @@ fn planned(
     id: &zone::ZoneId,
     view: &View<'_>,
     snapshot: &settings::Snapshot,
-    now: std::time::SystemTime,
+    (now, hide): (std::time::SystemTime, bool),
 ) -> Result<Planned, Problem> {
     let (before, apex) = (view.before, view.apex);
     let unusable = |key: &str, detail: String| Problem {
@@ -913,7 +927,12 @@ fn planned(
                     asked.serial.map(Into::into),
                     now,
                 )
-                .map_err(|error| new_zone_refused(&error))?,
+                .map_err(
+                    |error| match hide && error.reads_defaults(name_server.is_some()) {
+                        true => crate::zone_changes::defaults_withheld(),
+                        false => new_zone_refused(&error),
+                    },
+                )?,
         ),
         Made::Static(servers) => {
             Some(static_records(snapshot, apex, servers).map_err(|why| unusable("servers", why))?)
@@ -950,6 +969,8 @@ fn apex_of(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> Option<dns_proto
 pub(crate) enum Built {
     Payload(config::Payload),
     Refused(Problem),
+    /// A refusal of the defaults that the caller cannot view, and the words that the ledger keeps.
+    Withheld(Problem, String),
     Answer(axum::response::Response),
 }
 
@@ -959,6 +980,7 @@ pub(crate) enum Built {
 /// answer by `deadline` is the 503 `out-of-time`. Neither records anything.
 async fn files_of(
     state: &ApiState,
+    caller: &auth::Caller,
     id: &zone::ZoneId,
     base: u64,
     deadline: tokio::time::Instant,
@@ -971,7 +993,7 @@ async fn files_of(
             .collect()),
         Ok(Ok(None)) => Err(Built::Refused(unread_record(state, id, "has none"))),
         Ok(Err(error @ config::CommandError::Storage(_))) => Err(Built::Answer(
-            crate::zone_changes::unlisted(&error.to_string()),
+            crate::zone_changes::unlisted(&caller.reason(&error)),
         )),
         Ok(Err(error)) => Err(Built::Refused(unread_record(
             state,
@@ -989,6 +1011,7 @@ async fn files_of(
 /// answer.
 async fn old_meta(
     state: &ApiState,
+    caller: &auth::Caller,
     id: &zone::ZoneId,
     base: u64,
     deadline: tokio::time::Instant,
@@ -1023,7 +1046,7 @@ async fn old_meta(
         Ok(Ok(Ok(Some(bytes)))) => read(bytes).map(Some),
         Ok(Ok(Ok(None))) => Ok(None),
         Ok(Ok(Err(error @ config::CommandError::Storage(_)))) => Err(Built::Answer(
-            crate::zone_changes::unlisted(&error.to_string()),
+            crate::zone_changes::unlisted(&caller.reason(&error)),
         )),
         Ok(Ok(Err(error))) => Err(Built::Refused(unread_record(
             state,
@@ -1185,6 +1208,7 @@ pub(crate) struct Landed {
 /// lists. Every other answer goes out as it is.
 async fn converted(
     state: &ApiState,
+    caller: &auth::Caller,
     zone: &str,
     keyed: bool,
     answer: axum::response::Response,
@@ -1196,7 +1220,7 @@ async fn converted(
         Ok(landed) => landed,
         Err(problem) => return problem.into_response(),
     };
-    match lists_of(state, &landed, zone, keyed).await {
+    match lists_of(state, caller, &landed, zone, keyed).await {
         Ok(lists) => (
             StatusCode::OK,
             Json(Converted {
@@ -1238,6 +1262,7 @@ pub(crate) async fn landed_of(answer: axum::response::Response) -> Result<Landed
 /// revisions.
 pub(crate) async fn lists_of(
     state: &ApiState,
+    caller: &auth::Caller,
     landed: &Landed,
     zone: &str,
     keyed: bool,
@@ -1277,7 +1302,7 @@ pub(crate) async fn lists_of(
             config::convert_lists(&row).ok_or_else(|| unrecorded("the record keeps no lists"))
         }
         Ok(Ok(Ok(None))) => Err(unrecorded("the ledger holds no row of it")),
-        Ok(Ok(Err(error))) => Err(unrecorded(&error.to_string())),
+        Ok(Ok(Err(error))) => Err(unrecorded(&caller.reason(&error))),
         Ok(Err(error)) => Err(unrecorded(&crate::problem::ended(&error).to_string())),
         Err(_) => Err(unrecorded(&format!(
             "the ledger did not answer within {} seconds",

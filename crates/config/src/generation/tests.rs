@@ -2318,3 +2318,18 @@ fn a_fault_that_no_read_proves_is_no_conflict() {
     let judged = store.judge(&made[0]);
     assert!(matches!(judged, Judged::Unread(_)), "{judged:?}");
 }
+
+/// A record that does not read says where, and quotes no line of itself: a line names a file of the
+/// configuration, and the words reach an account that can be one who cannot view that file. Break: give the
+/// words of the parser.
+#[test]
+fn a_record_that_does_not_read_quotes_no_line() {
+    for text in [
+        "revision = 1\npath = \"zones/secret/zone.toml\n",
+        "revision = \"zones/secret\"\n",
+    ] {
+        let refused = ConfigGeneration::from_bytes(text.as_bytes()).unwrap_err();
+        assert!(refused.problem.contains("line "), "{refused}");
+        assert!(!refused.problem.contains("secret"), "{refused}");
+    }
+}

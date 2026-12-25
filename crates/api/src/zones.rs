@@ -751,7 +751,7 @@ pub async fn list(
         };
     let listed = view_of(&state).and_then(|view| {
         let mut rows = rows_in(&state, &view, None)?;
-        shown_to(&caller, &view.snapshot, &mut rows);
+        shown_to(&state, &caller, &view.snapshot, &mut rows);
         Ok(rows)
     });
     match listed {
@@ -975,7 +975,7 @@ pub async fn one(
                     row.served_serial = Some(served);
                 }
                 let mut shown = vec![row];
-                shown_to(&caller, &view.snapshot, &mut shown);
+                shown_to(&state, &caller, &view.snapshot, &mut shown);
                 let Some(row) = shown.pop() else {
                     return absent(&id).into_response();
                 };
@@ -1019,13 +1019,23 @@ pub(crate) async fn journal_of(state: &ApiState, id: &zone::ZoneId) -> bool {
 
 /// Leave in `rows` what `caller` can view of `snapshot`: the zones, and in each row no id of a catalog
 /// zone that is hidden from the caller.
-fn shown_to(caller: &auth::Caller, snapshot: &settings::Snapshot, rows: &mut Vec<ZoneRow>) {
+fn shown_to(
+    state: &ApiState,
+    caller: &auth::Caller,
+    snapshot: &settings::Snapshot,
+    rows: &mut Vec<ZoneRow>,
+) {
     if caller.views_every_zone() {
         return;
     }
     let sees = |id: &str| zone::ZoneId::new(id).is_ok_and(|id| caller.sees(snapshot, &id));
     rows.retain(|row| sees(&row.id));
     for row in rows {
+        let waits = row.serving == Some(ZoneState::Unsettled);
+        row.reason = row
+            .reason
+            .take()
+            .map(|reason| caller.state_reason(state, waits, reason));
         // What the zone is to a hidden catalog zone goes with the id of that zone.
         if row.made_by.take_if(|id| !sees(id)).is_some() {
             row.member = None;

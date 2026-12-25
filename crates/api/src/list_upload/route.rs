@@ -257,7 +257,7 @@ pub async fn upload(
         keyed.map(|id| caller.command(id, None, identity.clone())),
         deadline,
         super::landing::Act::Upload,
-        |error| caller.heard(&state, error),
+        |error| caller.heard_and_told(&state, error),
     )
     .await
     {

@@ -23,6 +23,25 @@ pub struct ConfigError {
     /// The rule of a zone that the refusal breaks, where it has a name of its own, so a client
     /// tells it from the other refusals of the same setting. `None` for every other refusal.
     pub rule: Option<Rule>,
+    /// What the words of `problem` come from, so an interface knows who can read them.
+    pub reads: Reads,
+}
+
+/// The parts of the configuration that the words of a refusal come from. An account that cannot view
+/// one of them gets fixed words in place of the refusal.
+///
+/// Each constructor gives [`Reads::Unknown`], and the few places that read a known part alone say so
+/// ([`ConfigError::from_its_file`], [`ConfigError::from_the_groups`]). So a rule that nobody marked keeps its
+/// words from an account that cannot view everything, and never the other way round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Reads {
+    /// Nobody said, so any part can be in the words.
+    #[default]
+    Unknown,
+    /// The part that `file` belongs to: one zone, or the section of the file.
+    File,
+    /// The rule between the groups of `clients.toml` and `blocking.toml`: those two files.
+    Groups,
 }
 
 /// A rule whose refusal a client tells apart by its name, as the API gives it in the type of its
@@ -74,6 +93,7 @@ impl ConfigError {
             line: None,
             problem: source.to_string(),
             rule: None,
+            reads: Reads::Unknown,
         }
     }
 
@@ -124,6 +144,7 @@ impl ConfigError {
             line: source.span().map(|span| line_at(text, span.start)),
             problem,
             rule: None,
+            reads: Reads::Unknown,
         }
     }
 
@@ -135,6 +156,7 @@ impl ConfigError {
             line: None,
             problem: problem.into(),
             rule: None,
+            reads: Reads::Unknown,
         }
     }
 
@@ -142,6 +164,23 @@ impl ConfigError {
     pub fn with_rule(self, rule: Rule) -> Self {
         Self {
             rule: Some(rule),
+            ..self
+        }
+    }
+
+    /// This refusal, whose words come from the part of its file alone. Only for a read that had nothing
+    /// else at hand.
+    pub fn from_its_file(self) -> Self {
+        Self {
+            reads: Reads::File,
+            ..self
+        }
+    }
+
+    /// This refusal, whose words come from `clients.toml` and `blocking.toml` alone.
+    pub fn from_the_groups(self) -> Self {
+        Self {
+            reads: Reads::Groups,
             ..self
         }
     }
@@ -154,6 +193,7 @@ impl ConfigError {
             line: None,
             problem: source.to_string(),
             rule: None,
+            reads: Reads::Unknown,
         }
     }
 }
@@ -342,6 +382,7 @@ impl ConfigError {
             line: error.line,
             problem: error.problem,
             rule: None,
+            reads: Reads::Unknown,
         }
     }
 }

@@ -113,7 +113,7 @@ pub(super) fn refuse_escapes(payload: &Payload, root: &Path) -> Result<(), Comma
     for (id, file, text) in written {
         zone::Zone::check_new_text(&id, &file, text).map_err(|error| {
             let path = root.join(crate::ZONES_DIR).join(id.as_str()).join(&file);
-            CommandError::Invalid(settings::zones::refused(&path, &error))
+            CommandError::Invalid(settings::zones::refused(&path, &error).from_its_file())
         })?;
     }
     Ok(())
@@ -189,9 +189,9 @@ impl ConfigManager {
                     problem,
                 };
                 let path = root.join(crate::ZONES_DIR).join(id.as_str()).join(file);
-                return Err(CommandError::Invalid(settings::zones::refused(
-                    &path, &error,
-                )));
+                return Err(CommandError::Invalid(
+                    settings::zones::refused(&path, &error).from_its_file(),
+                ));
             }
         }
         Ok(())

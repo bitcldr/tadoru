@@ -245,7 +245,8 @@ pub async fn import(
                 Step::Again => continue,
             }
         }
-        let held = match listed(&state, base.value(), deadline).await {
+        let held = match listed(&state, base.value(), deadline, |error| caller.reason(error)).await
+        {
             Listed::Held(held) => held,
             Listed::Moved => continue,
             Listed::Broken(answer) => return answer,
@@ -268,7 +269,15 @@ pub async fn import(
                     if headers.contains_key("idempotency-key") {
                         same
                     } else {
-                        match zone_rules(&state, same, charge.clone(), base.value(), deadline).await
+                        match zone_rules(
+                            &state,
+                            &caller,
+                            same,
+                            charge.clone(),
+                            base.value(),
+                            deadline,
+                        )
+                        .await
                         {
                             Ok(same) => same,
                             Err(Step::Again) => continue,
@@ -389,7 +398,7 @@ async fn stale(state: &ApiState, against: Option<&config::Against>, base: u64) -
             return None;
         }
     }
-    Some(Problem::from(&config::CommandError::Stale {
+    Some(Problem::withheld(&config::CommandError::Stale {
         submitted: against.said.clone(),
         current: base.to_string(),
     }))
@@ -466,7 +475,12 @@ enum Listed {
 /// revision that moved where `base` no longer runs. The record, and not the generation, so the
 /// prune of the generation of `base` between the view and this read fails nothing. Review found
 /// such a prune answered as a 500.
-async fn listed(state: &ApiState, base: u64, deadline: tokio::time::Instant) -> Listed {
+async fn listed(
+    state: &ApiState,
+    base: u64,
+    deadline: tokio::time::Instant,
+    reason: impl Fn(&dyn std::fmt::Display) -> String,
+) -> Listed {
     let config = Arc::clone(&state.config);
     let listing =
         tokio::task::spawn_blocking(move || match config.recorded_digests(Revision::new(base)) {
@@ -480,7 +494,7 @@ async fn listed(state: &ApiState, base: u64, deadline: tokio::time::Instant) -> 
         Err(_) => Listed::Broken(crate::routes::out_of_time().into_response()),
         Ok(Ok(Ok(Some(held)))) => Listed::Held(held),
         Ok(Ok(Ok(None))) => Listed::Moved,
-        Ok(Ok(Err(error))) => Listed::Broken(unlisted(&error.to_string())),
+        Ok(Ok(Err(error))) => Listed::Broken(unlisted(&reason(&error))),
         Ok(Err(error)) => Listed::Broken(unlisted(&crate::problem::ended(&error).to_string())),
     }
 }
@@ -492,6 +506,7 @@ async fn listed(state: &ApiState, base: u64, deadline: tokio::time::Instant) -> 
 /// and for a zone that takes updates, which the import of any other text is refused for.
 async fn zone_rules(
     state: &ApiState,
+    caller: &auth::Caller,
     same: config::Payload,
     charge: Option<Arc<crate::guard::Charge>>,
     base: u64,
@@ -513,7 +528,7 @@ async fn zone_rules(
         Err(_) => Err(Step::Answer(crate::routes::out_of_time().into_response())),
         Ok(Ok((Ok(()), same))) => Ok(same),
         Ok(Ok((Err(config::CommandError::Moved { .. }), _))) => Err(Step::Again),
-        Ok(Ok((Err(error), _))) => Err(Step::Answer(Problem::from(&error).into_response())),
+        Ok(Ok((Err(error), _))) => Err(Step::Answer(caller.told(state, &error).into_response())),
         Ok(Err(error)) => Err(Step::Answer(internal(&error).into_response())),
     }
 }

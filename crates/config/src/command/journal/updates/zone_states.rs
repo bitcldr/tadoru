@@ -9,6 +9,12 @@ use crate::command::ZonesHandle;
 use settings::live::Snapshot;
 
 impl ZonesHandle<'_> {
+    /// Whether a change that did not settle holds every zone, so the reason of each zone can name a
+    /// command of another one.
+    pub fn held_whole(self) -> bool {
+        self.manager.owes_for_every_zone()
+    }
+
     /// Each operator's zone of `snapshot` that takes no update as its journal says, with what it
     /// answers and why, in the order of the zone ids. The health report names them.
     ///

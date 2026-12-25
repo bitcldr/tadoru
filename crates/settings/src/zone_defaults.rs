@@ -549,6 +549,21 @@ pub enum NewZoneError {
     },
 }
 
+impl NewZoneError {
+    /// Whether the words hold a value of `[zones]` of `server.toml`, or say that it has none. `sent` says
+    /// that the request names the name server itself.
+    pub const fn reads_defaults(&self, sent: bool) -> bool {
+        match self {
+            Self::NotAHost { .. }
+            | Self::NoNameServer
+            | Self::NoAddress { .. }
+            | Self::AddressOutside { .. } => !sent,
+            Self::LongRname { .. } => true,
+            Self::TooManyAddresses { .. } | Self::AddressTwice { .. } => false,
+        }
+    }
+}
+
 /// The four bounds of the timers of a secondary, `min_refresh`, `max_refresh`, `min_retry` and
 /// `max_retry` in that order, each checked and each in place of the bound of `under` where it is
 /// written, as one [`zone::copy::CopyBounds`]. `prefix` goes before each key in a refusal:

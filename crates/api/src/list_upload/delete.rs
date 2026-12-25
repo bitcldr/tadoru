@@ -146,9 +146,21 @@ pub async fn delete_list_file(
         .as_ref()
         .ok()
         .and_then(|Path(id)| SourceId::new(id).ok());
-    match deleted(&state, &headers, client, path).await {
-        Ok(Landed::Applied(applied)) => applied_answer(&state, &applied),
-        Ok(Landed::Repeat(repeated)) => applied_answer(&state, repeated.first()),
+    let caller = match crate::auth::writer(
+        &state,
+        &headers,
+        client,
+        Needs::modify(Section::Blocking),
+        now_seconds,
+    )
+    .await
+    {
+        Ok(caller) => caller,
+        Err(problem) => return without_roots(problem, &state, id.as_ref()).into_response(),
+    };
+    match deleted(&state, &headers, &caller, path).await {
+        Ok(Landed::Applied(applied)) => applied_answer(&state, &caller, &applied),
+        Ok(Landed::Repeat(repeated)) => applied_answer(&state, &caller, repeated.first()),
         // A delete always changes the revision, so the applier never finds that it writes what
         // runs. Answered rather than assumed away.
         Ok(Landed::Unchanged(unchanged)) => Problem::new(
@@ -170,17 +182,9 @@ pub async fn delete_list_file(
 async fn deleted(
     state: &ApiState,
     headers: &HeaderMap,
-    client: crate::guard::Client,
+    caller: &crate::auth::Caller,
     path: Result<Path<String>, PathRejection>,
 ) -> Result<Landed, Problem> {
-    let caller = crate::auth::writer(
-        state,
-        headers,
-        client,
-        Needs::modify(Section::Blocking),
-        now_seconds,
-    )
-    .await?;
     let Ok(Path(id)) = path else {
         return Err(Problem::bad_request("the path names no source"));
     };
@@ -195,13 +199,13 @@ async fn deleted(
     let identity = Payload::DeleteFile {
         path: place_of(&id),
     };
-    let keyed = crate::routes::keyed_id(headers, &identity, &caller)?;
+    let keyed = crate::routes::keyed_id(headers, &identity, caller)?;
     if let Some(first) = landing::repeat(
         &state.config,
         keyed.map(|id| caller.command(id, None, identity.clone())),
         deadline,
         Act::Delete,
-        |error| caller.heard(state, error),
+        |error| caller.heard_and_told(state, error),
     )
     .await
     {
@@ -216,7 +220,7 @@ async fn deleted(
         state,
         headers,
         identity: &identity,
-        caller: &caller,
+        caller,
         base: base.value(),
         deadline,
         act: Act::Delete,
@@ -237,7 +241,11 @@ async fn deleted(
 
 /// The `200` of a delete that landed, or of the first try of its key, with what waits for a restart
 /// in the revision that runs then, as the answer of a save gives it.
-fn applied_answer(state: &ApiState, applied: &config::Applied) -> Response {
+fn applied_answer(
+    state: &ApiState,
+    caller: &crate::auth::Caller,
+    applied: &config::Applied,
+) -> Response {
     (
         StatusCode::OK,
         Json(crate::routes::Applied {
@@ -245,7 +253,7 @@ fn applied_answer(state: &ApiState, applied: &config::Applied) -> Response {
             command: applied.id.to_string(),
             still_stored: Vec::new(),
             waits_for_restart: crate::routes::running_waits(state),
-            warnings: state.live.warnings(),
+            warnings: caller.warned(state, state.live.warnings()),
         }),
     )
         .into_response()
@@ -276,7 +284,8 @@ const REFUSED_BEFORE: &str = "a delete with this Idempotency-Key was refused bef
 /// - Every other answer is the route's own, with any path under a root made relative.
 fn without_roots(mut problem: Problem, state: &ApiState, id: Option<&SourceId>) -> Problem {
     let roots = state.config.roots();
-    if problem.status == StatusCode::UNPROCESSABLE_ENTITY.as_u16() {
+    // A refusal with no setting has fixed words already: its caller cannot view what refused it.
+    if problem.status == StatusCode::UNPROCESSABLE_ENTITY.as_u16() && problem.setting.is_some() {
         problem.detail = String::from(CHECK_REFUSED);
     }
     if problem.kind == "/problems/already-refused"

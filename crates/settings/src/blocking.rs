@@ -469,7 +469,7 @@ impl Blocking {
                 Some((contents, _)) => Some(crate::file_set::digest_of(contents)),
                 None => {
                     if let Some(held) = case_alias_in(files, &path) {
-                        return Err(ConfigError::invalid(
+                        let refused = ConfigError::invalid(
                             file,
                             &format!("source[{at}].path"),
                             format!(
@@ -480,7 +480,12 @@ impl Blocking {
                                 held.display(),
                                 held.display()
                             ),
-                        ));
+                        );
+                        // The words name the file that is there, which can be one of another part.
+                        return Err(match crate::is_list_file(held) {
+                            true => refused.from_its_file(),
+                            false => refused,
+                        });
                     }
                     None
                 }

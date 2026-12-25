@@ -906,9 +906,28 @@ fn read_entry(
     read_entry_with(root, id, parts, read, &Consumers::Alone)
 }
 
+/// [`read_entry_unmarked`], where a refusal says that it reads the zone alone, unless the zone is a
+/// member of a secondary catalog zone: the settings of a member come from its catalog too.
+fn read_entry_with(
+    root: &Path,
+    id: &ZoneId,
+    parts: &Parts<'_>,
+    how: (bool, Logging, Key),
+    consumers: &Consumers,
+) -> Result<Entry, ConfigError> {
+    read_entry_unmarked(root, id, parts, how, consumers).map_err(|error| {
+        let meta = parts.meta.as_deref().map(toml::from_str::<raw::Zone>);
+        let member = matches!(meta, Some(Ok(raw)) if raw.member_of.is_some());
+        match member {
+            true => error,
+            false => error.from_its_file(),
+        }
+    })
+}
+
 /// [`read_entry`], where a member takes the settings that its file leaves out from its secondary
 /// catalog zone of `consumers`.
-fn read_entry_with(
+fn read_entry_unmarked(
     root: &Path,
     id: &ZoneId,
     parts: &Parts<'_>,
@@ -2504,6 +2523,7 @@ pub fn refused(file: &Path, error: &ZoneError) -> ConfigError {
             line: Some(*line),
             problem: problem.to_string(),
             rule: None,
+            reads: crate::error::Reads::Unknown,
         },
         // A rule with a name of its own, so a client tells it from the other rules of a zone.
         ZoneError::ApexNsExpiry { .. } => {
@@ -2522,6 +2542,7 @@ fn stub_refused(file: &Path, error: &zone::StubError) -> ConfigError {
             line: Some(line),
             problem: error.without_line(),
             rule: None,
+            reads: crate::error::Reads::Unknown,
         },
         None => ConfigError::invalid(file, "zones", error.to_string()),
     }

@@ -87,7 +87,7 @@ pub async fn stale_for(
         return Ok(None);
     };
     let refused = || {
-        Some(Problem::from(&config::CommandError::Stale {
+        Some(Problem::withheld(&config::CommandError::Stale {
             submitted: against.said.clone(),
             current: base.to_string(),
         }))
@@ -287,12 +287,9 @@ pub async fn submit(
     });
     match tokio::time::timeout_at(deadline, writing).await {
         Err(_) => Err(landing::still_writing(&name)),
-        Ok(Ok(result)) => {
-            if let Err(error) = &result {
-                caller.heard(state, error);
-            }
-            landing::applied(sent, result, base, act)
-        }
+        Ok(Ok(result)) => landing::applied(sent, result, base, act, |error| {
+            caller.heard_and_told(state, error)
+        }),
         Ok(Err(error)) => Err(landing::unsettled(
             &error,
             &format!("the write of the {}", act.noun()),
@@ -360,12 +357,9 @@ pub async fn refuse<R>(
             Some(name) => landing::still_writing(&name),
             None => crate::routes::out_of_time(),
         }))),
-        Ok(Ok(result)) => {
-            if let Err(error) = &result {
-                caller.heard(state, error);
-            }
-            landing::refused(result, refusal, base, act)
-        }
+        Ok(Ok(result)) => landing::refused(result, refusal, base, act, |error| {
+            caller.heard_and_told(state, error)
+        }),
         Ok(Err(error)) => Err(Refusal::Problem(Box::new(match &named {
             Some(name) => landing::unsettled(&error, "the record of the refusal", name, act),
             None => landing::unjoined(&error, "the record of the refusal", act),
@@ -382,6 +376,7 @@ pub async fn confirm(request: &Request<'_>) -> Result<(), Problem> {
     let Request {
         state,
         headers,
+        caller,
         base,
         deadline,
         act,
@@ -411,7 +406,7 @@ pub async fn confirm(request: &Request<'_>) -> Result<(), Problem> {
         Err(_) => Err(crate::routes::out_of_time()),
         Ok(Ok(Ok(()))) => Ok(()),
         Ok(Ok(Err(config::CommandError::Moved { .. }))) => Err(landing::moved(base, act)),
-        Ok(Ok(Err(error))) => Err(Problem::from(&error)),
+        Ok(Ok(Err(error))) => Err(caller.told(state, &error)),
         Ok(Err(error)) => Err(landing::unjoined(&error, "the check of the revision", act)),
     }
 }

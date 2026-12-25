@@ -492,13 +492,15 @@ pub(crate) enum Warned {
 }
 
 impl Warned {
-    /// The warnings of an answer of this kind: those of the revision that runs, or none.
+    /// The warnings of an answer of this kind that `caller` can read: those of the revision that runs, or
+    /// none.
     pub(crate) fn warnings(
         self,
         state: &ApiState,
+        caller: &auth::Caller,
     ) -> Vec<settings::revision_warnings::RevisionWarning> {
         match self {
-            Self::Listed => state.live.warnings(),
+            Self::Listed => caller.warned(state, state.live.warnings()),
             Self::Unlisted => Vec::new(),
         }
     }
@@ -607,10 +609,12 @@ pub(crate) async fn repeat_answer(
     let config = std::sync::Arc::clone(&state.config);
     let read = tokio::task::spawn_blocking(move || config.repeat_of(&command)).await;
     match read {
-        Ok(Ok(found)) => settled(found).map(|error| refused(state, &error, no_refinement, warned)),
+        Ok(Ok(found)) => {
+            settled(found).map(|error| refused(state, caller, &error, no_refinement, warned))
+        }
         Ok(Err(error)) => {
             caller.heard(state, &error);
-            Some(Problem::from(&error).into_response())
+            Some(caller.told(state, &error).into_response())
         }
         Err(error) => Some(
             Problem::new(
@@ -658,6 +662,7 @@ pub(crate) async fn refuse_keyed(
         summary: None,
         caller,
         problem,
+        reason: None,
         base,
         deadline,
         keep: None,
@@ -675,6 +680,9 @@ pub(crate) struct Refused<'a> {
     pub(crate) caller: &'a auth::Caller,
     /// The answer.
     pub(crate) problem: Problem,
+    /// The reason that the row keeps, where the caller cannot read all of it. `None` takes the words of
+    /// the answer.
+    pub(crate) reason: Option<String>,
     /// The revision that the route checked against.
     pub(crate) base: u64,
     /// When the record has to have settled.
@@ -698,6 +706,7 @@ pub(crate) async fn refuse_keyed_as(
         summary,
         caller,
         problem,
+        reason,
         base,
         deadline,
         keep,
@@ -721,7 +730,7 @@ pub(crate) async fn refuse_keyed_as(
         return Step::Answer(too_many_changes().into_response());
     };
     let config = std::sync::Arc::clone(&state.config);
-    let detail = problem.detail.clone();
+    let detail = reason.unwrap_or_else(|| problem.detail.clone());
     let now = now_seconds();
     let named = keyed.as_ref().map(|command| command.id.to_string());
     let recording = tokio::task::spawn_blocking(move || {
@@ -750,7 +759,7 @@ pub(crate) async fn refuse_keyed_as(
         Ok(Err(CommandError::Moved { .. })) => Step::Again,
         Ok(Err(error)) => {
             caller.heard(state, &error);
-            Step::Answer(refused(state, &error, no_refinement, warned))
+            Step::Answer(refused(state, caller, &error, no_refinement, warned))
         }
         Err(error) => Step::Answer(
             Problem::new(
@@ -768,6 +777,7 @@ pub(crate) async fn refuse_keyed_as(
 /// that the first attempt got, with what waits for a restart now.
 fn refused(
     state: &ApiState,
+    caller: &auth::Caller,
     error: &CommandError,
     refine: Refinement,
     warned: Warned,
@@ -783,13 +793,11 @@ fn refused(
                 still_stored: Vec::new(),
                 // A fact about now too, as the field says of every answer.
                 waits_for_restart: running_waits(state),
-                warnings: warned.warnings(state),
+                warnings: warned.warnings(state, caller),
             }),
         )
             .into_response(),
-        error => refine(error)
-            .unwrap_or_else(|| Problem::from(error))
-            .into_response(),
+        error => caller.told_in(state, error, refine).into_response(),
     }
 }
 
@@ -957,6 +965,22 @@ pub(crate) fn needs_admin(
     };
     // The log has the account and no source, because an id is the text of a request.
     caller.refused(state, "the role `admin`, for a grant of a list");
+    if !caller.covers(crate::guard::Needs::Right(
+        tadoru_core::rights::Section::Blocking,
+        tadoru_core::rights::Level::View,
+    )) {
+        return Problem::new(
+            StatusCode::FORBIDDEN,
+            "needs-admin",
+            "This change needs an admin",
+            format!(
+                "{} is not an admin, and an admin alone makes this change: it decides where the \
+                 lists of this server are fetched. An admin makes it, or take that out of the \
+                 change",
+                caller.name
+            ),
+        );
+    }
     let mut why = Vec::new();
     if !grants.private().is_empty() {
         why.push(format!(
@@ -1171,7 +1195,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
                 // returned, unless a later change landed in between. Then the list is of that one.
                 waits_for_restart: running_waits(state),
                 // The same, of the revision that runs.
-                warnings: warned.warnings(state),
+                warnings: warned.warnings(state, caller),
             }),
         )
             .into_response(),
@@ -1179,7 +1203,7 @@ pub(crate) async fn change_on(state: &ApiState, headers: &HeaderMap, change: Cha
         // retry is asking for.
         Ok(Err(error)) => {
             caller.heard(state, &error);
-            refused(state, &error, refine, warned)
+            refused(state, caller, &error, refine, warned)
         }
         Err(error) => Problem::new(
             StatusCode::INTERNAL_SERVER_ERROR,

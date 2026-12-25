@@ -269,6 +269,7 @@ fn file_with_an_acl(path: &Path, seen: Seen, entries: usize) -> ConfigError {
             word = if entries == 1 { "entry" } else { "entries" },
         ),
         rule: None,
+        reads: settings::error::Reads::Unknown,
     }
 }
 
@@ -285,6 +286,7 @@ fn moved_file(path: &Path) -> ConfigError {
                   Find what writes in the config root, then run the command again"
             .to_owned(),
         rule: None,
+        reads: settings::error::Reads::Unknown,
     }
 }
 
@@ -390,6 +392,7 @@ fn untrusted_file(path: &Path, seen: Seen) -> ConfigError {
             mode = seen.mode & 0o7777,
         ),
         rule: None,
+        reads: settings::error::Reads::Unknown,
     }
 }
 

@@ -4256,3 +4256,69 @@ fn a_quota_answer_names_its_subject() {
         );
     }
 }
+
+/// An entry that holds every zone can name a command of any zone. An account that cannot view each part
+/// reads fixed words and no command, and so does the owner of the zone from a freeze. An entry of the zone
+/// itself is told. Break: give the reason of the barrier to each account.
+#[test]
+fn what_holds_every_zone_names_no_command_to_the_owner_of_one() {
+    use tadoru_core::rights::{Authority, Level, Rights};
+    let (_dir, manager, _live) = serving();
+    let id = zone::ZoneId::new("example-test").unwrap();
+    let hidden = || CommandId::new("api:freeze:secret-zone:1").unwrap();
+    let owner = || Authority::Account {
+        rights: Rights::on_zone(Name::from_text("example.test").unwrap(), Level::Modify),
+        proved: false,
+        read: std::time::Instant::now(),
+    };
+    let sent = |authority: Authority| {
+        RecordSubmission::new(
+            id.clone(),
+            CallerId::new("acct-1").unwrap(),
+            &IdempotencyKey::new("k1").unwrap(),
+            adds(1),
+            None,
+            (String::from("op"), authority),
+            QuotaScope::Shared,
+        )
+        .unwrap()
+    };
+    let freeze = |name: &str| {
+        let user = String::from("op");
+        let by = (tadoru_core::ChangeOrigin::Api { user }, owner());
+        let name = CommandId::new(name).unwrap();
+        manager.zones().freeze(&id, name, by, UnixSeconds::new(120))
+    };
+    let hold = |zone: Option<zone::ZoneId>| {
+        let mut owed = manager.owed.lock().unwrap();
+        owed.clear();
+        owed.insert(zone, crate::command::Owed::Undecided { command: hidden() });
+    };
+    hold(None);
+    let RecordChangeAnswer::Again {
+        rule,
+        detail,
+        command,
+        ..
+    } = answer(&manager, &sent(owner()), 110)
+    else {
+        panic!("it waits");
+    };
+    assert_eq!((rule, command), (Some("unsettled"), None));
+    assert!(!detail.contains("secret"), "{detail}");
+    let RecordChangeAnswer::Again {
+        detail, command, ..
+    } = answer(&manager, &sent(Authority::Socket), 111)
+    else {
+        panic!("it waits");
+    };
+    assert_eq!(command, Some(hidden()));
+    assert!(detail.contains("secret"), "{detail}");
+    let reads = |refused| match refused {
+        Err(crate::command::CommandError::ZoneState(refused)) => refused.reads,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(reads(freeze("f1")), settings::error::Reads::Unknown);
+    hold(Some(id.clone()));
+    assert_eq!(reads(freeze("f2")), settings::error::Reads::File);
+}

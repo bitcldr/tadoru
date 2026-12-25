@@ -146,7 +146,11 @@ Liveness, and what is running.
 Open: no credentials, because a monitoring system has to be able to ask whether the
 server is up. On a TCP door, a caller with no credential gets `Liveness` alone, and so does an
 account without the right `view` on `node`, such as one with the role `limited`. Each other role
-gets the whole report. A credential that proves nobody is 401 there,
+gets the whole report. An account with that right and not with `view` on each section gets the
+report of the parts that it can view: `blocking` and `blocking_disabled` take `blocking`,
+`upstreams`, `negative_trust_anchors`, `signatures_stripped` and `no_answer` take `resolver`,
+`local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the
+`problem` of `last_failure` is fixed words. A credential that proves nobody is 401 there,
 and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
 socket answers the whole report to every caller.
 
@@ -5909,10 +5913,11 @@ One group, as the running revision holds it.
 | `blocks` | integer | yes | How many names of its own this group blocks, above the baseline entries. |
 | `canary` | boolean | no | Whether `use-application-dns.net` is answered NXDOMAIN for this group, which tells Firefox that this network filters DNS. Absent where the group names no answer, and then the `blocking.toml` answer applies, the same as `mode`. |
 | `cname_blocking` | boolean | no | Whether this group tests the names inside an answer as well as the name asked for. Absent where the group names no answer, and then the `blocking.toml` answer applies. The group's own setting rather than the answer resolved out of the two files, the same as `mode`. |
+| `hidden` | boolean | no | `true` where `resolved_sources` leaves out what the account cannot view. Absent otherwise. |
 | `mode` | [`BlockedMode`](#schema-blockedmode) | no | What a blocked answer is for this group: `zero`, `nodata`, `nxdomain` or `address`. Absent where the group names no mode, and then the `blocking.toml` answer applies. This is the group's own setting rather than the answer resolved out of the two files. |
 | `name` | string | yes | What the group is called, which is what a blocked row carries in `block_group`. |
 | `private_relay` | [`PrivateRelay`](#schema-privaterelay) | no | What this group does about the two names Apple Private Relay starts up through: `allow` or `block`. Absent where the group names no answer, and then the `blocking.toml` answer applies. |
-| `resolved_sources` | array of string | yes | Which sources that is in this revision, in the order they are tried. Beside the word rather than instead of it. `all` follows a source added tomorrow and a list does not, so an answer holding the resolved list alone cannot say whether the next revision changes this group. |
+| `resolved_sources` | array of string | yes | Which sources that is in this revision, in the order they are tried. Beside the word rather than instead of it. `all` follows a source added tomorrow and a list does not, so an answer holding the resolved list alone cannot say whether the next revision changes this group. Empty for `all` where the account cannot view `blocking`, which names those sources, and `hidden` says so. |
 | `sources` | [`GroupSources`](#schema-groupsources) | yes | What the file wrote: `all` for `sources = "all"`, or `named` for a list of ids. |
 
 <a id="schema-clientpolicy"></a>
@@ -7034,7 +7039,7 @@ Whether the server is answering, and what it is answering with.
 | `telemetry` | [`TelemetryHealth`](#schema-telemetryhealth) | no | Where the query log is asked to run and where it runs, why it is off, full or beside an old copy, and the health of its flow: retention, damage, set asides, uncounted hours, how far its writes are behind, and each wait or stop of its writes, its counts and its redactions. Absent on the answer that needs no credential, and where this build has no query log. |
 | `transfer_identity` | [`TransferIdentityHealth`](#schema-transferidentityhealth) | no | The client identity of zone transfers, while the identity in force does not read: its key does not match its certificate, its chain holds more than one certificate, or `current` of `pki/transfer-client/` under the state root does not name a generation that reads. While it does not, each try of a zone that shows a client certificate fails with `tls-no-identity`. The node never makes a new identity by itself, because a new one has a new pin that no primary knows. A repair by hand that puts back `current` and its generation keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity` with `{"replace": true, "pin": null}` makes a new identity with a new pin, and only while none that reads is in force. `unopened` where the store did not open, such as one that a backup held or one of a wrong mode, while a zone that is on shows the identity: the server opens it again by itself, every 60 seconds at most, and each try of such a zone fails with `tls-no-identity` until it opens. Absent where the node has no identity, where it reads, where no call opened the store yet, where a change of the store is not settled yet, where a failed open meets no zone that is on and shows the identity, and on the answer that needs no credential. |
 | `tsig_keys` | [`TsigKeysHealth`](#schema-tsigkeyshealth) | no | Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read. While it does not, the server holds no TSIG key at all, and a change of the keys is refused until a read of the file passes again. Fix the owner, the mode or the text of the file, or remove it. A fix by hand takes effect at the next start, or at the next change of the keys, which reads the file again first. `unsettled` clears the same way: the next start or the next change of the keys reads the disk again. Absent where the file reads or is absent, and on the answer that needs no credential. |
-| `upstreams` | integer | yes | How many upstreams are configured. |
+| `upstreams` | integer | no | How many upstreams are configured. Absent for an account that cannot view `resolver`. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
 
 <a id="schema-heldcounts"></a>
@@ -8768,7 +8773,7 @@ read an `arrived_on` selector, which needs the listener that a query came to.
 | --- | --- | --- | --- |
 | `by` | [`SearchRule`](#schema-searchrule) | no | The rule that decided. Absent for `unlisted`. |
 | `bypass` | [`SearchBypass`](#schema-searchbypass) | yes | Whether the address is in `bypass`: `listed`, `not-listed`, or `not-tested` for a search by `client_name`. |
-| `client` | string | yes | The client, and `default` where no selector picks one. |
+| `client` | string | yes | The client, and `default` where no selector picks one. The word `hidden`, here and in `group`, where the account cannot view `clients`. Such an answer has no `rule` for an entry of the group. |
 | `decision` | [`SearchDecision`](#schema-searchdecision) | yes | What the rules answer, even where `policy` says that they did not run. |
 | `group` | string | yes | The group of that client. |
 | `matches` | array of [`SearchMatch`](#schema-searchmatch) | yes | The rules that cover the name, in the order of the test: for each tier and each source of the group, the allow rule and the block rule that the set finds, then the first pattern rule of each action. Exactly one `decides` where `decision` is not `unlisted`. |
@@ -9783,6 +9788,7 @@ One key. No member holds its secret, and no route but the `POST` that made it re
 | --- | --- | --- | --- |
 | `algorithm` | [`TsigAlgorithmName`](#schema-tsigalgorithmname) | yes | The algorithm of the key. |
 | `created_at` | integer | yes | When the key was added, in Unix seconds. |
+| `hidden` | boolean | no | `true` where a zone that the account cannot view names the key too. Absent otherwise. |
 | `made` | boolean | yes | Whether the server made the secret. |
 | `name` | string | yes | The name in lower case, in presentation form with its escapes and without its last dot. |
 | `secret_octets` | integer | yes | The length of the secret, in octets. |

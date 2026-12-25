@@ -371,9 +371,19 @@ pub async fn create(
             return unpublished();
         };
         let base = view.snapshot.revision;
-        let step = match new_zone(&asked, &view.snapshot, std::time::SystemTime::now()) {
+        // The words of a refusal of the defaults can hold a value of `server.toml`. The ledger keeps them.
+        let hide = !caller.covers(Needs::view(Section::Resolver));
+        let now = std::time::SystemTime::now();
+        let step = match new_zone(&asked, &view.snapshot, (now, hide)) {
             Err(problem) => {
+                // Only the words of the defaults: every other refusal keeps the ones of its answer,
+                // which can be fixed for the row too.
+                let full = || {
+                    let full = new_zone(&asked, &view.snapshot, (now, false)).err()?;
+                    (full.detail != problem.detail).then_some(full.detail)
+                };
                 let refusal = crate::routes::Refused {
+                    reason: hide.then(full).flatten(),
                     identity: &identity,
                     summary: None,
                     caller: &caller,
@@ -426,10 +436,12 @@ pub(crate) fn unpublished() -> axum::response::Response {
 /// will be applied on, or the refusal: the bound of the addresses, an id, a name or a name server
 /// that does not read, an id that a zone or a stub holds, and a refusal of the defaults of that
 /// revision. The first serial of a primary is the step of its scheme from 0 at `now`.
+///
+/// Where `hide` is true, a refusal says nothing of the values of those defaults.
 fn new_zone(
     asked: &NewZone,
     snapshot: &settings::Snapshot,
-    now: std::time::SystemTime,
+    (now, hide): (std::time::SystemTime, bool),
 ) -> Result<config::Payload, Problem> {
     let unusable = |detail: String| {
         Problem::new(
@@ -553,7 +565,12 @@ fn new_zone(
                     asked.serial.map(Into::into),
                     now,
                 )
-                .map_err(|error| named_by_key(&error))?;
+                .map_err(
+                    |error| match hide && error.reads_defaults(name_server.is_some()) {
+                        true => defaults_withheld(),
+                        false => named_by_key(&error),
+                    },
+                )?;
             vec![
                 file(
                     settings::zones::META,
@@ -1351,6 +1368,18 @@ pub(crate) fn new_zone_refused(error: &settings::zone_defaults::NewZoneError) ->
     )
 }
 
+/// The answer to a refusal of the defaults for a caller who cannot view them.
+pub(crate) fn defaults_withheld() -> Problem {
+    Problem::new(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "new-zone",
+        "The defaults write no zone for this",
+        "the defaults of `[zones]`, which this account cannot view, write no zone for this request. \
+         Name a name server, with its address where it is inside the zone, or ask an account that can \
+         view `resolver`",
+    )
+}
+
 /// The answer to a zone of id `id` that exists.
 pub(crate) fn zone_exists(id: &str) -> Problem {
     Problem::new(
@@ -1506,34 +1535,50 @@ pub async fn delete(
         // and the route checks again.
         let members = crate::zone_catalog::members_of(&view.snapshot, &id);
         if !members.is_empty() {
-            let in_use = crate::zone_catalog::in_use(&id, members);
-            let step = crate::routes::refuse_keyed(
-                &state,
-                &headers,
-                &identity,
-                &caller,
-                in_use,
-                base.value(),
+            let full = crate::zone_catalog::in_use(&id, members.clone());
+            let seen = |member: &String| {
+                let member = zone::ZoneId::new(member).ok();
+                member.is_some_and(|member| caller.sees(&view.snapshot, &member))
+            };
+            let told = match members.iter().all(seen) {
+                true => full.clone(),
+                false => crate::zone_catalog::in_use_unnamed(&id),
+            };
+            let refusal = crate::routes::Refused {
+                identity: &identity,
+                summary: None,
+                caller: &caller,
+                problem: told,
+                reason: Some(full.detail),
+                base: base.value(),
                 deadline,
-            )
-            .await;
+                keep: None,
+                warned: crate::routes::Warned::Listed,
+            };
+            let step = crate::routes::refuse_keyed_as(&state, &headers, refusal).await;
             match step {
                 Step::Answer(answer) => return answer,
                 Step::Again => continue,
             }
         }
         // A member of a secondary catalog zone stays: the next sync of its catalog makes it again.
-        if let Some(listed) = crate::zone_consumer::member_refusal(&view.snapshot, &id) {
-            let step = crate::routes::refuse_keyed(
-                &state,
-                &headers,
-                &identity,
-                &caller,
-                listed,
-                base.value(),
+        if let Some((catalog, full)) = crate::zone_consumer::member_refusal(&view.snapshot, &id) {
+            let told = match caller.sees(&view.snapshot, &catalog) {
+                true => full.clone(),
+                false => crate::zone_consumer::member_refusal_unnamed(&id),
+            };
+            let refusal = crate::routes::Refused {
+                identity: &identity,
+                summary: None,
+                caller: &caller,
+                problem: told,
+                reason: Some(full.detail),
+                base: base.value(),
                 deadline,
-            )
-            .await;
+                keep: None,
+                warned: crate::routes::Warned::Listed,
+            };
+            let step = crate::routes::refuse_keyed_as(&state, &headers, refusal).await;
             match step {
                 Step::Answer(answer) => return answer,
                 Step::Again => continue,
@@ -1562,7 +1607,7 @@ pub async fn delete(
             Ok(Ok(None)) => {
                 return unlisted(&format!("revision {base} has no record that reads"));
             }
-            Ok(Err(error)) => return unlisted(&error.to_string()),
+            Ok(Err(error)) => return unlisted(&caller.reason(&error)),
             Err(answer) => return answer,
         };
         let payload = config::Payload::Batch(
@@ -1743,6 +1788,7 @@ pub async fn patch(
         let step = match refused_in_view(&view.snapshot, &id, &payload) {
             Some(problem) => {
                 let refusal = crate::routes::Refused {
+                    reason: None,
                     identity: &payload,
                     summary: None,
                     caller: &caller,

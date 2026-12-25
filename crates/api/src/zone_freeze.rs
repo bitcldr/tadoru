@@ -164,11 +164,11 @@ async fn froze(
         Ok(Err(error @ config::CommandError::TooLate)) => {
             let first = first_answer(state, caller, &asked, Verb::Freeze, id).await;
             return first.map_or_else(
-                || Problem::from(&error).into_response(),
+                || caller.told(state, &error).into_response(),
                 |(_, answer)| answer,
             );
         }
-        Ok(Err(error)) => Problem::from(&error).into_response(),
+        Ok(Err(error)) => caller.told(state, &error).into_response(),
         Err(answer) => return answer,
     };
     landed_first(state, caller, &asked, Verb::Freeze, id)
@@ -289,11 +289,11 @@ async fn thawed(
         Ok(Err(error @ config::CommandError::TooLate)) => {
             let first = first_answer(state, caller, &asked, Verb::Thaw, id).await;
             return first.map_or_else(
-                || Problem::from(&error).into_response(),
+                || caller.told(state, &error).into_response(),
                 |(_, answer)| answer,
             );
         }
-        Ok(Err(error)) => Problem::from(&error).into_response(),
+        Ok(Err(error)) => caller.told(state, &error).into_response(),
         Err(answer) => return answer,
     };
     landed_first(state, caller, &asked, Verb::Thaw, id)
@@ -485,6 +485,7 @@ async fn first_check(
             state,
             headers,
             crate::routes::Refused {
+                reason: None,
                 identity,
                 summary: Some(summary),
                 caller,
@@ -587,7 +588,10 @@ async fn replayed(
         }
     };
     let row_state = row.state;
-    Some((Some(row_state), replay_of(row, waiting, verb, id)))
+    Some((
+        Some(row_state),
+        replay_of(row, waiting, verb, id, |error| caller.told(state, error)),
+    ))
 }
 
 /// The answer that row `row` of the ledger gives a repeat of a freeze or a thaw of zone `id`, with
@@ -597,8 +601,9 @@ fn replay_of(
     waiting: Option<(zone::ZoneId, String)>,
     verb: Verb,
     id: &zone::ZoneId,
+    tell: impl Fn(&config::CommandError) -> Problem,
 ) -> axum::response::Response {
-    let repeat = |error: config::CommandError| Problem::from(&error).into_response();
+    let repeat = |error: config::CommandError| tell(&error).into_response();
     match (row.state, verb, row.revision) {
         (tadoru_core::CommandState::Failed, ..) => repeat(config::CommandError::AlreadyFailed {
             id: row.id,
@@ -811,7 +816,8 @@ mod tests {
             changes: None,
         };
         let id = zone::ZoneId::new("home-arpa").unwrap();
-        let response = super::replay_of(row, None, super::Verb::Freeze, &id);
+        let response =
+            super::replay_of(row, None, super::Verb::Freeze, &id, crate::Problem::in_full);
         assert_eq!(response.status(), StatusCode::OK);
         let bytes = axum::body::to_bytes(response.into_body(), 1 << 20)
             .await

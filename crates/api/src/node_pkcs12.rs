@@ -235,7 +235,7 @@ async fn ask(
         keep,
     }));
     match control.ask(ask, answer).await {
-        Asked::Answered(answered) => answer_of(state, answered),
+        Asked::Answered(answered) => answer_of(state, caller, answered),
         Asked::Closed => {
             unwritten("the change did not reach the writer of the secrets: the server is stopping")
                 .into_response()
@@ -256,7 +256,11 @@ async fn ask(
 }
 
 /// The answer of the route for what the task answered.
-fn answer_of(state: &ApiState, answered: Pkcs12Answer) -> axum::response::Response {
+fn answer_of(
+    state: &ApiState,
+    caller: &auth::Caller,
+    answered: Pkcs12Answer,
+) -> axum::response::Response {
     match answered {
         Ok(done) => {
             let changed = crate::node_secrets::SecretChanged::from(done.reload);
@@ -271,7 +275,7 @@ fn answer_of(state: &ApiState, answered: Pkcs12Answer) -> axum::response::Respon
                 revision: done.revision.value(),
                 command: done.command.map(|id| id.as_str().to_owned()),
                 waits_for_restart: crate::routes::running_waits(state),
-                warnings: crate::routes::Warned::Listed.warnings(state),
+                warnings: crate::routes::Warned::Listed.warnings(state, caller),
                 reload,
                 reason,
             })
@@ -334,7 +338,7 @@ fn answer_of(state: &ApiState, answered: Pkcs12Answer) -> axum::response::Respon
              /api/node and GET /api/node/secrets",
         )
         .into_response(),
-        Err(Pkcs12Failed::Command(error)) => Problem::from(&error).into_response(),
+        Err(Pkcs12Failed::Command(error)) => caller.told(state, &error).into_response(),
     }
 }
 

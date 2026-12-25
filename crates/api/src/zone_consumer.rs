@@ -72,11 +72,11 @@ pub(crate) fn made_by(snapshot: &settings::Snapshot, id: &zone::ZoneId) -> Vec<z
 
 /// The `409 catalog-member` of a deletion of the zone `id`, where `snapshot` holds it as a member
 /// of a secondary catalog zone, whatever the state of its catalog: the next sync would make it
-/// again.
+/// again. The id of that catalog zone comes with it.
 pub(crate) fn member_refusal(
     snapshot: &settings::Snapshot,
     id: &zone::ZoneId,
-) -> Option<crate::problem::Problem> {
+) -> Option<(zone::ZoneId, crate::problem::Problem)> {
     let catalog = snapshot
         .zones
         .iter()
@@ -85,15 +85,28 @@ pub(crate) fn member_refusal(
         .consumer()?
         .catalog()
         .clone();
-    Some(crate::problem::Problem::new(
+    let words = format!(
+        "the catalog zone {catalog} lists zone {id}, and its next sync would make the zone \
+         again. Remove it at the producer of the catalog, or remove the catalog"
+    );
+    Some((catalog, listed(words)))
+}
+
+/// [`member_refusal`] for a caller who cannot view the catalog zone, so it names none.
+pub(crate) fn member_refusal_unnamed(id: &zone::ZoneId) -> crate::problem::Problem {
+    listed(format!(
+        "a catalog zone that this account cannot view lists zone {id}, and its next sync would make \
+         the zone again. Remove it at the producer of the catalog"
+    ))
+}
+
+fn listed(words: String) -> crate::problem::Problem {
+    crate::problem::Problem::new(
         axum::http::StatusCode::CONFLICT,
         "catalog-member",
         "A catalog zone lists this zone",
-        format!(
-            "the catalog zone {catalog} lists zone {id}, and its next sync would make the zone \
-             again. Remove it at the producer of the catalog, or remove the catalog"
-        ),
-    ))
+        words,
+    )
 }
 
 #[cfg(test)]

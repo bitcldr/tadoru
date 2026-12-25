@@ -7,7 +7,7 @@ use super::*;
 /// The status, the headers and the body of an answer, read back.
 async fn sent(answer: RecordChangeAnswer) -> (u16, HeaderMap, Vec<u8>) {
     let zone = zone::ZoneId::new("example-test").unwrap();
-    let response = response_of(answer, &zone);
+    let response = response_of(answer, &zone, true);
     let status = response.status().as_u16();
     let headers = response.headers().clone();
     let body = axum::body::to_bytes(response.into_body(), 1 << 20)

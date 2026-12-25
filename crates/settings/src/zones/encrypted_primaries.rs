@@ -386,8 +386,8 @@ pub fn encrypted_secondaries_in(
         };
         let meta_path = root.join(super::DIR).join(id.as_str()).join(META);
         let raw: raw::Zone = toml::from_str(meta)
-            .map_err(|error| ConfigError::unparsable(&meta_path, &error, meta))?;
-        let checked = super::validate_meta(&raw, &meta_path)?;
+            .map_err(|error| ConfigError::unparsable(&meta_path, &error, meta).from_its_file())?;
+        let checked = super::validate_meta(&raw, &meta_path).map_err(ConfigError::from_its_file)?;
         let channel = match consumers.taken(root, &meta_path, checked.kind())? {
             Some(taken) => taken.channel(),
             None => match checked.kind() {

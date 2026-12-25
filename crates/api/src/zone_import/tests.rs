@@ -939,7 +939,7 @@ async fn a_pruned_generation_is_a_revision_that_moved() {
     }
     assert!(!manager.generations().directory(base).exists(), "pruned");
     let deadline = tokio::time::Instant::now() + crate::WRITE_TIMEOUT;
-    let listed = super::listed(&state, base.value(), deadline).await;
+    let listed = super::listed(&state, base.value(), deadline, |error| error.to_string()).await;
     assert!(
         matches!(listed, super::Listed::Held(_) | super::Listed::Moved),
         "{listed:?}"
