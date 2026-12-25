@@ -660,11 +660,14 @@ fn a_close_of_the_start_that_waits_goes_again_from_the_writer() {
     let health = run.flow().health();
     assert_eq!(health.rollups_stopped, None);
     assert!(health.rollups_waits.is_some(), "{health:?}");
-    run.flush_until("the seal", |flow| !flow.health().full);
+    // The writer says that there is room before it says that no seal waits.
+    run.flush_until("the seal", |flow| {
+        let health = flow.health();
+        !health.full && health.rollups_waits.is_none()
+    });
     let seal = sealed(&run, NOW).expect("the seal of the open hour");
     assert_eq!(seal.counters.queries, 3);
     let later = sealed(&run, NOW + 2 * HOUR_MS).expect("the seal of two hours on");
     assert_eq!(later.counters.queries, 3);
-    assert_eq!(run.flow().health().rollups_waits, None);
     counted_once(&run);
 }
