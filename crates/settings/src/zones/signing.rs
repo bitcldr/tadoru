@@ -19,6 +19,12 @@ pub(crate) const TABLE: &str = "signing";
 /// How many days a signature holds, at least and at most.
 const SIGNATURE_DAYS: (u16, u16) = (14, 90);
 
+/// How many days the key that signs the zone stays, where the zone has two keys and names no number.
+const ZSK_DAYS: u16 = 90;
+
+/// How many days that key stays, at least and at most. 0 is for a key that stays for good.
+const ZSK_DAYS_RANGE: (u16, u16) = (30, 366);
+
 /// The refusal of `[signing]` on a zone of the kind `word`, which this build never signs.
 pub(super) fn refuse_off_primary(
     raw: &raw::Zone,
@@ -86,6 +92,23 @@ pub fn signing_in(text: &str, meta: &Path) -> Result<Declared, ConfigError> {
         enabled: checked.enabled(),
         kind: SigningKind::of(checked.kind()),
     })
+}
+
+/// How many days the key that signs the zone stays by the `zone.toml` with the text `text` at `meta`,
+/// 0 for good. `None` for a zone that is not signed and for one with one key.
+///
+/// The days are no part of the [`SigningPolicy`], because no signature depends on them. So a change of
+/// them makes no signed version.
+///
+/// # Errors
+///
+/// As [`signing_in`].
+pub fn zsk_days_in(text: &str, meta: &Path) -> Result<Option<u16>, ConfigError> {
+    let raw: raw::Zone =
+        toml::from_str(text).map_err(|error| ConfigError::unparsable(meta, &error, text))?;
+    super::validate_meta(&raw, meta)?;
+    let days = zsk_days_of(raw.signing.as_ref(), meta)?;
+    Ok(policy_of(raw.signing.as_ref(), meta)?.and(days))
 }
 
 /// The apex of the `zone.toml` with the text `text` at `meta`, where its `[signing]` asks for a
@@ -156,20 +179,15 @@ pub(super) fn policy_of(
         SIGNATURE_DAYS,
         " days",
     )?;
-    if raw.split_keys == Some(true) {
+    let split_keys = raw.split_keys == Some(true);
+    if split_keys && !hooks::open() {
         return Err(ConfigError::invalid(
             meta,
             "signing.split_keys",
             "is true, and this build signs a zone with one key alone. Delete it",
         ));
     }
-    if raw.zsk_days.is_some() {
-        return Err(ConfigError::invalid(
-            meta,
-            "signing.zsk_days",
-            "is a setting of a zone with two keys, and this zone has one. Delete it",
-        ));
-    }
+    zsk_days_of(Some(raw), meta)?;
     if raw.enabled != Some(true) {
         return Ok(None);
     }
@@ -184,8 +202,38 @@ pub(super) fn policy_of(
         algorithm,
         denial,
         signature_days,
-        false,
+        split_keys,
     )))
+}
+
+/// How many days the key that signs the zone stays, with the default filled in, or `None` for a zone
+/// with one key, which refuses the setting.
+fn zsk_days_of(raw: Option<&raw::ZoneSigning>, meta: &Path) -> Result<Option<u16>, ConfigError> {
+    const SETTING: &str = "signing.zsk_days";
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    match (raw.split_keys == Some(true), raw.zsk_days) {
+        (false, None) => Ok(None),
+        (false, Some(_)) => Err(ConfigError::invalid(
+            meta,
+            SETTING,
+            "is a setting of a zone with two keys, and this zone has one. Delete it",
+        )),
+        (true, None) => Ok(Some(ZSK_DAYS)),
+        (true, Some(0)) => Ok(Some(0)),
+        (true, Some(days)) if days < ZSK_DAYS_RANGE.0 || days > ZSK_DAYS_RANGE.1 => {
+            let (low, high) = ZSK_DAYS_RANGE;
+            Err(ConfigError::invalid(
+                meta,
+                SETTING,
+                format!(
+                    "{days} days is outside {low} to {high} days, and 0 is for a key that stays"
+                ),
+            ))
+        }
+        (true, Some(days)) => Ok(Some(days)),
+    }
 }
 
 // The switch that opens signing for a test. Only a test build with debug assertions holds it, so

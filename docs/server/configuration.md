@@ -4535,7 +4535,7 @@ These changes of a signed zone are refused in this release:
 
 - The end of the signing, and `enabled = false` for a zone that is signed. Leave the zone turned on.
 - `tadoru zone freeze`.
-- A new key, another `algorithm` or another `denial`.
+- A new key, another `algorithm`, another `split_keys` or another `denial`.
 - A rename of the zone, or a delete of it.
 
 A signed zone can be frozen after a restore. `tadoru zone thaw` ends that freeze while the server runs. If

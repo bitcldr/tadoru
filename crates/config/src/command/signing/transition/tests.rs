@@ -40,6 +40,7 @@ fn each_row_of_the_table_has_its_answer() {
     let (a, b) = (id("a"), id("b"));
     let (thirty, sixty) = (policy(30), policy(60));
     let nsec3 = SigningPolicy::new(PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec3, 30, false);
+    let split = SigningPolicy::new(PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec, 30, true);
     let ed25519 = SigningPolicy::new(PolicyAlgorithm::Ed25519, Denial::Nsec, 30, false);
     let signed = side(&a, Some(&thirty), 1);
     let plain = side(&a, None, 1);
@@ -146,6 +147,27 @@ fn each_row_of_the_table_has_its_answer() {
             side(&a, Some(&nsec3), 1),
             served,
             no(Refusal::OtherForm),
+        ),
+        (
+            "two keys in place of one",
+            signed,
+            side(&a, Some(&split), 1),
+            served,
+            no(Refusal::OtherForm),
+        ),
+        (
+            "one key in place of two, and a record",
+            side(&a, Some(&split), 1),
+            side(&a, Some(&thirty), 2),
+            served,
+            no(Refusal::OtherForm),
+        ),
+        (
+            "two keys as before",
+            side(&a, Some(&split), 1),
+            side(&a, Some(&split), 1),
+            served,
+            ok(Transition::Carried),
         ),
         (
             "another algorithm",
@@ -352,5 +374,15 @@ fn a_thaw_writes_its_frame_by_a_decision() {
     ];
     for (what, before, after, cause, expected) in rows {
         assert_eq!(judge(before, after, cause, true), expected, "{what}");
+    }
+}
+
+/// The refusal of another form names each value that a signed zone keeps, because the user has to put
+/// back the one that changed.
+#[test]
+fn the_refusal_of_another_form_names_each_value() {
+    let said = Refusal::OtherForm.says();
+    for value in ["algorithm", "split_keys", "denial"] {
+        assert!(said.contains(value), "{value}: {said}");
     }
 }

@@ -1484,6 +1484,7 @@ call	crates/settings/src/live.rs	publish_after	live::hooks::before_activate	any(
 call	crates/settings/src/node.rs	no_whole_family	node::hooks::whole_family_unchecked	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/settings/src/node.rs	proxy_sources	node::hooks::whole_family_unchecked	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/settings/src/zones/signing.rs	policy_of	zones::signing::hooks::open	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/settings/src/zones/signing.rs	policy_of	zones::signing::hooks::open	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/settings/src/zones/signing.rs	signing_is_open	zones::signing::hooks::open	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/state/src/access_lists.rs	check	access_lists::hooks::reads::check	not(test)
 call	crates/state/src/access_lists.rs	check_at	access_lists::hooks::elsewhere::check	all(debug_assertions, feature = "test-support") | not(all(debug_assertions, feature = "test-support"))

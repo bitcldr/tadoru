@@ -592,6 +592,54 @@ fn the_words_follow_the_key_file() {
     assert!(own.contains(cache));
 }
 
+/// A key file with two keys under a policy for one closes `--serve`, and so does one key under a policy
+/// for two, because the step that signs refuses both. The reason names the setting. With the number of
+/// keys that the zone asks for, `--serve` is open. Break: the preview compares the algorithm alone.
+#[test]
+fn a_key_file_with_another_number_of_keys_closes_serve() {
+    let _open = settings::open_signing_for_tests();
+    for split_keys in [false, true] {
+        let meta = format!("{}split_keys = {split_keys}\n", signed_meta());
+        let dir = adopted(&meta, &[]);
+        hold(&dir, APEX);
+        serve_signed(&dir, APEX);
+        let files = Files::new();
+        let serve = |octets: &[u8]| {
+            files.put(&id(), octets);
+            let (manager, _live) = running(&dir, &files);
+            let shown = preview(&manager);
+            assert!(says(&shown, LEAVE).is_ok());
+            says(&shown, SERVE)
+                .map(str::to_owned)
+                .map_err(str::to_owned)
+        };
+        let (one, two) = (key(APEX).0, two_keys());
+        let (fits, other, has) = match split_keys {
+            false => (one, two, "has two keys, and the zone asks for one"),
+            true => (two, one, "has one key, and the zone asks for two"),
+        };
+        let refused = serve(&other).unwrap_err();
+        assert!(
+            refused.contains(has) && refused.contains("split_keys"),
+            "{refused}"
+        );
+        let open = serve(&fits);
+        assert!(open.is_ok(), "{split_keys}: {open:?}");
+    }
+}
+
+/// The octets of a key file of [`APEX`] with a key for the keys and one for the rest.
+fn two_keys() -> Vec<u8> {
+    let new = signer::NewKeyAlgorithm::EcdsaP256Sha256;
+    let keys = [signer::KeyRole::Ksk, signer::KeyRole::Zsk]
+        .map(|role| signer::StoredKey::generate(new, role, signer::RolloverState::Active).unwrap());
+    let mode = signer::KeyMode::KskZsk;
+    let file = KeyFile::new(1, &name(APEX), new.into(), mode, keys.into()).unwrap();
+    let written = tempfile::NamedTempFile::new().unwrap();
+    file.write_to(written.as_file()).unwrap();
+    std::fs::read(written.path()).unwrap()
+}
+
 /// A name with nothing to end has no preview, and neither has one while the facts are lost or with no
 /// key files. A zone with no policy can only leave. Breaks: a signed policy alone offers a way; the
 /// loss is not asked; key files that are not open read as none.

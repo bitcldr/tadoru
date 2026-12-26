@@ -337,10 +337,9 @@ pub(super) fn keys_fit(keys: &KeyFile, policy: &SigningPolicy) -> Result<(), Not
     if keys.algorithm() != algorithm_of(policy.algorithm()) {
         return Err(NotMade::OtherAlgorithm);
     }
-    // No policy of this build asks for two keys.
-    match keys.mode() {
-        KeyMode::Csk => Ok(()),
-        KeyMode::KskZsk => Err(NotMade::OtherMode),
+    match (keys.mode() == KeyMode::KskZsk) == policy.split_keys() {
+        true => Ok(()),
+        false => Err(NotMade::OtherMode),
     }
 }
 
@@ -404,3 +403,7 @@ pub(super) fn algorithm_of(policy: PolicyAlgorithm) -> SigningAlgorithm {
         PolicyAlgorithm::RsaSha256 => SigningAlgorithm::RsaSha256,
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

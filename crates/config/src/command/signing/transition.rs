@@ -49,7 +49,7 @@ pub(super) enum Refusal {
     TurnsOff,
     /// Another zone id takes the name.
     OtherId,
-    /// Another algorithm or another denial in a zone that is signed.
+    /// Another algorithm, another number of keys or another denial in a zone that is signed.
     OtherForm,
     /// The name is held, and the change is no thaw of its zone.
     Held,
@@ -83,8 +83,8 @@ impl Refusal {
                  another id. Keep the id of the zone"
             }
             Self::OtherForm => {
-                "is signed, and a signed zone keeps its algorithm and its denial. Put back both \
-                 values"
+                "is signed, and a signed zone keeps its algorithm, its split_keys and its denial. Put \
+                 back these values"
             }
             Self::Held => {
                 "is held, because nothing says which key its parent names, and this build \
@@ -181,7 +181,8 @@ fn judge_signed(
     let Some(was) = was else {
         return Ok(first(after));
     };
-    if (was.algorithm(), was.denial()) != (policy.algorithm(), policy.denial()) {
+    let form = |policy: &SigningPolicy| (policy.algorithm(), policy.split_keys(), policy.denial());
+    if form(was) != form(policy) {
         return Err(Refusal::OtherForm);
     }
     if !after.enabled || !was_on {

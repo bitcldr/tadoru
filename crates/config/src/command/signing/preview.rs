@@ -20,7 +20,7 @@ use super::lost::KEYS_DIR;
 use super::renew::shared;
 use super::show::{KeyFaultKind, SigningStop};
 use super::source_at::{FileMark, Found, NamedZone, Records};
-use super::version::{algorithm_of, reusable};
+use super::version::{NotMade, algorithm_of, keys_fit, reusable};
 use crate::PrintedCommand;
 use crate::command::applying::{Applying, Locked, Purpose};
 use crate::command::handles::SigningHandle;
@@ -454,14 +454,28 @@ impl Stands {
         let Some(policy) = zone.overrides().signing() else {
             return Err(String::from("the zone asks for no signature"));
         };
-        if keys.algorithm() != algorithm_of(policy.algorithm()) {
-            return Err(format!(
-                "the key file {} has keys of the algorithm {}, and the zone asks for {}. Correct one \
-                 of the two",
-                self.key_place(),
-                keys.algorithm().algorithm(),
-                algorithm_of(policy.algorithm()).algorithm()
-            ));
+        match keys_fit(keys, policy) {
+            Ok(()) => {}
+            Err(NotMade::OtherMode) => {
+                let (has, asks) = match policy.split_keys() {
+                    true => ("one key", "two"),
+                    false => ("two keys", "one"),
+                };
+                return Err(format!(
+                    "the key file {} has {has}, and the zone asks for {asks}, by split_keys of \
+                     [signing]. Import a key file that fits or make a new one first, or use `--leave`",
+                    self.key_place()
+                ));
+            }
+            Err(_) => {
+                return Err(format!(
+                    "the key file {} has keys of the algorithm {}, and the zone asks for {}. Correct \
+                     one of the two",
+                    self.key_place(),
+                    keys.algorithm().algorithm(),
+                    algorithm_of(policy.algorithm()).algorithm()
+                ));
+            }
         }
         let is_last = self.signed_with(keys.identity());
         if self.noted.hold.is_none() && is_last {
