@@ -2334,7 +2334,7 @@ fn stop_writers<T>(
     manager: &Arc<config::ConfigManager>,
 ) {
     let _ = stop_checkpoints.send(true);
-    manager.stop_runs();
+    manager.zones().signing().stop_runs();
     if let Some(checkpoints) = checkpoints {
         let _ = runtime.block_on(wait_for(
             checkpoints,
@@ -3990,7 +3990,7 @@ async fn run(
     wind_down(update_check, async {
         stops.begin_stop();
         // No wait below lasts as long as the signatures of a large zone.
-        manager.stop_runs();
+        manager.zones().signing().stop_runs();
         resigning.stop().await;
         sweeping.stop().await;
         zone_clock.stop().await;

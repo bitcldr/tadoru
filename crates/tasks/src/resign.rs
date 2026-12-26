@@ -111,7 +111,7 @@ fn started(signer: impl Signer, wakes: Wakes) -> Resigning {
 
 impl Resigning {
     /// Start no other renewal, and wait for the one that runs. The caller first calls
-    /// [`ConfigManager::stop_runs`], so that one ends soon, and it stops the zone clock later.
+    /// [`config::SigningHandle::stop_runs`], so that one ends soon, and it stops the zone clock later.
     pub async fn stop(self) {
         let _ = self.stop.send(true);
         if let Err(error) = self.task.await {

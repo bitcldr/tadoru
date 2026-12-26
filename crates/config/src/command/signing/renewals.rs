@@ -185,6 +185,13 @@ impl SigningHandle<'_> {
         renewals
     }
 
+    /// End each run that signs outside the lock, and each wait for one. No later one begins. A stop of
+    /// the server calls it before it waits for its tasks, so none of them waits for a large zone. A
+    /// change that needs no such run goes on. A second call changes nothing.
+    pub fn stop_runs(self) {
+        self.manager.stop_runs();
+    }
+
     /// Whether some write of a signed version, or of a change of signed zones, did not end, or the
     /// rows of the serial witness were not read after such a write. Then [`Self::settle_open`] has work.
     pub fn is_open(self) -> bool {

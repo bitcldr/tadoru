@@ -466,10 +466,8 @@ impl ConfigManager {
         Ok(applying.tried())
     }
 
-    /// End each run that signs outside the lock, and each wait for one. No later one begins. A stop of
-    /// the server calls it before it waits for its tasks, so none of them waits for a large zone. A
-    /// change that needs no such run goes on. A second call changes nothing.
-    pub fn stop_runs(&self) {
+    /// [`crate::SigningHandle::stop_runs`].
+    pub(in crate::command) fn stop_runs(&self) {
         self.admission.stop();
         // A caller that waits for its next turn hears it now.
         self.applier.wake();
