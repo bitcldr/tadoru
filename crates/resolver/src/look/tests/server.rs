@@ -501,7 +501,8 @@ async fn a_reply_that_is_no_answer_is_missing() {
 }
 
 /// Breaks: each reply with no data reads as REFUSED. A question that did not go out reads as
-/// silence. One silent question hides an answer to another one.
+/// silence. One silent question hides an answer to another one, or an answer hides a question that
+/// did not go out.
 #[tokio::test]
 async fn the_reply_says_how_far_the_server_answered() {
     let own = key();
@@ -519,21 +520,35 @@ async fn the_reply_says_how_far_the_server_answered() {
         (Rcode::NOERROR, Heard::Other),
     ] {
         let reply = ask(&scripted(code(rcode)).await, &[&own]).await;
-        assert_eq!(reply.heard, expected, "{rcode:?}");
+        assert_eq!(
+            (reply.heard, reply.all_asked),
+            (expected, true),
+            "{rcode:?}"
+        );
     }
     let silent = scripted(Box::new(|_, _| None)).await;
-    assert_eq!(ask(&silent, &[&own]).await.heard, Heard::NoReply);
+    let reply = ask(&silent, &[&own]).await;
+    assert_eq!((reply.heard, reply.all_asked), (Heard::NoReply, true));
     assert_eq!(silent.heard.load(Ordering::SeqCst), 4 * TRIES);
 
     let short = (true, LOOK_SENDS, Duration::from_millis(1_250));
     let cut = ask_with(&[silent.at], &[&own], short).await;
-    assert_eq!(cut.last(&silent).heard, Heard::NotAsked);
+    let reply = cut.last(&silent);
+    assert_eq!((reply.heard, reply.all_asked), (Heard::NotAsked, false));
 
     let usual = zone(&[&own], &[&own]);
     let first = move |number, query: &Message<'_>| (number == 0).then(|| usual.reply(query));
-    let reply = ask(&scripted(Box::new(first)).await, &[&own]).await;
-    assert_eq!(reply.heard, Heard::Authority);
+    let first = scripted(Box::new(first)).await;
+    let reply = ask(&first, &[&own]).await;
+    assert_eq!((reply.heard, reply.all_asked), (Heard::Authority, true));
     assert!(reply.soa[0].is_some() && reply.soa[1].is_none());
+
+    // The budget has a send for the first question alone.
+    let server = plain(zone(&[&own], &[&own])).await;
+    let asked = ask_with(&[server.at], &[&own], (true, 1, LONG)).await;
+    let reply = asked.last(&server);
+    assert_eq!((reply.heard, reply.all_asked), (Heard::Authority, false));
+    assert!(reply.soa[0].is_some());
 }
 
 /// Breaks: judge a signature under a clock that nobody confirmed, or drop "no DNSKEY set" with it. A
@@ -607,5 +622,6 @@ async fn a_server_that_never_had_a_place_gets_a_reply() {
     let waits = |server: &&Scripted| server.heard.load(Ordering::SeqCst) == 0;
     let waited: Vec<_> = servers.iter().filter(waits).collect();
     assert_eq!(waited.len(), 1);
-    assert_eq!(asked.last(waited[0]).heard, Heard::NotAsked);
+    let reply = asked.last(waited[0]);
+    assert_eq!((reply.heard, reply.all_asked), (Heard::NotAsked, false));
 }

@@ -122,6 +122,9 @@ pub enum KeysReply {
 pub struct ServerReply {
     pub server: SocketAddr,
     pub heard: Heard,
+    /// Whether each question went out, as often as it can and with its full time. `heard` does not
+    /// say it, because an answer to one question comes before a question that did not go out.
+    pub all_asked: bool,
     /// Whether the clock was confirmed before the first question and at each judgment. If not, no
     /// signature counts, and the reply confirms nothing.
     pub clock: bool,
@@ -139,6 +142,7 @@ impl ServerReply {
         Self {
             server,
             heard: Heard::NotAsked,
+            all_asked: false,
             clock: true,
             last: false,
             soa: [None, None],
@@ -217,6 +221,12 @@ impl Iteration {
     }
 }
 
+/// How far the questions to one server came.
+struct Sent {
+    heard: Heard,
+    all: bool,
+}
+
 /// One look at the servers of one zone.
 #[derive(Clone)]
 struct Look {
@@ -231,16 +241,19 @@ impl Look {
         let mut reply = ServerReply::new(server);
         // Asked here too, because a server can give nothing to judge.
         reply.clock = self.time().is_some();
-        let mut worst = Heard::NoReply;
+        let mut sent = Sent {
+            heard: Heard::NoReply,
+            all: true,
+        };
 
-        let first = self.asked(server, RecordType::SOA, &mut worst).await;
+        let first = self.asked(server, RecordType::SOA, &mut sent).await;
         let first = first.and_then(|message| self.set(&message, RecordType::SOA));
         reply.soa[0] = self.soa(first.clone(), &[], &mut reply.clock).await;
         if !self.deliver(reply.clone()) {
             return (server, false);
         }
 
-        let keys = self.asked(server, RecordType::DNSKEY, &mut worst).await;
+        let keys = self.asked(server, RecordType::DNSKEY, &mut sent).await;
         let mut held = Vec::new();
         if let Some(message) = keys {
             if self.denies_keys(&message) {
@@ -275,7 +288,7 @@ impl Look {
         }
 
         let denial = self.question.denial.rtype();
-        let message = self.asked(server, denial, &mut worst).await;
+        let message = self.asked(server, denial, &mut sent).await;
         if let Some(set) = message.and_then(|message| self.set(&message, denial)) {
             reply.denial = self.signed(set, &held, &mut reply.clock).await;
         }
@@ -283,10 +296,10 @@ impl Look {
             return (server, false);
         }
 
-        let second = self.asked(server, RecordType::SOA, &mut worst).await;
+        let second = self.asked(server, RecordType::SOA, &mut sent).await;
         let second = second.and_then(|message| self.set(&message, RecordType::SOA));
         reply.soa[1] = self.soa(second, &held, &mut reply.clock).await;
-        reply.heard = worst;
+        (reply.heard, reply.all_asked) = (sent.heard, sent.all);
         reply.last = true;
         (server, self.deliver(reply))
     }
@@ -306,12 +319,12 @@ impl Look {
         }
     }
 
-    /// The reply of `server` to `qtype` for the apex where it has AA. What came joins `worst`.
+    /// The reply of `server` to `qtype` for the apex where it has AA. How far it came joins `sent`.
     async fn asked(
         &self,
         server: SocketAddr,
         qtype: RecordType,
-        worst: &mut Heard,
+        sent: &mut Sent,
     ) -> Option<Message<'static>> {
         // The walk names the port of an address on port 53 itself.
         let at = match server.port() == DNS_PORT {
@@ -320,7 +333,8 @@ impl Look {
         };
         let reply = self.wire.ask_at(&self.question.apex, qtype, at).await;
         let heard = heard(&reply);
-        *worst = heard.min(*worst);
+        sent.heard = heard.min(sent.heard);
+        sent.all &= heard != Heard::NotAsked;
         reply.ok().filter(|_| heard == Heard::Authority)
     }
 

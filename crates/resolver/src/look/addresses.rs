@@ -28,8 +28,6 @@ pub struct NamedServer {
 pub struct ZoneAddresses {
     /// The addresses to ask, for each name in the order of the names.
     pub servers: Vec<BTreeSet<IpAddr>>,
-    /// Whether a bound, the budget or the deadline left an address or a name out, or can have.
-    pub cut: bool,
     /// What is not asked, with one entry for all that a bound left out of a name or of the names. The
     /// list is whole only where this is empty.
     pub missing: Vec<Missing>,
@@ -37,7 +35,6 @@ pub struct ZoneAddresses {
 
 impl ZoneAddresses {
     fn lacks(&mut self, name: &Name<'static>, address: Option<IpAddr>, why: Unasked) {
-        self.cut |= matches!(why, Unasked::OverBound | Unasked::Spent);
         self.missing.push(Missing {
             server: name.clone(),
             address,
