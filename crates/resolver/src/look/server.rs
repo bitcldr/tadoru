@@ -109,6 +109,10 @@ pub enum KeysReply {
     Missing,
     /// The server says with AA that the zone has no DNSKEY set. Nobody signs that.
     NoSet,
+    /// A set with AA whose scan ended, and no key of the question signed it. It can be an older copy
+    /// of the zone. A set whose own signature ended, or is not valid yet, is one too. Nobody can vouch
+    /// for it, so it says only that a cache can take it.
+    Foreign,
     Set(SignedBy<Vec<Dnskey<'static>>>),
 }
 
@@ -245,14 +249,17 @@ impl Look {
                 && set.count() <= MOST_KEYS
             {
                 let of_set = dnskeys(&set);
-                let signed = self.signed(set, &of_set, &mut reply.clock).await;
-                if let Some(signed) = signed {
-                    held.clone_from(&of_set);
-                    // A key that only this server has can sign the first SOA too.
-                    if let Some(soa) = &mut reply.soa[0] {
-                        soa.ended = false;
+                match self.scanned(set, &of_set, &mut reply.clock).await {
+                    None => {}
+                    Some(scan) if self.is_foreign(&scan) => reply.keys = KeysReply::Foreign,
+                    Some(scan) => {
+                        held.clone_from(&of_set);
+                        // A key that only this server has can sign the first SOA too.
+                        if let Some(soa) = &mut reply.soa[0] {
+                            soa.ended = false;
+                        }
+                        reply.keys = KeysReply::Set(scan.with(of_set));
                     }
-                    reply.keys = KeysReply::Set(signed.with(of_set));
                 }
             }
         }
@@ -356,10 +363,27 @@ impl Look {
         Some(self.signed(set, held, clock).await?.with(serial))
     }
 
-    /// The keys that signed `set`, of the question and of `held`, the DNSKEY set of the same server.
-    /// `None` where no key of the question signed, where the set has too many signatures, and under a
-    /// clock that is not confirmed, which `clock` then says.
+    /// The keys that signed `set`, as [`Look::scanned`] finds them. `None` where no key of the
+    /// question signed, too.
     async fn signed(
+        &self,
+        set: RecordSet,
+        held: &[Dnskey<'static>],
+        clock: &mut bool,
+    ) -> Option<SignedBy<()>> {
+        let scan = self.scanned(set, held, clock).await?;
+        (!self.is_foreign(&scan)).then_some(scan)
+    }
+
+    /// Whether the scan ended and no key of the question signed.
+    fn is_foreign(&self, scan: &SignedBy<()>) -> bool {
+        scan.ended && !(scan.keys.iter()).any(|key| self.question.keys.contains(key))
+    }
+
+    /// The keys that signed `set`, of the question and of `held`, the DNSKEY set of the same server.
+    /// `None` where the set has too many signatures, and under a clock that is not confirmed, which
+    /// `clock` then says.
+    async fn scanned(
         &self,
         set: RecordSet,
         held: &[Dnskey<'static>],
@@ -382,11 +406,7 @@ impl Look {
             keys: Vec::new(),
             ended: false,
         });
-        let is_own = found
-            .keys
-            .iter()
-            .any(|key| self.question.keys.contains(key));
-        (is_own || !found.ended).then_some(SignedBy {
+        Some(SignedBy {
             what: (),
             keys: found.keys,
             ended: found.ended,

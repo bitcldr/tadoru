@@ -231,7 +231,7 @@ async fn an_answer_that_only_a_key_of_the_server_signed_is_missing() {
     let server = plain(zone(&[&other], &[&other])).await;
     let reply = ask(&server, &[&own]).await;
     assert_eq!((&reply.soa, &reply.denial), (&[None, None], &None));
-    assert_eq!(reply.keys, KeysReply::Missing);
+    assert_eq!(reply.keys, KeysReply::Foreign);
     assert_eq!(reply.heard, Heard::Authority);
 }
 
@@ -306,11 +306,10 @@ async fn the_key_set_goes_out_before_the_first_soa_is_judged_again() {
     );
 }
 
-/// The DNSKEY set of a server that no key of the question signed is missing, and its keys are no
-/// signers of the other sets.
+/// The keys of a DNSKEY set that no key of the question signed are no signers of the other sets.
 /// Break: the keys of the answer count before the set is judged.
 #[tokio::test]
-async fn the_keys_of_a_missing_set_sign_nothing() {
+async fn the_keys_of_a_foreign_set_sign_nothing() {
     let (own, other) = (key(), key());
     let records = [
         signed(vec![soa(APEX)], &[&own, &other]),
@@ -319,11 +318,39 @@ async fn the_keys_of_a_missing_set_sign_nothing() {
     ];
     let server = plain(Server::default().holds(APEX, records.concat())).await;
     let reply = ask(&server, &[&own]).await;
-    assert_eq!(reply.keys, KeysReply::Missing);
+    assert_eq!(reply.keys, KeysReply::Foreign);
     for soa in &reply.soa {
         assert!(by(soa.as_ref(), &[&own]), "{soa:?}");
     }
     assert!(by(reply.denial.as_ref(), &[&own]), "{reply:?}");
+}
+
+/// A DNSKEY set that the server signs with keys of its own, or with none, is an older copy of the zone
+/// for all that this server knows. A scan that did not end can lack a key of the question, so the set
+/// is there with that scan. Under a clock that nobody confirmed it is missing.
+/// Breaks: the set of other keys is missing. A scan that did not end gives it. The clock is not read.
+#[tokio::test]
+async fn a_key_set_that_no_known_key_signed_is_foreign() {
+    let own = key();
+    let (one, two) = twins();
+    let set = key_records(&[&one, &two]);
+    let holds = |by: usize| {
+        let signatures = (0..by).map(|at| one.signature(set.clone(), 3_600 + at as u32));
+        Server::default().holds(APEX, [set.clone(), signatures.collect()].concat())
+    };
+    // Each signature needs two calls where the second key of the tag is tried too, and one set has
+    // eight.
+    for (by, is_foreign) in [(0, true), (2, true), (5, false)] {
+        let server = plain(holds(by)).await;
+        let reply = ask(&server, &[&own]).await;
+        assert_eq!(reply.keys == KeysReply::Foreign, is_foreign, "{by}");
+        if let KeysReply::Set(set) = &reply.keys {
+            assert!(!set.ended, "{set:?}");
+        }
+        let blind = (false, LOOK_SENDS, LONG);
+        let asked = ask_with(&[server.at], &[&own], blind).await;
+        assert_eq!(asked.last(&server).keys, KeysReply::Missing, "{by}");
+    }
 }
 
 /// Work that outlives its caller holds its place until it ends.
