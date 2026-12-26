@@ -1576,6 +1576,18 @@ fn a_zone_thaw_with_serial_bump_moves_the_serial_and_keeps_the_file() {
     assert!(written.contains("( 2 3600"), "{written}");
 }
 
+/// The thaw of a running server says that it is done and gives its revision. It promises no answers
+/// and no updates, because the thaw of a held zone leaves the zone stopped.
+/// Break: the words of a thaw with the server stopped.
+#[test]
+fn a_zone_thaw_of_the_server_promises_no_answers() {
+    let id = zone::ZoneId::new("home-arpa").unwrap();
+    assert_eq!(
+        thawed_online(&id, 12),
+        "thawed zone home-arpa as revision 12"
+    );
+}
+
 /// A thaw whose revision is made and whose journal took no thaw fails the command, and says
 /// that the start finishes it. A thaw that the journal holds succeeds.
 #[test]

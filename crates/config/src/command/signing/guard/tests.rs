@@ -887,6 +887,26 @@ fn a_protected_name_takes_only_a_signed_primary() {
     }
 }
 
+/// A signed zone thaws under a hold of its name only where the process knows each name, because lost
+/// facts can hide another stop.
+/// Break: facts that are lost do not count.
+#[test]
+fn a_hold_stands_alone_only_where_each_name_is_known() {
+    let zone = Zone::read(id(), name("example.test"), ZONE_RECORDS).unwrap();
+    let signed = zone
+        .clone()
+        .with_overrides(zone.overrides().clone().with_signing(Some(policy(14))));
+    let names = |cause: Cause| Protected {
+        names: BTreeMap::from([(wire("example.test"), cause)]),
+        ..Protected::default()
+    };
+    assert!(names(Cause::Held).is_held_alone(&signed));
+    assert!(!names(Cause::Held).is_held_alone(&zone));
+    assert!(!names(Cause::Served).is_held_alone(&signed));
+    let open = Some(Arc::from("the store does not read"));
+    assert!(!names(Cause::Held).with_open(open).is_held_alone(&signed));
+}
+
 /// The reason of a stop says what the store knows, and names no step that this build refuses. A
 /// name that only an open step of its signing protects is not said to be served signed.
 /// Break: an open step gives the cause of a served name.

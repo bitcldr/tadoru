@@ -3372,7 +3372,7 @@ Role: `operator` or `admin`, or the right `modify` on `zones` or on this zone, o
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Thawed`](#schema-thawed) as `application/json` | Thawed. The files of the zone serve, and it takes updates again. A repeat with the key of the first try gets this again |
+| 200 | [`Thawed`](#schema-thawed) as `application/json` | Thawed, as the revision of the answer. A signed zone takes no updates, and a held one still answers SERVFAIL. A repeat with the key of the first try gets this again |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, which this route does not take, or a key that does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |

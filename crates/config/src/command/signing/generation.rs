@@ -1008,6 +1008,16 @@ impl Locked<'_> {
                 }
             });
         }
+        // The judgment of the files passes a zone that has a policy and no signature yet. The row now
+        // names what the zone serves, so nothing is left to wait for. A zone that failed keeps its
+        // wait.
+        let done = decision
+            .targets
+            .iter()
+            .filter(|stored| stored.state == TargetState::Done)
+            .filter_map(|stored| ZoneId::new(&stored.target.zone_id).ok())
+            .filter(|id| !unproven.iter().any(|(other, _)| other == id));
+        self.end_waits(&done.collect::<Vec<_>>());
         for (id, problem) in unproven {
             self.zone_book().stop(
                 &id,

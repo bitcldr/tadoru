@@ -17912,7 +17912,7 @@ export type ThawError = ThawErrors[keyof ThawErrors];
 
 export type ThawResponses = {
     /**
-     * Thawed. The files of the zone serve, and it takes updates again. A repeat with the key of the first try gets this again
+     * Thawed, as the revision of the answer. A signed zone takes no updates, and a held one still answers SERVFAIL. A repeat with the key of the first try gets this again
      */
     200: Thawed;
 };

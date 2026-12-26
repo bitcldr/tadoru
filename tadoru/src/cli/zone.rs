@@ -1830,10 +1830,14 @@ fn thaw_online(
             answer.body.trim()
         ));
     };
-    println!(
-        "thawed zone {id} as revision {revision}. Its files serve, and it takes updates again"
-    );
+    println!("{}", thawed_online(&id, revision));
     Ok(())
+}
+
+/// What `zone thaw` says of a thaw that the server made. The answer does not say whether the zone
+/// serves, and a signed zone that is held serves nothing and takes no update after it.
+fn thawed_online(id: &zone::ZoneId, revision: u64) -> String {
+    format!("thawed zone {id} as revision {revision}")
 }
 
 /// The server that `tadoru zone <word>` works on, or what to say where none answers on the socket.

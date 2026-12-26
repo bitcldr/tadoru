@@ -1,12 +1,10 @@
 //! The thaw of a signed zone: what it may change, and the head of its journal around the frame.
 
 use state::JournalPlace;
-use tadoru_core::Revision;
 use zone::{Zone, ZoneId};
 
 use super::guard::{Candidate, Protected};
-use super::source::NoSource;
-use crate::command::journal::updates::{Head, history_of};
+use crate::command::journal::updates::Head;
 use crate::command::{CommandError, ConfigManager};
 
 impl Protected {
@@ -43,29 +41,11 @@ impl ConfigManager {
         }
     }
 
-    /// Note that the journal of `zone` holds `octets`, synced, and that the zone of `revision` holds
-    /// each transaction of it.
-    pub(super) fn head_moves(
-        &self,
-        zone: &ZoneId,
-        octets: &[u8],
-        place: JournalPlace,
-        revision: Revision,
-    ) -> Result<(), NoSource> {
-        if !self.serves_a_set() {
-            return Ok(());
+    /// Note `head`, the end of the journal of `zone` once its frame is synced. The zone that is next to
+    /// serve holds each transaction of that journal.
+    pub(super) fn head_moves(&self, zone: &ZoneId, head: Head) {
+        if self.serves_a_set() {
+            self.set_head(zone, head);
         }
-        let reading = zone::journal::outline(octets)
-            .map_err(|error| NoSource::Unknown(format!("its journal does not read: {error}")))?;
-        self.set_head(
-            zone,
-            Head::At {
-                place,
-                history: history_of(&reading),
-                revision: revision.value(),
-                header_base: reading.header.base,
-            },
-        );
-        Ok(())
     }
 }

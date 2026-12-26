@@ -682,7 +682,10 @@ impl Locked<'_> {
             .iter()
             .filter(|stored| stored.state == TargetState::Done);
         let wrong = done.filter_map(|stored| {
-            let why = self.source(&stored.target, &side, How::Prove).err()?;
+            // The row of the target says that its frame was synced, so the journal on the disk has to
+            // hold it. A frame made in memory proves nothing here, and a cheaper proof of the
+            // publication has to look for the frame on the disk too.
+            let why = self.source(&stored.target, &side, How::OnDisk).err()?;
             let (NoSource::Wrong { problem, .. } | NoSource::Unknown(problem)) = why;
             Some((ZoneId::new(&stored.target.zone_id).ok()?, problem))
         });

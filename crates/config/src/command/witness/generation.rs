@@ -884,15 +884,27 @@ impl crate::command::Locked<'_> {
             // A stop that the process holds already keeps its reason, and its way out.
             self.zone_book().stop_first(id, &Arc::from(reason.as_str()));
         }
+        self.end_waits(&gate.ended);
         if let Some(held) = self.witness_lock().as_mut() {
-            for id in &gate.ended {
-                if held.waits.remove(id).is_some() {
-                    tracing::info!(zone = %id, "a generation serves a zone that waited for the serial witness");
-                }
-            }
             for (id, wait) in gate.waits {
                 tracing::info!(zone = %id, reason = %wait.reason, "a zone waits for the serial witness");
                 held.waits.insert(id, wait);
+            }
+        }
+    }
+
+    /// Drop the wait of each zone of `ids`, which the generation that comes next serves.
+    pub(in crate::command) fn end_waits<'a>(
+        &self,
+        ids: impl IntoIterator<Item = &'a zone::ZoneId>,
+    ) {
+        let mut held = self.witness_lock();
+        let Some(held) = held.as_mut() else {
+            return;
+        };
+        for id in ids {
+            if held.waits.remove(id).is_some() {
+                tracing::info!(zone = %id, "a generation serves a zone that waited for the serial witness");
             }
         }
     }

@@ -196,7 +196,7 @@ async fn froze(
         example = json!({"serial_bump": true}),
     ),
     responses(
-        (status = 200, body = Thawed, description = "Thawed. The files of the zone serve, and it takes updates again. A repeat with the key of the first try gets this again", example = json!({"zone": "home-arpa", "revision": 12, "command": "api:thaw:home-arpa:1789137404.000000001"})),
+        (status = 200, body = Thawed, description = "Thawed, as the revision of the answer. A signed zone takes no updates, and a held one still answers SERVFAIL. A repeat with the key of the first try gets this again", example = json!({"zone": "home-arpa", "revision": 12, "command": "api:thaw:home-arpa:1789137404.000000001"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone, a body that is not JSON, the request sends `If-Match`, which this route does not take, or a key that does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "The account lacks the right that the route needs (`forbidden`, or `not-permitted` with what is missing), or a session cookie came without its forgery token"),

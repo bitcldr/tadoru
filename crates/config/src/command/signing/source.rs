@@ -13,14 +13,18 @@ use zone_store::journal::held::Unread;
 use zone_store::journal::{Before, Journal, JournalFileError};
 
 use crate::command::ConfigManager;
-use crate::command::journal::updates::{OneReplay, ReadFor, Stop, ZoneRecord, thaw_pending};
+use crate::command::journal::updates::{
+    Head, OneReplay, ReadFor, Stop, ZoneRecord, history_of, history_step, thaw_pending,
+};
 use crate::generation::ThawRecord;
 
 /// What [`ConfigManager::target_source`] does where the records are there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum How {
-    /// Nothing more.
+    /// Nothing more. A frame of the change that is not in the journal yet is as good as there.
     Prove,
+    /// Nothing more, and the journal on the disk has to hold the frame of the change.
+    OnDisk,
     /// It writes the frame of the change to the journal and syncs it. Where the change has none, it
     /// proves the journal, and cuts a short frame at its end.
     Append,
@@ -104,6 +108,16 @@ fn checksum_at(reading: &Outline, sequence: u64) -> Option<[u8; 32]> {
         .map(|frame| frame.checksum)
 }
 
+/// The journal of a zone as the change leaves it.
+struct Whole {
+    /// The place of the frame before the one of the change, or of the last one where it has none.
+    before: Before,
+    octets: Vec<u8>,
+    /// The digest of the journal, and the base of its header.
+    history: [u8; 32],
+    header_base: u64,
+}
+
 /// The journal that a target is bound to, and its end once the change is made.
 struct Bound<'a> {
     journal: [u8; 16],
@@ -147,13 +161,13 @@ impl<'a> Bound<'a> {
 
     /// The journal as it will be, where `octets` are the ones of the file and `reading` reads them,
     /// with the place of the frame before ours. A frame that is not ours at our place or after it
-    /// is none to write over.
+    /// is none to write over. For [`How::OnDisk`], ours has to be in `octets`.
     fn whole(
         &self,
         recorded: ZoneRecord<'_>,
-        octets: &[u8],
-        mut reading: Outline,
-    ) -> Result<(Before, Vec<u8>), NoSource> {
+        (octets, mut reading): (&[u8], Outline),
+        how: How,
+    ) -> Result<Whole, NoSource> {
         if reading.header.id.octets() != self.journal {
             return another("its journal is another one than the one of the change");
         }
@@ -182,6 +196,9 @@ impl<'a> Bound<'a> {
         if !after.is_empty() && after != group {
             return another("its journal holds another transaction in the place of the change");
         }
+        if how == How::OnDisk && after != group {
+            return another("its journal does not hold the transaction of the change");
+        }
         if let (Some((thaw, _)), Some(marks)) = (&self.thaw, recorded.marks) {
             reading
                 .frames
@@ -194,14 +211,22 @@ impl<'a> Bound<'a> {
         } else if checksum_at(&reading, self.end.0) != Some(self.end.1) {
             return another("its journal holds another transaction at the end of the change");
         }
-        Ok((before, [held, group].concat()))
+        let mut history = history_of(&reading);
+        if self.thaw.is_some() {
+            history = history_step(history, self.end.0, &self.end.1);
+        }
+        Ok(Whole {
+            before,
+            octets: [held, group].concat(),
+            history,
+            header_base: reading.header.base,
+        })
     }
 }
 
 impl ConfigManager {
     /// Whether the records of `target` are there, where `files` is its zone at the files of
-    /// `revision` and `recorded` is what that revision records of its journal. A frame of the
-    /// change that is not in the journal yet is as good as there for [`How::Prove`].
+    /// `revision` and `recorded` is what that revision records of its journal.
     ///
     /// [`How::Append`] first takes back what an earlier try wrote, because the cache can hold a
     /// frame that the disk does not. Nobody saw it: the row of the target moves after this. It opens
@@ -221,11 +246,11 @@ impl ConfigManager {
         let Some((mut journal, octets, reading)) = Journal::open_octets(&zones, id)? else {
             return Err(NoSource::damaged("no file is at its place"));
         };
-        let (before, will) = bound.whole(recorded, &octets, reading)?;
+        let whole = bound.whole(recorded, (&octets, reading), how)?;
         drop(octets);
-        let octets = Some((bound.journal, will.as_slice()));
+        let octets = Some((bound.journal, whole.octets.as_slice()));
         self.gives(target, files, (recorded, revision), octets)?;
-        if how == How::Prove {
+        if how != How::Append {
             return Ok(());
         }
         let place = |sequence| JournalPlace {
@@ -235,17 +260,23 @@ impl ConfigManager {
         if let Some((thaw, _)) = &bound.thaw {
             self.head_waits(id, place(thaw.sequence.saturating_sub(1)));
         }
-        journal.retract(&before)?;
+        journal.retract(&whole.before)?;
         if let Some((thaw, _)) = &bound.thaw {
             journal.append(&thaw.transaction())?;
         }
-        if journal.octets_again(&zones, id)? != will {
+        if journal.octets_again(&zones, id)? != whole.octets {
             let changed = "its journal changed while the transaction of the change was written";
             return Err(NoSource::Unknown(String::from(changed)));
         }
         let end = place(bound.end.0);
         if bound.thaw.is_some() {
-            self.head_moves(id, &will, end, revision)?;
+            let head = Head::At {
+                place: end,
+                history: whole.history,
+                revision: revision.value(),
+                header_base: whole.header_base,
+            };
+            self.head_moves(id, head);
         }
         if let Err(error) = self.control.record_highest(end) {
             // The next start raises it from the journal.

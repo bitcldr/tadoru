@@ -1376,48 +1376,53 @@ tadoru zone freeze home-arpa
 
 `zone thaw` ends the freeze. It reads every file of the directory of the zone in the configuration
 root, and checks the zone that they make. It makes that the zone in a new revision, and appends the
-thaw to the journal. The zone then takes updates again. Where the records changed, the serial in the
-SOA record must be ahead of the serial of the freeze, so a secondary takes the change. The command
-refuses a change at the serial of the freeze, and names both serials. With `--serial-bump`, it moves
-the serial for you instead. The SOA line of `records.zone` takes the next serial by the `serial`
-scheme of the zone. The rest of the file stays as you wrote it. A `records.zone` with an `$INCLUDE`
-line takes no bump, so raise its serial by hand.
+thaw to the journal. The zone then takes updates again, except a signed zone, which takes none.
+Where the records changed, the serial in the SOA record must be ahead of the serial of the freeze,
+so a secondary takes the change. The command refuses a change at the serial of the freeze, and names
+both serials. With `--serial-bump`, it moves the serial for you instead. The SOA line of
+`records.zone` takes the next serial by the `serial` scheme of the zone. The rest of the file stays
+as you wrote it. A `records.zone` with an `$INCLUDE` line takes no bump, so raise its serial by
+hand.
 
-The thaw keeps the serial ahead of the serial witness too. The witness holds the last serial that
-the apex of the zone served. An update or a move of the zone while it was frozen can put that serial
-ahead of the serial of the freeze. So can an earlier zone at that apex. A thaw with no
-`--serial-bump` whose serial is not ahead of it is refused, and the refusal names the serial that
-`--serial-bump` writes. With `--serial-bump`, the serial moves past the serial witness, with no
-change of a record needed. Where no serial inside 2^31 from the first serial of the apex lies one
-step ahead of the serial of the freeze and ahead of the serial witness, no thaw can move past it.
-The refusal names the way out for its case. Where a thaw from the serial of the freeze can reach
-past the witness, the way out is a reset. Stop the server, run `tadoru zone witness reset <apex>`,
-start the server, and thaw again. Where the apex served the last serial inside that bound, the way
-out is a reset and a bump. Stop the server, run the reset, then run `tadoru zone thaw --serial-bump`
-with the server stopped. Where the zone is frozen out of reach of the witness, the way out is a
-bump. Stop the server, and run `tadoru zone thaw --serial-bump` with the server stopped. In both of
-the last two cases, the next start moves the serial past the witness in more than one step. A
-`records.zone` that ends in a backslash that escapes nothing takes no bump either, and the command
-names its line. A thaw refuses a `.zone` file of the zone that you changed and that holds a
-backslash right before a CRLF line end. It does so with the bump and without it, and names its line.
-It refuses a file that does not read, and names the line. It refuses a zone that is not frozen, an
-edit that turns the zone off, and a directory without a `zone.toml` or a `records.zone`. It refuses
-what the freeze refuses too. A refused thaw leaves the zone frozen and its edit in the configuration
-root, so you can correct the edit and run it again. Where the new revision is made and the thaw
-cannot be written to the journal, the command says so and fails. The zone does not serve. No other
-change of the configuration is taken until the next start, which writes the thaw. For a signed zone,
-the command says that the change is not settled, and the zone keeps the answers that it had. The
-server then tries the thaw again before each new command, and at the next start. With the server
-stopped, the thaw of a signed zone is refused. While the server runs, the command goes to it over
-the socket. A thaw of a zone that is not frozen is refused there, because a thaw whose answer was
-lost can have landed. With the server stopped, the command takes the state root itself.
+For a zone with no signing policy, the thaw keeps the serial ahead of the serial witness too. The
+witness holds the last serial that the apex of the zone served. An update or a move of the zone
+while it was frozen can put that serial ahead of the serial of the freeze. So can an earlier zone at
+that apex. A thaw with no `--serial-bump` whose serial is not ahead of it is refused, and the
+refusal names the serial that `--serial-bump` writes. With `--serial-bump`, the serial moves past
+the serial witness, with no change of a record needed. Where no serial inside 2^31 from the first
+serial of the apex lies one step ahead of the serial of the freeze and ahead of the serial witness,
+no thaw can move past it. The refusal names the way out for its case. Where a thaw from the serial
+of the freeze can reach past the witness, the way out is a reset. Stop the server, run
+`tadoru zone witness reset <apex>`, start the server, and thaw again. Where the apex served the last
+serial inside that bound, the way out is a reset and a bump. Stop the server, run the reset, then
+run `tadoru zone thaw --serial-bump` with the server stopped. Where the zone is frozen out of reach
+of the witness, the way out is a bump. Stop the server, and run `tadoru zone thaw --serial-bump`
+with the server stopped. In both of the last two cases, the next start moves the serial past the
+witness in more than one step. These rules and ways out are not for a signed zone. There the witness
+holds the serial of the signed version, and the serial of `records.zone` counts from the serial of
+the freeze alone. A `records.zone` that ends in a backslash that escapes nothing takes no bump
+either, and the command names its line. A thaw refuses a `.zone` file of the zone that you changed
+and that holds a backslash right before a CRLF line end. It does so with the bump and without it,
+and names its line. It refuses a file that does not read, and names the line. It refuses a zone that
+is not frozen, an edit that turns the zone off, and a directory without a `zone.toml` or a
+`records.zone`. It refuses what the freeze refuses too. A refused thaw leaves the zone frozen and
+its edit in the configuration root, so you can correct the edit and run it again. Where the new
+revision is made and the thaw cannot be written to the journal, the command says so and fails. The
+zone does not serve. No other change of the configuration is taken until the next start, which
+writes the thaw. For a signed zone, the command says that the change is not settled, and the zone
+keeps the answers that it had. The server then tries the thaw again before each new command, and at
+the next start. With the server stopped, the thaw of a signed zone is refused. While the server
+runs, the command goes to it over the socket, and prints the revision that thaws the zone. A thaw of
+a zone that is not frozen is refused there, because a thaw whose answer was lost can have landed. A
+held zone answers SERVFAIL after its thaw too. With the server stopped, the command takes the state
+root itself.
 
 ```bash
 # Edit the records and raise the serial, then:
 tadoru zone thaw home-arpa
 # Or let the thaw raise the serial:
 tadoru zone thaw home-arpa --serial-bump
-# thawed zone home-arpa as revision 12. Its files serve, and it takes updates again. Start the server
+# thawed zone home-arpa as revision 12
 ```
 
 `zone journal remake` makes the journal of dynamic updates of a zone again, empty. Run it where the
