@@ -77,7 +77,10 @@ fn judge(row: &OverrideRow, receipt: Option<&SigningDecision>) -> Verdict {
     if stored.state == TargetState::Done || end.made == Some(true) {
         return Verdict::Applied(match stored.target.row {
             TargetRow::Signed(new) => {
-                format!("the zone is served signed from the serial {}", new.serial)
+                format!(
+                    "the hold ended with the signed version of the serial {}",
+                    new.serial
+                )
             }
             TargetRow::Unsigned(_) | TargetRow::Stays => String::from("the signing ended"),
         });

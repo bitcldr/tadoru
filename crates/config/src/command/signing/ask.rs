@@ -2,13 +2,14 @@
 //! gives the id of one way back, so an override acts on nothing that the person did not see.
 
 use std::collections::VecDeque;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use state::OverrideWay;
+use tadoru_core::CommandId;
 use zone::sign::SignatureTimes;
 
-use super::preview::Noted;
+use super::preview::{Noted, OverrideError};
 use super::source_at::Found;
 
 /// The most answers that are kept, three for each preview. The oldest one goes first.
@@ -63,9 +64,53 @@ pub(super) struct Ask {
 
 /// Each answer that a person can still take. A restart loses them, because it can change what stands.
 #[derive(Default)]
-pub(in crate::command) struct Asks(Mutex<VecDeque<(AskId, Instant, Ask)>>);
+pub(in crate::command) struct Asks(
+    Mutex<VecDeque<(AskId, Instant, Ask)>>,
+    Arc<Mutex<Vec<Running>>>,
+);
+
+/// An override that runs: its command, its actor and its apex in lowercased wire form.
+type Running = (CommandId, String, Vec<u8>);
+
+/// The place of an override that runs. It goes with this value, also after a panic.
+pub(super) struct Runs {
+    all: Arc<Mutex<Vec<Running>>>,
+    command: CommandId,
+}
+
+impl Drop for Runs {
+    fn drop(&mut self) {
+        let mut running = self.all.lock().unwrap_or_else(PoisonError::into_inner);
+        running.retain(|(command, ..)| *command != self.command);
+    }
+}
 
 impl Asks {
+    /// Keep the override of `command`, `actor` and `apex` as one that runs.
+    ///
+    /// # Errors
+    ///
+    /// [`OverrideError::NotSettled`] while it runs already, and [`OverrideError::OtherCommand`] while
+    /// one of another person or another name runs with this command.
+    pub(super) fn begins(
+        &self,
+        (command, actor, apex): (&CommandId, &str, &[u8]),
+    ) -> Result<Runs, OverrideError> {
+        let mut running = self.1.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, by, at)) = running.iter().find(|(own, ..)| own == command) {
+            return Err(match by == actor && at == apex {
+                true => OverrideError::NotSettled(format!("the override {command} still runs")),
+                false => OverrideError::OtherCommand(command.clone()),
+            });
+        }
+        running.push((command.clone(), actor.to_owned(), apex.to_vec()));
+        drop(running);
+        Ok(Runs {
+            all: Arc::clone(&self.1),
+            command: command.clone(),
+        })
+    }
+
     /// Keep `ask`, which was shown at `now`.
     pub(super) fn keep(&self, ask: Ask, now: Instant) -> AskId {
         let id = AskId::random();

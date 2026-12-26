@@ -193,6 +193,127 @@ fn a_version_that_stands_serves_again() {
     }
 }
 
+/// The hold does not end on a pointer that a power cut can take back, also where the version is the one
+/// of the row. The override fails, and the hold, the served key and the row stay with no receipt.
+/// Break: the pointer is made durable for a new version alone.
+#[test]
+fn a_hold_does_not_end_on_a_pointer_that_can_go_back() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    server.release("r1", &server.ask()).unwrap();
+    drop(server);
+    hold(&fixture.dir, APEX);
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let served = || {
+        let held = server.manager.witness_lock();
+        held.as_ref().unwrap().protected().served(&name(APEX))
+    };
+    let before = (served(), fixture.serial(), fixture.files());
+    let ask = server.ask();
+    fail_pointer_sync_for_tests(true);
+    let says = server.release("r2", &ask);
+    fail_pointer_sync_for_tests(false);
+    assert!(
+        matches!(says, Err(OverrideError::Failed { .. })),
+        "{says:?}"
+    );
+    assert_eq!(server.state("r2"), Some(AuditState::Failed));
+    assert_eq!(server.facts("r2"), (true, false));
+    assert_eq!((served(), fixture.serial(), fixture.files()), before);
+    assert!(server.serves().is_err());
+    assert!(!server.owes());
+
+    server.release("r3", &server.ask()).unwrap();
+    assert_eq!(server.serves(), Ok(before.1));
+}
+
+/// Where an override failed and the ledger does not take that end, the answer is no end, and the log has
+/// the cause. A later pass ends the row, and each repeat then gets the words of the row.
+/// Break: the answer is the cause, which the row does not keep.
+#[test]
+fn a_failure_that_the_row_does_not_say_is_no_end() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    server.release("r1", &server.ask()).unwrap();
+    drop(server);
+    hold(&fixture.dir, APEX);
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let ledger = |sql: &str| {
+        let file = roots_of(&fixture.dir).state.path.join(state::STATE_FILE);
+        let ledger = rusqlite::Connection::open(file).unwrap();
+        ledger.execute_batch(sql).unwrap();
+    };
+    let ask = server.ask();
+    ledger(
+        "CREATE TRIGGER no_end BEFORE UPDATE OF state ON signing_overrides
+         BEGIN SELECT RAISE(ABORT, 'no room for the end'); END",
+    );
+    fail_pointer_sync_for_tests(true);
+    let mut says = None;
+    let logs = crate::testing::logged(|| says = Some(server.release("r2", &ask)));
+    fail_pointer_sync_for_tests(false);
+    assert!(
+        matches!(says, Some(Err(OverrideError::NotSettled(_)))),
+        "{says:?}"
+    );
+    assert!(logs.contains("was not carried out"), "{logs}");
+    assert!(logs.contains("no room for the end"), "{logs}");
+    assert_eq!(server.state("r2"), Some(AuditState::Received));
+    assert_eq!(server.facts("r2"), (true, false));
+
+    ledger("DROP TRIGGER no_end");
+    server.manager.settle_signing(UnixSeconds::new(NOW + 61));
+    assert_eq!(server.state("r2"), Some(AuditState::Failed));
+    let row = server.manager.control.signing_override(&command("r2"));
+    let stored = OverrideError::Failed {
+        command: command("r2"),
+        problem: row.unwrap().unwrap().result.unwrap(),
+    };
+    for _ in 0..2 {
+        assert_eq!(server.release("r2", &ask), Err(stored.clone()));
+    }
+    server.release("r3", &server.ask()).unwrap();
+}
+
+/// A request sent again while the first one signs with no lock hears that it still runs, and gets the
+/// first answer after it. One of another person hears that the command is not its own. A panic leaves
+/// no override that runs.
+/// Breaks: a running override is not kept. It stays after the panic. The actor is not compared.
+#[test]
+fn a_request_sent_again_during_the_run_is_not_settled() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let ask = server.ask();
+    hooks::set_budget(Some(TurnBudget::NOTHING));
+    hooks::before_each_run(|_| panic!("the run"));
+    let run = std::panic::AssertUnwindSafe(|| server.release("r1", &ask));
+    assert!(std::panic::catch_unwind(run).is_err());
+    // The panic took the hook with its budget.
+    hooks::set_budget(Some(TurnBudget::NOTHING));
+
+    let ask = server.ask();
+    let heard = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let hears = std::rc::Rc::clone(&heard);
+    hooks::before_each_run(move |manager| {
+        for actor in ["a", "b"] {
+            let says = manager.release_hold(&NewRelease {
+                command: &command("r1"),
+                actor,
+                apex: &name(APEX),
+                ask: &ask,
+            });
+            hears.borrow_mut().push(says);
+        }
+    });
+    let answer = server.release("r1", &ask);
+    hooks::clear();
+    let runs = OverrideError::NotSettled(String::from("the override r1 still runs"));
+    let other = OverrideError::OtherCommand(command("r1"));
+    assert_eq!(*heard.borrow(), [Err(runs), Err(other)]);
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_eq!(server.release("r1", &ask), answer);
+}
+
 /// What is refused before the first write leaves no row and no file, keeps the hold, and the log has
 /// the zone and the reason. A second try needs a new preview.
 /// Breaks: the audit row comes before the clock. The check across the files comes after the hold ended.
@@ -332,17 +453,23 @@ fn a_version_that_is_lost_asks_for_a_renewal() {
     let ask = server.ask();
     let next = fixture.path(Which::Next);
     hooks::after_the_hold(move || std::fs::remove_file(&next).unwrap());
-    server.release("r1", &ask).unwrap();
+    let answer = server.release("r1", &ask).unwrap();
     assert_eq!(
         server.serves(),
         Err(String::from(Zone::WAITS_FOR_SIGNATURE))
     );
     let lost = fixture.serial();
+    // It says what the receipt proves, because no client gets this version.
+    let says = format!("the hold ended with the signed version of the serial {lost}");
+    assert_eq!(answer, says);
     assert_eq!(server.state("r1"), Some(AuditState::Applied));
     assert_eq!(server.manager.zones().settle_signed_versions(), [id()]);
     let clock = server.manager.signing_clock.get().unwrap();
     let _ = server.manager.zones().renew_signatures(&id(), clock);
     assert_eq!(server.serves(), Ok(lost + 1));
+    drop(server);
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    assert_eq!(server.release("r1", &ask), Ok(says));
 }
 
 /// A renewal deletes a file of the end of a hold only where nothing names it: an end with no known

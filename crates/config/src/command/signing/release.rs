@@ -26,7 +26,7 @@ use zone::{Compared, SigningPolicy, Zone, ZoneId};
 use zone_store::zone_clock::{SharedClock, SigningTime};
 
 use super::admission::Room;
-use super::ask::{Ask, AskId};
+use super::ask::{Ask, AskId, Runs};
 use super::preview::{OverrideError, Stands, other_stop};
 use super::renew::{
     End, Filed, NotRenewed, Read, not_made, refused, same_row, shared, waits, wrote_nothing,
@@ -93,6 +93,7 @@ impl ReleaseWork {
 
 /// What one release keeps from its first turn to its last.
 struct Kept {
+    _runs: Runs,
     taken: Ask,
     /// Whether an earlier turn found that no version of the row can serve. The time only goes on, so
     /// no later turn asks again.
@@ -249,7 +250,11 @@ impl Locked<'_> {
                 if let Some(answer) = self.answer_to(ask)? {
                     return Ok(Some(answer));
                 }
+                // A request sent again while this one signs with no lock finds no row yet.
+                let who = (ask.command, ask.actor, &*apex_key(ask.apex));
+                let runs = self.override_asks().begins(who)?;
                 kept.insert(Kept {
+                    _runs: runs,
                     taken: self.take_kept(ask.actor, ask.apex, OverrideWay::Serve, ask.ask)?,
                     needs_new: false,
                     audit: rand::random(),
@@ -525,6 +530,10 @@ impl Locked<'_> {
         let active = noted.revision;
         let (file, serve) = match &mut version {
             Version::Row(own) => {
+                // The row stands beside the pointer, so a power cut must not take the pointer back.
+                if let Err(error) = self.generations.sync_pointer() {
+                    return Err(self.fails(&row, words(error.into()), now));
+                }
                 let row = noted.row.as_ref();
                 let serve = serve_of((&id, &key), row, &own.zone, &own.header, active.value());
                 let file = NamedFile {
@@ -628,12 +637,19 @@ impl Locked<'_> {
     }
 
     /// End the audit row of an override that changed nothing, for `problem`. Where the ledger does not
-    /// take that, the command stays with the owner, and a later pass of the watcher tries it.
+    /// take that, the command stays with the owner, and a later pass of the watcher ends it with words of
+    /// its own. So the answer is no end yet, and the log keeps `problem`.
     fn fails(&self, row: &NewOverride<'_>, problem: String, now: UnixSeconds) -> OverrideError {
         let command = row.command.clone();
         let end = OverrideEnd::Failed(&problem);
         if let Err(error) = self.control.end_override(row, end, now) {
+            tracing::error!(
+                %command,
+                problem,
+                "an override of a signed zone was not carried out, and its row does not say so yet"
+            );
             self.owes_an_end(&command, &error.to_string());
+            return OverrideError::NotSettled(format!("the override {command}"));
         }
         OverrideError::Failed { command, problem }
     }

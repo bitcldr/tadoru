@@ -201,7 +201,7 @@ crates/config/src/command/signing/owed.rs	%zone	1
 crates/config/src/command/signing/owed.rs	.to_string()error	2
 crates/config/src/command/signing/owed.rs	.to_string()problem	1
 crates/config/src/command/signing/published.rs	.to_string()error	1
-crates/config/src/command/signing/release.rs	%command	3
+crates/config/src/command/signing/release.rs	%command	4
 crates/config/src/command/signing/release.rs	%error	1
 crates/config/src/command/signing/release.rs	%reason	1
 crates/config/src/command/signing/release.rs	%zone	1
