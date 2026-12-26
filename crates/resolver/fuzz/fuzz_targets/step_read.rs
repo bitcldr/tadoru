@@ -8,8 +8,8 @@
 //!   is the parent, which sent it, so sibling glue passes. This target first held glue under the
 //!   child's apex, and the reader has kept sibling glue since a live run found `com` unreachable
 //!   without it.
-//! - The evidence of a referral, a denial and an answer is owned inside the zone asked, and holds
-//!   16 sets at most. A DS set is the apex's.
+//! - The evidence of a referral, a denial, an answer, a restart and an overflow is owned inside the
+//!   zone asked, and holds 16 sets at most. A DS set is the apex's.
 //! - An answer, a denial, an alias and an overflow carry records of class IN only, owned by names
 //!   inside the zone asked. A server speaks for its own zone and for nothing else.
 //! - The count of aliases followed stays inside the walk's own bound.
@@ -172,12 +172,18 @@ fuzz_target!(|data: &[u8]| {
                 );
             }
         }
-        Step::TooLong { records } => inside(records),
+        Step::TooLong { records, evidence } => {
+            inside(records);
+            evidence_inside(evidence);
+        }
         // A restart goes to the end of the chain it kept: the target of its last alias.
         Step::Restart {
-            records, effective, ..
+            records,
+            effective,
+            evidence,
         } => {
             inside(records);
+            evidence_inside(evidence);
             let end = records.iter().rev().find_map(|record| match &record.rdata {
                 RData::Cname(target) => Some(target),
                 _ => None,
@@ -326,7 +332,7 @@ fuzz_target!(|data: &[u8]| {
         Step::Answered { records, .. }
         | Step::Denied { records, .. }
         | Step::Restart { records, .. }
-        | Step::TooLong { records } => records,
+        | Step::TooLong { records, .. } => records,
         Step::Referred(_) | Step::StopShortening(_) | Step::Useless(_) => &[],
     };
     if !owned(&name) {
