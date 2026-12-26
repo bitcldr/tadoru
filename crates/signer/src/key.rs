@@ -70,6 +70,26 @@ impl KeyRole {
     }
 }
 
+/// The digest types that this server computes for a DS. Its validator reads the same three.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DsDigest {
+    Sha1,
+    Sha256,
+    Sha384,
+}
+
+impl DsDigest {
+    pub(crate) const ALL: [Self; 3] = [Self::Sha1, Self::Sha256, Self::Sha384];
+
+    pub(crate) const fn digest_type(self) -> DigestType {
+        match self {
+            Self::Sha1 => DigestType::SHA1,
+            Self::Sha256 => DigestType::SHA256,
+            Self::Sha384 => DigestType::SHA384,
+        }
+    }
+}
+
 /// A private key that is ready to sign, with its public part.
 ///
 /// It holds the key for as long as it lives, and the crypto library does not wipe it at the drop.
@@ -154,6 +174,28 @@ impl SigningKey {
     /// A ZSK gives none. It does not sign the DNSKEY set, so a DS that names it proves nothing, and
     /// a zone with no other DS is bogus.
     pub fn ds(&self, apex: &Name<'_>) -> Result<Ds<'static>, DsError> {
+        let input = self.ds_input(apex)?;
+        Ok(self.ds_with(DsDigest::Sha256, &input))
+    }
+
+    /// The DS data with each digest type that a validator of this server reads, to compare with what
+    /// a parent has. [`Self::ds`] is the one to give out.
+    pub(crate) fn ds_of_each_type(&self, apex: &Name<'_>) -> Result<[Ds<'static>; 3], DsError> {
+        let input = self.ds_input(apex)?;
+        Ok(DsDigest::ALL.map(|digest| self.ds_with(digest, &input)))
+    }
+
+    fn ds_with(&self, digest: DsDigest, input: &[u8]) -> Ds<'static> {
+        Ds::new(
+            self.dnskey.key_tag(),
+            self.dnskey.algorithm(),
+            digest.digest_type(),
+            crypto::ds_digest(digest, input),
+        )
+    }
+
+    /// What the digest of a DS covers: the owner name and the DNSKEY data.
+    fn ds_input(&self, apex: &Name<'_>) -> Result<Vec<u8>, DsError> {
         if self.role == KeyRole::Zsk {
             return Err(DsError::ZoneSigningKey);
         }
@@ -162,12 +204,7 @@ impl SigningKey {
         RData::Dnskey(self.dnskey.clone())
             .write_canonical(&mut input)
             .map_err(|_| DsError::NotWritten)?;
-        Ok(Ds::new(
-            self.dnskey.key_tag(),
-            self.dnskey.algorithm(),
-            DigestType::SHA256,
-            crypto::sha256(&input),
-        ))
+        Ok(input)
     }
 }
 

@@ -16,7 +16,7 @@ use ring::{digest, rsa};
 use zeroize::Zeroizing;
 
 use crate::error::{KeyError, SignError};
-use crate::key::{NewKeyAlgorithm, SigningAlgorithm};
+use crate::key::{DsDigest, NewKeyAlgorithm, SigningAlgorithm};
 use crate::pkcs8::Pkcs8;
 
 /// The sizes of an RSA modulus that this server signs with, in bits. ring also loads keys that are
@@ -170,7 +170,12 @@ pub(crate) fn generate(algorithm: NewKeyAlgorithm) -> Result<Pkcs8, KeyError> {
     Ok(Pkcs8::new(key))
 }
 
-/// The digest of a DS record of digest type 2 (RFC 4509 section 2.2).
-pub(crate) fn sha256(data: &[u8]) -> Vec<u8> {
-    digest::digest(&digest::SHA256, data).as_ref().to_vec()
+/// The digest of a DS record (RFC 4034 section 5.1.4).
+pub(crate) fn ds_digest(of: DsDigest, data: &[u8]) -> Vec<u8> {
+    let algorithm = match of {
+        DsDigest::Sha1 => &digest::SHA1_FOR_LEGACY_USE_ONLY,
+        DsDigest::Sha256 => &digest::SHA256,
+        DsDigest::Sha384 => &digest::SHA384,
+    };
+    digest::digest(algorithm, data).as_ref().to_vec()
 }
