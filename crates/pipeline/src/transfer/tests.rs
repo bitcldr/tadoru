@@ -695,6 +695,7 @@ async fn a_zone_that_waits_for_its_signature_gives_no_transfer() {
         zone::PolicyAlgorithm::EcdsaP256Sha256,
         zone::signed_file::Denial::Nsec,
         14,
+        false,
     );
     let zone = zone_of("example.test.", EXAMPLE, None, None);
     let overrides = zone.overrides().clone().with_signing(Some(policy));

@@ -16,7 +16,7 @@ type Row<'z> = (
 );
 
 fn policy(days: u16) -> SigningPolicy {
-    SigningPolicy::new(PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec, days)
+    SigningPolicy::new(PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec, days, false)
 }
 
 fn id(text: &str) -> ZoneId {
@@ -39,8 +39,8 @@ fn side<'z>(id: &'z ZoneId, policy: Option<&'z SigningPolicy>, source: u8) -> Op
 fn each_row_of_the_table_has_its_answer() {
     let (a, b) = (id("a"), id("b"));
     let (thirty, sixty) = (policy(30), policy(60));
-    let nsec3 = SigningPolicy::new(PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec3, 30);
-    let ed25519 = SigningPolicy::new(PolicyAlgorithm::Ed25519, Denial::Nsec, 30);
+    let nsec3 = SigningPolicy::new(PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec3, 30, false);
+    let ed25519 = SigningPolicy::new(PolicyAlgorithm::Ed25519, Denial::Nsec, 30, false);
     let signed = side(&a, Some(&thirty), 1);
     let plain = side(&a, None, 1);
     let unknown = Some(Side {
@@ -264,7 +264,7 @@ fn no_pair_of_sides_loses_a_signed_name() {
 fn a_thaw_writes_its_frame_by_a_decision() {
     let (a, b) = (id("a"), id("b"));
     let (thirty, sixty) = (policy(30), policy(60));
-    let nsec3 = SigningPolicy::new(PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec3, 30);
+    let nsec3 = SigningPolicy::new(PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec3, 30, false);
     let signed = side(&a, Some(&thirty), 1);
     let plain = side(&a, None, 1);
     let edited = side(&a, Some(&thirty), 2);

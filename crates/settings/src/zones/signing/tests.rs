@@ -19,7 +19,7 @@ fn read(head: &str, lines: &str) -> Result<Option<SigningPolicy>, String> {
 }
 
 fn policy(algorithm: PolicyAlgorithm, denial: Denial, days: u16) -> Option<SigningPolicy> {
-    Some(SigningPolicy::new(algorithm, denial, days))
+    Some(SigningPolicy::new(algorithm, denial, days, false))
 }
 
 /// `enabled = true` is refused with its own words where no test opened signing, and the switch of

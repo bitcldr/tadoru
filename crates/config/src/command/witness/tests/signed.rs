@@ -797,7 +797,12 @@ fn with_policy(mut restored: settings::Unserved, id: &str) -> settings::Unserved
         .find(|zone| zone.id().as_str() == id)
         .unwrap()
         .clone();
-    let policy = zone::SigningPolicy::new(zone::PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec, 14);
+    let policy = zone::SigningPolicy::new(
+        zone::PolicyAlgorithm::EcdsaP256Sha256,
+        Denial::Nsec,
+        14,
+        false,
+    );
     let overrides = zone.overrides().clone().with_signing(Some(policy));
     restored.zones = restored
         .zones

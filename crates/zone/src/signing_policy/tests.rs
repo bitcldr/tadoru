@@ -31,6 +31,7 @@ fn asks() -> Overrides {
         PolicyAlgorithm::Ed25519,
         Denial::Nsec,
         30,
+        false,
     )))
 }
 
@@ -132,7 +133,7 @@ fn no_sweep_changes_a_zone_that_waits() {
 fn the_policy_counts_and_compares() {
     assert!(waiting().footprint() > primary().footprint());
     let policy = |algorithm, denial, days| {
-        Overrides::default().with_signing(Some(SigningPolicy::new(algorithm, denial, days)))
+        Overrides::default().with_signing(Some(SigningPolicy::new(algorithm, denial, days, false)))
     };
     assert_eq!(asks(), policy(PolicyAlgorithm::Ed25519, Denial::Nsec, 30));
     for other in [

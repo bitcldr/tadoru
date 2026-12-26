@@ -180,7 +180,12 @@ pub(super) fn policy_of(
             "is true, and signing a zone is not open in this build. Set it to false",
         ));
     }
-    Ok(Some(SigningPolicy::new(algorithm, denial, signature_days)))
+    Ok(Some(SigningPolicy::new(
+        algorithm,
+        denial,
+        signature_days,
+        false,
+    )))
 }
 
 // The switch that opens signing for a test. Only a test build with debug assertions holds it, so

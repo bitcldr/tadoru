@@ -97,7 +97,12 @@ impl Part {
             old: None,
             row: self.row.clone(),
             keys: Arc::clone(&self.keys),
-            policy: SigningPolicy::new(PolicyAlgorithm::EcdsaP256Sha256, self.denial, self.days),
+            policy: SigningPolicy::new(
+                PolicyAlgorithm::EcdsaP256Sha256,
+                self.denial,
+                self.days,
+                false,
+            ),
             scheme: self.scheme,
             is_filed: self.is_filed,
             change: Change::Decision {

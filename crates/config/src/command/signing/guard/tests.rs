@@ -84,6 +84,7 @@ fn policy(days: u16) -> zone::SigningPolicy {
         zone::PolicyAlgorithm::EcdsaP256Sha256,
         zone::signed_file::Denial::Nsec,
         days,
+        false,
     )
 }
 

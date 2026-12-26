@@ -34,6 +34,7 @@ pub struct SigningPolicy {
     algorithm: PolicyAlgorithm,
     denial: Denial,
     signature_days: u16,
+    split_keys: bool,
 }
 
 impl SigningPolicy {
@@ -41,11 +42,17 @@ impl SigningPolicy {
     pub const SIGNATURE_DAYS: u16 = 30;
 
     /// The policy of these values, which `settings` checks before it makes one.
-    pub fn new(algorithm: PolicyAlgorithm, denial: Denial, signature_days: u16) -> Self {
+    pub fn new(
+        algorithm: PolicyAlgorithm,
+        denial: Denial,
+        signature_days: u16,
+        split_keys: bool,
+    ) -> Self {
         Self {
             algorithm,
             denial,
             signature_days,
+            split_keys,
         }
     }
 
@@ -60,6 +67,11 @@ impl SigningPolicy {
     /// How many days a signature holds.
     pub fn signature_days(&self) -> u16 {
         self.signature_days
+    }
+
+    /// Whether the zone has two keys, one that signs the zone and one that signs the keys.
+    pub fn split_keys(&self) -> bool {
+        self.split_keys
     }
 }
 
