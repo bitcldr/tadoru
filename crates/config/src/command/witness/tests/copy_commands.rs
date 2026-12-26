@@ -4,6 +4,7 @@
 //! and its copy, and the line of a restore for a secondary.
 
 use dns_proto::Serial;
+use settings::zones::ZonemdPolicy;
 use zone::copy::Copy;
 use zone::zonemd::HashAlgorithm;
 use zone_store::secondary_copies::{checked_path, damaged_path, path};
@@ -11,7 +12,7 @@ use zone_store::secondary_copies::{checked_path, damaged_path, path};
 use super::commands::{listed, stopped};
 use super::copies::*;
 use super::*;
-use crate::command::copies::{CheckRefused, LoadRefused};
+use crate::command::copies::{CheckDone, CheckRefused, CopyLoaded, CopyTransfer, LoadRefused};
 use crate::command::witness::command::CopyDeleted;
 use crate::command::witness::command::WitnessCommandStop;
 use crate::command::witness::hooks::stop_next_witness_command_for_tests;
@@ -886,6 +887,11 @@ mod mounts {
 /// disk, over the row at 5 of an older copy, with no server running since the copy came. The
 /// witness is lost where `lost` says so.
 fn signed_left(kind: &str, lost: bool) -> tempfile::TempDir {
+    signed_left_under(kind, ZonemdPolicy::Verify, lost)
+}
+
+/// [`signed_left`] with `zonemd` in the file of the zone.
+fn signed_left_under(kind: &str, zonemd: ZonemdPolicy, lost: bool) -> tempfile::TempDir {
     let (dir, manager, _live) = secondary();
     load(&manager, copy_of(5, ""), NOW + 200).unwrap();
     let names = match kind {
@@ -893,21 +899,27 @@ fn signed_left(kind: &str, lost: bool) -> tempfile::TempDir {
         _ => "member_names = [\"partner.example\"]\n",
     };
     let head = "name = \"copy.test\"\nprimaries = [\"192.0.2.53\"]\n";
+    let policy = format!("zonemd = \"{zonemd:?}\"\n").to_lowercase();
     let meta = Payload::ReplaceFile {
         path: std::path::PathBuf::from("zones/copy-test/zone.toml"),
-        content: format!("kind = \"{kind}\"\n{head}{names}"),
+        content: format!("kind = \"{kind}\"\n{head}{policy}{names}"),
     };
     generation(&manager, "kind", meta, NOW + 250);
     drop(manager);
     if lost {
         drop(lose(&dir, NOW + 300));
     }
-    let plain = copy_of(6, "");
+    let left = (NOW + 350, false);
+    copy_left(&state_root(&dir), &copy_id(), &signed_at(6), left);
+    dir
+}
+
+/// The signed copy of `copy.test` at `serial`.
+fn signed_at(serial: u32) -> Copy {
+    let plain = copy_of(serial, "");
     let chain = [zone::fixtures::CopyChain::Nsec];
     let records = zone::fixtures::signed_copy(plain.zone(), &chain, 1);
-    let signed = zone::copy::Copy::whole_signed(copy_id(), copy_apex(), records).unwrap();
-    copy_left(&state_root(&dir), &copy_id(), &signed, (NOW + 350, false));
-    dir
+    Copy::whole_signed(copy_id(), copy_apex(), records).unwrap()
 }
 
 /// A signed copy on the disk that no start touched, as each reader of it says. The copy of a
@@ -980,65 +992,92 @@ fn each_command_and_a_start_judge_a_signed_copy_by_the_kind_of_its_zone() {
     }
 }
 
+/// A start over `dir` that cannot read the settings of `copy.test`, whose file reads again once the
+/// start is done.
+fn start_unread(dir: &tempfile::TempDir) -> (ConfigManager, Arc<Live>) {
+    let mut kept = None;
+    let (manager, live) = start_between(dir, NOW + 400, |manager, snapshot| {
+        let path = manager
+            .generations
+            .directory(snapshot.revision)
+            .join("zones/copy-test/zone.toml");
+        kept = Some((path.clone(), std::fs::read(&path).unwrap()));
+        std::fs::write(&path, "name = \"copy.test\"\n").unwrap();
+    });
+    let (path, bytes) = kept.unwrap();
+    std::fs::write(path, bytes).unwrap();
+    (manager, live)
+}
+
 /// Settings that do not read at a start say no role, so the signed copy stays stopped and its file
-/// stays in its place. Once they read, a check at the same serial changes nothing: not the stop, nor
-/// the deadline, nor `secondary.checked`. A whole transfer at that serial serves the copy of a
-/// secondary again, and a catalog zone refuses it. Breaks: a role that is not known read as a
-/// catalog, which sets the file aside; and a check that brings a stopped signed copy back.
+/// stays in its place. Once they read, a check at the same serial changes nothing where the parent
+/// has a say: not the stop, nor the deadline, nor `secondary.checked`. A whole transfer at that
+/// serial serves the copy of a secondary again. With `zonemd = "off"` nothing is checked on either
+/// path, so the check serves it again too. A catalog zone refuses both under each value. Breaks: a
+/// role that is not known read as a catalog, which sets the file aside; a check that brings a
+/// stopped signed copy back under `verify`, or that does not under `off`; and a check of a catalog
+/// that asks for the kind of its copy behind the value of `zonemd`.
 #[test]
 fn a_signed_copy_whose_settings_do_not_read_comes_back_by_a_transfer() {
-    for (kind, takes) in [("secondary", true), ("secondary_catalog", false)] {
-        let dir = signed_left(kind, false);
-        let mut kept = None;
-        let (manager, live) = start_between(&dir, NOW + 400, |manager, snapshot| {
-            let path = manager
-                .generations
-                .directory(snapshot.revision)
-                .join("zones/copy-test/zone.toml");
-            kept = Some((path.clone(), std::fs::read(&path).unwrap()));
-            std::fs::write(&path, "name = \"copy.test\"\n").unwrap();
-        });
+    let (secondary, catalog) = ("secondary", "secondary_catalog");
+    let (verify, off) = (ZonemdPolicy::Verify, ZonemdPolicy::Off);
+    for (kind, zonemd) in [
+        (secondary, verify),
+        (secondary, off),
+        (catalog, verify),
+        (catalog, off),
+    ] {
+        let case = format!("{kind}, {zonemd:?}");
+        let takes = kind == secondary;
+        let dir = signed_left_under(kind, zonemd, false);
+        let (manager, live) = start_unread(&dir);
         let unread = crate::command::copies::STOP_SETTINGS_UNREAD;
         let is_stopped = |serial| {
             let zone = standing(&manager, &live).0.unwrap();
-            assert_eq!(zone.0, serial, "{kind}");
+            assert_eq!(zone.0, serial, "{case}");
             assert!(zone.1.is_some_and(|stop| stop.starts_with(unread)));
         };
         is_stopped(6);
         assert!(!damaged_path(&state_root(&dir), &copy_id()).exists());
 
-        let (path, bytes) = kept.unwrap();
-        std::fs::write(path, bytes).unwrap();
-        let ask = crate::command::copies::CopyAsk {
-            catalog: !takes,
-            ..super::copy_committed::ask_of(&manager, &live, None)
-        };
         let check = crate::command::copies::CheckAsk {
             serial: Serial::new(6),
             from: primary(),
             at: at(NOW + 500),
-            ask,
-            zonemd: settings::zones::ZonemdPolicy::Verify,
+            ask: crate::command::copies::CopyAsk {
+                catalog: !takes,
+                ..super::copy_committed::ask_of(&manager, &live, None)
+            },
+            zonemd,
         };
         let held = || manager.zones().held_copy(&copy_id()).unwrap();
         let (before, deadline) = (standing(&manager, &live), held().deadline().at());
         let checked = manager
             .zones()
             .checked_asked(&copy_id(), &check, || UnixSeconds::new(NOW + 500));
-        let refused = matches!(
-            (&checked, takes),
-            (Err(CheckRefused::Refused(LoadRefused::ParentUnasked)), true)
-                | (
-                    Err(CheckRefused::Refused(LoadRefused::SignedCatalog)),
-                    false
-                )
-        );
-        assert!(refused, "{kind}: {checked:?}");
-        assert_eq!(standing(&manager, &live), before, "{kind}");
-        assert_eq!(held().deadline().at(), deadline, "{kind}");
+        if takes && zonemd == off {
+            assert!(
+                matches!(&checked, Ok(done) if matches!(done.done(), CheckDone::ServesAgain)),
+                "{case}: {checked:?}"
+            );
+            assert_eq!(standing(&manager, &live).0, Some((6, None)));
+            assert!(held().copy().zone().signed().is_some());
+            assert_ne!(held().deadline().at(), deadline);
+            continue;
+        }
+        let refused = match checked {
+            Err(CheckRefused::Refused(LoadRefused::ParentUnasked)) => takes,
+            Err(CheckRefused::Refused(LoadRefused::SignedCatalog)) => !takes,
+            other => panic!("{case}: {other:?}"),
+        };
+        assert!(refused, "{case}");
+        assert_eq!(standing(&manager, &live), before, "{case}");
+        assert_eq!(held().deadline().at(), deadline, "{case}");
 
         let same = Copy::clone(held().copy());
-        let loaded = load(&manager, same, NOW + 600);
+        let mut load = load_from(&manager, same, primary(), CopyTransfer::Whole, NOW + 600);
+        load.zonemd = zonemd;
+        let loaded = manager.zones().load_copy(load, UnixSeconds::new(NOW + 600));
         match takes {
             true => {
                 assert!(loaded.is_ok(), "{loaded:?}");
@@ -1050,4 +1089,37 @@ fn a_signed_copy_whose_settings_do_not_read_comes_back_by_a_transfer() {
             }
         }
     }
+}
+
+/// With `zonemd = "off"`, the differences to a newer serial load on a signed copy that the start
+/// stopped because its settings did not read, as they load on the copy of a start that read them.
+/// The two then stand the same. Break: a load of differences that asks for the stop of its base.
+#[test]
+fn differences_load_on_a_stopped_signed_copy_with_no_check() {
+    let stands = [false, true].map(|reads| {
+        let dir = signed_left_under("secondary", ZonemdPolicy::Off, false);
+        let (manager, live) = match reads {
+            true => start(&dir, NOW + 400),
+            false => start_unread(&dir),
+        };
+        let (serial, stop) = standing(&manager, &live).0.unwrap();
+        assert_eq!((serial, stop.is_none()), (6, reads));
+
+        let owners = CopyTransfer::Incremental {
+            owners: vec![copy_apex()],
+        };
+        let mut load = load_from(&manager, signed_at(7), primary(), owners, NOW + 600);
+        load.zonemd = ZonemdPolicy::Off;
+        let ask = super::copy_committed::ask_of(&manager, &live, None);
+        let loaded = manager
+            .zones()
+            .load_copy_asked(load, &ask, UnixSeconds::new(NOW + 600))
+            .unwrap();
+        assert!(matches!(loaded.done(), CopyLoaded::Served { .. }));
+        assert!(loaded.held().copy().zone().signed().is_some());
+        let stands = standing(&manager, &live);
+        assert_eq!(stands.0, Some((7, None)));
+        (stands, loaded.held().deadline().at())
+    });
+    assert_eq!(stands[0], stands[1]);
 }

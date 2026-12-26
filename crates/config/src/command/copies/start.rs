@@ -224,8 +224,9 @@ impl Locked<'_> {
             jobs.push(Job {
                 id: id.clone(),
                 apex: served.apex().clone(),
-                // Settings that do not read say no role. The copy then stays stopped, and only a new
-                // load, which reads them again, brings it back.
+                // Settings that do not read say no role. The copy then stays stopped. Once they
+                // read, a whole transfer brings it back, or with `zonemd = "off"` a check at its
+                // serial.
                 signer: secondary
                     .as_ref()
                     .map_or(Signer::Taken, SecondaryZone::signer),

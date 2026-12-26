@@ -3572,8 +3572,9 @@ zone, which the publisher of the zone made. `zonemd` says what a copy needs of i
 
 - `off`: nothing. No digest is checked.
 - `verify`: where its apex holds a ZONEMD record that this server can check, the copy must match
-  it. A copy with no ZONEMD record loads, and so does a copy whose ZONEMD records this server
-  cannot check.
+  it. A copy with no signatures and no ZONEMD record loads, and so does one whose ZONEMD records
+  this server cannot check. For a copy with signatures, the parent of the zone also has a say, as
+  [the parent of the zone](#the-parent-of-the-zone) tells.
 - `require`: the copy must match a ZONEMD record of its apex. A copy with no ZONEMD record, or with
   none that this server can check, is refused. The parent of the zone also has a say, as
   [the parent of the zone](#the-parent-of-the-zone) tells.
@@ -3687,8 +3688,14 @@ A copy whose signatures ran out still serves. This server does not stop a zone b
 signature, but a resolver that validates refuses the answers. A new copy with such signatures loads
 under `off`, and where the parent proves that the zone has no DS set. Under a DS set it is refused
 where the signature over the keys, the SOA record, the ZONEMD record or the proof that there is none
-ran out. So where the primary stops its signer, the copy serves while this server runs. After a
-restart it serves to its deadline and then stops.
+ran out.
+
+So where the primary stops its signer, the copy serves while this server runs. After a restart, the
+value of `zonemd` decides:
+
+- Under `verify` or `require`, the first try asks for the whole zone and the parent. If that new
+  transfer fails because a signature ran out, the copy serves to its deadline and then stops.
+- Under `off`, a check at the same serial moves the deadline, so the copy serves on.
 
 To turn signing off, use this order. If you take the signatures out first, validators refuse the
 zone.
