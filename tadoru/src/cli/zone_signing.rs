@@ -26,10 +26,26 @@ pub enum ZoneSigningCommand {
         #[arg(long)]
         json: bool,
     },
+    /// End the hold of a signed name with no proof of its parent zone.
+    ///
+    /// The command prints what stands at the name and what the way risks. Then it asks you to type the
+    /// name. Nothing changes before that. The audit keeps what you saw. While the server runs, it asks
+    /// the server over the socket. With the server stopped, the command takes the lock of the state
+    /// root, and `--serve` takes only a signed version that is there already.
+    Override {
+        /// The apex of the zone, such as `example.org`.
+        #[arg(value_name = "APEX")]
+        apex: String,
+        #[command(flatten)]
+        way: super::zone_override::Way,
+        /// The apex again. Without a terminal, the command needs it.
+        #[arg(long, value_name = "APEX")]
+        confirm: Option<String>,
+    },
 }
 
 /// What the command says where nothing answers on the socket and another command holds the state root.
-const WAY_OUT: &str = "Nothing answers on the socket, so another command holds it. Wait for that \
+pub(super) const WAY_OUT: &str = "Nothing answers on the socket, so another command holds it. Wait for that \
                        command to finish, then run this again";
 
 /// The text of `zone signing show`.

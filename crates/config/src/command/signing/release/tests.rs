@@ -2,6 +2,7 @@
 
 use tadoru_core::{Acting, Clock, WayIn};
 use zone_store::signed_zones::{SettleError, Which};
+use zone_store::zone_clock::Sample;
 
 use super::*;
 use crate::command::applying::owner::State;
@@ -71,6 +72,7 @@ impl Server {
             by: &Acting::socket("a"),
             apex: &name(APEX),
             ask,
+            teller: Teller::Server,
         })
     }
 
@@ -235,6 +237,91 @@ fn a_hold_does_not_end_on_a_pointer_that_can_go_back() {
     assert_eq!(server.serves(), Ok(before.1));
 }
 
+/// With the server stopped, the version of the row ends the hold with no signature, and the next start
+/// serves it. A clock in doubt, a pointer that can go back and a version that ended each refuse.
+/// Breaks: the clock is not asked. The pointer is not synced. The next start makes another version. The
+/// time of the version is not asked at the act.
+#[test]
+fn a_stopped_server_ends_a_hold_with_the_version_of_the_row() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    server.release("r1", &server.ask()).unwrap();
+    let serial = server.serves().unwrap();
+    drop(server);
+    hold(&fixture.dir, APEX);
+
+    let root = roots_of(&fixture.dir).state.path;
+    let of = |wall: i64| {
+        let wall = std::time::UNIX_EPOCH + std::time::Duration::from_secs(wall as u64);
+        zone_store::zone_clock::Reading::new(wall, std::time::Duration::from_secs(9_000))
+    };
+    zone_store::zone_clock::resume_stopped(&root, of(NOW + 60), Clock::Synchronized).unwrap();
+    let files = files.clone();
+    let manager = ConfigManager::open(&roots_of(&fixture.dir)).unwrap();
+    let manager = crate::command::with_key_files(manager, move || Ok(Box::new(files.clone())));
+    manager.set_wall_clock_for_tests(|| NOW + 120);
+    let server = Server {
+        manager,
+        live: Arc::new(Live::starting()),
+        _clock: tempfile::tempdir().unwrap(),
+    };
+    let act = |by: &str, ask: &AskId, wall: i64, gate: Clock| {
+        let clock = || (Sample::Coherent(of(wall)), gate);
+        let stopped = server.manager.stopped();
+        stopped.release_hold(
+            &command(by),
+            ("a", &Acting::socket("a")),
+            &name(APEX),
+            ask,
+            &clock,
+        )
+    };
+    for (wall, gate) in [
+        (NOW - 3_600, Clock::Synchronized),
+        (NOW + 120, Clock::Wrong),
+    ] {
+        let refused = act("r2", &server.ask(), wall, gate)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("`tadoru zone clock resume`"), "{refused}");
+    }
+    let ask = server.ask();
+    server.manager.set_wall_clock_for_tests(|| NOW + 100 * DAY);
+    let ended = act("r2", &ask, NOW + 100 * DAY, Clock::Synchronized);
+    assert_eq!(ended, Err(OverrideError::Changed));
+    server.manager.set_wall_clock_for_tests(|| NOW + 120);
+    assert_eq!(server.release("r2", &server.ask()), Err(clockless()));
+    assert_eq!(server.state("r2"), None);
+    assert!(server.manager.protected().is_held(&name(APEX)));
+
+    fail_pointer_sync_for_tests(true);
+    let failed = act("r2", &server.ask(), NOW + 120, Clock::Assumed);
+    fail_pointer_sync_for_tests(false);
+    assert!(
+        matches!(failed, Err(OverrideError::Failed { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(server.facts("r2"), (true, false));
+
+    let ask = server.ask();
+    let answer = act("r3", &ask, NOW + 120, Clock::Assumed).unwrap();
+    assert!(answer.ends_with(&serial.to_string()), "{answer}");
+    assert_eq!(act("r3", &ask, NOW + 120, Clock::Assumed), Ok(answer));
+    assert_eq!(server.state("r3"), Some(AuditState::Applied));
+    assert_eq!(
+        (server.facts("r3"), fixture.serial()),
+        ((false, false), serial)
+    );
+    drop(server);
+    let (_manager, live) = fixture.start().unwrap();
+    assert_eq!(answers(&live, APEX), "serves");
+    assert_eq!((fixture.serial(), fixture.files()), (serial, (true, false)));
+}
+
+fn clockless() -> OverrideError {
+    not_done(End::Refused(NotRenewed::ClockStopped))
+}
+
 /// Where an override failed and the ledger does not take that end, the answer is no end, and the log has
 /// the cause. A later pass ends the row, and each repeat then gets the words of the row.
 /// Break: the answer is the cause, which the row does not keep.
@@ -310,6 +397,7 @@ fn a_request_sent_again_during_the_run_is_not_settled() {
                 by: &Acting::socket(actor),
                 apex: &name(APEX),
                 ask: &ask,
+                teller: Teller::Server,
             });
             hears.borrow_mut().push(says);
         }
@@ -705,6 +793,7 @@ fn a_command_belongs_to_one_override() {
             by: &Acting::socket(actor),
             apex: &name(apex),
             ask: &ask,
+            teller: Teller::Server,
         });
         assert_eq!(says, Err(OverrideError::OtherCommand(command("r1"))));
     }

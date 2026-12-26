@@ -9,12 +9,12 @@ use dns_proto::{Name, RData, Rcode, RecordType};
 
 use crate::server::{Over, Root, Whole};
 
-const META: &str = "name = \"example.test\"\nkind = \"primary\"\n\n[signing]\nenabled = true\n";
-const RECORDS: &str =
+pub const META: &str = "name = \"example.test\"\nkind = \"primary\"\n\n[signing]\nenabled = true\n";
+pub const RECORDS: &str =
     "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n";
 
 /// Give the state root `state` a key file of `example.test`.
-fn put_key(state: &Path) {
+pub fn put_key(state: &Path) {
     let apex = Name::from_text("example.test").expect("a name");
     let (octets, _) = config::key_file_for_tests(&apex);
     let zone = state.join("secrets/dnssec/example-test");
@@ -31,7 +31,7 @@ fn put_key(state: &Path) {
 
 /// The serial that `server` serves for `example.test`, where the zone is signed: the answer holds
 /// its key. `None` where it is not within 10 seconds.
-fn signed_serial(server: &Whole<'_>) -> Option<u32> {
+pub fn signed_serial(server: &Whole<'_>) -> Option<u32> {
     (0..200).find_map(|_| {
         let keys = server.ask(Over::Udp, "example.test", RecordType::DNSKEY);
         if keys.rcode() != Rcode::NOERROR || keys.answers.len() != 1 {

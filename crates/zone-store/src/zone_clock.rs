@@ -40,7 +40,9 @@ pub use file::{
     ClockFile, ClockUnread, DAMAGED, FILE, Failed, Hold, HoldEnd, NEW, Stored, Unwritten, read,
     write,
 };
-pub use shared::{ClockGone, ClockSnapshot, NO_TIME_WITNESS, SharedClock, resume_stopped};
+pub use shared::{
+    ClockGone, ClockSnapshot, NO_TIME_WITNESS, SharedClock, resume_stopped, stopped_moment,
+};
 use signing::Record;
 pub use signing::{Ask, Cause, Causes, Moment, NoSigning, SigningGate, SigningTime, WaitBlocked};
 pub use wait::{Evidence, Looked, NotYet, StoredWait, Wait, WaitLook, WaitUnread, Why};
@@ -317,13 +319,21 @@ impl ZoneClock {
         reliance: Reliance,
     ) -> (Self, Started) {
         let sample = sample.into();
-        let at = sample.reading();
-        let new = state_root.join(NEW);
-        let crashed = std::fs::symlink_metadata(&new).is_ok();
+        let (mut clock, found, crashed) = Self::found_in(state_root, sample, reliance);
         if crashed {
             // A removal that fails leaves the `.new`. The write below then fails, and holds.
-            let _ = std::fs::remove_file(&new);
+            let _ = std::fs::remove_file(state_root.join(NEW));
         }
+        let unwritten = clock.publish_or_hold(sample.reading());
+        clock.show_held();
+        (clock, Started { found, unwritten })
+    }
+
+    /// The clock that a start at `sample` finds in `state_root`, and whether a `.new` of a crash is
+    /// there. It writes nothing.
+    fn found_in(state_root: &Path, sample: Sample, reliance: Reliance) -> (Self, Found, bool) {
+        let at = sample.reading();
+        let crashed = std::fs::symlink_metadata(state_root.join(NEW)).is_ok();
         let (stored, unread) = match read(state_root) {
             ClockFile::Missing => (None, None),
             ClockFile::Read(stored) => (Some(stored), None),
@@ -375,7 +385,7 @@ impl ZoneClock {
             (matches!(sample, Sample::Incoherent(_)), Cause::Unsampled),
             (gap, Cause::Gap),
         ]);
-        let mut clock = Self {
+        let clock = Self {
             state_root: state_root.to_path_buf(),
             anchor: Reading::new(begins, at.boot),
             last: at,
@@ -396,9 +406,7 @@ impl ZoneClock {
                 at,
             ),
         };
-        let unwritten = clock.publish_or_hold(at);
-        clock.show_held();
-        (clock, Started { found, unwritten })
+        (clock, found, crashed)
     }
 
     /// One tick, about once a minute: the step test, the bound of the clock against the wall,

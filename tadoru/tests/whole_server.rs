@@ -30,6 +30,9 @@ mod publisher;
 mod recursive;
 // A release build opens no signing.
 #[cfg(debug_assertions)]
+#[path = "whole_server/held.rs"]
+mod held;
+#[cfg(debug_assertions)]
 #[path = "whole_server/resign.rs"]
 mod resign;
 // The scratch root of the tests of the binary in process.

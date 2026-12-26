@@ -977,6 +977,7 @@ finding	b	tadoru/src/cli/secret/terminal.rs	read_line	a statement under cfg(test
 finding	b	tadoru/src/cli/secret/terminal.rs	restore	a statement under cfg(test): if RESTORE_FAILS.load
 finding	b	tadoru/src/cli/secret/terminal.rs	stop_this_process	a statement under cfg(test): if NO_SELF_STOP.load
 finding	b	tadoru/src/cli/tsig.rs	files_of	a statement under cfg(test): super::secret::FILES_HOOK.with
+finding	b	tadoru/src/cli/zone_override.rs	-	a macro under cfg(test): cfg!
 finding	b	tadoru/src/client_identity.rs	-	a field under cfg(all(test, debug_assertions)): tests: Hooks
 finding	b	tadoru/src/client_identity.rs	first_pause	a statement under cfg(all(test, debug_assertions)): if let Some
 finding	b	tadoru/src/client_identity.rs	of	a statement under cfg(all(test, debug_assertions)): tests: Hooks::default
@@ -1373,18 +1374,18 @@ call	crates/config/src/command/signing/run.rs	full	command::signing::turn::hooks
 call	crates/config/src/command/signing/run.rs	run	command::signing::run::hooks::part	not(test)
 call	crates/config/src/command/signing/run.rs	run	command::signing::run::hooks::part	not(test)
 call	crates/config/src/command/signing/run.rs	with_runs	command::signing::run::hooks::part	not(test)
-call	crates/config/src/command/signing/source_at.rs	proof_of	command::signing::preview::hooks::proof_read	not(test)
 call	crates/config/src/command/signing/source.rs	gives	command::signing::run::hooks::read	not(test)
+call	crates/config/src/command/signing/source_at.rs	proof_of	command::signing::preview::hooks::proof_read	not(test)
 call	crates/config/src/command/signing/start.rs	admit_each	command::signing::start::hooks::read_room	not(test)
 call	crates/config/src/command/signing/start.rs	header_of	command::signing::start::hooks::unread	not(test)
 call	crates/config/src/command/signing/start.rs	signing_start	command::signing::start::hooks::read_room	not(test)
 call	crates/config/src/command/signing/turn.rs	judges	command::signing::run::hooks::read	not(test)
 call	crates/config/src/command/signing/turn.rs	time	command::signing::turn::hooks::run_begins	not(test)
 call	crates/config/src/command/signing/version.rs	most_records	command::signing::version::hooks::most_records	not(test)
-call	crates/config/src/command/signing/walk/keys.rs	inputs_of_keys	command::signing::turn::hooks::digested	not(test)
 call	crates/config/src/command/signing/walk.rs	inputs	command::signing::run::hooks::read	not(test)
 call	crates/config/src/command/signing/walk.rs	side	command::signing::run::hooks::read	not(test)
 call	crates/config/src/command/signing/walk.rs	side	command::signing::run::hooks::read	not(test)
+call	crates/config/src/command/signing/walk/keys.rs	inputs_of_keys	command::signing::turn::hooks::digested	not(test)
 call	crates/config/src/command/signing/write.rs	write_signed	command::signing::write::hooks::after	not(test)
 call	crates/config/src/command/signing/write.rs	write_signed	command::signing::write::hooks::after	not(test)
 call	crates/config/src/command/signing/write/again.rs	append	command::signing::write::hooks::after	not(test)
@@ -1421,6 +1422,7 @@ call	crates/config/src/command/witness/generation.rs	moved_text	command::witness
 call	crates/config/src/command/witness/lists.rs	owners	command::witness::hooks::owners_built	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/witness/lists.rs	owners	command::witness::hooks::owners_built	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/witness/lists.rs	published	command::witness::hooks::publish_refused	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/witness/offline.rs	hold_witness_stopped	command::witness::hooks::seed	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/witness/restore.rs	dry_copies	command::witness::hooks::fault	all(any(test, all(debug_assertions, feature = "test-support")), not(all(test, debug_assertions))) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/witness/restore.rs	merge_built	command::witness::hooks::fault	all(any(test, all(debug_assertions, feature = "test-support")), not(all(test, debug_assertions))) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/witness/restore.rs	merge_built	command::witness::hooks::fault	all(any(test, all(debug_assertions, feature = "test-support")), not(all(test, debug_assertions))) | not(any(test, all(debug_assertions, feature = "test-support")))
@@ -1714,8 +1716,8 @@ call	crates/zone-store/src/secondary_copies.rs	remove_for_restore	secondary_copi
 call	crates/zone-store/src/secondary_copies.rs	set_aside	secondary_copies::hooks::aside_step	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/zone-store/src/secondary_copies.rs	set_aside	secondary_copies::hooks::aside_step	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/zone-store/src/secondary_copies.rs	set_aside	secondary_copies::hooks::aside_step	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/zone_clock.rs	found_in	zone_clock::hooks::published	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/zone-store/src/zone_clock.rs	publish	zone_clock::hooks::publish	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
-call	crates/zone-store/src/zone_clock.rs	start	zone_clock::hooks::published	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/zone-store/src/zone_clock/file.rs	set_aside	zone_clock::file::hooks::after	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/zone-store/src/zone_clock/file.rs	set_aside	zone_clock::file::hooks::after	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/zone-store/src/zone_clock/file.rs	stage	zone_clock::file::hooks::after	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))

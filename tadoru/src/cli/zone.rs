@@ -14,6 +14,7 @@ use super::{
 
 pub(in crate::cli) mod zone_catalog;
 pub(in crate::cli) mod zone_convert;
+pub(in crate::cli) mod zone_override;
 pub(in crate::cli) mod zone_signing;
 
 /// The kind that `zone create` makes.
@@ -567,8 +568,8 @@ pub fn zone(
     zone_with(command, roots, zone_catalog::Input::stdin)
 }
 
-/// [`zone`], where the confirm of `zone catalog release` reads `input`. Only that command calls
-/// it, so no other command locks standard input, which `zone import -` reads.
+/// [`zone`], where the confirms of `zone catalog release` and `zone signing override` read `input`. Only
+/// these two call it, so no other command locks standard input, which `zone import -` reads.
 fn zone_with(
     command: ZoneCommand,
     roots: impl FnOnce() -> Result<Roots, String>,
@@ -836,6 +837,14 @@ fn zone_with(
             roots()
                 .and_then(|roots| zone_signing::show(&roots, &zone, json))
                 .map(|text| print!("{text}")),
+        ),
+        ZoneCommand::Signing {
+            what: zone_signing::ZoneSigningCommand::Override { apex, way, confirm },
+        } => (
+            "signing override",
+            roots()
+                .and_then(|roots| zone_override::run(&roots, &apex, way, confirm.as_deref(), input))
+                .map(|said| say(format_args!("{said}"))),
         ),
         ZoneCommand::Witness { what } => {
             let word = match &what {

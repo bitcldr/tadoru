@@ -1,7 +1,8 @@
 //! The serial witness as a command with the server stopped reads it.
 //!
 //! Such a command holds the lock of the state root and no witness. It never writes one: the rows
-//! change at the next start, which judges each zone that it serves. The serve gate of a generation
+//! change at the next start, which judges each zone that it serves. The end of a hold is the one
+//! exception ([`ConfigManager::hold_witness_stopped`]). The serve gate of a generation
 //! judges each zone that the generation lists as unmarked by this read, because the start cannot
 //! move the serial of a zone whose journal has no anchor.
 
@@ -11,7 +12,7 @@ use dns_proto::Name;
 use state::{SerialWitness, StoreError, WitnessLook, WitnessRow};
 
 use super::way_out::PrintedCommand;
-use super::{Known, Stop, apex_key, witnessed};
+use super::{Held, Known, Stop, apex_key, hooks, witnessed};
 use crate::command::signing::guard::{Candidate, Protected};
 use crate::command::{CommandError, ConfigManager};
 
@@ -119,6 +120,42 @@ impl ConfigManager {
             Offline::NotMade => Err(String::from("no start made the serial witness yet")),
             Offline::Unread { why, .. } => Err(format!("the serial witness does not read: {why}")),
         }
+    }
+
+    /// Hold the witness of a stopped server from here on, for a command that writes it by the way of a
+    /// running one. It settles nothing and makes no part: a start does both. A process that holds it
+    /// already keeps it.
+    ///
+    /// # Errors
+    ///
+    /// [`state::StoreError`], and then the process holds none.
+    pub(in crate::command) fn hold_witness_stopped(&self) -> Result<(), state::StoreError> {
+        let mut own = self.witness_lock();
+        if own.is_some() {
+            return Ok(());
+        }
+        let store = SerialWitness::open_existing(&self.roots.state.path)?;
+        let lost = store.file()?.history_lost.is_some();
+        let rows = store.read_all()?;
+        let held = Held {
+            store,
+            known: Known::of(
+                (rows.rows, rows.past_bound),
+                lost,
+                Protected::of(&rows.signing),
+            ),
+            rekey_pending: rows.rekey_pending.into_iter().collect(),
+            at: self.wall_now(),
+            waits_published: false,
+            behind: false,
+            // No start ran here, so no hold of one waits for its write.
+            run_holds: std::collections::BTreeSet::new(),
+            serials: Arc::clone(&self.witness_serials),
+            hooks: hooks::seed(),
+        };
+        held.publish_serials();
+        *own = Some(held);
+        Ok(())
     }
 
     /// The witness as a read of it gives it now, for a command with the server stopped, which holds

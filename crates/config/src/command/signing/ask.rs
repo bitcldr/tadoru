@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use state::OverrideWay;
-use tadoru_core::CommandId;
+use tadoru_core::{Clock, CommandId};
 use zone::sign::SignatureTimes;
+use zone_store::zone_clock::Sample;
 
 use super::preview::{Noted, OverrideError};
 use super::source_at::Found;
@@ -16,6 +17,10 @@ use super::source_at::Found;
 const MOST: usize = 192;
 /// How long an answer can be taken back.
 const LASTS: Duration = Duration::from_secs(30 * 60);
+
+/// The clocks of a host whose server is stopped, and what the gate says of them. Each call reads them
+/// again.
+pub type HostClock<'a> = &'a dyn Fn() -> (Sample, Clock);
 
 /// The id of one way of one preview.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

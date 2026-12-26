@@ -328,6 +328,10 @@ const WRITES: &[Write] = &[
                 "tadoru/src/cli/tests/restore_notes.rs",
                 "a fixture of the restore tests: a clock resumed with the server stopped",
             ),
+            (
+                "crates/config/src/command/signing/release/tests.rs",
+                "a fixture of the stopped end of a hold: a clock resumed with the server stopped",
+            ),
         ],
     ),
     (

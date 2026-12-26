@@ -1,0 +1,132 @@
+//! A held zone in the binary, and the command with which a person ends the hold.
+
+use std::os::unix::fs::MetadataExt as _;
+use std::process::{Command, Stdio};
+
+use dns_proto::{Rcode, RecordType};
+
+use crate::lists::{NEW, wire};
+use crate::resign::{META, RECORDS, put_key, signed_serial};
+use crate::server::{Over, Root, Whole};
+
+const APEX: &str = "example.test";
+
+/// Hold the name in the state of the stopped server of `root`, as a start does where nothing says which
+/// key the parent zone names.
+fn hold(root: &Root) {
+    let state = rusqlite::Connection::open(root.state().join("state.sqlite"));
+    let held = state.expect("the state file").execute(
+        "INSERT INTO signing_holds (apex, name, word, restore_id, since)
+         VALUES (?1, ?2, 'node', NULL, 1)",
+        rusqlite::params![wire(APEX), APEX],
+    );
+    assert_eq!(held.expect("the hold"), 1);
+}
+
+/// What `tadoru zone signing override example.test` with `options` says, or its problem.
+fn command(root: &Root, options: &[&str]) -> Result<String, String> {
+    let output = Command::new(NEW)
+        .args(["zone", "signing", "override", APEX])
+        .args(options)
+        .arg("--data-dir")
+        .arg(&root.node.dir)
+        .arg("--runtime-dir")
+        .arg(root.node.dir.join("run"))
+        .env("TADORU_TEST_SIGNING", "1")
+        .stdin(Stdio::null())
+        .output()
+        .expect("the command runs");
+    let said = String::from_utf8_lossy(&output.stdout).into_owned();
+    match output.status.success() {
+        true => Ok(said),
+        false => Err(format!("{said}{}", String::from_utf8_lossy(&output.stderr))),
+    }
+}
+
+/// The end of each act in the ledger, from the first to the last, and how its person came in, where the
+/// row names the user of the kernel that runs this test.
+fn own_acts(root: &Root) -> Vec<String> {
+    let user = std::fs::metadata("/proc/self").expect("the process").uid();
+    let state = rusqlite::Connection::open(root.state().join("state.sqlite")).expect("the state");
+    let mut rows = state
+        .prepare(
+            "SELECT state || ' ' || how FROM signing_overrides
+             WHERE actor = ?1 AND actor_id = ?1 ORDER BY rowid",
+        )
+        .expect("the rows");
+    let acts = rows.query_map([format!("uid:{user}")], |row| row.get(0));
+    acts.expect("the acts")
+        .collect::<Result<_, _>>()
+        .expect("a row")
+}
+
+fn refuses(server: &Whole<'_>) -> bool {
+    let answer = server.ask(Over::Udp, APEX, RecordType::SOA);
+    answer.rcode() == Rcode::SERVFAIL && answer.answers.is_empty()
+}
+
+/// A held zone answers nothing until a person types its name after the preview. Then it serves the
+/// version of its row, or a new one where another key file stands. With the server stopped, the command
+/// serves the version of the row alone, at the next start.
+/// Breaks: the command asks another route, or without the `ask`. The word of the kernel does not count
+/// there. The row of an act does not name the user. The stopped command makes no act, or its version does not serve at the start.
+#[test]
+fn a_person_ends_the_hold_of_a_zone() {
+    let witness = tempfile::NamedTempFile::new().expect("a file");
+    let line = format!("clock_synchronized_file = {:?}\n", witness.path());
+    let files = [
+        ("zones/example-test/zone.toml", META),
+        ("zones/example-test/records.zone", RECORDS),
+    ];
+    let mut root = Root::new(&line, &files);
+    root.variable("TADORU_TEST_SIGNING", String::from("1"));
+    put_key(&root.state());
+    let server = root.start();
+    let first = signed_serial(&server).expect("the first version");
+    server.stop();
+
+    hold(&root);
+    let server = root.start();
+    assert!(refuses(&server));
+    for options in [
+        &["--serve"][..],
+        &["--serve", "--confirm", "other.test"],
+        &["--leave", "--confirm", APEX],
+    ] {
+        let said = command(&root, options).expect_err("a refusal");
+        assert!(
+            said.contains("is held since") && said.contains("nothing was changed"),
+            "{said}"
+        );
+    }
+    assert!(refuses(&server));
+    let said = command(&root, &["--serve", "--confirm", APEX]).expect("the end of the hold");
+    assert!(said.contains(&format!("the serial {first}")), "{said}");
+    assert_eq!(signed_serial(&server), Some(first));
+    let again = command(&root, &["--serve", "--confirm", APEX]).expect_err("nothing is held");
+    assert!(again.contains("nothing is held"), "{again}");
+    server.stop();
+    assert_eq!(own_acts(&root), ["applied socket"]);
+
+    hold(&root);
+    let said = command(&root, &["--serve", "--confirm", APEX]).expect("the stopped act");
+    assert!(said.contains("Start the server"), "{said}");
+    assert_eq!(own_acts(&root), ["applied socket", "applied cli"]);
+    let server = root.start();
+    assert_eq!(signed_serial(&server), Some(first));
+    server.stop();
+
+    hold(&root);
+    put_key(&root.state());
+    let said = command(&root, &["--serve", "--confirm", APEX]).expect_err("no signature is made");
+    assert!(said.contains("only a running server"), "{said}");
+    let server = root.start();
+    assert!(refuses(&server));
+    command(&root, &["--serve", "--confirm", APEX]).expect("a new version");
+    let next = signed_serial(&server).expect("the new version");
+    assert!(next > first, "{next}");
+    server.stop();
+    let server = root.start();
+    assert_eq!(signed_serial(&server), Some(next));
+    server.stop();
+}

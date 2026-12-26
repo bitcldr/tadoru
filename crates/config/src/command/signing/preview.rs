@@ -135,7 +135,7 @@ pub(super) struct Stands {
     runs: bool,
     /// The times of the signatures of a version that serves as it is, looked up with the server
     /// stopped alone.
-    times: Option<SignatureTimes>,
+    pub(super) times: Option<SignatureTimes>,
 }
 
 const WAYS: [OverrideWay; 3] = [OverrideWay::Serve, OverrideWay::Leave, OverrideWay::Delete];
@@ -224,7 +224,7 @@ impl ConfigManager {
     }
 
     /// The times of the version that the zone can serve with no new one, or why a read of it failed.
-    fn served_times(&self, stands: &Stands) -> Result<Option<SignatureTimes>, String> {
+    pub(super) fn served_times(&self, stands: &Stands) -> Result<Option<SignatureTimes>, String> {
         let (Records::Read { zone, .. }, Some(keys)) = (&stands.records, &stands.key) else {
             return Ok(None);
         };

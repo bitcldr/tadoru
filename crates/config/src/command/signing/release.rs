@@ -8,6 +8,9 @@
 //!
 //! So a cut or an error can only fall between two of these steps, and the receipt says which. While a
 //! step has no known end, the zone waits with [`Open::Release`], and no other change of it starts.
+//!
+//! With the server stopped, the same steps run without a publication. That way takes the version of the
+//! row alone, because it makes no signature, and the next start serves it.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -19,11 +22,11 @@ use state::{
     AuditState, MAX_TEXT, NewOverride, OverrideEnd, OverrideWay, ServedKey, SigningRelease,
     StoreError,
 };
-use tadoru_core::{Acting, CommandId, Revision, UnixSeconds};
+use tadoru_core::{Acting, Clock, CommandId, Revision, UnixSeconds};
 use zone::sign::SignatureTimes;
 use zone::signed_file::Change;
 use zone::{Compared, SigningPolicy, Zone, ZoneId};
-use zone_store::zone_clock::{SharedClock, SigningTime};
+use zone_store::zone_clock::{NoSigning, SharedClock, SigningTime, stopped_moment};
 
 use super::admission::Room;
 use super::ask::{Ask, AskId, Runs};
@@ -39,14 +42,22 @@ use super::turn::{Turn, hooks};
 use super::unsettled::Open;
 use super::version::{NamedFile, NewVersion, NotMade, Reusable, Sources, reusable};
 use crate::command::applying::Purpose;
-use crate::command::handles::SigningHandle;
+use crate::command::handles::{SigningHandle, StoppedHandle};
 use crate::command::journal::updates::Head;
 use crate::command::witness::apex_key;
 use crate::command::witness::lists::PublishedAs;
-use crate::command::{CommandError, ConfigManager, Locked};
+use crate::command::{CommandError, ConfigManager, HostClock, Locked};
+
+/// Who says the time.
+#[derive(Clone, Copy)]
+pub(in crate::command) enum Teller<'a> {
+    /// The zone clock of the running server.
+    Server,
+    Stopped(HostClock<'a>),
+}
 
 /// What a person asks for, with the answer to the preview that they saw.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub(in crate::command) struct NewRelease<'a> {
     pub(in crate::command) command: &'a CommandId,
     pub(in crate::command) actor: &'a str,
@@ -54,6 +65,14 @@ pub(in crate::command) struct NewRelease<'a> {
     pub(in crate::command) by: &'a Acting,
     pub(in crate::command) apex: &'a Name<'a>,
     pub(in crate::command) ask: &'a AskId,
+    pub(in crate::command) teller: Teller<'a>,
+}
+
+/// The clock that a turn asks.
+#[derive(Clone, Copy)]
+enum Told<'a> {
+    By(&'a SharedClock),
+    Stopped(HostClock<'a>),
 }
 
 /// The end of a hold whose version the clients do not have yet.
@@ -107,7 +126,8 @@ struct Kept {
 /// What a turn found, where all that the person saw stands.
 struct Judged {
     id: ZoneId,
-    published: Arc<Snapshot>,
+    /// What the clients get now, or `None` with the server stopped.
+    published: Option<Arc<Snapshot>>,
     source: Arc<Zone>,
     key: SourceKey,
     head: Option<Head>,
@@ -165,6 +185,10 @@ fn bounded(text: &str) -> String {
     format!("{}{MORE}", &text[..end])
 }
 
+/// What a person does about a clock in doubt with the server stopped.
+const RESUME: &str =
+    "Set the clock of the host, then run `tadoru zone clock resume`, and ask again";
+
 fn not_done(end: End) -> OverrideError {
     OverrideError::Refused(words(end))
 }
@@ -198,6 +222,34 @@ impl SigningHandle<'_> {
             by,
             apex,
             ask,
+            teller: Teller::Server,
+        })
+    }
+}
+
+impl StoppedHandle<'_> {
+    /// [`SigningHandle::release_hold`] with the server stopped, where `clock` reads the clocks of the
+    /// host. It makes no signature, so it takes the version that the row names and no other. The next
+    /// start serves it.
+    ///
+    /// # Errors
+    ///
+    /// [`OverrideError`]. A clock that is in doubt refuses, and the words say how to end that.
+    pub fn release_hold(
+        &self,
+        command: &CommandId,
+        (actor, by): (&str, &Acting),
+        apex: &Name<'_>,
+        ask: &AskId,
+        clock: HostClock<'_>,
+    ) -> Result<String, OverrideError> {
+        self.manager.release_hold(&NewRelease {
+            command,
+            actor,
+            by,
+            apex,
+            ask,
+            teller: Teller::Stopped(clock),
         })
     }
 }
@@ -267,15 +319,22 @@ impl Locked<'_> {
         let Some(judged) = self.judge_release(ask.apex, &kept.taken, turn)? else {
             return Ok(None);
         };
-        let Some(clock) = self.signing_clock.get() else {
-            return Err(not_done(End::Refused(NotRenewed::ClockStopped)));
+        let clock = match (ask.teller, self.signing_clock.get()) {
+            (Teller::Stopped(host), _) => Told::Stopped(host),
+            (Teller::Server, Some(clock)) => Told::By(clock),
+            (Teller::Server, None) => {
+                return Err(not_done(End::Refused(NotRenewed::ClockStopped)));
+            }
         };
         let Some(version) = self.version_to_serve(&judged, kept, clock, turn)? else {
             return Ok(None);
         };
-        // Judged before the first write, so no hold ends for a version that cannot serve.
-        let set = self.set_of(&judged.published, version.zone());
-        set.map_err(|error| not_done(End::Refused(NotRenewed::NotTaken(error))))?;
+        // Judged before the first write, so no hold ends for a version that cannot serve. With no
+        // server, the next start judges the zone against the others.
+        if let Some(published) = &judged.published {
+            let set = self.set_of(published, version.zone());
+            set.map_err(|error| not_done(End::Refused(NotRenewed::NotTaken(error))))?;
+        }
         self.carry_out(ask, kept, judged, version, clock).map(Some)
     }
 
@@ -322,9 +381,6 @@ impl Locked<'_> {
         turn: &Turn<'_>,
     ) -> Result<Option<Judged>, OverrideError> {
         let apex = apex.clone().into_owned();
-        let Some(live) = &self.live else {
-            return Err(OverrideError::Refused(String::from("no server runs")));
-        };
         let mut stands = self.stands_again(&apex, taken)?;
         let revision = stands.noted.revision;
         let named = self.named_at(&apex, revision);
@@ -352,6 +408,9 @@ impl Locked<'_> {
         let (source, key, head) = (Arc::clone(source), key.clone(), *head);
         stands.records = records;
         stands.named = Some(named);
+        if self.live.is_none() {
+            stands.times = self.served_times(&stands).map_err(OverrideError::Unknown)?;
+        }
         stands
             .judge(OverrideWay::Serve)
             .map_err(OverrideError::Refused)?;
@@ -372,7 +431,7 @@ impl Locked<'_> {
         }
         Ok(Some(Judged {
             id,
-            published: live.snapshot(),
+            published: self.live.as_ref().map(|live| live.snapshot()),
             source,
             key,
             head,
@@ -390,7 +449,7 @@ impl Locked<'_> {
         &self,
         judged: &Judged,
         kept: &mut Kept,
-        clock: &SharedClock,
+        clock: Told<'_>,
         turn: &Turn<'_>,
     ) -> Result<Option<Version>, OverrideError> {
         let Judged {
@@ -407,7 +466,7 @@ impl Locked<'_> {
                 "too many signed zones wait for the write of their row",
             )));
         }
-        let at = self.signing_time(clock, None, &[], Ok).map_err(not_done)?;
+        let at = self.told(clock, &[], Ok).map_err(not_done)?;
         let root = &self.roots.state.path;
         if !kept.needs_new {
             // The proof of a file against its records reads both whole. Only the file that the row, the
@@ -418,9 +477,13 @@ impl Locked<'_> {
                 None => kept.needs_new = true,
             }
         }
+        let Some(published) = &judged.published else {
+            // It can end between the look of this turn and the look at the file.
+            return Err(OverrideError::Changed);
+        };
 
         let read = Read {
-            published: Arc::clone(&judged.published),
+            published: Arc::clone(published),
             zone: Arc::clone(source),
             policy: policy.clone(),
             row: row.cloned(),
@@ -440,14 +503,14 @@ impl Locked<'_> {
         takes.map_err(|error| not_done(not_made(error)))?;
         let takes = sizes.takes.clone().map_err(|error| not_made(error.into()));
         takes.map_err(not_done)?;
-        let room = judged.published.zones.room_for_version(id, size.records);
+        let room = published.zones.room_for_version(id, size.records);
         room.map_err(|error| not_done(End::Refused(NotRenewed::NoRoom(error.to_string()))))?;
 
         let input = RunInput {
             key: judged.key.clone(),
             source: Arc::clone(source),
             served: None,
-            before: shared(&judged.published, id).cloned(),
+            before: shared(published, id).cloned(),
             old: None,
             row: row.cloned(),
             keys: Arc::clone(keys),
@@ -455,7 +518,7 @@ impl Locked<'_> {
             scheme: source
                 .overrides()
                 .serial()
-                .unwrap_or_else(|| judged.published.server.zone_defaults().serial()),
+                .unwrap_or_else(|| published.server.zone_defaults().serial()),
             is_filed: false,
             change: Change::Release { audit: kept.audit },
             size,
@@ -504,7 +567,7 @@ impl Locked<'_> {
         kept: &Kept,
         judged: Judged,
         mut version: Version,
-        clock: &SharedClock,
+        clock: Told<'_>,
     ) -> Result<String, OverrideError> {
         let Judged {
             id,
@@ -529,6 +592,11 @@ impl Locked<'_> {
             shown: &shown,
             said: &said,
         };
+        if self.live.is_none() {
+            // The turn judged by a read of the file. The write below compares each fact again.
+            let held = self.hold_witness_stopped();
+            held.map_err(|error| OverrideError::Refused(error.to_string()))?;
+        }
         self.record_release(&row, now)?;
 
         let active = noted.revision;
@@ -557,7 +625,9 @@ impl Locked<'_> {
             version: Arc::clone(version.zone()),
             file: Arc::new(file),
             is_new: matches!(version, Version::New(_)),
-            source: shared(&published, &id).map_or_else(|| Arc::clone(&source), Arc::clone),
+            source: published
+                .and_then(|published| shared(&published, &id).cloned())
+                .unwrap_or_else(|| Arc::clone(&source)),
             room: match &mut version {
                 Version::Row(..) => None,
                 Version::New(new) => new.room.take().map(Arc::new),
@@ -658,17 +728,46 @@ impl Locked<'_> {
         OverrideError::Failed { command, problem }
     }
 
+    /// Ask `clock` for a time of a signature and run `f` with it. A clock that a server runs is held
+    /// until `f` returns, and with the server stopped nothing else moves one.
+    fn told<T>(
+        &self,
+        clock: Told<'_>,
+        since: &[SigningTime],
+        f: impl FnOnce(SigningTime) -> Result<T, End>,
+    ) -> Result<T, End> {
+        let host = match clock {
+            Told::By(clock) => return self.signing_time(clock, None, since, f),
+            Told::Stopped(host) => host,
+        };
+        let (sample, gate) = host();
+        let ask = zone_store::zone_clock::Ask {
+            newest_inception: None,
+            since,
+        };
+        match stopped_moment(&self.roots.state.path, sample, gate, ask).signing {
+            Ok(at) => f(at),
+            Err(why @ NoSigning::Gate(Clock::Wrong)) => {
+                refused(NotRenewed::NoTime(format!("{why}, then run {RESUME}")))
+            }
+            Err(why @ NoSigning::Held(_)) => refused(NotRenewed::NoTime(format!(
+                "{why}. Look at the clock of the host, then run {RESUME}"
+            ))),
+            Err(why) => refused(NotRenewed::Clock(why)),
+        }
+    }
+
     /// End the hold and move the row to `version`, inside one more look at the clock. The outer error
     /// says that nothing was written. The inner one says that this is not known.
     fn end_hold(
         &self,
         release: &SigningRelease<'_>,
         version: &Version,
-        clock: &SharedClock,
+        clock: Told<'_>,
         now: UnixSeconds,
     ) -> Result<Result<(), StoreError>, End> {
         let active = release.serve.judged_in.map(Revision::new);
-        self.signing_time(clock, None, &version.since(), |last| {
+        self.told(clock, &version.since(), |last| {
             if !version.times().hold_at(last.wall()) {
                 return refused(NotRenewed::NotMade(NotMade::Times));
             }

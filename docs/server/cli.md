@@ -72,6 +72,7 @@ one command's own.
 | `zone thaw`         | Works. The server reads the edit and thaws the zone             |
 | `zone clock resume` | Works. The server resumes its [zone clock](glossary.md#zone-clock)                        |
 | `zone signing show` | Works. It asks the server for the keys and the state of the signing |
+| `zone signing override` | Works. The server ends the hold of the name and serves the zone |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `zone journal settle-freeze` | Refused. It writes the journal and `state.sqlite`, which the server holds |
@@ -788,6 +789,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone freeze` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone thaw`   | A zone, by its directory under `zones/`          | `--serial-bump`                                                          |
 | `zone signing show` | A zone, by its directory under `zones/`    | `--json`                                                                 |
+| `zone signing override` | An apex                                    | `--serve`, `--leave` or `--delete-zone`, and `--confirm`                 |
 | `zone journal remake` | A zone, by its directory under `zones/`  | none                                                                     |
 | `zone journal cut` | A zone, by its directory under `zones/`     | `--at`                                                                   |
 | `zone journal settle-freeze` | A zone, by its directory under `zones/` | `--not-frozen` or `--frozen-at`                                  |
@@ -1313,6 +1315,38 @@ A later version can add a code, a state or a warning. The command prints a code 
 as it is, but it prints an unknown state of a DS record as `wait`. `--json` keeps each word of the
 server. A script must accept such a value in each field that holds a code. It must treat an unknown
 state of a DS record as `wait`.
+
+`zone signing override` ends the hold of a signed name. The server holds a name where nothing says
+which key the parent zone names, and the name then answers nothing. No program can know if the parent
+zone fits the key file, so a person decides.
+
+```bash
+tadoru zone signing override example.org --serve
+```
+
+The command prints what stands at the name: the hold, the zone, the last serial and the DS records of
+the key file. Then it prints the risk of the way. Compare the DS records with the ones of the parent
+zone first. If none of them fits, resolvers that check signatures refuse the zone.
+
+To go on, type the name. Any other text changes nothing. Without a terminal, for example in a script,
+the command needs the name in `--confirm`. The audit keeps what you saw.
+
+| Option          | What it does |
+| --------------- | ------------ |
+| `--serve`       | It ends the hold. The zone serves its last signed version, where that one is whole and in its time. If not, the server signs the zone again with the key file |
+| `--leave`       | It is for the end of the signing of the name. This version shows the lines and does not take this way |
+| `--delete-zone` | It is for a signed zone whose records do not read. This version shows the lines and does not take this way |
+
+While the server runs, the command asks it over the socket, so run it as the user of the server or as
+root. If something moved between the preview and the answer, nothing changes, and you run the command
+again. If the answer of the server is lost, the command asks for it again and does not act twice.
+
+With the server stopped, the command takes the lock of the state root until it ends. A server that you
+start in that time does not start. The command makes no signature then, so it can only serve the last
+signed version. If the zone needs a new one, start the server and run the command there. The command
+also reads the [zone clock](glossary.md#zone-clock). If that clock is in doubt, the command refuses.
+Look at the clock of the host, then run `tadoru zone clock resume`. The zone answers from the next
+start of the server.
 
 `zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new
 revision. The server makes such a checkpoint on its own once the journal of a zone passes its

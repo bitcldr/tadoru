@@ -499,6 +499,7 @@ fn arguments(line: &str) -> Vec<String> {
 fn runs_as_it_says(command: &config::PrintedCommand<'_>) {
     use config::PrintedCommand as Printed;
 
+    use crate::cli::zone_command::zone_signing::ZoneSigningCommand;
     use crate::cli::zone_command::{ZoneCommand, ZoneJournalCommand, ZoneWitnessCommand};
 
     let text = command.to_string();
@@ -514,13 +515,19 @@ fn runs_as_it_says(command: &config::PrintedCommand<'_>) {
         let name = |text| dns_proto::Name::from_text(text).unwrap();
         assert_eq!(name(read), name(apex), "{text}");
     };
-    // The commands of the signing come with a later task. This fails with them, and their rows then
-    // read the arguments as the others do.
-    let not_yet = |rest: &[&str]| {
-        assert_eq!(words[..3], ["tadoru", "zone", "signing"], "{text}");
-        assert_eq!(words[3..], *rest, "{text}");
-        let error = <crate::Args as clap::Parser>::try_parse_from(&words).unwrap_err();
-        assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
+    let overrides = |apex: &str, means: state::OverrideWay| match zone_command() {
+        ZoneCommand::Signing {
+            what:
+                ZoneSigningCommand::Override {
+                    apex: read,
+                    way,
+                    confirm: None,
+                },
+        } => {
+            same(&read, apex);
+            assert_eq!(way.of(), means, "{text}");
+        }
+        read => panic!("{text}: {read:?}"),
     };
     match command {
         Printed::Raise {
@@ -565,15 +572,15 @@ fn runs_as_it_says(command: &config::PrintedCommand<'_>) {
             } => assert_eq!(zone::ZoneId::new(&read).as_ref(), Ok(*zone), "{text}"),
             read => panic!("{text}: {read:?}"),
         },
-        Printed::Import => not_yet(&["import"]),
-        Printed::Serve { apex } => {
-            same(&words[4], apex);
-            not_yet(&["override", &words[4], "--serve"]);
+        // The import comes with a later task. This fails with it, and the row then reads the arguments
+        // as the others do.
+        Printed::Import => {
+            assert_eq!(words, ["tadoru", "zone", "signing", "import"], "{text}");
+            let error = <crate::Args as clap::Parser>::try_parse_from(&words).unwrap_err();
+            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
         }
-        Printed::Leave { apex } => {
-            same(&words[4], apex);
-            not_yet(&["override", &words[4], "--leave"]);
-        }
+        Printed::Serve { apex } => overrides(apex, state::OverrideWay::Serve),
+        Printed::Leave { apex } => overrides(apex, state::OverrideWay::Leave),
         Printed::Move { from, to } => assert_eq!(words, ["mv", "-n", "--", from, to]),
     }
 }

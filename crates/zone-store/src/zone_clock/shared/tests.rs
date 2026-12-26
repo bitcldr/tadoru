@@ -337,6 +337,65 @@ fn the_stopped_resume_refuses_or_ends_the_hold() {
     }
 }
 
+/// What a stopped server says of a signature is what a start finds, and the file keeps its bytes.
+/// Breaks: the look begins a clock, which writes the mark. A missing file is a new clock. The time of
+/// the file is not asked.
+#[test]
+fn a_stopped_look_judges_as_a_start_and_writes_nothing() {
+    use super::super::{Cause, NoSigning};
+    type Make = fn(&Path, &Host);
+    let clean: Make = |dir, host| {
+        let _ = resume_stopped(dir, host.reading(), Synchronized).unwrap();
+    };
+    let running: Make = |dir, host| {
+        let (clock, _) = ZoneClock::start(dir, host.reading(), Reliance::Nothing);
+        drop(clock);
+    };
+    let kept: Make = |dir, host| held(dir, host).stop().unwrap().unwrap();
+    let missing: Make = |_, _| {};
+    let damaged: Make = |dir, _| std::fs::write(dir.join(FILE), "version = 1\ntime =").unwrap();
+    let (later, back) = (3_600, -600);
+    let held_by = |cause| Err(NoSigning::Held(cause));
+    for (name, make, moves, gate, expected) in [
+        ("clean", clean, later, Assumed, Ok(())),
+        ("behind", clean, back, Synchronized, held_by(Cause::Gap)),
+        ("no floor", clean, later, Wrong, Err(NoSigning::Gate(Wrong))),
+        ("running", running, later, Assumed, Ok(())),
+        ("stepped", kept, later, Assumed, held_by(Cause::Forward)),
+        ("stepped", kept, later, Synchronized, Ok(())),
+        ("missing", missing, later, Assumed, held_by(Cause::Lost)),
+        ("missing", missing, later, Synchronized, Ok(())),
+        (
+            "damaged",
+            damaged,
+            later,
+            Synchronized,
+            held_by(Cause::Unread),
+        ),
+    ] {
+        let context = format!("{name} {gate:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let host = Host::new();
+        make(dir.path(), &host);
+        let before = std::fs::read(dir.path().join(FILE)).ok();
+        let seconds = T.checked_add_signed(moves).unwrap();
+        let sample = Reading::new(at(seconds), Duration::from_secs(5_000));
+        let look = || stopped_moment(dir.path(), sample.into(), gate, Ask::default()).signing;
+        assert_eq!(look().map(|_| ()), expected, "{context}");
+        assert_eq!(
+            look().map(|time| time.wall()).ok(),
+            expected.ok().map(|()| at(seconds))
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join(FILE)).ok(),
+            before,
+            "{context}"
+        );
+        let made = std::fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(made, usize::from(before.is_some()), "{context}");
+    }
+}
+
 /// The resume with the server stopped over a missing file, and over a damaged one, which goes
 /// aside.
 #[test]

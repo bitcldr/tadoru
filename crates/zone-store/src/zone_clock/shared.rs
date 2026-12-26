@@ -423,6 +423,17 @@ pub fn resume_stopped(
     Ok(resumed)
 }
 
+/// What the clock says of a signature with the server stopped, by the rules of a start on the file in
+/// `state_root` at `sample` under `gate`. The caller holds the lock of the state root. It writes
+/// nothing, so the next start finds the file as it was.
+///
+/// A missing file counts as lost: each start of a server writes one, and this asks only after a
+/// server ran.
+pub fn stopped_moment(state_root: &Path, sample: Sample, gate: Clock, ask: Ask<'_>) -> Moment {
+    let (clock, ..) = ZoneClock::found_in(state_root, sample, Reliance::RecordExpiry);
+    clock.moment(sample, gate.into(), ask, BootId::of_this_run(), boot::raw())
+}
+
 #[cfg(test)]
 mod tests;
 
