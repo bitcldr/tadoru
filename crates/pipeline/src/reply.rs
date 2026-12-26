@@ -448,9 +448,9 @@ pub(crate) fn written<'a>(
 /// whether each one that went in was judged.
 ///
 /// Two parts of a reply can hold other records for one set, which no validator checked as one.
-/// Where two zones signed them, as for the NSEC records of a name at a cut, the reply ends behind
-/// the last alias that the first zone gave there, and a resolver asks on from there. Else the reply
-/// is SERVFAIL.
+/// Where two zones signed them, as for the NSEC records of a name at a cut, the reply ends right
+/// behind the alias whose proof holds the first part, and a resolver asks on from there. Else the
+/// reply is SERVFAIL.
 #[cold]
 fn add_hops(answer: &mut Answer<'_>, mut hops: HopProofs) -> bool {
     if !matches!(
@@ -467,11 +467,13 @@ fn add_hops(answer: &mut Answer<'_>, mut hops: HopProofs) -> bool {
     while let Err(clash) = &added
         && clash.two_zones
     {
-        let stays = cut_behind(&answer.records, clash);
-        if stays == answer.records.len() && answer.authorities.is_empty() {
+        let before = answer.records.len();
+        // Nothing stays with no alias to end at, and an empty NOERROR would deny the name.
+        if !cut_behind(&mut answer.records, clash)
+            || (answer.records.len() == before && answer.authorities.is_empty())
+        {
             break;
         }
-        answer.records.truncate(stays);
         answer.rcode = Rcode::NOERROR;
         answer.soa_line = None;
         answer.authorities = Vec::new();
@@ -499,50 +501,30 @@ fn add_hops(answer: &mut Answer<'_>, mut hops: HopProofs) -> bool {
     }
 }
 
-/// The count of the records of `records` that stay where the parts of `clash` cannot both go out:
-/// all up to the alias of the clash, and behind it each record that the zone of the clash speaks
-/// for.
-fn cut_behind(records: &[Record<'_>], clash: &Clash) -> usize {
-    let alias = records
-        .iter()
-        .position(|record| record.record_type() == clash.covered && record.name == clash.alias);
-    let Some(alias) = alias else {
-        return records.len();
+/// Cut `records` right behind the alias of `clash` and the signatures over it, and say whether that
+/// alias is there.
+///
+/// The alias stays whatever signed it, because an empty NOERROR would deny the name. Nothing behind
+/// it stays, whoever signed it: the proof of a later alias can be in the authority section, which
+/// goes. A resolver asks on from the target. Review found both faults, each with AD set.
+fn cut_behind(records: &mut Vec<Record<'_>>, clash: &Clash) -> bool {
+    let of_alias = |record: &Record<'_>| {
+        let rtype = match &record.rdata {
+            RData::Rrsig(rrsig) => rrsig.type_covered(),
+            _ => record.record_type(),
+        };
+        rtype == clash.covered && record.name == clash.alias
     };
-    records
-        .iter()
-        .skip(alias)
-        .position(|record| !signed_by(record, records, &clash.zone))
-        .map_or(records.len(), |other| alias + other)
-}
-
-/// Whether `zone` speaks for `record` of the answer section `records`: it signed the set of the
-/// record, or the record is the alias that a DNAME of the zone made.
-fn signed_by(record: &Record<'_>, records: &[Record<'_>], zone: &Name<'_>) -> bool {
-    let signer = |owner: &Name<'_>, covered: RecordType| {
-        records.iter().find_map(|held| match &held.rdata {
-            RData::Rrsig(rrsig) if held.name == *owner && rrsig.type_covered() == covered => {
-                Some(rrsig.signer_name())
-            }
-            _ => None,
-        })
+    let is_alias = |record: &Record<'_>| record.record_type() == clash.covered && of_alias(record);
+    let Some(alias) = records.iter().position(is_alias) else {
+        return false;
     };
-    let rtype = match &record.rdata {
-        RData::Rrsig(rrsig) => return rrsig.signer_name() == zone,
-        _ => record.record_type(),
-    };
-    match signer(&record.name, rtype) {
-        Some(signer) => signer == zone,
-        None => {
-            rtype == RecordType::CNAME
-                && records.iter().any(|dname| {
-                    dname.record_type() == RecordType::DNAME
-                        && dname.name != record.name
-                        && record.name.is_subdomain_of(&dname.name)
-                        && signer(&dname.name, RecordType::DNAME) == Some(zone)
-                })
-        }
-    }
+    let mut at = 0;
+    records.retain(|record| {
+        at += 1;
+        at <= alias + 1 || of_alias(record)
+    });
+    true
 }
 
 /// The authority records a judged positive answer keeps: the proof of each set that a wildcard
@@ -957,4 +939,5 @@ pub(crate) fn refused_header(query: &[u8]) -> [u8; 12] {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;

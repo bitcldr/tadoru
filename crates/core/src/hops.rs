@@ -4,6 +4,7 @@
 //! records that show how a wildcard made an earlier alias stand beside the alias until the reply is
 //! written.
 
+use std::collections::HashSet;
 use std::time::Instant;
 
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
@@ -60,23 +61,27 @@ impl Additions {
 /// Two parts of one reply that hold other records for one set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Clash {
-    /// The signer of the part that comes first in the chain.
+    /// A signer of the part that comes first in the chain, for the log and the metric. Where the
+    /// parts are of one zone, it signed both. Of several, it is the longest name at or above the
+    /// owner of the set, because no other zone can sign the set. The root where there is none.
     pub zone: Name<'static>,
     /// The alias of the proof whose part that is, or of the proof that differs from the authority
     /// section, which belongs to the end of the chain.
     pub alias: Name<'static>,
     /// The type of that alias.
     pub covered: RecordType,
-    /// Whether another zone signed the other part.
+    /// Whether another zone signed the other part: the two have no signer in common.
     pub two_zones: bool,
 }
 
-/// The signer of the first signature of `records`.
-fn signer<'r>(records: impl IntoIterator<Item = &'r Record<'r>>) -> Option<Name<'static>> {
-    records.into_iter().find_map(|record| match &record.rdata {
-        RData::Rrsig(rrsig) => Some(rrsig.signer_name().clone().into_owned()),
+/// The zones that the signatures of `records` name. A hash set, because a set can carry some
+/// hundreds of signatures.
+fn signers<'r>(records: impl IntoIterator<Item = &'r Record<'r>>) -> HashSet<&'r Name<'r>> {
+    let signer = |record: &'r Record<'r>| match &record.rdata {
+        RData::Rrsig(rrsig) => Some(rrsig.signer_name()),
         _ => None,
-    })
+    };
+    records.into_iter().filter_map(signer).collect()
 }
 
 /// The set that `record` belongs to: its owner, its class and its type, or the type that a
@@ -234,12 +239,15 @@ impl HopProofs {
                     continue;
                 }
                 {
-                    let new = signer(&whole);
-                    let old = signer(before.iter().copied());
+                    let new = signers(&whole);
+                    let old = signers(before.iter().copied());
                     // A part of `held` is the end of the chain, so the alias of this proof is
                     // before it.
                     let from_held = held.iter().any(|record| set_of(record) == key);
-                    let two_zones = new.is_some() && old.is_some() && new != old;
+                    // One signer in common makes the two parts of one zone, wherever it stands
+                    // among the others.
+                    let common = !new.is_disjoint(&old);
+                    let two_zones = !new.is_empty() && !old.is_empty() && !common;
                     // The proofs are in the order of the chain, so the first that holds this set
                     // is the one that put it in.
                     let earlier = match two_zones && !from_held {
@@ -247,11 +255,18 @@ impl HopProofs {
                         false => None,
                     };
                     let (first, hop) = match earlier {
-                        Some(earlier) => (old, earlier),
-                        None => (new, proof),
+                        Some(earlier) => (&old, earlier),
+                        None => (&new, proof),
                     };
+                    // The names above one owner are nested, so the last in canonical order is the
+                    // longest.
+                    let zone = first
+                        .iter()
+                        .filter(|signer| key.0.is_subdomain_of(signer))
+                        .filter(|signer| !common || new.contains(*signer) && old.contains(*signer))
+                        .max_by(|one, other| one.canonical_cmp(other));
                     return Err(Clash {
-                        zone: first.unwrap_or_else(Name::root),
+                        zone: zone.map_or_else(Name::root, |zone| (*zone).clone().into_owned()),
                         alias: hop.owner.clone(),
                         covered: hop.covered,
                         two_zones,

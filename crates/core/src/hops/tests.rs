@@ -234,3 +234,115 @@ fn other_signatures_of_one_set_are_no_clash() {
     let added = held.additions(&[]).unwrap();
     assert_eq!(added.records, [set, signature]);
 }
+
+/// The set of `denial` with a signature by each of `signers`, in their order.
+fn signed_by_all(denial: &Record<'static>, signers: &[&str]) -> Vec<Record<'static>> {
+    let mut records = vec![denial.clone()];
+    records.extend(
+        signers
+            .iter()
+            .map(|signer| signed(denial, signer)[1].clone()),
+    );
+    records
+}
+
+/// A proof of the alias at `owner` whose one set is `denial`, signed by each of `signers`.
+fn proof_by_all(owner: &str, denial: &Record<'static>, signers: &[&str]) -> HopProof {
+    let mut records = signed_by_all(denial, signers);
+    let signatures = records.split_off(1);
+    let set = RecordSet::new(records).unwrap();
+    let set = set.with_signatures(signatures).unwrap();
+    HopProof {
+        sets: Evidence::new(vec![set], Vec::new()).unwrap(),
+        ..proof(owner, true, &[])
+    }
+}
+
+/// A foreign signature does not change what a clash says, first or last, in the first part, in the
+/// other part, or in both. Each row holds the signers of the two parts, the zone of the clash and
+/// whether two zones made it.
+#[test]
+fn a_foreign_signature_changes_no_clash_first_or_last() {
+    let one = nsec("c.example", "d.example");
+    let other = nsec("c.example", "e.c.example");
+    let rows: [(&[&str], &[&str], bool); 8] = [
+        // One zone, and a foreign signature on one part.
+        (&["foreign.test", "example"], &["example"], false),
+        (&["example"], &["foreign.test", "example"], false),
+        // One zone, and other foreign signatures on each part.
+        (
+            &["foreign.test", "example"],
+            &["other.test", "example"],
+            false,
+        ),
+        // One zone, and a longer name above the set on one part, which did not sign the other.
+        (&["c.example", "example"], &["example"], false),
+        // Two zones.
+        (&["foreign.test", "example"], &["c.example"], true),
+        (&["example"], &["foreign.test", "c.example"], true),
+        (
+            &["foreign.test", "example"],
+            &["other.test", "c.example"],
+            true,
+        ),
+        // The foreign name is longer than the name of the zone.
+        (&["a.b.foreign.test", "example"], &["c.example"], true),
+    ];
+    let turned = |signers: &[&'static str]| signers.iter().rev().copied().collect::<Vec<_>>();
+    for (first, last, two_zones) in rows {
+        for first in [first.to_vec(), turned(first)] {
+            for last in [last.to_vec(), turned(last)] {
+                let row = format!("{first:?} {last:?}");
+                // The other part is the authority section, and then the proof of a later alias.
+                let held = proofs(&[proof_by_all("x.example", &one, &first)]);
+                let end = held.additions(&signed_by_all(&other, &last)).unwrap_err();
+                let held = proofs(&[
+                    proof_by_all("x.example", &one, &first),
+                    proof_by_all("y.c.example", &other, &last),
+                ]);
+                let hop = held.additions(&[]).unwrap_err();
+                for clash in [&end, &hop] {
+                    assert_eq!(clash.two_zones, two_zones, "{row}");
+                    assert_eq!(clash.zone, name("example"), "{row}");
+                }
+                assert_eq!(end.alias, name("x.example"), "{row}");
+                // Where one zone made both, the alias is that of the proof that did not fit.
+                let alias = if two_zones {
+                    "x.example"
+                } else {
+                    "y.c.example"
+                };
+                assert_eq!(hop.alias, name(alias), "{row}");
+            }
+        }
+    }
+}
+
+/// A part with no signature is no part of another zone.
+#[test]
+fn a_part_with_no_signature_makes_no_second_zone() {
+    let one = nsec("c.example", "d.example");
+    let other = nsec("c.example", "e.c.example");
+    let held = proofs(&[proof_by_all(
+        "x.example",
+        &one,
+        &["foreign.test", "example"],
+    )]);
+    let clash = held.additions(std::slice::from_ref(&other)).unwrap_err();
+    assert_eq!((clash.zone, clash.two_zones), (name("example"), false));
+    let held = proofs(&[proof("x.example", true, &[one])]);
+    let clash = held.additions(&signed(&other, "example")).unwrap_err();
+    assert_eq!((clash.zone, clash.two_zones), (Name::root(), false));
+}
+
+/// Where no signer can be of the set, the clash names no zone.
+#[test]
+fn a_clash_with_no_signer_above_the_set_names_no_zone() {
+    let one = nsec("c.example", "d.example");
+    let other = nsec("c.example", "e.c.example");
+    for signers in [["a.test", "b.test"], ["b.test", "a.test"]] {
+        let held = proofs(&[proof_by_all("x.example", &one, &signers)]);
+        let clash = held.additions(&signed(&other, "example")).unwrap_err();
+        assert_eq!((clash.zone, clash.two_zones), (Name::root(), true));
+    }
+}
