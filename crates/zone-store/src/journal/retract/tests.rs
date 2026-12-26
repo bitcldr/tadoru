@@ -145,6 +145,32 @@ fn the_same_handle_appends_after_a_take_back() {
     }
 }
 
+/// An append of a signed zone that failed leaves the file as the failure left it, and the journal takes
+/// no append. The take-back then says that no frame is there.
+/// Break: the append cuts the file.
+#[test]
+fn a_signed_append_that_failed_leaves_the_file() {
+    for left in ["nothing", "half", "a whole frame"] {
+        let (_dir, zones, mut journal) = one_frame();
+        let (before, held) = (journal.before(), octets(&zones));
+        match left {
+            "nothing" => FAIL_NEXT_APPEND.set(true),
+            "half" => TEAR_NEXT_APPEND.set(true),
+            _ => FAIL_NEXT_SYNC.set(true),
+        }
+        let encoded = journal.encode(&[transaction(2)]).unwrap();
+        let (last, checksum) = encoded.last().unwrap();
+        assert_eq!(last, 2);
+        assert!(journal.append_signed(encoded).is_err(), "{left}");
+        assert_eq!(octets(&zones) != held, left != "nothing", "{left}");
+        assert!(journal.append(&transaction(2)).is_err(), "{left}");
+        journal.retract(&before).unwrap();
+        assert_eq!(octets(&zones), held, "{left}");
+        let encoded = journal.encode(&[transaction(2)]).unwrap();
+        assert_eq!(journal.append_signed(encoded).unwrap(), [checksum]);
+    }
+}
+
 /// Where a call fails, the journal takes no append, whatever the append before it left, and the next
 /// try makes all three calls again.
 /// Breaks: the tail stays as it was over the calls. The tail is cleared before the calls.

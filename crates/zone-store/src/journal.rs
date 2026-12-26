@@ -727,6 +727,24 @@ impl Journal {
     /// transaction where the disk lets it, and a crash can leave any prefix of the group on the
     /// disk, whole frames and a short one after them.
     pub fn append_encoded(&mut self, group: Encoded) -> Result<Vec<[u8; 32]>, JournalFileError> {
+        self.append_group(group, true)
+    }
+
+    /// [`Journal::append_encoded`], where an error of the write or the sync leaves the file as it is.
+    /// It then can hold the group, a part of it, or none of it, and only [`Journal::retract`] says
+    /// that none is there. A cut here hides the group from a later look and proves nothing: its own
+    /// sync can fail too, and the disk then holds the long file.
+    pub fn append_signed(&mut self, group: Encoded) -> Result<Vec<[u8; 32]>, JournalFileError> {
+        self.append_group(group, false)
+    }
+
+    /// Append `group`. Where the write or the sync fails, `cuts` says whether the file goes back to
+    /// the last whole transaction.
+    fn append_group(
+        &mut self,
+        group: Encoded,
+        cuts: bool,
+    ) -> Result<Vec<[u8; 32]>, JournalFileError> {
         if self.tail != Tail::None {
             return Err(JournalFileError::Tail {
                 path: self.path.clone(),
@@ -785,7 +803,7 @@ impl Journal {
         if let Err((stage, source)) = written {
             self.tail = Tail::Unknown;
             // A test keeps the tail as a crash right after the failure keeps it.
-            if !hooks::keeps_the_tail() {
+            if cuts && !hooks::keeps_the_tail() {
                 let _ = self
                     .file
                     .set_len(self.end)
@@ -817,6 +835,11 @@ impl Encoded {
     /// The octets of the frames, in their order.
     pub fn octets(&self) -> &[u8] {
         &self.bytes
+    }
+
+    /// The sequence and the checksum of the last frame.
+    pub fn last(&self) -> Option<(u64, [u8; 32])> {
+        self.checksums.last().map(|checksum| (self.last, *checksum))
     }
 }
 
