@@ -1,0 +1,419 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+use dns_proto::Name;
+use zone::ZoneId;
+
+use super::*;
+
+const NO_WAIT: Duration = Duration::from_millis(300);
+/// Longer than each wait of a test that works.
+const LONG: Duration = Duration::from_secs(20);
+
+fn small(budget: usize, alone_after: Duration) -> Admission {
+    Admission::with(Limits {
+        budget,
+        alone_after,
+        kept_for: Duration::from_secs(60),
+        kept_octets: 512,
+    })
+}
+
+fn wants(keeps: usize, works: usize) -> RunRoom {
+    RunRoom { keeps, works }
+}
+
+fn soon() -> Until {
+    Until {
+        deadline: Some(Instant::now() + NO_WAIT),
+    }
+}
+
+fn long() -> Until {
+    Until {
+        deadline: Some(Instant::now() + LONG),
+    }
+}
+
+fn pass(of: &Admission, asker: Asker, octets: usize, until: Until) -> Result<Pass, NoPass> {
+    of.pass(asker, None, wants(octets, 0), until)
+}
+
+fn version() -> Arc<Zone> {
+    let text = "@ 300 IN SOA ns admin 1 3600 600 604800 300\n@ 300 IN NS ns.example.\n";
+    let apex = Name::from_text("home.arpa").unwrap();
+    Arc::new(Zone::read(ZoneId::new("home-arpa").unwrap(), apex, text).unwrap())
+}
+
+/// Wait until the state is as `is` says.
+fn until_state(of: &Admission, is: impl Fn(&State) -> bool) {
+    let end = Instant::now() + LONG;
+    while !is(&of.0.state()) {
+        assert!(Instant::now() < end, "{:?}", of.0.state());
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+/// Nothing is taken and nobody waits.
+fn assert_empty(of: &Admission) {
+    let state = of.0.state();
+    let counts = (state.used, state.passes, state.commands, state.updates);
+    assert_eq!(counts, (0, 0, 0, 0));
+    assert!(state.queue.is_empty() && state.for_ticket.is_empty() && state.for_place.is_empty());
+    assert!(!state.placed);
+}
+
+/// The two numbers that were decided, on a build of each width.
+#[test]
+fn the_threshold_is_two_and_a_half_gibibytes_and_a_minute() {
+    assert_eq!(LIMITS.budget as u64, 5 << 29);
+    assert_eq!(LIMITS.alone_after, Duration::from_secs(60));
+}
+
+/// Nobody passes the queue: with room free for a small one, a caller that asks now gets nothing while
+/// a large one waits, and a small one that waits comes after it. Breaks: `try_pass` with no look at
+/// the queue; a waiter with no look at who is first.
+#[test]
+fn nobody_passes_the_first_one_in_the_queue() {
+    let of = small(100, LONG);
+    let first = pass(&of, Asker::Renewal, 60, soon()).unwrap();
+    let order = Mutex::new(Vec::new());
+    thread::scope(|scope| {
+        let ask = |octets| {
+            let (of, order) = (&of, &order);
+            scope.spawn(move || {
+                let _pass = pass(of, Asker::Renewal, octets, long()).unwrap();
+                order.lock().unwrap().push(octets);
+            });
+        };
+        ask(90);
+        until_state(&of, |state| state.queue.len() == 1);
+        ask(10);
+        until_state(&of, |state| state.queue.len() == 2);
+        assert!(of.try_pass(Asker::Command, None, wants(10, 0)).is_err());
+        assert_eq!(
+            pass(&of, Asker::Renewal, 1, soon()).unwrap_err(),
+            NoPass::Late
+        );
+        assert!(order.lock().unwrap().is_empty());
+        drop(first);
+    });
+    assert_eq!(*order.lock().unwrap(), [90, 10]);
+    assert_empty(&of);
+    drop(of.try_pass(Asker::Command, None, wants(10, 0)).unwrap());
+    assert_empty(&of);
+}
+
+/// The first one in the queue starts above the threshold once its minute passed, beside a version that
+/// a reader holds, and never beside another pass. Breaks: no such rule; the rule with no look at the
+/// passes.
+#[test]
+fn the_first_one_starts_alone_after_its_time() {
+    let of = small(100, NO_WAIT);
+    let read = version();
+    assert!(of.retire(Arc::clone(&read), 90, Instant::now()).is_empty());
+    let asked = Instant::now();
+    let pass = self::pass(&of, Asker::Renewal, 200, long()).unwrap();
+    assert!(asked.elapsed() >= NO_WAIT);
+    assert_eq!(of.0.state().used, 290);
+    let until = Until {
+        deadline: Some(Instant::now() + 3 * NO_WAIT),
+    };
+    assert_eq!(
+        self::pass(&of, Asker::Update, 1, until).unwrap_err(),
+        NoPass::Late
+    );
+    drop(pass);
+    // With nothing beside it, a run above the threshold waits for nothing.
+    let of = small(100, LONG);
+    drop(self::pass(&of, Asker::Renewal, 200, soon()).unwrap());
+    assert_empty(&of);
+}
+
+/// The ninth caller is refused at once where it is a command, and waits where it is an update. Updates
+/// have at most four tickets, so four commands find one beside six updates. An update that waits comes
+/// before a later command. Breaks: an update counts as a command; no bound for updates; a command
+/// waits; a command passes an update.
+#[test]
+fn a_ninth_command_is_refused_and_an_update_waits() {
+    let of = small(1_000, LONG);
+    let take = |asker| of.try_pass(asker, None, wants(1, 0));
+    let updates: Vec<Pass> = (0..UPDATE_TICKETS)
+        .map(|_| take(Asker::Update).unwrap())
+        .collect();
+    assert!(take(Asker::Update).is_err());
+    let got = AtomicUsize::new(0);
+    thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                let pass = pass(&of, Asker::Update, 1, long()).unwrap();
+                got.fetch_add(1, Ordering::SeqCst);
+                drop(pass);
+            });
+        }
+        until_state(&of, |state| state.for_ticket.len() == 2);
+        let commands: Vec<Pass> = (0..4)
+            .map(|_| pass(&of, Asker::Command, 1, soon()).unwrap())
+            .collect();
+        assert_eq!(
+            pass(&of, Asker::Command, 1, long()).unwrap_err(),
+            NoPass::Busy
+        );
+        assert!(pass(&of, Asker::Renewal, 1, soon()).is_ok());
+        assert_eq!(got.load(Ordering::SeqCst), 0);
+        drop(updates);
+        until_state(&of, |_| got.load(Ordering::SeqCst) == 2);
+        drop(commands);
+    });
+    assert_empty(&of);
+    // An update waits with each ticket taken by a command, and the free one is not for a command.
+    let mut commands: Vec<Pass> = (0..TICKETS)
+        .map(|_| take(Asker::Command).unwrap())
+        .collect();
+    let mut state = of.0.state();
+    state.for_ticket.insert(u64::MAX);
+    drop(state);
+    commands.pop();
+    assert_eq!(
+        pass(&of, Asker::Command, 1, soon()).unwrap_err(),
+        NoPass::Busy
+    );
+    of.0.state().for_ticket.clear();
+    assert!(pass(&of, Asker::Command, 1, soon()).is_ok());
+}
+
+/// The place is one, and the passes get it in their order, whoever asks first. Breaks: no look at the
+/// place; the order of asking.
+#[test]
+fn one_run_has_the_place_and_the_oldest_pass_is_next() {
+    let of = small(100, LONG);
+    let [first, second, third] = [(); 3].map(|()| pass(&of, Asker::Renewal, 1, soon()).unwrap());
+    let place = first.place(soon()).unwrap();
+    assert!(matches!(second.place(soon()), Err(NoPass::Late)));
+    let order = Mutex::new(Vec::new());
+    thread::scope(|scope| {
+        for (at, pass) in [(3, &third), (2, &second)] {
+            let (of, order) = (&of, &order);
+            scope.spawn(move || {
+                let _place = pass.place(long()).unwrap();
+                order.lock().unwrap().push(at);
+            });
+            until_state(of, |state| state.for_place.len() == 4 - at);
+        }
+        drop(place);
+    });
+    assert_eq!(*order.lock().unwrap(), [2, 3]);
+    drop((first, second, third));
+    assert_empty(&of);
+}
+
+/// A ticket, a place in each queue, a pass and the place of a run come back after a deadline, a panic
+/// and a stop, and after a stop each waiter wakes. Breaks: leave out the drop of one guard; a stop that
+/// wakes nobody; a stop that a later caller does not see.
+#[test]
+fn each_guard_comes_back() {
+    let of = small(100, LONG);
+    let updates: Vec<Pass> = (0..UPDATE_TICKETS)
+        .map(|_| pass(&of, Asker::Update, 25, soon()).unwrap())
+        .collect();
+    // A deadline in the queue of the tickets, of the room and of the place.
+    let held = updates[0].place(soon()).unwrap();
+    assert_eq!(
+        pass(&of, Asker::Update, 1, soon()).unwrap_err(),
+        NoPass::Late
+    );
+    assert_eq!(
+        pass(&of, Asker::Command, 1, soon()).unwrap_err(),
+        NoPass::Late
+    );
+    assert!(matches!(updates[1].place(soon()), Err(NoPass::Late)));
+    let before = format!("{:?}", of.0.state());
+    assert!(of.0.state().for_place.is_empty() && of.0.state().queue.is_empty());
+    assert_eq!(of.0.state().commands, 0, "{before}");
+    // A stop with one waiter in each queue.
+    let asked = Instant::now();
+    thread::scope(|scope| {
+        let waits = [
+            scope.spawn(|| pass(&of, Asker::Update, 1, long()).unwrap_err()),
+            scope.spawn(|| pass(&of, Asker::Command, 1, long()).unwrap_err()),
+            scope.spawn(|| updates[1].place(long()).unwrap_err()),
+        ];
+        until_state(&of, |state| {
+            state.for_ticket.len() + state.queue.len() + state.for_place.len() == 3
+        });
+        of.stop();
+        of.stop();
+        for wait in waits {
+            assert_eq!(wait.join().unwrap(), NoPass::Stopping);
+        }
+    });
+    assert!(asked.elapsed() < LONG / 2);
+    assert_eq!(
+        pass(&of, Asker::Renewal, 1, long()).unwrap_err(),
+        NoPass::Stopping
+    );
+    assert!(of.try_pass(Asker::Renewal, None, wants(0, 0)).is_err());
+    drop(held);
+    drop(updates);
+    assert_empty(&of);
+
+    let of = small(100, LONG);
+    let run = of.clone();
+    let panicked = thread::spawn(move || {
+        let pass = pass(&run, Asker::Command, 100, soon()).unwrap();
+        let _place = pass.place(soon()).unwrap();
+        panic!("a run");
+    });
+    assert!(panicked.join().is_err());
+    assert_empty(&of);
+}
+
+/// A finished version takes its share out of the pass, and holds it until it goes. A pass that does not
+/// cover the need gives all back but its ticket. Breaks: the share counts twice; `into_ticket` keeps
+/// the room; the ticket goes with the pass.
+#[test]
+fn a_version_takes_its_share_out_of_the_pass() {
+    let of = small(100, LONG);
+    let mut pass = of
+        .pass(Asker::Command, None, wants(60, 30), soon())
+        .unwrap();
+    assert!(pass.covers(wants(60, 30)));
+    assert!(!pass.covers(wants(61, 30)) && !pass.covers(wants(60, 31)));
+    let made = pass.keeps.split(40);
+    assert_eq!((made.octets(), of.0.state().used), (40, 90));
+    assert!(!pass.covers(wants(60, 30)) && pass.covers(wants(20, 30)));
+    let ticket = pass.into_ticket();
+    assert_eq!(of.0.state().used, 40);
+    assert_eq!(of.0.state().commands, 1);
+    let again = of
+        .pass(Asker::Command, Some(ticket), wants(60, 0), soon())
+        .unwrap();
+    assert_eq!(of.0.state().commands, 1);
+    let refused = of.try_pass(Asker::Command, Some(again.into_ticket()), wants(61, 0));
+    drop(refused.unwrap_err().unwrap());
+    drop(made);
+    assert_empty(&of);
+}
+
+/// A version before counts for as long as a reader holds it, and it keeps a reference of its own for a
+/// minute. Eight are kept, and as many octets as the bound. One that is too large alone goes at once,
+/// takes no other with it, and counts while it is read. Breaks: the count ends with the reference
+/// here; no bound of the count, or of the octets; the large one pushes the others out.
+#[test]
+fn a_version_before_counts_until_nobody_reads_it() {
+    let of = small(1_000, LONG);
+    let start = Instant::now();
+    let second = Duration::from_secs(1);
+    let read = version();
+    assert!(of.retire(Arc::clone(&read), 100, start).is_empty());
+    let (gone, next) = of.retired(start + 59 * second);
+    assert!(gone.is_empty());
+    assert_eq!(next, Some(start + 60 * second));
+    assert_eq!(Arc::strong_count(&read), 2);
+    let (gone, next) = of.retired(start + 60 * second);
+    assert_eq!((gone.len(), next), (1, None));
+    drop(gone);
+    assert_eq!(Arc::strong_count(&read), 1);
+    drop(of.retired(start + 90 * second));
+    assert_eq!(of.0.state().used, 100);
+    // A waiter sees the end of the reader with no signal.
+    let asked = Instant::now();
+    thread::scope(|scope| {
+        let waits = scope.spawn(|| pass(&of, Asker::Renewal, 950, long()).map(drop));
+        until_state(&of, |state| state.queue.len() == 1);
+        drop(read);
+        waits.join().unwrap().unwrap();
+    });
+    assert!(asked.elapsed() < LONG / 2);
+    assert_empty(&of);
+
+    let retire = |octets| of.retire(version(), octets, start).len();
+    for _ in 0..KEPT {
+        assert_eq!(retire(10), 0);
+    }
+    assert_eq!(retire(10), 1);
+    assert_eq!(retire(513), 1);
+    assert_eq!(of.0.state().kept.len(), KEPT);
+    assert_eq!(retire(502), KEPT - 1);
+    assert_eq!(of.0.state().kept_octets(), 512);
+    drop(of.retired(start + 60 * second));
+    drop(of.retired(start + 60 * second));
+    assert_empty(&of);
+}
+
+/// Random callers, one thread each, with random sizes, versions that outlive their pass, readers and
+/// callers that give up. All end, the count is zero at the end, and two passes together are never above
+/// the threshold with what else stands. Breaks: a room that is taken for each zone; a drop that does
+/// not give back; the rule for the first one left out, which ends no caller above the threshold beside
+/// a reader.
+#[test]
+fn every_caller_ends_and_gives_all_back() {
+    for seed in 1..=8_u64 {
+        let of = small(1_000, Duration::from_millis(20));
+        let running = AtomicUsize::new(0);
+        let live = Mutex::new(Vec::new());
+        thread::scope(|scope| {
+            for thread in 0..12_u64 {
+                let (of, running, live) = (&of, &running, &live);
+                scope.spawn(move || {
+                    let mut draw = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (thread + 1);
+                    let mut below = |limit: usize| {
+                        draw ^= draw << 13;
+                        draw ^= draw >> 7;
+                        draw ^= draw << 17;
+                        usize::try_from(draw % limit as u64).unwrap()
+                    };
+                    for _ in 0..12 {
+                        let asker = [Asker::Command, Asker::Update, Asker::Renewal][below(3)];
+                        let room = wants(below(900), below(400));
+                        let until = match below(4) {
+                            0 => Until {
+                                deadline: Some(Instant::now() + Duration::from_millis(3)),
+                            },
+                            _ => long(),
+                        };
+                        let mut pass = match of.pass(asker, None, room, until) {
+                            Ok(pass) => pass,
+                            Err(NoPass::Busy) if asker == Asker::Command => continue,
+                            Err(NoPass::Late) if until.deadline.unwrap() < Instant::now() => {
+                                assert!(until.deadline.unwrap().elapsed() < LONG / 2);
+                                continue;
+                            }
+                            Err(refused) => panic!("{refused}"),
+                        };
+                        let size = room.keeps + room.works;
+                        {
+                            let mut live = live.lock().unwrap();
+                            live.push(size);
+                            let all: usize = live.iter().sum();
+                            assert!(live.len() == 1 || all <= 1_000, "{live:?}");
+                        }
+                        let made = pass.keeps.split(room.keeps / 2);
+                        for _ in 0..below(3) {
+                            let place = pass.place(long()).unwrap();
+                            assert_eq!(running.fetch_add(1, Ordering::SeqCst), 0);
+                            running.fetch_sub(1, Ordering::SeqCst);
+                            drop(place);
+                        }
+                        {
+                            let mut live = live.lock().unwrap();
+                            let at = live.iter().position(|one| *one == size).unwrap();
+                            live.remove(at);
+                        }
+                        drop(pass);
+                        let read = version();
+                        let gone = of.retire(Arc::clone(&read), made.octets(), Instant::now());
+                        drop(made);
+                        drop(gone);
+                        thread::sleep(Duration::from_millis(below(3) as u64));
+                        drop(read);
+                    }
+                });
+            }
+        });
+        let end = Instant::now() + 2 * Duration::from_secs(60);
+        drop(of.retired(end));
+        drop(of.retired(end));
+        assert_empty(&of);
+    }
+}

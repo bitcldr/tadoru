@@ -1,5 +1,8 @@
 //! The signing of zones in the applier.
 
+// No run goes outside the lock yet: the runs come with the change that calls this.
+#[allow(dead_code)]
+mod admission;
 mod decided;
 mod end;
 pub(super) mod guard;
