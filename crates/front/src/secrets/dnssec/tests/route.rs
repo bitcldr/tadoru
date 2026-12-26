@@ -151,6 +151,7 @@ async fn the_answer_has_nothing_of_the_private_key() {
 }
 
 /// The token of a new account that can change `apex` and can view no other part.
+#[cfg(debug_assertions)]
 fn owner_of_one(state: &api::ApiState, apex: &str) -> String {
     use state::Grants;
     use tadoru_core::rights::Level;
@@ -182,12 +183,14 @@ fn owner_of_one(state: &api::ApiState, apex: &str) -> String {
     whole.expose().to_string()
 }
 
+#[cfg(debug_assertions)]
 fn with_keys(roots: &config::Roots, owner: &Arc<Owner>) -> config::ConfigManager {
     let manager = config::ConfigManager::open(roots).unwrap();
     config::with_key_files(manager, DnssecFiles::opener(Arc::clone(owner)))
 }
 
 /// A start of the server on `roots`, with the real key files.
+#[cfg(debug_assertions)]
 fn started(
     roots: &config::Roots,
     owner: &Arc<Owner>,
@@ -215,6 +218,7 @@ fn started(
 /// its zone, in any answer. A viewer of every zone and the socket read the whole reason.
 /// Breaks: the reason of a stop goes to each account as it is; the records and the export give it as it
 /// is; the viewer reads the fixed words.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_damaged_key_file_of_a_hidden_zone_is_not_named() {
     let (dir, before, owner) = served(&[("home", "home.arpa"), ("covert", "covert.test")]);

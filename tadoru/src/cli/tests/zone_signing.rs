@@ -1,5 +1,3 @@
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-
 use super::*;
 use crate::cli::tests::{adopted_with_zone, fake_roots, fake_server, http, problem};
 
@@ -27,6 +25,7 @@ fn octets(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
 #[cfg(debug_assertions)]
 fn put_key(roots: &Roots, name: &str, text: &[u8]) {
     use std::io::Write as _;
+    use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
     let directory = roots.state.path.join("secrets/dnssec/home-arpa");
     let mut builder = std::fs::DirBuilder::new();
     builder

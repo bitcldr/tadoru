@@ -1,4 +1,5 @@
 use axum::http::{Method, Request, StatusCode};
+#[cfg(debug_assertions)]
 use serde_json::Value;
 use tadoru_core::Role;
 use tadoru_core::rights::Level;
@@ -16,6 +17,7 @@ fn served() -> (tempfile::TempDir, ApiState) {
     (dir, state)
 }
 
+#[cfg(debug_assertions)]
 fn parsed(body: &str) -> Value {
     serde_json::from_str(body).unwrap()
 }
@@ -99,6 +101,7 @@ async fn a_hidden_zone_is_not_there() {
 /// While a change holds the lock, a read answers `signing-busy`, and the reads that wait take every
 /// place. The places come back once the lock is free. Breaks: the read has no time of its own; the
 /// place goes back with the request.
+#[cfg(debug_assertions)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_read_behind_a_change_says_busy() {
     let (_dir, state) = served();
@@ -176,6 +179,7 @@ async fn a_zone_deleted_during_the_read_is_not_there() {
 
 /// A read waits for a place inside its own time, so a place that comes back in that time gives the answer,
 /// and the route then answers 200. Break: a read with no free place is refused at once.
+#[cfg(debug_assertions)]
 #[tokio::test]
 async fn a_read_waits_for_a_place() {
     let (_dir, mut state) = served();
