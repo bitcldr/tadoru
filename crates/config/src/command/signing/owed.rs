@@ -24,7 +24,7 @@ use super::start::{STOP_FILES, names};
 use super::walk::{self, Waits};
 use crate::command::applying::Purpose;
 use crate::command::applying::owner::State;
-use crate::command::journal::updates::GenerationReplay;
+use crate::command::journal::updates::{GenerationReplay, THAW_NOT_APPENDED};
 use crate::command::witness::{CatalogMove, GenerationGate, apex_key};
 use crate::command::{CommandError, ConfigManager, Flipped, Locked};
 use crate::generation::{FileSet, manifest_of};
@@ -532,7 +532,9 @@ impl Locked<'_> {
         let Some(revision) = self.verified_current()? else {
             return Ok(());
         };
-        let is_of_files = |reason: &str| reason.starts_with(STOP_FILES);
+        // The second one is of a thaw whose frame came with the end of the change.
+        let is_of_files =
+            |reason: &str| reason.starts_with(STOP_FILES) || reason.starts_with(THAW_NOT_APPENDED);
         let served = live.snapshot();
         let is_behind = served.revision != revision
             || (served.zones.iter()).any(|zone| zone.explicit_stop().is_some_and(is_of_files));

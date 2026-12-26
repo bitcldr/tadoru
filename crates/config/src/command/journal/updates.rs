@@ -4296,7 +4296,7 @@ pub(in crate::command) enum Stop {
 
 /// The reason of the stop of a zone whose start could not append the thaw that its running
 /// generation commits.
-const THAW_NOT_APPENDED: &str =
+pub(in crate::command) const THAW_NOT_APPENDED: &str =
     "the thaw of its generation is not in its journal, and the start could not append it";
 
 impl Stop {
