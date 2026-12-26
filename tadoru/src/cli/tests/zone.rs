@@ -1584,6 +1584,7 @@ fn a_zone_thaw_that_the_journal_did_not_take_fails_and_says_so() {
     let applied = config::Applied {
         id: config::CommandId::new("zone-thaw:home-arpa:1").unwrap(),
         revision: Revision::new(7),
+        moved_serials: Vec::new(),
     };
     let error = thaw_said(
         &id,
@@ -1721,6 +1722,7 @@ fn a_zone_checkpoint_says_when_the_layout_of_the_file_was_lost() {
         checkpointed: config::Checkpointed::Made(config::Applied {
             id: config::CommandId::new("checkpoint:home-arpa".to_string()).unwrap(),
             revision: Revision::new(9),
+            moved_serials: Vec::new(),
         }),
         layout_kept,
         unserved: unserved.map(str::to_string),

@@ -21,7 +21,9 @@
 //! Where the process holds no serial witness, as a command of the command line with the server
 //! stopped, some cases need what nothing here holds, and the serial put back stays: a zone that the
 //! running revision does not hold, such as one deleted since, and a zone whose apex changed under
-//! its id, with a warning. The next start judges each zone against the witness.
+//! its id, with a warning. The next start judges each zone against the witness. The start cannot move
+//! the serial of a zone that the revision lists as unmarked, so the serve gate of the generation
+//! judges that one with the server stopped too (`witness/offline.rs`).
 //!
 //! Where the process holds the witness, the rollback counts from the row of the apex that it puts
 //! back. The served serials are then those of that apex, whatever the id of the zone that serves it
@@ -44,9 +46,15 @@ use super::witness::{Unmovable, unmoved_why};
 use crate::generation::{ConfigGeneration, FileSet};
 use settings::zones::Rewritten;
 
-/// What a rollback logs of the serial of one zone, once its generation is active.
+/// What a rollback says of the serial of one zone, once its generation is active.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum SerialNote {
+    /// The serial moved from `from` to `to`. The answer of the command holds it, and no log line.
+    Moved {
+        zone: zone::ZoneId,
+        from: Serial,
+        to: Serial,
+    },
     /// The serial moved to `serial`, and `records.zone` is the export of the zone, because its
     /// text cannot take the serial in place: an `$INCLUDE` line splits it, or it ends in a
     /// backslash that escapes nothing. The layout of the file is not kept.
@@ -71,9 +79,10 @@ pub(super) enum SerialNote {
 }
 
 impl SerialNote {
-    /// Write the note to the log, as a warning.
+    /// Write the note to the log, as a warning. A move is no warning.
     pub(super) fn log(&self) {
         match self {
+            Self::Moved { .. } => {}
             Self::Whole { zone, serial } => tracing::warn!(
                 zone = %zone,
                 serial = serial.value(),
@@ -115,7 +124,7 @@ impl SerialNote {
 impl ConfigManager {
     /// `files`, the file set of the revision that a rollback puts back over the running revision
     /// `current`, with the serial of each zone moved forward from the serials that it serves now,
-    /// by its scheme, at the time `now`, what to log of the serials, and, where the process holds
+    /// by its scheme, at the time `now`, what to say of the serials, and, where the process holds
     /// the serial witness, each zone that the rollback stops with the reason, because no serial
     /// can be chosen or its text cannot take it.
     pub(super) fn rollback_serials(
@@ -259,6 +268,13 @@ impl ConfigManager {
                             bounds.take(&records_of(&id), text, &files)?;
                             Ok(moved)
                         });
+                    if text.is_ok() {
+                        notes.push(SerialNote::Moved {
+                            zone: id.clone(),
+                            from: restored,
+                            to: next,
+                        });
+                    }
                     match text {
                         Ok(Rewritten::Kept(text)) => moved.push((id, text)),
                         Ok(Rewritten::Whole(text)) => {

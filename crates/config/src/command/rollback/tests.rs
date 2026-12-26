@@ -184,13 +184,16 @@ fn a_rollback_to_a_secondary_notes_no_serial() {
     assert!(!files.contains_key(&zone_file("records.zone")));
 }
 
-/// The notes of a rollback of `manager` to `to` at the time `now`, as it would make them.
+/// The notes that a rollback logs, of a rollback of `manager` to `to` at the time `now`, as it would make them.
 fn notes_of(manager: &super::ConfigManager, to: u64, now: i64) -> Vec<SerialNote> {
     let current = manager.generations.current().unwrap();
     let files = manager.files_of(Revision::new(to)).unwrap();
     manager
         .rollback_serials(files, current.map(Revision::value), now)
         .1
+        .into_iter()
+        .filter(|note| !matches!(note, SerialNote::Moved { .. }))
+        .collect()
 }
 
 /// A rollback of `manager` to `to` at 300, and the `records.zone` that it writes.

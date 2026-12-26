@@ -1609,7 +1609,7 @@ fn checkpoint_answered(id: &zone::ZoneId, answer: &crate::socket::Answer) -> Res
 /// revision first, as the next start serves it and with nothing written, so the checkpoint counts
 /// the room that the other zones with updates leave, and keeps the layout of the file where it
 /// fits. The audit records the user who ran it.
-fn checkpoint_zone(roots: &Roots, zone: &str) -> Result<(), String> {
+pub(super) fn checkpoint_zone(roots: &Roots, zone: &str) -> Result<(), String> {
     let id = zone_id(zone)?;
     let _claim = claim(roots, ZONE_CHECKPOINT_WAY_OUT)?;
     restore_finished(roots)?;

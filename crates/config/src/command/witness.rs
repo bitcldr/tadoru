@@ -36,6 +36,7 @@ mod generation;
 pub(super) mod hooks;
 mod lines;
 pub(super) mod lists;
+mod offline;
 pub(super) mod owed_lists;
 mod restore;
 mod restore_frozen;
@@ -90,26 +91,18 @@ pub const STOP_HISTORY_LOST: &str = "witness-history-lost";
 /// start publishes before the replay of the start seeds its row. It lifts at that publish.
 pub const STOP_WAITS: &str = "witness";
 
-/// The witness that this process holds from its start.
-pub(super) struct Held {
-    store: SerialWitness,
+/// What the serve gate judges a zone by: the rows of the witness, and what the process found of them
+/// since. A command with the server stopped reads it alone ([`offline`]), with no store to write.
+pub(super) struct Known {
     /// Whether the store holds the mark of a lost history. It stays for good.
     lost: bool,
     /// Every good row, by its apex in lowercased wire form.
     rows: BTreeMap<Vec<u8>, WitnessRow>,
     /// Every row past the bound, by its apex.
     past_bound: BTreeMap<Vec<u8>, PastBoundRow>,
-    /// Each apex whose copy of a secondary is in a rekey that its batch has not written yet: a
-    /// start holds its copy with no key.
-    rekey_pending: std::collections::BTreeSet<Vec<u8>>,
-    /// The time of the start: the time of the rows that it seeds and of the mark.
-    at: i64,
     /// Whether the seed is still owed: a first start, or a first start that stopped before its
     /// mark, until the replay of the start seeds and marks.
     seed_owed: bool,
-    /// Whether a publish of this process carried a stop of [`STOP_WAITS`], which the replay of the
-    /// start must publish away.
-    waits_published: bool,
     /// Each zone that the serve gate holds stopped until its serial moves past its row, by its id
     /// (`gate.rs`).
     waits: BTreeMap<zone::ZoneId, Wait>,
@@ -119,6 +112,20 @@ pub(super) struct Held {
     spent: BTreeMap<Vec<u8>, String>,
     /// The names that this server signed, as the store says after each read of it.
     signing: Arc<Protected>,
+}
+
+/// The witness that this process holds from its start.
+pub(super) struct Held {
+    store: SerialWitness,
+    known: Known,
+    /// Each apex whose copy of a secondary is in a rekey that its batch has not written yet: a
+    /// start holds its copy with no key.
+    rekey_pending: std::collections::BTreeSet<Vec<u8>>,
+    /// The time of the start: the time of the rows that it seeds and of the mark.
+    at: i64,
+    /// Whether a publish of this process carried a stop of [`STOP_WAITS`], which the replay of the
+    /// start must publish away.
+    waits_published: bool,
     /// Whether a write of a change of signed zones can be on the disk and not in what is held here,
     /// because no read worked after it.
     behind: bool,
@@ -129,6 +136,46 @@ pub(super) struct Held {
     serials: Arc<arc_swap::ArcSwapOption<Serials>>,
     /// What the hooks of the seed hold: nothing in a build without them.
     hooks: hooks::Seed,
+}
+
+impl std::ops::Deref for Held {
+    type Target = Known;
+
+    fn deref(&self) -> &Known {
+        &self.known
+    }
+}
+
+impl std::ops::DerefMut for Held {
+    fn deref_mut(&mut self) -> &mut Known {
+        &mut self.known
+    }
+}
+
+impl Known {
+    /// The rows `rows` and those past the bound, with `lost` for the mark of a lost history and
+    /// `signing` for the names that this server signed. No seed is owed.
+    fn of(
+        (rows, past_bound): (Vec<WitnessRow>, Vec<PastBoundRow>),
+        lost: bool,
+        signing: Protected,
+    ) -> Self {
+        Self {
+            lost,
+            rows: rows
+                .into_iter()
+                .map(|row| (row.apex.clone(), row))
+                .collect(),
+            past_bound: past_bound
+                .into_iter()
+                .map(|row| (row.apex.clone(), row))
+                .collect(),
+            seed_owed: false,
+            waits: BTreeMap::new(),
+            spent: BTreeMap::new(),
+            signing: Arc::new(signing),
+        }
+    }
 }
 
 /// The rows that one write of the seed of a first start carries at most, so each write holds the
@@ -556,6 +603,13 @@ impl Held {
         self.serials.store(Some(Arc::new(serials)));
     }
 
+    /// The names that this server signed, as the store says.
+    pub(super) fn protected(&self) -> Arc<Protected> {
+        Arc::clone(&self.signing)
+    }
+}
+
+impl Known {
     /// The stop of `zone` that its row gives, with its reason, or `None`.
     fn stop_of(&self, zone: &zone::Zone) -> Option<Stop> {
         self.stop_at(zone.apex(), Candidate::Zone(zone))
@@ -573,11 +627,6 @@ impl Held {
             }
             Some(Stop::Lasting(_) | Stop::Spent(_) | Stop::Signing(_)) => row,
         }
-    }
-
-    /// The names that this server signed, as the store says.
-    pub(super) fn protected(&self) -> Arc<Protected> {
-        Arc::clone(&self.signing)
     }
 
     /// The stop that the row of the apex `name` gives `candidate`, with its reason, or `None`.
@@ -863,28 +912,16 @@ impl WitnessHandle<'_> {
             history_lost: lost,
         };
         let seed_owed = matches!(start.found, WitnessFound::First | WitnessFound::Unmarked);
+        let signing = Protected::of(&signing).with_open(open);
         let held = Held {
             store: start.store,
-            lost,
-            rows: start
-                .rows
-                .rows
-                .into_iter()
-                .map(|row| (row.apex.clone(), row))
-                .collect(),
-            past_bound: start
-                .rows
-                .past_bound
-                .into_iter()
-                .map(|row| (row.apex.clone(), row))
-                .collect(),
+            known: Known {
+                seed_owed,
+                ..Known::of((start.rows.rows, start.rows.past_bound), lost, signing)
+            },
             rekey_pending: start.rows.rekey_pending.into_iter().collect(),
             at: now,
-            seed_owed,
             waits_published: false,
-            waits: BTreeMap::new(),
-            spent: BTreeMap::new(),
-            signing: Arc::new(Protected::of(&signing).with_open(open)),
             behind: false,
             serials: Arc::clone(&self.manager.witness_serials),
             hooks: hooks::seed(),

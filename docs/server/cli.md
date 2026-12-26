@@ -369,11 +369,35 @@ also where the file with the new serial passes the size bound of one file or of 
 configuration. It happens where the file cannot take the serial, too. A restart lifts the stop: the
 start judges the zone against the serial witness alone, and moves its serial past it.
 
-A rollback with the server stopped holds no serial witness, and an apex with no row has nothing in
-it to count from. Such a rollback counts from what the zone serves now alone. With the server
-stopped, where it cannot choose a serial, it keeps the serial of the old revision with a warning in
-the log. The zone does not stop. The next start judges the zone against the serial witness, and
-moves its serial past it.
+A rollback with the server stopped counts from what the zone serves now alone: from the files and
+the marked journal of the running revision. Where it cannot choose a serial, it keeps the serial of
+the old revision with a warning in the log. The zone does not stop. The next start judges the zone
+against the serial witness, and moves its serial past it.
+
+The start cannot move the serial of a zone that the rollback lists as unmarked, such as one whose
+first dynamic updates came after the last revision. For such a zone the rollback reads the serial
+witness, without a change of it, and moves the serial past it. A frozen zone waits for its thaw
+instead. The rollback prints a line for each serial that it moves, such as `zone lab-test: the serial
+in records.zone goes from 1 to 3, past the serials that the zone served`. A zone that is off at the
+rollback is judged later, by the command that turns it on.
+
+Where such a zone needs the serial witness and the witness does not read, the rollback is refused,
+and nothing changes. The reason starts with `the serial witness does not read`, and names the way
+out. For a witness of an older build or a damaged one:
+
+1. Start the server once, which brings the witness forward or makes it again. It does so also where
+   the server ends at that start because the running revision is damaged.
+2. Stop the server.
+3. Where the witness was damaged, the new one has a lost history and no row. If the running revision
+   reads, give the zone its row now. If no secondary holds a serial ahead of the one that the zone
+   serves, run `tadoru zone witness accept`. If one can, run `tadoru zone witness raise <APEX>
+   <SERIAL>` with the highest serial that a secondary holds.
+4. Run the rollback again.
+5. If the running revision did not read at step 3, run the `raise` now, with the same serial. Then
+   run `tadoru zone checkpoint <zone-id>`, and start the server.
+
+With a lost history and no row for the zone, the rollback has nothing to judge its serial by, and
+the next start stops the zone with `witness-history-lost`.
 
 It reaches the ten revisions before the one running now. Their content stays on disk, and each
 change deletes what is older than that. The history is longer than the content, because the audit

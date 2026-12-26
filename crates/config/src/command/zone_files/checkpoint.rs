@@ -266,6 +266,7 @@ fn repeated_checkpoint(row: state::Recorded) -> Result<HandCheckpoint, CommandEr
             checkpointed: Checkpointed::Made(crate::command::Applied {
                 id: row.id,
                 revision,
+                moved_serials: Vec::new(),
             }),
             layout_kept: None,
         }),

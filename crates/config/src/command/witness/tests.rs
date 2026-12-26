@@ -99,8 +99,9 @@ pub(in crate::command) fn started(
 }
 
 /// A generation that a process with no witness writes over `dir` at `now`, as a command of the
-/// command line with the server stopped. The generation path judges nothing there, so the next
-/// start meets what `write` left, and its serve gate judges it.
+/// command line with the server stopped. The generation path judges there only a zone that the
+/// generation lists as unmarked, so the next start meets every other zone as `write` left it, and
+/// its serve gate judges it.
 pub(in crate::command) fn offline(
     dir: &tempfile::TempDir,
     now: i64,
@@ -1218,6 +1219,8 @@ mod restored;
 #[cfg(debug_assertions)]
 pub(in crate::command) mod restores;
 // The rows that a test of a rollback sets go through a seam that builds with debug assertions.
+#[cfg(debug_assertions)]
+mod offline;
 #[cfg(debug_assertions)]
 mod rollback_edges;
 mod rollback_makes;

@@ -112,7 +112,8 @@ fn a_refused_change_is_judged_again_on_request() {
         landed,
         Applied {
             id: id("api:aa01#5"),
-            revision: Revision::new(5)
+            revision: Revision::new(5),
+            moved_serials: Vec::new(),
         }
     );
     assert_eq!(

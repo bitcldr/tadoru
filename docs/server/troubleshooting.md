@@ -1801,6 +1801,21 @@ A zone that a rollback left `at_files` takes updates again after `tadoru zone ch
 which binds its journal to the files that it serves. The updates of the journal that those files
 lack stay out of the zone.
 
+A zone can also stop with a reason that holds `is listed as unmarked, so nothing says which updates
+of its journal its files hold`. An older build left it so: a rollback with the server stopped, or a
+delete of the zone and a new one at its name, put a serial in the files that is behind the serial
+witness. A restart does not lift the stop. An update of a listed zone that serves is refused with
+the same reason. Run one of these commands:
+
+- `tadoru zone checkpoint <zone-id>` keeps the files and the journal, and binds the two. If the zone
+  is stopped, stop the server first, and start it after the command. If the zone serves, the command
+  works with the server running.
+- `tadoru zone journal remake <zone-id>` keeps the files, and makes a new, empty journal. Use it where
+  the checkpoint is refused. Stop the server first, and start it after the command.
+
+After each of them the zone serves the records of its files, which are the ones that the rollback put
+back. The updates of the old journal stay out of the zone. To have one of them again, send it again.
+
 `tadoru zone freeze` refuses a zone that is `off`, `stopped`, `at_files` or `unsettled`, and a zone
 that the configuration does not hold, with the reason after `takes no freeze:`. A zone that is
 `at_files` gets the way out for its reason:

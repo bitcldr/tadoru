@@ -874,10 +874,15 @@ digest of its records. Every change counts from it, whatever zone id serves the 
 dynamic update, a change through the API, a hand edit, a thaw, a rollback and a restore. Where a
 change would serve a serial that is not ahead, the server moves the serial past the one that the
 zone served. It uses the `serial` scheme of the zone. It logs `moved the serial of a zone past the
-serial it served`. A
-command with the server stopped, such as an offline rollback, holds no witness. It keeps its serial,
-with a warning where the serial cannot move. The next start moves it past the witness. A hand edit
-that keeps the serial, or writes one behind, gets the moved serial back in its own `records.zone`.
+serial it served`.
+
+A command with the server stopped, such as an offline rollback, does not write the witness. It keeps
+its serial, with a warning where the serial cannot move, and the next start moves it past the
+witness. The start cannot move the serial of a zone that the command lists as unmarked. There the
+command reads the witness and moves the serial.
+
+A hand edit that keeps the serial, or writes one behind, gets the moved serial back in its own
+`records.zone`.
 So you need not change the serial again. A hand edit that writes a serial ahead serves as written.
 
 `serial` of `zone.toml` names the scheme of a zone: `increment`, `unixtime` or `date`. A zone

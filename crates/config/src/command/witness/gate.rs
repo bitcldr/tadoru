@@ -18,7 +18,9 @@ use zone::{ContentDigest, Judgment, MoveReason, RowState, WitnessStop, Witnessed
 
 use super::super::{CommandError, ConfigManager};
 use super::way_out::{PrintedCommand, StoppedAt, reset_way};
-use super::{Held, STOP_BOUND, STOP_FENCED, STOP_HISTORY_LOST, STOP_WAITS, apex_of, witnessed};
+use super::{
+    Held, Known, STOP_BOUND, STOP_FENCED, STOP_HISTORY_LOST, STOP_WAITS, apex_of, witnessed,
+};
 use crate::command::journal::updates::Head;
 use crate::command::signing::guard::{Candidate, Protected};
 
@@ -329,7 +331,7 @@ pub(in crate::command) fn judged_stop_reason(
     reason
 }
 
-impl Held {
+impl Known {
     /// The reason of a stop `stop` that the judgment of `zone` against `row` gives, with its way
     /// out: the gate and the move share it.
     pub(in crate::command) fn stop_text(
@@ -340,7 +342,9 @@ impl Held {
     ) -> String {
         stop_text(zone, row, stop, &self.signing)
     }
+}
 
+impl Held {
     /// The judgment of `zone` against its row at `now`, with the scheme `scheme`, and what the
     /// gate does with it. `frozen` says that the zone is frozen. `head` and `revision` go with a
     /// wait.

@@ -2,11 +2,43 @@
 //! of the set, and the snapshot that it serves.
 
 use crate::command::{
-    Command, CommandError, Judged, NextSet, Payload, Run, UnverifiedParent, escapes, is_hand_edit,
-    signing, validate, zone_files,
+    Command, CommandError, ConfigManager, Judged, NextSet, Payload, Run, UnverifiedParent, escapes,
+    is_hand_edit, signing, validate, zone_files,
 };
 use settings::error::ConfigError;
 use tadoru_core::Revision;
+
+impl ConfigManager {
+    /// Whether `parent` holds zone `id` turned on, or with the `zone.toml` of `files`, which then
+    /// turns nothing on. A `zone.toml` that does not read says nothing, and counts as turned off.
+    fn was_on(
+        &self,
+        parent: Option<&crate::generation::ConfigGeneration>,
+        files: &crate::generation::FileSet,
+        id: &zone::ZoneId,
+    ) -> bool {
+        let meta = std::path::Path::new(crate::ZONES_DIR)
+            .join(id.as_str())
+            .join(settings::zones::META);
+        let held = parent.and_then(|parent| {
+            let entry = parent.manifest.iter().find(|entry| entry.path == meta)?;
+            Some((parent.revision, entry))
+        });
+        let Some((revision, entry)) = held else {
+            return false;
+        };
+        if let Some((staged, _)) = files.get(&meta)
+            && crate::generation::digest_of(staged) == entry.digest
+        {
+            return true;
+        }
+        crate::command::read_recorded(&self.generations.directory(revision), entry)
+            .ok()
+            .and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| toml::from_str::<settings::raw::Zone>(&text).ok())
+            .is_some_and(|raw| raw.enabled.unwrap_or(true))
+    }
+}
 
 impl crate::command::Locked<'_> {
     /// The second step of a save: whether the set `next`, made from revision `current`, is one
@@ -333,6 +365,18 @@ impl crate::command::Locked<'_> {
             revision.value(),
             (now, clock),
         )?;
+        // A zone that this generation lists as unmarked, and that no command judged at these files:
+        // the parent did not list it at them, or held it turned off, as a rollback can leave it.
+        let listed: Vec<zone::ZoneId> = (marks.unmarked.iter())
+            .filter_map(|id| zone::ZoneId::new(id).ok())
+            .filter(|id| {
+                let before = parent.as_ref().is_some_and(|parent| {
+                    parent.unmarked.iter().any(|listed| listed == id.as_str())
+                });
+                !(before && unchanged(id) && self.was_on(parent.as_ref(), files, id))
+            })
+            .collect();
+        let listed_anew = |id: &zone::ZoneId| listed.contains(id);
         // The serve gate of the generation: each zone that it brings to serving with new content,
         // judged against the row of its apex, before anything is staged.
         let gate = self.judge_generation(
@@ -340,6 +384,7 @@ impl crate::command::Locked<'_> {
             (&mut snapshot, &replay),
             (files, &unchanged),
             put_back_stops,
+            &listed_anew,
             now,
         )?;
         // Each text that it moved goes with the record, so the projection writes over the edit that

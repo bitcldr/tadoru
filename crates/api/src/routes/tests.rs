@@ -161,6 +161,7 @@ fn an_unsettled_repeat_goes_on_to_the_applier() {
     let applied = CommandError::AlreadyApplied(config::Applied {
         id,
         revision: Revision::new(7),
+        moved_serials: Vec::new(),
     });
     assert!(super::settled(Some(applied)).is_some());
 }

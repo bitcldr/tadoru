@@ -702,8 +702,9 @@ pub(super) fn rollback(roots: &Roots, revision: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// What [`rollback`] prints: the revision that it recorded, and a line where that revision turns
-/// blocking off with the setting `enabled` of `blocking.toml`.
+/// What [`rollback`] prints: the revision that it recorded, a line for each zone whose serial it
+/// moved, and a line where that revision turns blocking off with the setting `enabled` of
+/// `blocking.toml`.
 pub(super) fn rolled_back_offline(roots: &Roots, revision: u64) -> Result<String, String> {
     let claim = claim(roots, CONFIG_WAY_OUT)?;
     let manager = open(roots)?;
@@ -718,12 +719,20 @@ pub(super) fn rolled_back_offline(roots: &Roots, revision: u64) -> Result<String
         revision: None,
         payload,
     };
-    let applied = match manager.submit(command, UnixSeconds::new(unix_time())) {
-        Ok(applied) => applied.revision,
-        Err(config::CommandError::AlreadyApplied(applied)) => applied.revision,
+    let (applied, moved) = match manager.submit(command, UnixSeconds::new(unix_time())) {
+        Ok(applied) | Err(config::CommandError::AlreadyApplied(applied)) => {
+            (applied.revision, applied.moved_serials)
+        }
         Err(error) => return Err(error.to_string()),
     };
     let mut said = format!("revision {applied} holds what revision {revision} held\n");
+    for config::MovedSerial { zone, from, to } in moved {
+        said.push_str(&format!(
+            "zone {zone}: the serial in {} goes from {from} to {to}, past the serials that the \
+             zone served\n",
+            settings::zones::RECORDS
+        ));
+    }
     let blocking = match running_bytes(&manager, settings::blocking::FILE)? {
         Some(bytes) => settings::Blocking::from_text(
             &String::from_utf8_lossy(&bytes),

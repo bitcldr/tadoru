@@ -297,6 +297,9 @@ mod restore_unjudged;
 /// run.
 #[cfg(target_os = "linux")]
 mod restore_witness;
+/// `config rollback` with the server stopped, over the first updates of a zone.
+#[cfg(target_os = "linux")]
+mod rollback_serials;
 /// A staged password of a change of the PKCS #12 file stops a backup, a restore over it, a restore
 /// of an archive that holds one, and `tadoru secret` with the server stopped until a settle.
 #[cfg(debug_assertions)]
@@ -777,6 +780,15 @@ pub(super) fn held(roots: &Roots, path: &str) -> Option<String> {
 /// The zone `id` of the name `name`, with a policy and three updates in its journal, as a
 /// started server would leave it.
 pub(super) fn journaled(roots: &Roots, id: &str, name: &str) {
+    let manager = dynamic(roots, id, name);
+    for (text, label, last) in [("u1", "a", 1u8), ("u2", "b", 2), ("u3", "c", 3)] {
+        one_update(&manager, (id, name), text, label, last);
+    }
+}
+
+/// The zone `id` of the name `name`, with an update policy and no update. Gives the manager that
+/// made it.
+pub(super) fn dynamic(roots: &Roots, id: &str, name: &str) -> ConfigManager {
     let live = std::sync::Arc::new(settings::Live::starting());
     let manager = open(roots).unwrap().with_live(live);
     let files = |file: &str, content: &str| config::Payload::CreateFile {
@@ -804,42 +816,52 @@ authority: tadoru_core::rights::Authority::Server,
             UnixSeconds::new(150),
         )
         .unwrap();
+    manager
+}
+
+/// The update `text` of the zone `id` of the name `name`, which adds the address 192.0.2.`last` at the
+/// `label` of one octet and moves the serial by one.
+pub(super) fn one_update(
+    manager: &ConfigManager,
+    (id, name): (&str, &str),
+    text: &str,
+    label: &str,
+    last: u8,
+) {
     let mut wire = Vec::new();
     for label in name.split('.') {
         wire.push(u8::try_from(label.len()).unwrap());
         wire.extend_from_slice(label.as_bytes());
     }
     wire.push(0);
-    for (text, label, last) in [("u1", "a", 1u8), ("u2", "b", 2), ("u3", "c", 3)] {
-        let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
-        bytes.extend_from_slice(&wire);
-        bytes.extend_from_slice(&[0, 6, 0, 1, 1]);
-        bytes.extend_from_slice(label.as_bytes());
-        bytes.extend_from_slice(&wire);
-        bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]);
-        let update = dns_proto::Update::parse(&bytes).unwrap().into_owned();
-        manager
-            .zones()
-            .submit_update(
-                config::Command {
-                    id: config::CommandId::new(format!("{id}-{text}")).unwrap(),
-                    origin: config::ChangeOrigin::DynamicUpdate { zone: id.into() },
-                    authority: tadoru_core::rights::Authority::Server,
-                    revision: None,
-                    payload: config::Payload::ZoneUpdate {
-                        zone: zone::ZoneId::new(id).unwrap(),
-                        update,
-                        sender: zone::Sender::new(
-                            std::net::IpAddr::from([192, 0, 2, 1]),
-                            zone::Transport::Stream,
-                        ),
-                        transport: tadoru_core::Transport::Tcp,
-                    },
+    let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
+    bytes.extend_from_slice(&wire);
+    bytes.extend_from_slice(&[0, 6, 0, 1, 1]);
+    bytes.extend_from_slice(label.as_bytes());
+    bytes.extend_from_slice(&wire);
+    bytes.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, last]);
+    let update = dns_proto::Update::parse(&bytes).unwrap().into_owned();
+    manager
+        .zones()
+        .submit_update(
+            config::Command {
+                id: config::CommandId::new(format!("{id}-{text}")).unwrap(),
+                origin: config::ChangeOrigin::DynamicUpdate { zone: id.into() },
+                authority: tadoru_core::rights::Authority::Server,
+                revision: None,
+                payload: config::Payload::ZoneUpdate {
+                    zone: zone::ZoneId::new(id).unwrap(),
+                    update,
+                    sender: zone::Sender::new(
+                        std::net::IpAddr::from([192, 0, 2, 1]),
+                        zone::Transport::Stream,
+                    ),
+                    transport: tadoru_core::Transport::Tcp,
                 },
-                UnixSeconds::new(200),
-            )
-            .unwrap();
-    }
+            },
+            UnixSeconds::new(200),
+        )
+        .unwrap();
 }
 
 /// The header `name` of the request `request`, as the fake server kept it.

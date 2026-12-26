@@ -178,6 +178,17 @@ pub struct Applied {
     pub id: CommandId,
     /// The revision it produced.
     pub revision: Revision,
+    /// Each zone whose serial the command moved in its files, for a rollback and for the serve gate.
+    /// A repeat of a command gives none.
+    pub moved_serials: Vec<MovedSerial>,
+}
+
+/// The serial of one zone that a command moved in its `records.zone`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovedSerial {
+    pub zone: zone::ZoneId,
+    pub from: dns_proto::Serial,
+    pub to: dns_proto::Serial,
 }
 
 /// What a dry run of a change found ([`ConfigManager::check`]).
@@ -2180,6 +2191,7 @@ impl ConfigManager {
         Ok(Some(Applied {
             id: command.id.clone(),
             revision,
+            moved_serials: Vec::new(),
         }))
     }
 
@@ -2336,6 +2348,7 @@ impl ConfigManager {
                 mut snapshot,
                 replay,
                 gate,
+                moved_serials,
             }) => {
                 // The view before this generation, for the versions that say which zones it kept.
                 // Built only where the times are written.
@@ -2489,6 +2502,7 @@ impl ConfigManager {
                 Ok(Applied {
                     id: command.id.clone(),
                     revision,
+                    moved_serials,
                 })
             }
         }
@@ -2641,6 +2655,7 @@ impl crate::command::Locked<'_> {
             generation,
             snapshot,
             replay,
+            moved_serials: gate.moved_serials(&serial_notes),
             gate,
         })
     }
@@ -4022,6 +4037,8 @@ struct Flipped {
     replay: crate::command::journal::updates::GenerationReplay,
     /// The waits and the stops of the serve gate, held once the generation flipped.
     gate: witness::GenerationGate,
+    /// What [`Applied::moved_serials`] gives.
+    moved_serials: Vec<MovedSerial>,
 }
 
 /// The set that a command makes, from [`ConfigManager::next_set`]: what a revision would hold,
@@ -4034,7 +4051,7 @@ struct NextSet {
     deletions: Vec<PathBuf>,
     /// The zone of a checkpoint and the head that its file holds.
     checkpoint: Option<(zone::ZoneId, crate::generation::JournalMark)>,
-    /// What a rollback logs of the serials that it moved or kept, once its generation is active.
+    /// What a rollback says of the serials that it moved or kept, once its generation is active.
     serial_notes: Vec<rollback::SerialNote>,
     /// Each zone that a rollback stops, with the reason, because it cannot choose a serial past
     /// what the apex served, or its text cannot take it. The serve gate of
@@ -4886,6 +4903,7 @@ fn repeat_answer(recorded: Recorded) -> CommandError {
         CommandState::Activated => CommandError::AlreadyApplied(Applied {
             id: recorded.id,
             revision,
+            moved_serials: Vec::new(),
         }),
         CommandState::Failed => CommandError::AlreadyFailed {
             id: recorded.id,

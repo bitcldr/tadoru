@@ -3478,10 +3478,10 @@ impl ConfigManager {
         }
         if listed && chain.is_none() {
             return Err(UpdateFailed::failed(format!(
-                "zone {id} is listed as unmarked, so nothing says which transactions of its \
-                 journal its files hold. It takes no update until a checkpoint, a thaw, a lost, \
-                 cut or remade journal, or a rollback or a restore that records its own marks \
-                 binds the journal to the files again"
+                "zone {id} is listed as unmarked, so nothing says which updates of its journal its \
+                 files hold, and it takes none. `tadoru zone checkpoint {id}` keeps the files and the \
+                 journal. `tadoru zone journal remake {id}` keeps the files and drops the journal. \
+                 Both leave its updates out. Stop the server for the remake, or for a stopped zone"
             )));
         }
         let history = history_of(&reading);

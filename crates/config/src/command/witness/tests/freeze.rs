@@ -32,7 +32,7 @@ fn started_without_witness(dir: &tempfile::TempDir, now: i64) -> (ConfigManager,
 
 /// A checkpoint of `example.test` by hand, so its files hold every transaction of its journal, and
 /// a journal that goes is not lost by the rule of a lost journal.
-fn checkpointed(manager: &ConfigManager) {
+pub(super) fn checkpointed(manager: &ConfigManager) {
     manager
         .zones()
         .checkpoint(

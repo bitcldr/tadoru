@@ -15,12 +15,13 @@ use zone::{Judgment, MoveReason, WitnessStop, Witnessed};
 
 use crate::generation::{FileSet, MoveRecord};
 
-use super::super::{CommandError, ConfigManager, Payload};
+use super::super::rollback::SerialNote;
+use super::super::{CommandError, ConfigManager, MovedSerial, Payload};
 use super::gate::{
     BoundLine, CatalogMove, Wait, WaitKind, count_move, move_reason, reason_word, served_row,
     system_time, witnessed_of,
 };
-use super::{FreezeDoubt, Stop, apex_of, hooks, witnessed};
+use super::{FreezeDoubt, Known, Stop, apex_of, hooks, witnessed};
 use crate::command::journal::updates::GenerationReplay;
 
 /// What a generation does where the serial of a zone cannot serve or move, by its payload.
@@ -197,6 +198,33 @@ enum Text {
 }
 
 impl GenerationGate {
+    /// Each serial that a rollback moved, as `notes` say, and each that this gate moved. Where both
+    /// moved one zone, the move goes from the serial put back to the one of the gate.
+    pub(in crate::command) fn moved_serials(&self, notes: &[SerialNote]) -> Vec<MovedSerial> {
+        let mut moved: Vec<MovedSerial> = notes
+            .iter()
+            .filter_map(|note| match note {
+                SerialNote::Moved { zone, from, to } => Some(MovedSerial {
+                    zone: zone.clone(),
+                    from: *from,
+                    to: *to,
+                }),
+                _ => None,
+            })
+            .collect();
+        for line in &self.lines {
+            match moved.iter_mut().find(|moved| moved.zone == line.zone) {
+                Some(moved) => moved.to = line.to,
+                None => moved.push(MovedSerial {
+                    zone: line.zone.clone(),
+                    from: line.from,
+                    to: line.to,
+                }),
+            }
+        }
+        moved
+    }
+
     /// The stop of each zone that the gate holds, for the snapshot of the generation.
     fn held(&self) -> Vec<(zone::ZoneId, Arc<str>)> {
         self.waits
@@ -212,7 +240,7 @@ impl GenerationGate {
 }
 
 /// The refusal of a generation for the serial of zone `id`, naming its `records.zone`.
-fn refused(manager: &ConfigManager, id: &zone::ZoneId, problem: String) -> CommandError {
+pub(super) fn refused(manager: &ConfigManager, id: &zone::ZoneId, problem: String) -> CommandError {
     CommandError::Invalid(settings::ConfigError::invalid(
         &manager
             .roots
@@ -226,28 +254,49 @@ fn refused(manager: &ConfigManager, id: &zone::ZoneId, problem: String) -> Comma
     ))
 }
 
+/// What [`crate::command::Locked::judge_generation`] judges a generation with.
+struct Judging<'a> {
+    payload: &'a Payload,
+    snapshot: &'a settings::live::Snapshot,
+    replay: &'a GenerationReplay,
+    files: &'a FileSet,
+    unchanged: &'a dyn Fn(&zone::ZoneId) -> bool,
+    /// Each zone that a rollback stops, with the reason.
+    put_back: &'a [(zone::ZoneId, String)],
+    now: i64,
+    /// Each zone that another stop of this process holds.
+    held_back: Vec<zone::ZoneId>,
+    fresh: Vec<(zone::ZoneId, FreezeDoubt)>,
+    doubted: Vec<zone::ZoneId>,
+    live: Option<Arc<settings::live::Snapshot>>,
+}
+
 impl crate::command::Locked<'_> {
     /// The serve gate of a generation of `payload`, on `snapshot` as the replay of its check
     /// built it, at the time `now` of the command. It judges each zone that the generation brings
     /// to serving with new content: a zone that `unchanged` does not count unchanged, or that the
     /// live snapshot does not serve at its id and apex. A zone that a stop, a wait or the seed holds
     /// is not judged. The waits and the stops go into `snapshot` as stops, so a dry run checks what
-    /// the save publishes. Nothing is written. Nothing where the process holds no witness, as for
-    /// the command line.
+    /// the save publishes. Nothing is written.
+    ///
+    /// A command with the server stopped holds no witness. It judges each zone that `listed_anew`
+    /// names and that serves its files, by a read of the witness: the start cannot move the serial of
+    /// such a zone, because its journal can have no anchor. The start judges every other zone.
     ///
     /// # Errors
     ///
     /// The refusal of a change whose serial cannot serve: at or past 2^31 from the first serial of
-    /// its apex, or with no serial left to move to.
+    /// its apex, or with no serial left to move to. With the server stopped, a witness that does not
+    /// read, where it has to judge a zone.
     pub(in crate::command) fn judge_generation(
         &self,
         payload: &Payload,
         (snapshot, replay): (&mut settings::live::Snapshot, &GenerationReplay),
         (files, unchanged): (&mut FileSet, &dyn Fn(&zone::ZoneId) -> bool),
         put_back: &[(zone::ZoneId, String)],
+        listed_anew: &dyn Fn(&zone::ZoneId) -> bool,
         now: i64,
     ) -> Result<GenerationGate, CommandError> {
-        let class = class_of(payload);
         // Read before the lock of the witness, which no other lock is taken under.
         let mut held_back: Vec<zone::ZoneId> = self.zone_book().stopped_ids();
         held_back.extend(
@@ -275,22 +324,97 @@ impl crate::command::Locked<'_> {
             })
             .collect();
         let live = self.live.as_ref().map(|live| live.snapshot());
-        let witness = self.witness_lock();
-        let Some(held) = witness.as_ref() else {
-            return Ok(GenerationGate {
-                read,
-                doubts: fresh,
-                ..GenerationGate::default()
-            });
+        let judging = Judging {
+            payload,
+            snapshot: &*snapshot,
+            replay,
+            files: &*files,
+            unchanged,
+            put_back,
+            now,
+            held_back,
+            fresh,
+            doubted,
+            live,
         };
-        let defaults = snapshot.server.zone_defaults().serial();
-        let built = Arc::clone(&snapshot.zones);
         let mut gate = GenerationGate {
             read,
-            doubts: fresh.clone(),
+            doubts: judging.fresh.clone(),
             ..GenerationGate::default()
         };
+        let witness = self.witness_lock();
         let mut texts: Vec<(std::path::PathBuf, String)> = Vec::new();
+        let mut moved_zones: Vec<zone::Zone> = Vec::new();
+        let moved = (&mut texts, &mut moved_zones);
+        match witness.as_ref() {
+            Some(held) => self.judge_against(held, &judging, &|_| true, &mut gate, moved)?,
+            // A command with the server stopped. A frozen zone waits for its thaw, which chooses
+            // its serial. A zone whose freeze is in doubt has no such thaw to come: its journal has
+            // no anchor, so the command that settles it can only say that it is not frozen.
+            None => {
+                let asked = |id: &zone::ZoneId| {
+                    listed_anew(id) && replay.serves_files_of(id) && replay.frozen_of(id).is_none()
+                };
+                let Some(held) = self.witness_for(&judging.snapshot.zones, &asked)? else {
+                    return Ok(gate);
+                };
+                let judging = Judging {
+                    fresh: Vec::new(),
+                    doubted: Vec::new(),
+                    ..judging
+                };
+                self.judge_against(&held, &judging, &asked, &mut gate, moved)?;
+            }
+        }
+        drop(witness);
+        for (path, text) in texts {
+            let scope = super::super::scope_of(&path);
+            files.insert(path, (text.into_bytes(), scope));
+        }
+        if !moved_zones.is_empty() {
+            let zones = snapshot.zones.with_zones(moved_zones).map_err(|error| {
+                CommandError::Invalid(settings::ConfigError::invalid(
+                    &self.roots.config.path.join(crate::ZONES_DIR),
+                    "zones",
+                    format!("the zones with their serials moved break a rule of a set: {error}"),
+                ))
+            })?;
+            snapshot.zones = Arc::new(zones);
+        }
+        let stops = gate.held();
+        if !stops.is_empty() {
+            snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
+        }
+        Ok(gate)
+    }
+
+    /// The judgment of [`Self::judge_generation`] against the rows of `held`, of the zones that
+    /// `asked` names. It fills `gate`, and `texts` and `moved_zones` with each text that a move
+    /// changes and the zone that it reads as.
+    fn judge_against(
+        &self,
+        held: &Known,
+        judging: &Judging<'_>,
+        asked: &dyn Fn(&zone::ZoneId) -> bool,
+        gate: &mut GenerationGate,
+        (texts, moved_zones): (&mut Vec<(std::path::PathBuf, String)>, &mut Vec<zone::Zone>),
+    ) -> Result<(), CommandError> {
+        let Judging {
+            payload,
+            snapshot,
+            replay,
+            files,
+            unchanged,
+            put_back,
+            now,
+            ref held_back,
+            ref fresh,
+            ref doubted,
+            ref live,
+        } = *judging;
+        let class = class_of(payload);
+        let defaults = snapshot.server.zone_defaults().serial();
+        let built = Arc::clone(&snapshot.zones);
         // The size of the set as the moves of this generation leave it, for the bound of the set.
         let mut grown = Grown {
             total: files
@@ -298,9 +422,11 @@ impl crate::command::Locked<'_> {
                 .map(|(bytes, _)| u64::try_from(bytes.len()).unwrap_or(u64::MAX))
                 .fold(0, u64::saturating_add),
         };
-        let mut moved_zones: Vec<zone::Zone> = Vec::new();
         for zone in built.iter().filter(|zone| witnessed(zone)) {
             let id = zone.id();
+            if !asked(id) {
+                continue;
+            }
             // A copy of a secondary that the generation keeps was judged at its load or at the
             // start, as a copy is, and its serial is its primary's, so no move is judged for it.
             if zone.stopped().is_some()
@@ -608,26 +734,7 @@ impl crate::command::Locked<'_> {
                 }
             }
         }
-        drop(witness);
-        for (path, text) in texts {
-            let scope = super::super::scope_of(&path);
-            files.insert(path, (text.into_bytes(), scope));
-        }
-        if !moved_zones.is_empty() {
-            let zones = snapshot.zones.with_zones(moved_zones).map_err(|error| {
-                CommandError::Invalid(settings::ConfigError::invalid(
-                    &self.roots.config.path.join(crate::ZONES_DIR),
-                    "zones",
-                    format!("the zones with their serials moved break a rule of a set: {error}"),
-                ))
-            })?;
-            snapshot.zones = Arc::new(zones);
-        }
-        let stops = gate.held();
-        if !stops.is_empty() {
-            snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
-        }
-        Ok(gate)
+        Ok(())
     }
 }
 
