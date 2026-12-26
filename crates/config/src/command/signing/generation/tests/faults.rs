@@ -321,3 +321,87 @@ fn a_version_of_a_save_serves_while_its_name_waits() {
     drop(server);
     assert!(disk.start(T0).serves().unwrap() > serial);
 }
+
+/// Make the next read of the store of `manager` fail once the ledger has the result of a change of
+/// signed zones. The next thing that the store does then is to forget the decision.
+struct FailsAtTheResult(Arc<ConfigManager>);
+
+/// The text of one event.
+#[derive(Default)]
+struct Said(String);
+
+impl tracing::field::Visit for Said {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.0 = format!("{value:?}");
+        }
+    }
+}
+
+impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for FailsAtTheResult {
+    fn on_event(&self, event: &tracing::Event<'_>, _: tracing_subscriber::layer::Context<'_, S>) {
+        let mut said = Said::default();
+        event.record(&mut said);
+        if said.0 == "the ledger has the end of a change of signed zones" {
+            let held = self.0.witness_lock();
+            let armed = held.as_ref().unwrap().on_signing(None, |store, _| {
+                store.fail_next_read();
+                Ok(())
+            });
+            armed.unwrap();
+        }
+    }
+}
+
+/// The last write of a change of signed zones, which forgets its decision, stands, and the read after
+/// it fails. The first try of the open work fails to read too, and says so. The next one reads the
+/// rows and finds the decision gone, so nothing is open, and the zone gets new signatures when it is
+/// due.
+/// Breaks: rows that did not read are no open work. A try does not read them. A decision that is gone
+/// keeps its owner.
+#[test]
+fn a_read_that_fails_after_the_last_write_ends_no_renewal() {
+    use tracing_subscriber::layer::SubscriberExt as _;
+    // With a second dispatcher alive, a callsite that another thread met first is wanted here too.
+    let _second = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let (disk, first) = Disk::signed();
+    let server = disk.start(T0);
+    let fails = FailsAtTheResult(Arc::clone(&server.manager));
+    let log = tracing_subscriber::registry().with(fails);
+    tracing::subscriber::with_default(log, || server.edit("edit", 2, 9)).unwrap();
+    let serial = server.serves().unwrap();
+    assert!(serial > first);
+    assert!(!disk.is_open(), "the store forgot the decision");
+    let is_behind = || {
+        let held = server.manager.witness_lock();
+        held.as_ref().unwrap().is_behind()
+    };
+    assert!(is_behind());
+    assert_eq!(held(&server), [State::Result]);
+
+    let signing = || server.manager.zones().signing();
+    let due = |wall| {
+        let now = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(wall);
+        let mut seen = crate::command::SeenVersions::default();
+        signing().renewals(&mut seen, now).pop().unwrap().due
+    };
+    let late = T0 + 13 * DAY;
+    assert_eq!(due(late), crate::command::RenewalDue::Never);
+    server.store(state::SerialWitness::fail_next_read);
+    signing().settle_open(at(40));
+    assert!(is_behind());
+    assert!(signing().is_open());
+    signing().settle_open(at(60));
+    assert!(!is_behind());
+    assert!(!signing().is_open());
+    assert_eq!(held(&server), []);
+    let now = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(late);
+    let is_due = matches!(due(late), crate::command::RenewalDue::At(at) if at <= now);
+    assert!(is_due);
+    server.hands.wall.store(late, Ordering::SeqCst);
+    let renewed = server.renew(late);
+    assert!(
+        matches!(renewed, crate::command::Renewed::Moved { .. }),
+        "{renewed:?}"
+    );
+}

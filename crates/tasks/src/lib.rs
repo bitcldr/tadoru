@@ -10,6 +10,7 @@ pub mod learned;
 pub mod negative;
 pub mod notify;
 pub mod record_prune;
+pub mod resign;
 pub mod secondary;
 mod signing;
 pub mod snapshots;

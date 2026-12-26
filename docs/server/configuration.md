@@ -4504,6 +4504,16 @@ alone, the save signs nothing, and the next renewal uses the new value. A dry ru
 names the zones that the save would sign. Such a change needs a running server: with the server stopped,
 the command refuses it.
 
+The server judges a large zone of a dry run beside your other changes, as it signs one for a save. If those
+changes move the zone at each try, the dry run answers `signing-busy`. Send it again.
+
+The server renews the signatures of a zone by itself. It makes new ones once a signature has half of
+`signature_days` and one hour left, or less. No setting starts that. If a renewal fails, the server tries
+again after 1 minute, then after 5 and 15 minutes, and then each hour. While a signature ends in less than
+a day, it waits at most 5 minutes. A cause that a time cannot end, such as a bad key file, waits for a change
+of the zone, or for an hour. The log then has the line `a zone has no new signatures yet, and a later try
+follows`, with the cause in `why`. It says each cause once a day.
+
 The server does not sign with a clock that it cannot trust, for example right after a start. A save is
 then refused. An edit by hand of a signed zone waits, and the watcher takes it once the clock is good.
 The edit also waits where it needs no new signature. If you delete the directory of another zone at the

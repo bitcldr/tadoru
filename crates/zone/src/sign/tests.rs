@@ -1622,3 +1622,28 @@ fn the_size_worked_out_before_a_run_is_the_size_of_the_signed_zone() {
         }
     }
 }
+
+/// The due time is the second at which a run lets the signature go, and not the one before, also for an
+/// odd number of days.
+/// Breaks: the due time without the hour. Half of the days as whole days.
+#[test]
+fn a_signature_is_due_at_the_second_at_which_it_goes() {
+    let (source, keys) = (plain(5), [TestKey::csk(1)]);
+    for number in [14, 15, 30, 90] {
+        let rules = rules(number);
+        let draft = Draft::of(source.clone(), Reuse::Nothing, rules, &keys, at(NOW), &FREE);
+        let changed = changed(draft.unwrap().judge(Base::default(), &keys, &FREE).unwrap());
+        let version = changed.finish(Serial::new(6), &keys, &FREE).unwrap();
+        let zone = version.into_zone();
+        let end = zone.signature_times(at(NOW)).unwrap().earliest_end;
+        let due = days(number).due_at(end);
+        let half = u64::from(number) * 86_400 / 2;
+        assert_eq!(due, at(NOW + half - 3_600), "{number}");
+        for (now, is_kept) in [(due - Duration::from_secs(1), true), (due, false)] {
+            let now = times::wire(now).unwrap();
+            for (_, rrsig) in rrsigs(&zone) {
+                assert_eq!(times::stays(rrsig, now, days(number)), is_kept, "{number}");
+            }
+        }
+    }
+}

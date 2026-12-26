@@ -75,7 +75,7 @@ fn start_on(
         .with_signing_judge(signing);
     let shared = Arc::new(shared);
     let ticking = tokio::spawn(ticks(Arc::clone(&shared), every));
-    let watching = tokio::spawn(witness::watch(witness));
+    let watching = tokio::spawn(witness::watch(witness, Arc::clone(&shared)));
     Running {
         shared,
         ticking,

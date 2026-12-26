@@ -44,6 +44,10 @@ pub struct SharedClock {
     /// A count that goes up after each tick, each resume and the stop, for the scheduler of the
     /// sweep.
     changes: tokio::sync::watch::Sender<u64>,
+    /// A count that goes up where a look at the gate finds another verdict for a signature.
+    gate_changes: tokio::sync::watch::Sender<u64>,
+    /// The verdict of the last such look, `None` before the first.
+    gate_seen: Mutex<Option<SigningGate>>,
     /// What the clock says after the last call that held its lock, which a reader takes with no
     /// lock.
     snapshot: arc_swap::ArcSwap<ClockSnapshot>,
@@ -87,6 +91,8 @@ impl SharedClock {
             boot_id: BootId::of_this_run(),
             raw: Box::new(boot::raw),
             changes: tokio::sync::watch::Sender::new(0),
+            gate_changes: tokio::sync::watch::Sender::new(0),
+            gate_seen: Mutex::new(None),
             snapshot,
             before_lock: hooks::no_wait(),
         }
@@ -116,6 +122,26 @@ impl SharedClock {
     /// limit does not move it.
     pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    /// The count of the changes of the verdict for a signature, which [`Self::look_at_gate`] finds. A
+    /// tick can come a minute later.
+    pub fn gate_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.gate_changes.subscribe()
+    }
+
+    /// Ask the gate for its verdict now, and move the count of [`Self::gate_changes`] where it is
+    /// another one than at the last look, or where this is the first look. The end of the grace
+    /// window is such a change. It takes no lock of the clock and changes nothing of it.
+    pub fn look_at_gate(&self) {
+        let gate = self.signing_gate((self.sample)().reading().wall());
+        let seen = self.gate_seen.lock();
+        let mut seen = seen.unwrap_or_else(std::sync::PoisonError::into_inner);
+        if seen.replace(gate) != Some(gate) {
+            drop(seen);
+            self.gate_changes
+                .send_modify(|count| *count = count.wrapping_add(1));
+        }
     }
 
     /// What the clock said after the last call that held its lock, with no lock: a

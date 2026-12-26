@@ -3,15 +3,18 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::command::Renewed;
 use crate::command::signing::run::TurnBudget;
 use crate::command::signing::turn::hooks;
+use crate::command::{RenewalDue, Renewed};
 
 /// After each step no serial goes back, one serial has one content, and the zone serves the records
 /// of the revision that is active, whole. A change that failed never runs, and one that says
-/// `activated` was the active revision. After a last restart no decision is open.
+/// `activated` was the active revision. After a last restart no decision is open. A renewal wherever a
+/// look says that one is due leaves no zone that is due, and each signature that is served is in its
+/// time.
 /// Breaks: a version whose decision failed is served. Its serial is used again with other records
-/// after the row moved. A change with no known end is dropped.
+/// after the row moved. A change with no known end is dropped. A look says of a zone past half of its
+/// days that it is not due.
 #[test]
 fn no_order_of_faults_mixes_two_generations() {
     let mut counts = BTreeMap::new();
@@ -99,6 +102,16 @@ fn no_order_of_faults_mixes_two_generations() {
         let case = format!("{seed}, {steps:?}");
         assert!(!disk.is_open(), "{case}");
         assert_eq!(server.serves(), Ok(disk.row(APEX).serial.value()), "{case}");
+        // Past half of the days, and before the end of a signature.
+        wall += 10 * DAY;
+        server.hands.wall.store(wall, Ordering::SeqCst);
+        let row = disk.row(APEX).serial.value();
+        assert_eq!(made_new(&server, wall), None, "{case}");
+        assert!(disk.row(APEX).serial.value() > row, "{case}");
+        let now = at_second(wall);
+        let times = server.zone().signature_times(now).unwrap();
+        assert!(times.hold_at(now), "{case}");
+        assert!(disk.row(APEX).serial.value() >= last_row, "{case}");
         // A change that came while another one was open has no row.
         let state = |name: &str| {
             let id = CommandId::new(name).unwrap();
@@ -129,4 +142,30 @@ fn no_order_of_faults_mixes_two_generations() {
     ] {
         assert!(counts.contains_key(&fault), "{fault:?}: {counts:?}");
     }
+}
+
+fn at_second(seconds: u64) -> std::time::SystemTime {
+    std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(seconds)
+}
+
+/// Renew each zone that a look says is due at `wall`, as the task does, and give one that is due after
+/// that.
+fn made_new(server: &Server, wall: u64) -> Option<crate::command::Renewal> {
+    let signing = server.manager.zones().signing();
+    let mut seen = crate::command::SeenVersions::default();
+    let now = at_second(wall);
+    for _ in 0..3 {
+        signing.settle_open(at(60));
+        let mut found = signing.renewals(&mut seen, now).into_iter();
+        let is_due = |due| match due {
+            RenewalDue::Now => true,
+            RenewalDue::At(at) => at <= now,
+            // Nothing holds or stops the zone, and no change is open after a restart.
+            RenewalDue::Never => panic!("a zone that nothing holds is never due"),
+        };
+        let due = found.find(|renewal| is_due(renewal.due))?;
+        assert_eq!(due.zone, id());
+        server.renew(wall);
+    }
+    signing.renewals(&mut seen, now).pop()
 }

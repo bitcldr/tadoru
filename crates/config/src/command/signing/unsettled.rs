@@ -125,6 +125,11 @@ impl Unsettled {
         self.ends.load(Ordering::Relaxed)
     }
 
+    /// Whether a later try has something to end here.
+    pub(in crate::command) fn owes(&self) -> bool {
+        self.has_ends() || !self.held().is_empty()
+    }
+
     /// Whether one more zone can wait for its row.
     pub(super) fn takes_a_row(&self) -> bool {
         let is_row = |open: &&Open| matches!(open, Open::Row(_));

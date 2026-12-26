@@ -28,6 +28,10 @@ mod publisher;
 #[cfg(debug_assertions)]
 #[path = "whole_server/recursive.rs"]
 mod recursive;
+// A release build opens no signing.
+#[cfg(debug_assertions)]
+#[path = "whole_server/resign.rs"]
+mod resign;
 // The scratch root of the tests of the binary in process.
 #[cfg(debug_assertions)]
 #[allow(dead_code, clippy::unwrap_used)]

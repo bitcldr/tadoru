@@ -68,6 +68,8 @@ pub enum Renewed {
     /// A write or a read did not end, with why. The zone serves what it served, and a later call
     /// goes on.
     Waits(String),
+    /// Too many changes wait for a signature, or the zone changed under each run.
+    Busy,
     /// The file of the new version was lost before the version was served. The zone serves what it
     /// served, and it needs another renewal now.
     Lost,
@@ -94,6 +96,9 @@ pub enum NotRenewed {
     /// The clock of the zones stopped with the server, or after a panic.
     #[error("the clock of the zones does not run")]
     ClockStopped,
+    /// What the clock said at the start of a run.
+    #[error("{0}")]
+    NoTime(String),
     #[error("the set of zones has no room for the signed zone: {0}")]
     NoRoom(String),
     #[error("{0}")]
@@ -178,6 +183,10 @@ impl ZonesHandle<'_> {
             Ok(renewed) => renewed,
             Err(Ended::Own(End::Refused(why))) => Renewed::Refused(why),
             Err(Ended::Own(End::Waits(why))) => Renewed::Waits(why),
+            Err(Ended::NotRun(NotRun::NoTime { why, .. })) => {
+                Renewed::Refused(NotRenewed::NoTime(why))
+            }
+            Err(Ended::NotRun(NotRun::NoPass(NoPass::Busy))) => Renewed::Busy,
             Err(Ended::NotRun(error)) => Renewed::Waits(error.to_string()),
         }
     }
@@ -192,10 +201,16 @@ impl ZonesHandle<'_> {
             // The next call or the next start tries it.
             return Vec::new();
         };
-        let locked = applying.locked();
+        applying.locked().settle_versions()
+    }
+}
+
+impl Locked<'_> {
+    /// [`ZonesHandle::settle_signed_versions`] under the lock that `self` holds.
+    pub(super) fn settle_versions(&self) -> Vec<ZoneId> {
         let mut lost = Vec::new();
-        for id in locked.unsettled().zones() {
-            match locked.settle_open(&id) {
+        for id in self.unsettled().zones() {
+            match self.settle_open(&id) {
                 Ok(Opened::Ended) | Err(End::Refused(_)) => {}
                 Ok(Opened::Lost) => lost.push(id),
                 Err(End::Waits(why)) => tracing::warn!(
@@ -205,7 +220,7 @@ impl ZonesHandle<'_> {
                 ),
             }
         }
-        locked.end_again();
+        self.end_again();
         lost
     }
 }
@@ -322,6 +337,8 @@ impl Locked<'_> {
         };
         let (outcome, signed_at, room) = run.into_parts();
         if matches!(outcome, Outcome::Same) {
+            // Only a zone whose version has its file gets this answer.
+            self.renewal_marks.found(id);
             return Ok(Some(Renewed::Same));
         }
         let mut version = NewVersion::of(outcome, signed_at, header, room)?;
@@ -345,6 +362,7 @@ impl Locked<'_> {
         if self.put_in_force(live, set, (&version.zone, &file), compared)? == Filed::Lost {
             return Ok(Some(Renewed::Lost));
         }
+        self.renewal_marks.found(id);
         if let Some(octets) = work.before {
             self.retire((Arc::clone(zone), octets));
         }
@@ -739,6 +757,7 @@ impl Locked<'_> {
                 self.put_aside(id, which)?;
             }
         }
+        self.renewal_marks.lose(id);
         tracing::warn!(
             zone = id.as_str(),
             "the file of the signed version that the serial witness names is gone or damaged, so \

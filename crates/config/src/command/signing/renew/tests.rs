@@ -17,6 +17,7 @@ use crate::command::witness::tests::NOW;
 use crate::command::witness::tests::sweeps::{clock_that, clock_with};
 use crate::generation::pointer_sync::fail_pointer_sync_for_tests;
 
+mod looks;
 mod open;
 
 const APEX: &str = "example.test";

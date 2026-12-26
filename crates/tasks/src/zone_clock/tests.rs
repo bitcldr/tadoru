@@ -462,6 +462,31 @@ async fn the_default_witness_alone_gives_no_signature() {
     running.stop().await;
 }
 
+/// The task that looks for the file also tells the change of the verdict, and no tick has to come for
+/// it: here the first tick alone ran.
+#[tokio::test]
+async fn the_witness_that_comes_moves_the_count_of_the_gate() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("set");
+    let named = file.clone();
+    let running = start(
+        dir.path(),
+        &zone::Zones::default(),
+        Arc::new(ClockGate::new(UNIX_EPOCH, Instant::now(), 10 * MINUTE)),
+        move || (Revision::new(1), Some(named.clone())),
+        HOUR,
+    );
+    let mut gate = running.shared.gate_changes();
+    let first = tokio::time::timeout(MINUTE, gate.wait_for(|count| *count > 0)).await;
+    let first = *first.expect("the first look").unwrap();
+    assert!(refused(&running).is_some());
+    std::fs::write(&file, "").unwrap();
+    let next = tokio::time::timeout(MINUTE, gate.wait_for(|count| *count > first)).await;
+    next.expect("a look after the file came").unwrap();
+    assert_eq!(refused(&running), None);
+    running.stop().await;
+}
+
 /// The clock began an hour behind its file, and then a time client set it. Only a run whose start
 /// surely found no witness takes that as right: not one whose first look failed, and not one with
 /// a later revision, which names another file, or the same one after another between two looks.

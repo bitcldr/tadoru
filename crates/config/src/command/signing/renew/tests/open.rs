@@ -9,7 +9,7 @@ use crate::command::signing::guard::tests::hold;
 use crate::command::signing::renew::hooks::BEFORE_SETTLE;
 
 /// A renewal of `run` at `wall` whose row lands, or not, with no known end.
-fn left_open(run: &Run, wall: u64, landed: bool) {
+pub(super) fn left_open(run: &Run, wall: u64, landed: bool) {
     run.store(|store| match landed {
         true => store.fail_next_write_after_commit(),
         false => store.fail_next_write(),
@@ -54,7 +54,7 @@ fn ledger(run: &Run, sql: &str) {
 }
 
 /// Run `hook` on this thread right before the next file of a version takes its name.
-fn before_settle(hook: impl FnOnce() -> Option<SettleError> + 'static) {
+pub(super) fn before_settle(hook: impl FnOnce() -> Option<SettleError> + 'static) {
     BEFORE_SETTLE.with(|next| *next.borrow_mut() = Some(Box::new(hook)));
 }
 

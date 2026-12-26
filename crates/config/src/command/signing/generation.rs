@@ -28,7 +28,7 @@ use super::admission::{NoPass, Room};
 
 use super::guard::{Candidate, Changed, meta_of};
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
-use super::run::{Hands, MadeRun, RunInput, Same, SizeKey, Sizes, SourceKey};
+use super::run::{MadeRun, RunInput, Same, SizeKey, Sizes, SourceKey};
 use super::transition::{self, Side, Transition};
 use super::turn::{Turn, source_key};
 use super::unsettled::Open;
@@ -510,19 +510,19 @@ impl Locked<'_> {
     ///
     /// # Errors
     ///
-    /// The refusal that the save gives before its first signature.
+    /// The refusal that the save gives before its first signature, and [`CommandError::Busy`] where the
+    /// turn asks for a size.
     pub(in crate::command) fn would_sign(
         &self,
         changing: &Changing,
         snapshot: &Snapshot,
         current: Option<Revision>,
+        turn: &Turn<'_>,
     ) -> Result<Vec<ZoneId>, CommandError> {
         self.needs_a_server(changing)?;
-        let mut hands = Hands::whole();
-        match self.sized(changing, snapshot, current, &Turn::new(&mut hands)) {
+        match self.sized(changing, snapshot, current, turn) {
             Ok(_) => Ok(changing.signed().map(|one| one.id.clone()).collect()),
             Err(Short::Ends(error) | Short::Refused(error)) => Err(error),
-            // The turn has no limit.
             Err(Short::Asks) => Err(CommandError::Busy),
         }
     }

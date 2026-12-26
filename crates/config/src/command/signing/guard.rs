@@ -969,7 +969,7 @@ impl ConfigManager {
     }
 
     /// Whether this process published a set of zones.
-    pub(super) fn serves_a_set(&self) -> bool {
+    pub(in crate::command) fn serves_a_set(&self) -> bool {
         self.live
             .as_ref()
             .is_some_and(|live| live.revision().value() != settings::live::Live::NOTHING_PUBLISHED)

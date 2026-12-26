@@ -1468,8 +1468,6 @@ fn run(
             return;
         }
 
-        manager.free_versions();
-
         // An event is a hint: it decides when to look, and nothing is read from
         // it. Several in a row push the moment back, which is what turns an
         // editor's repeated writes into one read.

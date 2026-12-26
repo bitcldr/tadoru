@@ -318,9 +318,16 @@ impl ConfigManager {
     /// Free each large version that was replaced and whose time ended. The caller holds no lock, and
     /// its thread answers no query: the last reference of such a version takes long to free.
     pub(crate) fn free_versions(&self) {
-        let (ended, _) = self.admission.retired(Instant::now());
+        self.free_versions_by(Instant::now());
+    }
+
+    /// [`Self::free_versions`] for each one whose time ended by `now`, and when the time of the next
+    /// one ends.
+    pub(super) fn free_versions_by(&self, now: Instant) -> Option<Instant> {
+        let (ended, next) = self.admission.retired(now);
         let gone = std::mem::take(&mut *self.gone_versions());
         drop((ended, gone));
+        next
     }
 
     fn gone_versions(&self) -> std::sync::MutexGuard<'_, Vec<Arc<Zone>>> {

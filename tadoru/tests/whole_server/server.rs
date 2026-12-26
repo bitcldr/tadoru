@@ -237,6 +237,14 @@ impl Root {
         address
     }
 
+    /// The state root of each server on these roots, which is there after this.
+    #[cfg(debug_assertions)]
+    pub fn state(&self) -> std::path::PathBuf {
+        let state = self.node.state();
+        std::fs::create_dir_all(&state).expect("the state root can be made");
+        state
+    }
+
     /// Trust the root keys of `anchor`, the text of a `trust-anchors.toml`.
     pub fn anchor(&self, anchor: &str) {
         let state = self.node.state();

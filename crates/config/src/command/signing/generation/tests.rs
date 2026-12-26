@@ -23,6 +23,7 @@ use crate::generation::pointer_sync::fail_pointer_sync_for_tests;
 use crate::generation::{BEFORE_POINTER, FAIL_DISCARD};
 
 mod beside;
+mod dry;
 mod faults;
 mod leftovers;
 #[cfg(target_os = "linux")]

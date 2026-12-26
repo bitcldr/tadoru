@@ -31,6 +31,18 @@ impl SignatureDays {
     fn seconds(self) -> u32 {
         u32::from(self.0) * DAY
     }
+
+    /// The least time that a signature which stays has left, in seconds.
+    fn kept(self) -> u32 {
+        self.seconds() / 2 + HOUR
+    }
+
+    /// When a signature that ends at `end` is due for a new one. From that second on no renewal
+    /// keeps it.
+    pub fn due_at(self, end: SystemTime) -> SystemTime {
+        end.checked_sub(Duration::from_secs(u64::from(self.kept())))
+            .unwrap_or(SystemTime::UNIX_EPOCH)
+    }
 }
 
 /// `at` as the field of an RRSIG. `None` before 1970.
@@ -57,7 +69,7 @@ pub(super) fn stays(rrsig: &Rrsig<'_>, now: u32, days: SignatureDays) -> bool {
     expiration.is_ahead_of(inception)
         && (now == inception || now.is_ahead_of(inception))
         && expiration.is_ahead_of(now)
-        && expiration.distance_from(now) > days.seconds() / 2 + HOUR
+        && expiration.distance_from(now) > days.kept()
 }
 
 /// The last good signature of the set that is the first one to lose it, as its fields have it.

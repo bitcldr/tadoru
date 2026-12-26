@@ -12,6 +12,7 @@ pub(in crate::command) mod next_keys;
 mod owed;
 pub(super) mod published;
 pub(super) mod renew;
+pub(super) mod renewals;
 mod retired_keys;
 mod run;
 pub(super) mod show;
@@ -25,3 +26,4 @@ pub(super) mod version;
 mod walk;
 
 pub(in crate::command) use admission::Admission;
+pub(in crate::command) use renewals::Marks;

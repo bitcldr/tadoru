@@ -21,6 +21,7 @@ mod exposure;
 #[path = "../tests/common/free_locks.rs"]
 mod free_locks;
 use tasks::expiry_sweep;
+use tasks::resign;
 mod host_name;
 use front::listeners;
 use tasks::learned;
@@ -3899,6 +3900,8 @@ async fn run(
         Arc::new(move || !updates.is_empty()),
         Arc::clone(&expiry_report),
     ));
+    // The signatures of the zones, on the same clock.
+    let resigning = resign::start(Arc::clone(manager), live, Arc::clone(&zone_clock.shared));
 
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -3978,7 +3981,8 @@ async fn run(
             Ok(())
         }
     };
-    // The update check first, before any wait of the stop. Then the expiry sweep: its stop waits
+    // The update check first, before any wait of the stop. Then the renewal of the signatures, whose
+    // runs were just told to end, and which asks the zone clock. Then the expiry sweep: its stop waits
     // for the sweep in flight, which can wait for a writer, so a second signal ends the process
     // from here on. Then the zone clock, before the process ends. A resume that comes after it is
     // refused, so no write of the zone clock follows its stop. No test drives `run`, so this call
@@ -3987,6 +3991,7 @@ async fn run(
         stops.begin_stop();
         // No wait below lasts as long as the signatures of a large zone.
         manager.stop_runs();
+        resigning.stop().await;
         sweeping.stop().await;
         zone_clock.stop().await;
     })

@@ -615,6 +615,7 @@ pub use seams::{
 pub use set_names::check_set_names;
 use settings::live::ZonesCommitted;
 pub use signing::renew::{NotRenewed, Renewed};
+pub use signing::renewals::{Renewal, RenewalDue, RenewalState, SeenVersions, TryAgain};
 pub use signing::show::{
     DsState, KeyFaultKind, PublicKey, ShowError, ShownState, SignWarning, SigningShown,
     SigningStop, shown_with_no_server,
@@ -803,6 +804,8 @@ pub struct ConfigManager {
     admission: signing::Admission,
     /// The large versions that a new one replaced and that go once no lock is held.
     gone_versions: Mutex<Vec<Arc<zone::Zone>>>,
+    /// What the task of the renewals asks of the open work, with no gate.
+    renewal_marks: signing::Marks,
     /// The zones whose edits by hand wait for that clock, from the last pass of the watcher.
     clock_waits: Mutex<std::collections::BTreeSet<zone::ZoneId>>,
     /// The frame of the ledger arm of the prunes for this process (`command/prune/ledger_prune.rs`), set
@@ -930,6 +933,7 @@ impl ConfigManager {
             signing_clock: std::sync::OnceLock::new(),
             admission: signing::Admission::new(),
             gone_versions: Mutex::default(),
+            renewal_marks: signing::Marks::default(),
             clock_waits: Mutex::default(),
             ledger_frame: Mutex::default(),
             witness: Mutex::default(),
@@ -2018,7 +2022,23 @@ impl ConfigManager {
                 "a dry run checks a change of the files, and this change is not one",
             )));
         }
-        let applying = self.hold_for(Purpose::Read)?;
+        self.in_turns(|guard, turn| {
+            self.check_turn((guard, turn), command, if_changed, again, now, results_owed)
+        })
+    }
+
+    /// One turn of [`ConfigManager::check_held`], with the lock in `guard`. It asks `turn` for the look
+    /// at a large source of a signed zone, which runs with no lock.
+    fn check_turn(
+        &self,
+        (guard, turn): (signing::turn::Held<'_>, &signing::turn::Turn<'_>),
+        command: &Command,
+        if_changed: bool,
+        again: Again,
+        now: i64,
+        results_owed: &mut bool,
+    ) -> Result<CheckedChange, CommandError> {
+        let applying = self.hold_by(guard, Purpose::Read)?;
         // The word of the command, before each answer that says something of the state.
         let asked = applying.locked().ask_rights(command, again, now)?;
         // While a change of signed zones has a step left, the pointer can name a revision that no
@@ -2050,16 +2070,22 @@ impl ConfigManager {
         // The number that the save of this change gets, which a refusal before it moved past the
         // number after the running revision.
         let revision = self.control.next_revision()?;
-        let judged = applying
-            .locked()
-            .judge_dry(command, revision, current, &mut next, now)?;
+        let judged = applying.locked().judge(
+            command,
+            revision,
+            current,
+            &mut next,
+            now,
+            (Run::Dry, turn),
+        )?;
         self.check_judged(&judged)?;
         applying
             .locked()
             .refuse_kind(&command.payload, &judged.changing)?;
-        let signs = applying
-            .locked()
-            .would_sign(&judged.changing, &judged.snapshot, current)?;
+        let signs =
+            applying
+                .locked()
+                .would_sign(&judged.changing, &judged.snapshot, current, turn)?;
         let grants = self.grants_between(current, &judged.snapshot.blocking, &judged.snapshot.node);
         // The revision that the change was judged against, taken under the lock. The list is
         // built after the lock drops, so the check holds it no longer for the walk of the records.
@@ -2126,7 +2152,19 @@ impl ConfigManager {
             true => Again::Never,
             false => Again::Always,
         };
-        let applying = self.hold_for(Purpose::Read)?;
+        self.in_turns(|guard, turn| self.grants_turn((guard, turn), command, keyed, again, now))
+    }
+
+    /// One turn of [`ConfigManager::grants_of`], with the lock in `guard`.
+    fn grants_turn(
+        &self,
+        (guard, turn): (signing::turn::Held<'_>, &signing::turn::Turn<'_>),
+        command: &Command,
+        keyed: bool,
+        again: Again,
+        now: UnixSeconds,
+    ) -> Result<Granting, CommandError> {
+        let applying = self.hold_by(guard, Purpose::Read)?;
         // A caller who lacks a right on a part hears that, and not which list needs an admin.
         let asked = applying.locked().ask_rights(command, again, now.value())?;
         let current = self.generations.current().map_err(CommandError::Invalid)?;
@@ -2152,9 +2190,12 @@ impl ConfigManager {
             return Ok(nothing);
         };
         let revision = self.control.next_revision()?;
-        let judged = locked.judge_dry(command, revision, current, &mut next, now.value());
-        let Ok(judged) = judged else {
-            return Ok(nothing);
+        let run = (Run::Dry, turn);
+        let judged = match locked.judge(command, revision, current, &mut next, now.value(), run) {
+            Ok(judged) => judged,
+            // It judged nothing yet, so it is no refusal.
+            Err(CommandError::Busy) => return Err(CommandError::Busy),
+            Err(_) => return Ok(nothing),
         };
         Ok(Granting {
             revision: current,

@@ -191,6 +191,7 @@ crates/config/src/command/signing/owed.rs	.to_string()error	2
 crates/config/src/command/signing/owed.rs	.to_string()problem	1
 crates/config/src/command/signing/published.rs	.to_string()error	1
 crates/config/src/command/signing/renew.rs	.to_string()error	2
+crates/config/src/command/signing/renewals.rs	.to_string()error	1
 crates/config/src/command/signing/retired_keys.rs	.to_string()fault	2
 crates/config/src/command/signing/retired_keys.rs	.to_string()key_of	1
 crates/config/src/command/signing/source.rs	%error	1
@@ -375,6 +376,7 @@ crates/tasks/src/notify/task.rs	%rcode	2
 crates/tasks/src/notify/task.rs	%target	11
 crates/tasks/src/notify/task.rs	%zone	13
 crates/tasks/src/record_prune.rs	%error	2
+crates/tasks/src/resign.rs	.to_string()error	2
 crates/tasks/src/secondary.rs	%apex	11
 crates/tasks/src/secondary.rs	%detail	4
 crates/tasks/src/secondary.rs	%error	4

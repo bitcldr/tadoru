@@ -261,6 +261,15 @@ impl Drop for Applying<'_> {
     /// process, because it can have committed a change that it did not queue.
     fn drop(&mut self) {
         let locked = self.locked();
+        let is_open = locked.owner().open().is_some() || locked.unsettled().owes();
+        locked.renewal_marks.set_open(is_open);
+        if locked.serves_a_set()
+            && let Some(live) = &locked.live
+        {
+            let zones = live.snapshot().zones.clone();
+            let is_there = |id: &zone::ZoneId| zones.iter().any(|zone| zone.id() == id);
+            locked.renewal_marks.keep(is_there);
+        }
         if std::thread::panicking() {
             locked.times_after_panic();
             locked.lose_view();

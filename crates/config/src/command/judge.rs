@@ -41,8 +41,9 @@ impl ConfigManager {
 }
 
 impl crate::command::Locked<'_> {
-    /// [`Locked::judge`](crate::command::Locked::judge) for a caller that keeps nothing and asks for
-    /// no work with no lock.
+    /// [`Locked::judge`](crate::command::Locked::judge) of a dry run for a test, which has all of its
+    /// work done under the lock.
+    #[cfg(test)]
     pub(in crate::command) fn judge_dry(
         &self,
         command: &Command,

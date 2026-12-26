@@ -614,6 +614,43 @@ fn the_count_of_the_changes_follows_each_call_that_can_change_the_clock() {
     ));
 }
 
+/// The verdict for a signature changes with the time alone, as at the end of the grace window, or with
+/// its witness. Each change moves the count of the gate at the next look, with no tick, and only a
+/// tick moves the count of the clock.
+#[test]
+fn a_look_finds_each_change_of_the_gate_with_no_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let verdict = Arc::new(Mutex::new(SigningGate::from(Unconfirmed)));
+    let says = Arc::clone(&verdict);
+    let clock = shared(dir.path(), &host).with_signing_judge(move |_| *says.lock().unwrap());
+    let (mut gate, ticks) = (clock.gate_changes(), clock.changes());
+    let mut looked = || {
+        clock.look_at_gate();
+        let changed = gate.has_changed().unwrap();
+        gate.borrow_and_update();
+        changed
+    };
+    assert!(looked(), "the first look");
+    assert!(!looked(), "the same verdict");
+    for (case, next) in [
+        ("another clock", SigningGate::from(Assumed)),
+        (
+            "the same clock with a witness that came",
+            SigningGate {
+                clock: Assumed,
+                came: true,
+            },
+        ),
+        ("back", SigningGate::from(Assumed)),
+    ] {
+        *verdict.lock().unwrap() = next;
+        assert!(looked(), "{case}");
+        assert!(!looked(), "{case}, seen");
+    }
+    assert!(!ticks.has_changed().unwrap(), "no tick ran");
+}
+
 /// The count moves once the call lets the lock go: the sampler of a tick and of a resume, which
 /// runs under the lock, finds it unmoved.
 #[test]

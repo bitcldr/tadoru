@@ -159,7 +159,10 @@ impl Node {
 
     /// Write `text` into the file `name` of the config root, as a hand edit before a start.
     pub fn write(&self, name: &str, text: &str) {
-        std::fs::write(self.config().join(name), text).expect("a file of the config root");
+        let path = self.config().join(name);
+        let directory = path.parent().expect("a name below the config root");
+        std::fs::create_dir_all(directory).expect("the directory of the file can be made");
+        std::fs::write(path, text).expect("a file of the config root");
     }
 
     pub fn config(&self) -> PathBuf {

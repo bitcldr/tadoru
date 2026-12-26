@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tadoru_core::Revision;
+use zone_store::zone_clock::SharedClock;
 
 /// How often the task looks for the file.
 const EVERY: Duration = Duration::from_secs(1);
@@ -104,15 +105,20 @@ impl Witness {
     }
 }
 
-/// Look at the file of the active revision again and again, on the blocking pool.
-pub(super) async fn watch(witness: Arc<Witness>) {
+/// Look at the file of the active revision again and again, on the blocking pool, and then at the
+/// verdict of the gate of `clock`, which can change with the file or with the time alone.
+pub(super) async fn watch(witness: Arc<Witness>, clock: Arc<SharedClock>) {
     let mut interval = tokio::time::interval(EVERY);
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
-        let witness = Arc::clone(&witness);
+        let (witness, clock) = (Arc::clone(&witness), Arc::clone(&clock));
         // A look that panics gives no answer, and the next one tries again.
-        let _ = tokio::task::spawn_blocking(move || witness.look()).await;
+        let _ = tokio::task::spawn_blocking(move || {
+            witness.look();
+            clock.look_at_gate();
+        })
+        .await;
     }
 }
 
