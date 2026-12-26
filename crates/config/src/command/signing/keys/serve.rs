@@ -150,6 +150,11 @@ impl Locked<'_> {
                 let owed = FileOwed::Rename(Arc::clone(&version), file);
                 (version, owed, again.is_some() || !is_of(zone, row.as_ref()))
             }
+            // The change failed before the first version of the zone, so nothing is lost. The zone
+            // waits for its first signature again.
+            None if !self.protected().was_served_signed(zone.apex()) => {
+                (Arc::clone(ground), FileOwed::Nothing, again.is_some())
+            }
             None => {
                 self.lose(id, zone.apex())?;
                 (Arc::clone(ground), FileOwed::Nothing, again.is_some())

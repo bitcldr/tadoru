@@ -42,6 +42,14 @@ impl Locked<'_> {
         let Some(target) = owed(&decision).next() else {
             return Ok(());
         };
+        // No build writes one, so what the change was is not known, and nothing says that it is made.
+        if target.row == TargetRow::Stays
+            && target
+                .key_after
+                .is_none_or(|to| target.key_before == Some(to))
+        {
+            return waits("the record of the change names no new key file");
+        }
         let keys = self.open_keys(&decision.targets)?;
         let keys = keys.as_deref();
         let fails = |conflict: Conflict| {

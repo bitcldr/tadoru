@@ -1238,26 +1238,7 @@ impl ControlStore {
     /// afterwards. A text over [`MAX_CHANGES_BYTES`] is refused, and so is the id of a record
     /// change, whose row the triggers of `record_changes` hold.
     pub fn set_changes(&self, id: &CommandId, text: &str) -> Result<(), StoreError> {
-        not_a_record_change(id)?;
-        changes_fit(text)?;
-        let changed = self.queued(Length::Short, |transaction| {
-            transaction
-                .execute(
-                    "UPDATE commands SET changes = ?2 \
-                     WHERE id = ?1 AND state = ?3 AND changes IS NULL",
-                    params![id.as_str(), text, CommandState::Received.label()],
-                )
-                .map_err(|error| StoreError::failed("writing down what a command changed", &error))
-        })?;
-        match changed {
-            1 => Ok(()),
-            _ => Err(StoreError::unreadable(
-                "commands",
-                id.as_str(),
-                "no such command at received, or what it changed is written already, and that is \
-                 written once, from received",
-            )),
-        }
+        self.set_changes_and(id, text, None)
     }
 
     /// Move a command to a state that is not `staged`.

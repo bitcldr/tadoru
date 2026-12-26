@@ -371,6 +371,16 @@ impl KeyFile {
     pub fn into_keys(self) -> Vec<StoredKey> {
         self.keys
     }
+
+    /// Whether this file is of the zone of `other` and has each private key of it, as the same octets.
+    /// Where it has not, `other` can be the only copy of a key. A role and a state do not count.
+    pub fn has_each_key_of(&self, other: &Self) -> bool {
+        let has = |old: &StoredKey| {
+            let mut keys = self.keys.iter();
+            keys.any(|new| new.stored.octets() == old.stored.octets())
+        };
+        self.apex == other.apex && other.keys.iter().all(has)
+    }
 }
 
 /// Written by hand, so a new field shows nothing before someone decides that it can.
@@ -414,4 +424,54 @@ fn judge(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    const ALGORITHM: NewKeyAlgorithm = NewKeyAlgorithm::EcdsaP256Sha256;
+
+    fn made(state: RolloverState) -> StoredKey {
+        StoredKey::generate(ALGORITHM, KeyRole::Csk, state).unwrap()
+    }
+
+    /// The public part of `key`, with the octets of `stored`.
+    fn mixed(key: &StoredKey, stored: &StoredKey, state: RolloverState) -> StoredKey {
+        let own = SigningKey::from_pkcs8(ALGORITHM.into(), KeyRole::Csk, &key.stored).unwrap();
+        let octets = Zeroizing::new(stored.stored.octets().to_vec());
+        StoredKey::of(own, Pkcs8::new(octets), state)
+    }
+
+    fn file(apex: &str, keys: Vec<StoredKey>) -> KeyFile {
+        let apex = Name::from_text(apex).unwrap();
+        KeyFile::new(1, &apex, ALGORITHM.into(), KeyMode::Csk, keys).unwrap()
+    }
+
+    /// A file has each key of another one only where each private part is there with the same octets, in
+    /// a file of the same zone. One more key and another state do not count. A failure here prints no
+    /// key.
+    /// Breaks: the tag alone is compared. The public part alone is compared. One key of the other file
+    /// is enough. The apex is not compared.
+    #[test]
+    fn a_file_has_each_key_of_another_by_its_private_octets() {
+        use RolloverState::{Active, Incoming};
+        let (a, b) = (made(Active), made(Active));
+        let one = file("a.test", vec![mixed(&a, &a, Active)]);
+        let both = |apex| {
+            let keys = vec![mixed(&a, &a, Incoming), mixed(&b, &b, Active)];
+            file(apex, keys)
+        };
+        let two = both("a.test");
+        assert!(one.has_each_key_of(&one));
+        assert!(two.has_each_key_of(&one));
+        assert!(!one.has_each_key_of(&two));
+        assert!(!file("a.test", vec![mixed(&b, &b, Active)]).has_each_key_of(&one));
+        assert!(!both("b.test").has_each_key_of(&one));
+        // The same public part, and so the same tag.
+        let other = file("a.test", vec![mixed(&a, &b, Active)]);
+        assert!(!other.has_each_key_of(&one));
+        assert!(!one.has_each_key_of(&other));
+    }
 }

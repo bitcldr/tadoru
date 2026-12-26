@@ -2682,9 +2682,12 @@ impl crate::command::Locked<'_> {
         };
         // The lists of a convert go into its row before the stage, and the answer of a repeat reads
         // them there, so a failure to write them fails the convert.
-        match &next.converted {
-            Some(lists) => self.store_converted(&command.id, changes, lists)?,
-            None => self.store_changes(&command.id, changes),
+        // Those of a change that brings keys wait for the version that the keys sign.
+        let mut unwritten = None;
+        match (&next.converted, turn.brings()) {
+            (Some(lists), _) => self.store_converted(&command.id, changes, lists)?,
+            (None, None) => self.store_changes(&command.id, changes),
+            (None, Some(_)) => unwritten = Some(changes),
         }
         let NextSet {
             files,
@@ -2695,13 +2698,27 @@ impl crate::command::Locked<'_> {
 
         // The versions of the signed zones that the set changes, made before anything is written.
         let decides = self.decides(&changing, &gate);
-        self.refuse_kind(asked, (&changing, &snapshot.zones, &gate))?;
-        let plan = match decides {
-            false => None,
-            true => {
-                let set = (&mut snapshot, &gate);
-                let plan = self.plan_versions(&command.id, &changing, set, current, turn)?;
-                Some(plan.with_thaws(&marks))
+        let mut planned = || {
+            self.refuse_kind(asked, (&changing, &snapshot.zones, &gate))?;
+            self.refuse_unused_keys(&changing, turn)?;
+            if !decides {
+                return Ok((None, None));
+            }
+            let set = (&mut snapshot, &gate);
+            let plan = self.plan_versions(&command.id, &changing, set, current, turn)?;
+            let keys = self.keys_row(&plan, turn)?;
+            Ok::<_, CommandError>((Some(plan.with_thaws(&marks)), keys))
+        };
+        let plan = match (planned(), unwritten) {
+            (Ok((plan, Some(keys))), Some(changes)) => {
+                self.store_changes_with_keys(&command.id, changes, &keys)?;
+                plan
+            }
+            (planned, unwritten) => {
+                if let Some(changes) = unwritten {
+                    self.store_changes(&command.id, changes);
+                }
+                planned?.0
             }
         };
         // What cannot be published, checked before anything moves, on the set that the generation

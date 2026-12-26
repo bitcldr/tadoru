@@ -1,10 +1,14 @@
 //! What the row of a change of the keys of a zone says: what was asked for, and which key came. It
 //! names no octet of a key.
 
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
-use tadoru_core::{Acting, ChangeOrigin, CommandId, UnixSeconds};
+use tadoru_core::{Acting, ChangeOrigin, CommandId, CommandState, UnixSeconds};
 
-use super::{Beside, ControlStore, Outcome, Recorded, changes_fit, makes_no_revision};
+use super::{
+    Beside, ControlStore, Length, Outcome, Recorded, changes_fit, makes_no_revision,
+    not_a_record_change,
+};
 use crate::error::StoreError;
 use crate::witness::apex_text;
 
@@ -103,6 +107,15 @@ impl KeysRow {
         })
     }
 
+    /// The octets that a row has for another text beside this one.
+    ///
+    /// # Errors
+    ///
+    /// Where the row has no text.
+    pub fn room_beside(&self) -> Result<usize, StoreError> {
+        Ok(crate::MAX_CHANGES_BYTES.saturating_sub(self.text()?.len() + 1))
+    }
+
     fn text(&self) -> Result<String, StoreError> {
         let text = Text {
             signing_keys: Table {
@@ -157,6 +170,59 @@ impl ControlStore {
             Beside::Keys(row, &text),
             now,
         )
+    }
+
+    /// [`ControlStore::set_changes`], with the act and the apex of a change of the signing.
+    pub(super) fn set_changes_and(
+        &self,
+        id: &CommandId,
+        text: &str,
+        act: Option<(&str, &str)>,
+    ) -> Result<(), StoreError> {
+        not_a_record_change(id)?;
+        changes_fit(text)?;
+        let changed = self.queued(Length::Short, |transaction| {
+            transaction
+                .execute(
+                    "UPDATE commands SET changes = ?2, signing_act = ?4, signing_apex = ?5 \
+                     WHERE id = ?1 AND state = ?3 AND changes IS NULL",
+                    params![
+                        id.as_str(),
+                        text,
+                        CommandState::Received.label(),
+                        act.map(|(act, _)| act),
+                        act.map(|(_, apex)| apex),
+                    ],
+                )
+                .map_err(|error| StoreError::failed("writing down what a command changed", &error))
+        })?;
+        match changed {
+            1 => Ok(()),
+            _ => Err(StoreError::unreadable(
+                "commands",
+                id.as_str(),
+                "no such command at received, or what it changed is written already, and that is \
+                 written once, from received",
+            )),
+        }
+    }
+
+    /// [`ControlStore::set_changes`] with `text` for a command that also changes the keys of the zone
+    /// of `row`. Both land in one write, with the act and the apex by which a list finds the command.
+    /// `text` can have [`KeysRow::room_beside`] octets.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ControlStore::set_changes`].
+    pub fn set_changes_with_keys(
+        &self,
+        id: &CommandId,
+        text: &str,
+        row: &KeysRow,
+    ) -> Result<(), StoreError> {
+        let own = row.text()?;
+        let act = (row.kind.label(), row.apex.as_str());
+        self.set_changes_and(id, &format!("{text}\n{own}"), Some(act))
     }
 }
 
@@ -305,6 +371,52 @@ mod tests {
                 kept.map(|kept| KeysRow::of(&kept)),
                 lands.then(|| Some(row()))
             );
+        }
+    }
+
+    /// The new keys of a save are in the text of its changes, with the act and the apex, in one write
+    /// and once. A text that fills its room fits, and one octet more writes nothing.
+    /// Breaks: the columns have no value; the room counts no line between the two texts; a second write
+    /// is taken.
+    #[test]
+    fn a_save_has_its_new_keys_beside_its_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
+        let api = ChangeOrigin::Filesystem;
+        let room = row().room_beside().unwrap();
+        for (name, length) in [("some", 40), ("full", room), ("more", room + 1)] {
+            let id = CommandId::new(name).unwrap();
+            store
+                .record(
+                    &id,
+                    &api,
+                    crate::control::tests::tester(),
+                    "a save",
+                    UnixSeconds::new(5),
+                )
+                .unwrap();
+            let text = format!("files = [] #{}", "x".repeat(length - 12));
+            assert_eq!(text.len(), length);
+            let done = store.set_changes_with_keys(&id, &text, &row());
+            assert_eq!(done.is_ok(), length <= room, "{name}");
+            let columns: (Option<String>, Option<String>) = store
+                .lock()
+                .query_row(
+                    "SELECT signing_act, signing_apex FROM commands WHERE id = ?1",
+                    [name],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .unwrap();
+            let kept = store.get(&id).unwrap().unwrap();
+            if done.is_err() {
+                assert_eq!((kept.changes, columns), (None, (None, None)));
+                continue;
+            }
+            assert_eq!(KeysRow::of(&kept), Some(row()), "{name}");
+            assert!(kept.changes.unwrap().starts_with(&text), "{name}");
+            let own = (Some("import".into()), Some("a.test.".into()));
+            assert_eq!(columns, own, "{name}");
+            assert!(store.set_changes_with_keys(&id, "", &row()).is_err());
         }
     }
 

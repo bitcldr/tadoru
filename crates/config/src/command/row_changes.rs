@@ -92,6 +92,21 @@ impl ConfigManager {
         Ok(())
     }
 
+    /// Write `changes` with the new key file of `row` into the row of its command `id`, once. The answer
+    /// of a repeat and the end of a cut change read the key file there, so a failure fails the change,
+    /// before anything is staged.
+    pub(super) fn store_changes_with_keys(
+        &self,
+        id: &tadoru_core::CommandId,
+        changes: Option<Changes>,
+        row: &state::KeysRow,
+    ) -> Result<(), CommandError> {
+        let own = row.room_beside()?;
+        let text = row_text_within(changes.unwrap_or_default(), own)?;
+        self.control.set_changes_with_keys(id, &text, row)?;
+        Ok(())
+    }
+
     /// What `files` changes from revision `current`, as its record gives it: the digest of each
     /// file from its manifest, and the text of a settings file whose digest differs, read from the
     /// directory of that revision and held to its record.

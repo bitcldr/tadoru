@@ -10,6 +10,7 @@ use crate::command::Renewed;
 use crate::command::applying::Purpose;
 use crate::command::signing::renew::NotRenewed;
 use crate::command::signing::renew::hooks::BEFORE_SETTLE;
+use crate::command::witness::lists::tests::logged_debug;
 
 /// A key file of `example.test` in the middle of a rollover. Both keys sign, so its version has more
 /// records.
@@ -25,6 +26,50 @@ pub(super) fn is_held(server: &Server) -> bool {
     let held = server.manager.witness_lock();
     let facts = held.as_ref().unwrap().protected();
     facts.is_held(&Name::from_text(APEX).unwrap())
+}
+
+/// A record of a change that lost the new key file says not what the change was. It stays open, a line
+/// of the log names it, and no file goes or moves. The other work of the server goes on. With its
+/// record whole again, the change ends.
+/// Breaks: such a change ends as one that is made. One that names the file in place twice does.
+#[test]
+fn a_change_that_names_no_new_key_file_stays_open() {
+    for lost in ["NULL", "key_before"] {
+        let zone = Zoned::new();
+        drop(zone.start());
+        hold(&zone.disk.dir, APEX);
+        let server = zone.start();
+        zone.keys.fail("retire", STEP, usize::MAX);
+        assert!(is_open(&server.change("k")), "{lost}");
+        drop(server);
+        zone.keys.heal();
+        let next = zone.keys.identity(NEXT).unwrap();
+        zone.disk.outside(&format!(
+            "CREATE TABLE kept AS SELECT key_after, retired_name FROM signing_targets;
+             UPDATE signing_targets SET key_after = {lost}, retired_name = NULL"
+        ));
+        for _ in 0..2 {
+            let mut server = None;
+            let log = logged_debug(|| server = Some(zone.start()));
+            let server = server.unwrap();
+            assert!(log.contains("names no new key file"), "{lost}: {log}");
+            assert_eq!(server.state("k"), CommandState::Received, "{lost}");
+            assert!(zone.disk.is_open(), "{lost}");
+            assert_eq!(zone.keys.identity(CURRENT), Some(zone.from), "{lost}");
+            assert_eq!(zone.keys.identity(NEXT), Some(next), "{lost}");
+            assert!(server.change("k2").is_err(), "{lost}");
+            server.update("u1", 7).unwrap();
+        }
+        zone.disk.outside(
+            "UPDATE signing_targets SET key_after = (SELECT key_after FROM kept),
+                                        retired_name = (SELECT retired_name FROM kept);
+             DROP TABLE kept",
+        );
+        let server = zone.start();
+        assert_eq!(server.state("k"), CommandState::Activated, "{lost}");
+        assert_eq!(zone.keys.identity(CURRENT), Some(next), "{lost}");
+        zone.is_clean(lost);
+    }
 }
 
 /// A prepared file that no change names goes where the key file in place is the one of the last
@@ -276,7 +321,10 @@ fn a_file_that_a_person_puts_in_place_is_not_taken() {
         zone.keys.rename(NEXT, CURRENT);
         match case {
             "it is damaged" => zone.keys.put(CURRENT, b"no key file".to_vec()),
-            "it is not there" => drop(zone.keys.take(CURRENT)),
+            // Neither is the file of before under its retired name, or the start brings that one back.
+            "it is not there" => zone.keys.names().iter().for_each(|name| {
+                zone.keys.take(name);
+            }),
             _ => {}
         }
         let put = zone.keys.octets(CURRENT);
@@ -510,7 +558,7 @@ fn tag_in_place(zone: &Zoned) -> u16 {
 
 /// Random orders of changes, faults, renewals and restarts beside a zone that is not signed. The
 /// other zone takes each update. No serial goes back, one serial has one content, and the key file in
-/// place is one that a change made. Where the zone owes nothing, its clients have the version of the
+/// place is one that a change made. Only an open change leaves none there. Where the zone owes nothing, its clients have the version of the
 /// row, with the key of its serial. After the last fault each change has an end, and the store, the key
 /// file and the version name one key.
 /// Breaks: the change bars each writer. A failure leaves the served key. A start ends the command by
@@ -544,10 +592,7 @@ fn no_order_of_faults_mixes_two_keys() {
                 0..=5 => {
                     match what {
                         1 => zone.keys.fail("commit", STEP, usize::MAX),
-                        2 => {
-                            zone.keys.fail("sync of commit", STEP, usize::MAX);
-                            zone.keys.fail("confirm", STEP, usize::MAX);
-                        }
+                        2 => zone.keys.fail_the_sync(),
                         3 => server.store(state::SerialWitness::fail_next_write),
                         4 => server.store(state::SerialWitness::fail_next_write_after_commit),
                         5 => BEFORE_SETTLE
@@ -600,10 +645,11 @@ fn no_order_of_faults_mixes_two_keys() {
             assert!(own <= row, "{case}");
             let digest = server.zone().digest();
             assert_eq!(*contents.entry(own).or_insert(digest), digest, "{case}");
-            assert!(
-                made.contains(&zone.keys.identity(CURRENT).unwrap()),
-                "{case}"
-            );
+            // Between its two renames an open change leaves the old file under its retired name alone.
+            match zone.keys.identity(CURRENT) {
+                Some(current) => assert!(made.contains(&current), "{case}"),
+                None => assert!(zone.disk.is_open(), "{case}"),
+            }
             agreed += usize::from(agrees_with_its_row((&zone, &server), &renewed, &case));
         }
         zone.keys.heal();
@@ -619,7 +665,7 @@ fn no_order_of_faults_mixes_two_keys() {
             .start_with(Clock::Synchronized, wall, zone.keys.clone());
         let case = format!("{seed}, {steps:?}");
         assert!(!zone.disk.is_open(), "{case}");
-        assert_eq!(zone.keys.names(), [CURRENT], "{case}");
+        assert_eq!(zone.keys.loaded(), [CURRENT], "{case}");
         assert_eq!(zone.served_key(), zone.keys.identity(CURRENT), "{case}");
         for step in 0..12 {
             let id = CommandId::new(format!("c-{step}")).unwrap();

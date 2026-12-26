@@ -18,8 +18,11 @@ use crate::command::{
     KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand, RetiredFiles, RetiredName,
 };
 
+mod brought;
 mod debts;
 mod doubts;
+mod firsts;
+mod keeps;
 mod turns;
 
 const CURRENT: &str = "keys.toml";
@@ -76,7 +79,16 @@ impl Store {
     }
 
     fn heal(&self) {
-        self.0.lock().unwrap().faults.clear();
+        let mut slot = self.0.lock().unwrap();
+        slot.faults.clear();
+        slot.before = None;
+    }
+
+    /// Make the new file get its name with no sync that works. The looks before that rename work.
+    fn fail_the_sync(&self) {
+        self.fail("sync of commit", STEP, usize::MAX);
+        let store = self.clone();
+        self.before("commit", move || store.fail("confirm", STEP, usize::MAX));
     }
 
     fn count(&self, call: &str) -> usize {
@@ -86,6 +98,13 @@ impl Store {
 
     fn names(&self) -> Vec<String> {
         self.0.lock().unwrap().names.keys().cloned().collect()
+    }
+
+    /// The names but for those of the retired files.
+    fn loaded(&self) -> Vec<String> {
+        let mut names = self.names();
+        names.retain(|name| RetiredName::new(name).is_none());
+        names
     }
 
     fn identity(&self, name: &str) -> Option<KeyFileId> {
@@ -250,19 +269,30 @@ impl KeyFiles for Store {
     fn retired_name(
         &self,
         _: &ZoneId,
-        _: &Name<'_>,
+        apex: &Name<'_>,
         _: KeyFileId,
     ) -> Result<RetiredName, KeyFileFault> {
-        Ok(RetiredName::of(Some(1), 1).unwrap())
+        let octets = self.octets(CURRENT).unwrap();
+        let revision = KeyFile::revision_of(apex, &mut octets.as_slice()).ok();
+        let mut names = (1..).map(|n| RetiredName::of(revision, n).unwrap());
+        let free = names.find(|name| self.octets(name.as_str()).is_none());
+        Ok(free.unwrap())
     }
 
     fn retire(&self, _: &ZoneId, identity: KeyFileId, name: &RetiredName) -> KeyRetirement {
         if let Err(fault) = self.call("retire") {
             return KeyRetirement::Unknown(fault);
         }
-        if self.identity(name.as_str()) != Some(identity) {
-            assert_eq!(self.identity(CURRENT), Some(identity));
-            self.rename(CURRENT, name.as_str());
+        match self.identity(CURRENT) {
+            Some(current) if current != identity => {
+                return KeyRetirement::NotRetired(KeyFileFault::Other);
+            }
+            Some(_) => self.rename(CURRENT, name.as_str()),
+            None => assert_eq!(self.identity(name.as_str()), Some(identity)),
+        }
+        // A hook of this name runs once the old file has its retired name.
+        if let Err(fault) = self.call("retired") {
+            return KeyRetirement::Unknown(fault);
         }
         KeyRetirement::Done
     }
@@ -285,22 +315,33 @@ impl KeyFiles for Store {
         identity: KeyFileId,
         name: &RetiredName,
     ) -> Result<(), KeyFileFault> {
-        if self.identity(CURRENT) != Some(identity) {
-            assert_eq!(self.identity(name.as_str()), Some(identity));
-            self.rename(name.as_str(), CURRENT);
+        match self.identity(CURRENT) {
+            Some(current) if current == identity => {}
+            Some(_) => return Err(KeyFileFault::Other),
+            None => {
+                assert_eq!(self.identity(name.as_str()), Some(identity));
+                self.rename(name.as_str(), CURRENT);
+            }
         }
         Ok(())
     }
 
-    fn read_retired(&self, _: &ZoneId, _: &RetiredName) -> Result<Option<KeyFile>, KeyFileFault> {
-        panic!("a change of keys reads no retired file")
+    fn read_retired(
+        &self,
+        _: &ZoneId,
+        name: &RetiredName,
+    ) -> Result<Option<KeyFile>, KeyFileFault> {
+        let Some(octets) = self.octets(name.as_str()) else {
+            return Ok(None);
+        };
+        let apex = KeyFile::apex_of(&mut octets.as_slice())?;
+        Ok(Some(KeyFile::read_from(&apex, &mut octets.as_slice())?))
     }
 
     fn retired(&self, _: &ZoneId) -> Result<RetiredFiles, KeyFileFault> {
-        // A start with no key file in place asks for them, and no test here has one then.
         let names = self.names();
-        assert!(!names.iter().any(|name| name.starts_with("keys.retired")));
-        Ok(RetiredFiles::default())
+        let names = names.iter().filter_map(|name| RetiredName::new(name));
+        Ok(RetiredFiles::of(names.collect()))
     }
 
     fn discard(&self, zone: &ZoneId) -> Result<bool, KeyFileFault> {
@@ -332,6 +373,15 @@ fn new_file(apex: &str, revision: u64) -> KeyFile {
     KeyFile::new(revision, &apex, algorithm.into(), KeyMode::Csk, vec![key]).unwrap()
 }
 
+/// The key file that the store of the serial witness on `disk` ties to the last signed version of
+/// `example.test`.
+fn served_key_of(disk: &Disk) -> Option<KeyFileId> {
+    let store = state::testing::witness(&state_root(&disk.dir)).unwrap();
+    let signed = store.read_all().unwrap().signing.served_signed;
+    let own = signed.into_iter().find(|row| row.apex == wire(APEX));
+    own.and_then(|row| row.key).map(KeyFileId::from_octets)
+}
+
 /// A signed zone with its key files, its serial and the key of its version.
 struct Zoned {
     disk: Disk,
@@ -360,17 +410,14 @@ impl Zoned {
 
     /// The key file that the store of the serial witness ties to the last signed version.
     fn served_key(&self) -> Option<KeyFileId> {
-        let store = state::testing::witness(&state_root(&self.disk.dir)).unwrap();
-        let signed = store.read_all().unwrap().signing.served_signed;
-        let own = signed.into_iter().find(|row| row.apex == wire(APEX));
-        own.and_then(|row| row.key).map(KeyFileId::from_octets)
+        served_key_of(&self.disk)
     }
 
     /// The names of the key files are those of a zone with no open change.
     fn is_clean(&self, case: &str) {
         assert!(!self.disk.is_open(), "{case}");
         assert_eq!(self.disk.files(), (true, false), "{case}");
-        assert_eq!(self.keys.names(), [CURRENT], "{case}");
+        assert_eq!(self.keys.loaded(), [CURRENT], "{case}");
     }
 }
 
@@ -396,7 +443,25 @@ impl Server {
         self.change_where(name, (what, retires), &mut |_| Ok(()), make)
     }
 
+    /// A change as [`Server::change_as_asked`], which keeps the file in place where `retires` names none.
     fn change_where(
+        &self,
+        name: &str,
+        (what, retires): (&str, Option<KeyFileId>),
+        judge: &mut dyn FnMut(&KeyBase<'_>) -> Result<(), CommandError>,
+        make: &mut dyn FnMut(&KeyBase<'_>) -> Result<KeyFile, CommandError>,
+    ) -> Done {
+        let retires = retires.or_else(|| self.in_place());
+        self.change_as_asked(name, (what, retires), judge, make)
+    }
+
+    /// The identity of the key file in place.
+    fn in_place(&self) -> Option<KeyFileId> {
+        let open = self.manager.key_files.as_ref().unwrap();
+        open().unwrap().current(&id()).unwrap_or_default()
+    }
+
+    fn change_as_asked(
         &self,
         name: &str,
         (what, retires): (&str, Option<KeyFileId>),
@@ -473,7 +538,11 @@ fn a_change_of_keys_serves_the_version_of_its_new_key() {
         (KeysKind::NewKey, "example.test.")
     );
     assert_eq!((row.key, row.serial), (*done.key.octets(), done.serial));
-    assert_eq!((row.algorithm, row.retired), (13, None));
+    let retired = row.retired.unwrap();
+    assert_eq!(
+        (row.algorithm, zone.keys.identity(&retired)),
+        (13, Some(zone.from))
+    );
     zone.is_clean("first");
 
     let later = server.change("k2").unwrap();
@@ -665,12 +734,10 @@ fn a_change_that_fails_goes_on_with_the_key_file_in_place() {
         let case = format!("{is_after}");
         let zone = Zoned::new();
         let server = zone.start();
-        let step = match is_after {
-            true => "sync of commit",
-            false => "commit",
-        };
-        zone.keys.fail(step, STEP, usize::MAX);
-        zone.keys.fail("confirm", STEP, usize::MAX);
+        match is_after {
+            true => zone.keys.fail_the_sync(),
+            false => zone.keys.fail("commit", STEP, usize::MAX),
+        }
         assert!(is_open(&server.change("k")), "{case}");
         std::fs::remove_file(zone.disk.path(Which::Next)).unwrap();
         if is_after {
@@ -774,10 +841,7 @@ fn a_start_ends_a_change_of_keys_from_each_step() {
                 server.store(state::SerialWitness::fail_next_write);
             }
             "the rename" => zone.keys.fail("commit", STEP, usize::MAX),
-            "the sync of the rename" => {
-                zone.keys.fail("sync of commit", STEP, usize::MAX);
-                zone.keys.fail("confirm", STEP, usize::MAX);
-            }
+            "the sync of the rename" => zone.keys.fail_the_sync(),
             _ => stop_ledger(&zone.disk),
         }
         assert!(is_open(&server.change("k")), "{at}");
@@ -864,6 +928,28 @@ fn a_version_that_is_lost_after_its_row_needs_a_renewal() {
         "{renewed:?}"
     );
     zone.is_clean("renewed");
+}
+
+/// The version of the zone is lost, so the zone is named for a renewal. Another change of its keys
+/// gives it a version with a file, and then no renewal is asked for.
+/// Break: a version that is there again stays named as lost.
+#[test]
+fn a_change_after_a_lost_version_ends_the_loss() {
+    let zone = Zoned::new();
+    let server = zone.start();
+    let next = zone.disk.path(Which::Next);
+    BEFORE_SETTLE.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move || {
+            std::fs::remove_file(&next).unwrap();
+            None
+        }));
+    });
+    let first = server.change("k").unwrap();
+    assert_eq!(server.settle(), [id()]);
+    let second = server.change("k2").unwrap();
+    assert!(second.serial > first.serial);
+    assert_eq!(server.serves().ok(), second.serial);
+    assert!(server.settle().is_empty());
 }
 
 /// In a hold the file alone changes: no version, no clock, and the hold and the served key stay.

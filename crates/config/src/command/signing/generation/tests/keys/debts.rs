@@ -355,7 +355,7 @@ fn a_start_with_a_fault_leaves_no_zone_behind() {
 fn a_change_with_no_room_waits_before_its_row_and_stops_after_it() {
     let zone = Zoned::new();
     let server = zone.start();
-    zone.keys.fail("commit", STEP, usize::MAX);
+    zone.keys.fail("retire", STEP, usize::MAX);
     let pair = ("a pair", None);
     let done = server.change_by("k", pair, &mut |base| Ok(new_pair(base.revision)));
     assert!(is_open(&done), "{done:?}");
@@ -363,11 +363,11 @@ fn a_change_with_no_room_waits_before_its_row_and_stops_after_it() {
     let server = zone.start();
     zone.keys.heal();
     let reserve = server.live.record_reserve();
-    let commits = zone.keys.count("commit");
+    let retires = zone.keys.count("retire");
     let left = |more: usize| zone::MAX_SET_RECORDS - server.spent() - more;
     reserve.set(left(0));
     assert!(server.settle().is_empty());
-    assert_eq!(zone.keys.count("commit"), commits);
+    assert_eq!(zone.keys.count("retire"), retires);
     assert_eq!(zone.keys.identity(CURRENT), Some(zone.from));
     assert_eq!(server.serves(), Ok(zone.serial));
     assert_eq!(reserve.pending(), 0);

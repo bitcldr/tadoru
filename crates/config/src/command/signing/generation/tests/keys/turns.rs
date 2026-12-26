@@ -17,7 +17,7 @@ enum Between {
     Nothing,
     /// A save moves the row, so the version no longer fits. The base of the keys stands.
     Save,
-    /// Another change of keys is made, so the base is another one.
+    /// Another change of keys is made, so the file in place is not the one that the caller named.
     Keys,
     /// The reason for the change goes.
     Reason,
@@ -41,9 +41,9 @@ fn hold_now(server: &Server, file: &std::path::Path) {
 
 /// Each signature is made with no lock, so an update of another zone goes through meanwhile, and
 /// nothing of the change is on the disk or in the ledger. The next turn asks the caller for its reason
-/// again. It makes a new key only where the key file in place is another one now.
+/// again. It makes one key. Where the key file in place is another one now, the change is refused.
 /// A hold or another policy that came meanwhile counts. The share of the memory goes back at each end.
-/// Breaks: each turn makes a new key. The first key is used on another base. The reason is asked once.
+/// Breaks: each turn makes a new key. A key file that came meanwhile goes. The reason is asked once.
 /// The row of the ledger comes before the run. The turn that writes takes the hold of the first one. The
 /// key is not compared with the policy of now.
 #[test]
@@ -81,7 +81,7 @@ fn a_change_of_keys_signs_with_no_lock() {
                         let save = || server.save("other-policy", replace(META, &other));
                         with_later_build(save).unwrap();
                     }
-                    Stop => server.manager.stop_runs(),
+                    Stop => server.manager.zones().signing().stop_runs(),
                 }
             }
         });
@@ -110,14 +110,22 @@ fn a_change_of_keys_signs_with_no_lock() {
             drop(server.manager.admission.retired(later));
         }
         assert_eq!(server.manager.admission.used(), 0, "{case}");
-        assert!(judged >= 2 || between == Stop, "{case}");
-        assert_eq!(made, if between == Keys { 2 } else { 1 }, "{case}");
+        // Another key file in place is refused before the caller is asked again.
+        assert!(judged >= 2 || matches!(between, Keys | Stop), "{case}");
+        assert_eq!(made, 1, "{case}");
         match between {
             Hold => {
                 assert_eq!(done.unwrap().serial, None);
                 assert!(is_held(&server));
                 assert_eq!(zone.served_key(), Some(zone.from));
                 assert_ne!(zone.keys.identity(CURRENT), Some(zone.from));
+            }
+            Keys => {
+                assert!(done.is_err() && !is_open(&done), "{case}: {done:?}");
+                assert!(!server.has_row("k"), "{case}");
+                let other = before.borrow().clone().unwrap();
+                assert_eq!(server.serves().ok(), other.serial, "{case}");
+                assert_eq!(zone.keys.identity(CURRENT), Some(other.key), "{case}");
             }
             Reason | Policy | Stop => {
                 assert!(done.is_err() && !is_open(&done), "{case}: {done:?}");
@@ -132,8 +140,7 @@ fn a_change_of_keys_signs_with_no_lock() {
                 assert_eq!(server.serves().ok(), done.serial, "{case}");
                 assert_eq!(zone.keys.identity(CURRENT), Some(done.key), "{case}");
                 assert_eq!(zone.served_key(), Some(done.key), "{case}");
-                let other = before.borrow().as_ref().and_then(|other| other.serial);
-                assert!(done.serial > other.or(Some(zone.serial)), "{case}");
+                assert!(done.serial > Some(zone.serial), "{case}");
             }
         }
         zone.is_clean(&case);

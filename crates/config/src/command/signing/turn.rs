@@ -10,6 +10,7 @@ use zone::Zone;
 use zone_store::zone_clock::{Ask, SharedClock, SigningTime};
 
 use super::admission::{Asker, NoPass};
+use super::keys::Brings;
 use super::renew::NotRenewed;
 pub(in crate::command) use super::run::Hands;
 use super::run::{
@@ -26,6 +27,7 @@ use crate::generation::FileSet;
 /// One turn, which the parts of a change share. A part that finds no answer here asks for it and ends
 /// with [`CommandError::Busy`], and nobody hears that error: the turn ends with its questions.
 pub(crate) struct Turn<'h> {
+    brings: Option<&'h dyn Brings>,
     hands: RefCell<&'h mut Hands>,
     sizes: RefCell<Vec<SizeInput>>,
     works: RefCell<Vec<Work>>,
@@ -35,11 +37,17 @@ pub(crate) struct Turn<'h> {
 impl<'h> Turn<'h> {
     pub(in crate::command) fn new(hands: &'h mut Hands) -> Self {
         Self {
+            brings: None,
             hands: RefCell::new(hands),
             sizes: RefCell::default(),
             works: RefCell::default(),
             ended: Cell::default(),
         }
+    }
+
+    /// The keys that the change brings for one of its zones.
+    pub(in crate::command) fn brings(&self) -> Option<&'h dyn Brings> {
+        self.brings
     }
 
     /// Say that a command ended before its row, for a cause that is not the command: the stop, or a
@@ -199,13 +207,14 @@ enum Took<T> {
 }
 
 /// Commands of the configuration in turns: each turn takes the lock and applies them whole.
-struct Commands<'m, F> {
+struct Commands<'m, 'k, F> {
     manager: &'m ConfigManager,
+    brings: Option<&'k dyn Brings>,
     apply: F,
     turns: usize,
 }
 
-impl<'m, T, F> Attempt for Commands<'m, F>
+impl<'m, T, F> Attempt for Commands<'m, '_, F>
 where
     F: FnMut(Held<'m>, &Turn<'_>) -> Result<Took<T>, CommandError>,
 {
@@ -224,7 +233,10 @@ where
             }
         };
         self.turns += 1;
-        let turn = Turn::new(hands);
+        let turn = Turn {
+            brings: self.brings,
+            ..Turn::new(hands)
+        };
         match ((self.apply)(guard, &turn), turn.into_asked()) {
             (Err(CommandError::Busy) | Ok(Took::Partly), Some(asked)) => Ok(asked),
             (Ok(Took::Ended(done)), _) => Ok(Turned::Done(done)),
@@ -265,7 +277,22 @@ impl ConfigManager {
         &'m self,
         mut apply: impl FnMut(Held<'m>, &Turn<'_>) -> Result<T, CommandError>,
     ) -> Result<T, CommandError> {
-        self.turns_of(|held, turn| apply(held, turn).map(Took::Ended))
+        self.turns_of(None, |held, turn| apply(held, turn).map(Took::Ended))
+    }
+
+    /// [`ConfigManager::in_turns`] for a change that brings the keys of `brings`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ConfigManager::in_turns`].
+    pub(super) fn in_turns_with<'m, T>(
+        &'m self,
+        brings: &dyn Brings,
+        mut apply: impl FnMut(Held<'m>, &Turn<'_>) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        self.turns_of(Some(brings), |held, turn| {
+            apply(held, turn).map(Took::Ended)
+        })
     }
 
     /// Take passes over the configuration root, where `pass` is one with the lock that it gets. A
@@ -282,7 +309,7 @@ impl ConfigManager {
         mut pass: impl FnMut(Held<'m>, &Turn<'_>) -> Result<T, CommandError>,
         mut each: impl FnMut(T),
     ) -> Result<(), CommandError> {
-        self.turns_of(|held, turn| {
+        self.turns_of(None, |held, turn| {
             each(pass(held, turn)?);
             match (turn.asks(), can_run) {
                 (false, _) => Ok(Took::Ended(())),
@@ -297,10 +324,12 @@ impl ConfigManager {
 
     fn turns_of<'m, T>(
         &'m self,
+        brings: Option<&dyn Brings>,
         apply: impl FnMut(Held<'m>, &Turn<'_>) -> Result<Took<T>, CommandError>,
     ) -> Result<T, CommandError> {
         let mut attempt = Commands {
             manager: self,
+            brings,
             apply,
             turns: 0,
         };

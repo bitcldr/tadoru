@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use signer::KeyFileId;
 use state::{
-    DecisionHead, DecisionKind, DecisionResult, SigningDecision, StoreError, StoredTarget,
+    DecisionHead, DecisionKind, DecisionResult, KeysRow, SigningDecision, StoreError, StoredTarget,
     TargetRow, TargetState,
 };
 use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
@@ -814,6 +814,18 @@ impl Locked<'_> {
             CommandState::Staged => NOT_DECIDED,
             _ => return Ok(()),
         };
+        // The row alone names the key file that the change prepared.
+        if let Some(keys) = KeysRow::of(&row)
+            && let Ok(id) = ZoneId::new(&keys.zone)
+        {
+            let dropped = self.drop_undecided_file(command, &id, &keys, now);
+            dropped.map_err(|Waits(problem)| {
+                CommandError::Storage(StoreError::Failed {
+                    operation: "deleting a prepared key file",
+                    problem,
+                })
+            })?;
+        }
         let why = own.as_deref().unwrap_or(why);
         if let Some(revision) = row.revision {
             self.generations.discard(revision)?;

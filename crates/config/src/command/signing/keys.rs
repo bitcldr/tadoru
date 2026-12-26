@@ -25,7 +25,7 @@ use zone::{Compared, ContentDigest, Zone, ZoneId};
 
 use super::admission::{NoPass, Room};
 use super::end::{self, Prepared};
-use super::guard::{Candidate, meta_of};
+use super::guard::{Candidate, Protected, meta_of};
 use super::next_keys::{self, Ended, NextFile};
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
 use super::run::{self, RunInput, Same, SizeKey, SourceKey};
@@ -38,7 +38,10 @@ use crate::command::journal::updates::Head;
 use crate::command::witness::{apex_key, system_time};
 use crate::command::{CommandError, ConfigManager, KeyFileFault, KeyFiles, Locked, RetiredName};
 
+pub(super) mod brought;
 mod serve;
+
+pub(in crate::command) use brought::{Brings, Brought};
 
 /// The words of the row of a change of keys.
 const SUMMARY: &str = "change the keys of zone";
@@ -55,8 +58,9 @@ pub(in crate::command) struct NewKeys<'a> {
     /// What the caller asks for, in words with nothing of a key. A repeat of the command with other
     /// words is refused.
     pub(in crate::command) what: &'a str,
-    /// The key file in place, where this change gives it a retired name. It need not read. With
-    /// `None` the new file goes over the one in place.
+    /// The key file in place, which this change keeps under a retired name. It need not read. `None`
+    /// is for a zone with no key file, and for a new file with each private key of the one in place,
+    /// which goes over it. Each other change with `None` is refused.
     pub(in crate::command) retires: Option<KeyFileId>,
     /// Refuses where the reason for the change is gone. It is asked under the lock of the applier
     /// each time that the change starts from a base, before anything is written.
@@ -228,6 +232,13 @@ struct Before {
     retired: Option<RetiredName>,
 }
 
+/// The key file that a change of it starts from.
+struct InPlace {
+    current: Option<KeyFile>,
+    from: Option<KeyFileId>,
+    retired: Option<RetiredName>,
+}
+
 /// The new key file of a change, from one turn to the next.
 #[derive(Default)]
 struct KeptFile(Option<(Option<KeyFileId>, Arc<KeyFile>)>);
@@ -289,6 +300,36 @@ impl ConfigManager {
         }
     }
 
+    fn receipt_of(
+        &self,
+        (command, zone, asked): (&CommandId, &ZoneId, (KeysKind, &str)),
+    ) -> Result<Option<Result<KeysChanged, CommandError>>, CommandError> {
+        let Some(row) = self.control.answer_of(command, Again::Never)? else {
+            return Ok(None);
+        };
+        let keys = KeysRow::of(&row)
+            .filter(|keys| keys.zone == zone.as_str() && (keys.kind, &*keys.what) == asked);
+        let Some(keys) = keys else {
+            return Ok(Some(Err(self.keys_refused(
+                zone,
+                "this command id names another command. Send the change with an id of its own",
+            ))));
+        };
+        Ok(Some(match row.state {
+            CommandState::Activated => Ok(KeysChanged {
+                key: KeyFileId::from_octets(keys.key),
+                serial: keys.serial,
+            }),
+            CommandState::Failed => Err(CommandError::AlreadyFailed {
+                id: row.id,
+                problem: row
+                    .problem
+                    .unwrap_or_else(|| String::from("no reason was recorded")),
+            }),
+            _ => Err(CommandError::NotSettled { command: row.id }),
+        }))
+    }
+
     fn keys_refused(&self, id: &ZoneId, why: &str) -> CommandError {
         CommandError::Invalid(ConfigError::invalid(
             &self.roots.config.path.join(meta_of(id)),
@@ -336,6 +377,12 @@ impl Locked<'_> {
         if file.apex() != apex || file.revision() != revision {
             return Err(self.keys_refused(&id, "the new key file is not one of this change"));
         }
+        takes_no_key(
+            (&id, before.current.as_ref()),
+            before.retired.as_ref(),
+            &file,
+        )
+        .map_err(refused)?;
         // A zone in a hold gets no version, so nothing after this compares the two.
         keys_fit(&file, &before.read.policy).map_err(|why| refused(not_made(why)))?;
         if !self.unsettled().takes_keys() {
@@ -356,7 +403,8 @@ impl Locked<'_> {
         };
         let target = target_of(&before, &file, signed.as_ref(), digest);
 
-        let Some(row) = row_of((kind, what), &before, &file, &done) else {
+        let zone = (before.read.zone.as_ref(), before.retired.as_ref());
+        let Some(row) = row_of((kind, what), zone, &file, &done) else {
             return Err(self.keys_refused(&id, "a DS record can name no key of the new key file"));
         };
         let summary = format!("{SUMMARY} {id}");
@@ -453,36 +501,6 @@ impl Locked<'_> {
         self.receipt_of((&ask.command, &ask.zone, (ask.kind, ask.what)))
     }
 
-    fn receipt_of(
-        &self,
-        (command, zone, asked): (&CommandId, &ZoneId, (KeysKind, &str)),
-    ) -> Result<Option<Result<KeysChanged, CommandError>>, CommandError> {
-        let Some(row) = self.control.answer_of(command, Again::Never)? else {
-            return Ok(None);
-        };
-        let keys = KeysRow::of(&row)
-            .filter(|keys| keys.zone == zone.as_str() && (keys.kind, &*keys.what) == asked);
-        let Some(keys) = keys else {
-            return Ok(Some(Err(self.keys_refused(
-                zone,
-                "this command id names another command. Send the change with an id of its own",
-            ))));
-        };
-        Ok(Some(match row.state {
-            CommandState::Activated => Ok(KeysChanged {
-                key: KeyFileId::from_octets(keys.key),
-                serial: keys.serial,
-            }),
-            CommandState::Failed => Err(CommandError::AlreadyFailed {
-                id: row.id,
-                problem: row
-                    .problem
-                    .unwrap_or_else(|| String::from("no reason was recorded")),
-            }),
-            _ => Err(CommandError::NotSettled { command: row.id }),
-        }))
-    }
-
     /// End what the zone `id` owes from an earlier call, before another change of it.
     fn settle_zone(&self, id: &ZoneId) -> Result<(), CommandError> {
         match self.settle_open(id) {
@@ -540,10 +558,39 @@ impl Locked<'_> {
         if let Some(reason) = zone.explicit_stop().filter(|_| !is_held) {
             return refused(NotRenewed::Stopped(Arc::from(reason)));
         }
+        let InPlace {
+            current,
+            from,
+            retired,
+        } = self.in_place((id, apex), files, retires, &protected)?;
+        Ok(Before {
+            read: Read {
+                zone: Arc::clone(zone),
+                policy,
+                row,
+                active,
+                published: Arc::clone(&published),
+            },
+            is_held,
+            current,
+            from,
+            retired,
+        })
+    }
+
+    /// What stands at the key file of the zone `id` at `apex`, where a change of it can start.
+    /// `retires` is the file that gets a retired name. A file that does not read needs one.
+    fn in_place(
+        &self,
+        (id, apex): (&ZoneId, &dns_proto::Name<'_>),
+        files: &dyn KeyFiles,
+        retires: Option<KeyFileId>,
+        protected: &Protected,
+    ) -> Result<InPlace, End> {
         // A prepared file that nothing names goes first, or no new one gets its name.
         if files.next(id) != Ok(None)
             && let NextFile::Stays(why) =
-                next_keys::drop_next(files, &protected, id, None).map_err(fault_of)?
+                next_keys::drop_next(files, protected, id, None).map_err(fault_of)?
         {
             return refused(NotRenewed::File(format!(
                 "a prepared key file of another change is there and stays: {why}. If nothing needs \
@@ -558,7 +605,7 @@ impl Locked<'_> {
                 let from = current.as_ref().map(KeyFile::identity);
                 (current, from)
             }
-            (Err(fault), None) => return refused(NotRenewed::Keys(fault)),
+            (Err(fault), None) => return refused(keeps_file(id, Some(fault))),
             // The file goes as it is, also where it is damaged. Its identity comes from its octets.
             (read, Some(named)) => {
                 if files.current(id).map_err(fault_of)? != Some(named) {
@@ -570,22 +617,14 @@ impl Locked<'_> {
         // Another file than the one of the last version can be of a person, and only an override
         // says that the zone goes on with it.
         let served = protected.served_key(apex);
-        if !is_held && served.is_some() && served != from {
+        if !protected.is_held(apex) && served.is_some() && served != from {
             return refused(NotRenewed::KeyChanged);
         }
         let retired = match retires {
             Some(named) => Some(files.retired_name(id, apex, named).map_err(fault_of)?),
             None => None,
         };
-        Ok(Before {
-            read: Read {
-                zone: Arc::clone(zone),
-                policy,
-                row,
-                active,
-                published: Arc::clone(&published),
-            },
-            is_held,
+        Ok(InPlace {
             current,
             from,
             retired,
@@ -853,7 +892,7 @@ impl Locked<'_> {
         end.is_ok()
     }
 
-    fn drop_undecided_file(
+    pub(super) fn drop_undecided_file(
         &self,
         command: &CommandId,
         id: &ZoneId,
@@ -1128,15 +1167,43 @@ fn target_of(
     }
 }
 
-/// The row of the change that puts `file` in the place of the file of `before`. `None` where a DS
-/// record can name no key of it.
+/// Refuses the new file `file` where it takes a private key away: no retired name keeps the file in
+/// place, `current`, and `file` has not each key of it.
+fn takes_no_key(
+    (id, current): (&ZoneId, Option<&KeyFile>),
+    retired: Option<&RetiredName>,
+    file: &KeyFile,
+) -> Result<(), End> {
+    match current {
+        Some(current) if retired.is_none() && !file.has_each_key_of(current) => {
+            refused(keeps_file(id, None))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The refusal of a change that does not say to keep the key file in place, which does not read where
+/// `fault` is there.
+fn keeps_file(id: &ZoneId, fault: Option<KeyFileFault>) -> NotRenewed {
+    let why = match fault {
+        Some(fault) => format!("does not read ({fault})"),
+        None => String::from("has a private key that the new key file has not"),
+    };
+    NotRenewed::File(format!(
+        "{}/{id}/keys.toml {why}, and it can be the only copy of a key. Ask for the change with the \
+         retirement of this file, which keeps it under another name",
+        super::lost::KEYS_DIR,
+    ))
+}
+
+/// The row of the change that gives `zone` the key file `file`, where the file `retired` leaves. `None`
+/// where a DS record can name no key of it.
 fn row_of(
     (kind, what): (KeysKind, &str),
-    before: &Before,
+    (zone, retired): (&Zone, Option<&RetiredName>),
     file: &KeyFile,
     done: &KeysChanged,
 ) -> Option<KeysRow> {
-    let zone = &before.read.zone;
     let named = file.keys().iter().find(|key| key.can_have_a_ds())?;
     let key = named.key();
     Some(KeysRow {
@@ -1148,9 +1215,6 @@ fn row_of(
         serial: done.serial,
         tag: key.dnskey().key_tag(),
         algorithm: key.algorithm().algorithm().value(),
-        retired: before
-            .retired
-            .as_ref()
-            .map(|name| String::from(name.as_str())),
+        retired: retired.map(|name| String::from(name.as_str())),
     })
 }

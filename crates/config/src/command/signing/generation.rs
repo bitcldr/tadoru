@@ -15,8 +15,9 @@ use settings::Snapshot;
 use settings::error::ConfigError;
 use signer::KeyFile;
 use state::{
-    BaseRow, DecisionKind, DecisionResult, Frames, FramesOf, NewDecision, NewRow, SignedFact,
-    SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState, WitnessRow,
+    BaseRow, DecisionKind, DecisionResult, Frames, FramesOf, KeysRow, NewDecision, NewRow,
+    SignedFact, SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState,
+    WitnessRow,
 };
 use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 use zone::sign::{KeyShape, SignedForm};
@@ -30,6 +31,7 @@ use super::admission::{NoPass, Room};
 
 use super::guard::{Candidate, Cause, Changed, Kind, Policied, kind_of, meta_of};
 use super::key_read::KeyRead;
+use super::keys::Brought;
 use super::pairs::Quiet;
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
 use super::run::{MadeRun, RunInput, Same, SizeKey, Sizes, SourceKey};
@@ -69,6 +71,11 @@ impl Changing {
         self.0.iter().any(|one| one.id == *id)
     }
 
+    /// Whether the zone `id` gets a new signed version.
+    pub(super) fn signs(&self, id: &ZoneId) -> bool {
+        self.signed().any(|one| one.id == *id)
+    }
+
     /// Each zone that gets a new signed version.
     fn signed(&self) -> impl Iterator<Item = &ChangingZone> {
         let signs = |one: &&ChangingZone| one.transition == Transition::Signs;
@@ -81,6 +88,8 @@ struct Sized {
     read: Read,
     key: SourceKey,
     keys: Arc<KeyFile>,
+    /// The same file, where the change brings it.
+    brought: Option<Brought>,
     sizes: Sizes,
     /// The zone at this name that serves a signed version now.
     served: Option<Arc<Zone>>,
@@ -94,6 +103,7 @@ struct Found {
     source: Arc<Zone>,
     digest: ContentDigest,
     served: Option<Arc<Zone>>,
+    brought: Option<Brought>,
 }
 
 /// A version of this change.
@@ -103,6 +113,8 @@ struct Made {
     /// The digest of the source.
     digest: ContentDigest,
     served: Option<Arc<Zone>>,
+    /// Its new key file, where the change brings one.
+    brought: Option<Brought>,
 }
 
 /// Why a turn has no version for each zone.
@@ -472,6 +484,12 @@ impl Locked<'_> {
                 changing.1.push(Quiet { apex, id });
                 continue;
             }
+            // Other keys need a version of their own, whatever else the change leaves as it was.
+            let brings = turn.brings().is_some_and(|brings| *brings.zone() == id);
+            let transition = match transition {
+                Transition::Carried | Transition::LaterDays if brings => Transition::Signs,
+                transition => transition,
+            };
             if transition != Transition::Signs
                 && let Some(served) = served
             {
@@ -699,7 +717,10 @@ impl Locked<'_> {
     ) -> Result<Vec<Sized>, Short> {
         let mut sized = Vec::new();
         for one in changing.signed() {
-            let read = self.sized_one(one, snapshot, current, turn);
+            let zone = shared(snapshot, &one.id);
+            let brought = zone.map(|zone| self.brought(zone, turn)).transpose();
+            let brought = brought.map_err(Short::Refused)?.flatten();
+            let read = self.sized_one(one, brought, (snapshot, current), turn);
             let read = read.map_err(|end| Short::Refused(self.unsigned(&one.id, end)))?;
             // Each question of the turn goes out at once.
             sized.extend(read);
@@ -733,8 +754,8 @@ impl Locked<'_> {
     fn sized_one(
         &self,
         ChangingZone { id, source, .. }: &ChangingZone,
-        snapshot: &Snapshot,
-        current: Option<Revision>,
+        brought: Option<Brought>,
+        (snapshot, current): (&Snapshot, Option<Revision>),
         turn: &Turn<'_>,
     ) -> Result<Option<Sized>, End> {
         let Some(live) = &self.live else {
@@ -775,7 +796,10 @@ impl Locked<'_> {
             active: current,
             published: Arc::clone(&published),
         };
-        let keys = self.keys_of(&read)?;
+        let keys = match &brought {
+            Some(brought) => Arc::clone(brought.file()),
+            None => Arc::new(self.keys_of(&read)?),
+        };
         let own = zone.overrides().serial();
         let scheme = own.unwrap_or_else(|| snapshot.server.zone_defaults().serial());
         let size = SizeKey {
@@ -795,7 +819,8 @@ impl Locked<'_> {
         Ok(Some(Sized {
             read,
             key: source.clone(),
-            keys: Arc::new(keys),
+            keys,
+            brought,
             sizes,
             served,
             scheme,
@@ -841,6 +866,8 @@ impl Locked<'_> {
         current: Option<Revision>,
         turn: &Turn<'_>,
     ) -> Result<(Vec<Found>, Option<Time>), Short> {
+        let unused = self.refuse_unused_keys(changing, turn);
+        unused.map_err(Short::Refused)?;
         let sized = self.sized(changing, snapshot, current, turn)?;
         let Some(first) = sized.first() else {
             return Ok((Vec::new(), None));
@@ -894,6 +921,7 @@ impl Locked<'_> {
                 source: one.source,
                 digest: one.digest,
                 served: one.served,
+                brought: one.brought,
             })
         };
         let made: Vec<Made> = found.into_iter().map(made).collect::<Result<_, _>>()?;
@@ -908,6 +936,26 @@ impl Locked<'_> {
             targets,
             time,
         })
+    }
+
+    /// What the row of the command says of the keys that the change brings, with the zone that gets
+    /// them.
+    ///
+    /// # Errors
+    ///
+    /// Where a DS record can name no key of the new key file.
+    pub(in crate::command) fn keys_row(
+        &self,
+        plan: &Plan,
+        turn: &Turn<'_>,
+    ) -> Result<Option<KeysRow>, CommandError> {
+        for one in &plan.made {
+            if let Some(brought) = &one.brought {
+                let serial = one.new.zone.served_soa().serial.value();
+                return self.row_of_brought(&one.source, brought, serial, turn);
+            }
+        }
+        Ok(None)
     }
 
     fn time_of(&self, sized: &[Sized]) -> Result<Time, End> {
@@ -965,6 +1013,7 @@ impl Locked<'_> {
             source: one.read.zone,
             digest: one.sizes.digest,
             served: one.served,
+            brought: one.brought,
         })))
     }
 
@@ -1004,7 +1053,15 @@ impl Locked<'_> {
         for one in made {
             let row = TargetRow::Signed(one.new.serve(None, None).row);
             let key = Some(one.new.made.key);
-            targets.push(target(&one.source, one.digest, row, SignedFact::Set, key));
+            let target = target(&one.source, one.digest, row, SignedFact::Set, key);
+            targets.push(match one.brought.as_ref().map(Brought::before) {
+                None => target,
+                Some((from, retired_name)) => SigningTarget {
+                    key_before: from.map(|from| *from.octets()),
+                    retired_name,
+                    ..target
+                },
+            });
         }
         for ChangingZone {
             id,
@@ -1165,7 +1222,12 @@ impl Locked<'_> {
     /// Write each version as `signed.next`.
     fn fill(&self, made: &mut [Made]) -> Result<Vec<Arc<Filled>>, CommandError> {
         let fill = |one: &mut Made| {
-            let file = self.write_next(&mut one.new);
+            let file = self.write_next(&mut one.new).and_then(|file| {
+                if let Some(brought) = &one.brought {
+                    self.prepare_brought(&one.source, brought)?;
+                }
+                Ok(file)
+            });
             Ok(Arc::new(Filled {
                 version: Arc::clone(&one.new.zone),
                 file: Arc::new(file.map_err(|end| self.unsigned(one.source.id(), end))?),
