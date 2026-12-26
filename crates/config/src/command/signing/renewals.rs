@@ -188,8 +188,11 @@ impl SigningHandle<'_> {
     /// Whether some write of a signed version, or of a change of signed zones, did not end, or the
     /// rows of the serial witness were not read after such a write. Then [`Self::settle_open`] has work.
     pub fn is_open(self) -> bool {
-        self.manager.renewal_marks.is_open.load(Ordering::Acquire)
-            || (self.manager.witness_lock().as_ref()).is_some_and(|held| held.is_behind())
+        // A change of keys that a start could not read is in the store alone. It is asked for here and
+        // not at the end of a hold of the applier, because that end must not wait for the witness.
+        let is_open = self.manager.renewal_marks.is_open.load(Ordering::Acquire)
+            || (self.manager.witness_lock().as_ref()).is_some_and(|held| held.is_behind());
+        is_open || !self.manager.keys_open().is_empty()
     }
 
     /// Read the rows of the serial witness where the last read failed, and then try again each last
