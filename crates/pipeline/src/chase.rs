@@ -94,6 +94,66 @@ pub(crate) fn handed_off(
     Some((walked, exit))
 }
 
+/// The answer of the walk from the root to a DS question, cut where its chain reaches the apex of a
+/// signed zone here and another route holds the zone above ([`Policy::exit_of`]). The aliases stay,
+/// with their own states and proofs, and the name that the chase goes on from comes with them. What
+/// the walk said past them goes. Every other answer comes back as it is. `None` fails the answer
+/// closed, as [`handed_off`] does.
+pub(crate) fn cut_at_apex(
+    mut walked: resolver::Walked,
+    policy: &Policy,
+    request: &Request<'_>,
+    clock: &Clock,
+) -> Option<(resolver::Walked, Option<Name<'static>>)> {
+    let reply = &mut walked.reply;
+    let question = &request.question;
+    let exit = (question.qtype == RecordType::DS)
+        .then(|| {
+            // The rule of an alias alone is not read: the walk follows an alias itself.
+            let route = (&RouteKind::Ordinary, clock);
+            let bits = (request.dnssec_ok, false);
+            let (answers, authorities) = (&reply.answers, &reply.authorities);
+            policy.exit_of(answers, authorities, reply.rcode(), question, bits, route)
+        })
+        .flatten();
+    let Some(exit) = exit else {
+        return Some((walked, None));
+    };
+    if exit.rewritten_in(&reply.answers) {
+        return None;
+    }
+    let kept = kept_before(&reply.answers, &exit.used);
+    // The states of the aliases alone count. An alias that has none keeps the state of the whole
+    // answer at most, so a Bogus one never passes.
+    walked.verdict = walked.verdict.map(|whole| {
+        let judges = |judged: &resolver::Judged, record: &Record<'_>| {
+            judged.owner == record.name && judged.rtype == Some(record.record_type())
+        };
+        let mut aliases = kept
+            .iter()
+            .filter(|record| record.record_type() != RecordType::RRSIG);
+        let every = aliases.all(|record| whole.sets.iter().any(|judged| judges(judged, record)));
+        let all = whole.validation;
+        let mut sets = whole.sets;
+        sets.retain(|judged| kept.iter().any(|record| judges(judged, record)));
+        let mut verdict = resolver::Verdict::of(sets);
+        if !every {
+            verdict.validation = verdict
+                .validation
+                .weakest(all)
+                .weakest(tadoru_core::Validation::Unchecked);
+        }
+        verdict
+    });
+    if let Some(hops) = &mut walked.hops {
+        hops.retain(&kept);
+    }
+    reply.answers = kept;
+    reply.authorities = Vec::new();
+    reply.set_rcode(Rcode::NOERROR);
+    Some((walked, Some(exit.target)))
+}
+
 /// The next name of a chain of aliases after `name` in `records`, and the places of the records
 /// that make the step: a CNAME at the name, with the DNAME it was made from where there is one, or
 /// a DNAME above the name with no CNAME made from it. A DNAME and its CNAME are one step.
@@ -2147,8 +2207,12 @@ impl DnsService {
         };
         let route = match policy.route(&chased, dnssec_ok(request), deciding.clock) {
             // A target below a cut of a local zone takes the route of a name no zone holds: a
-            // stub or a `[[forward]]` that covers it, and the ordinary list otherwise.
-            Route::Zone(_) => policy.elsewhere(&target),
+            // stub or a `[[forward]]` that covers it, and the ordinary list otherwise. A DS question
+            // at the apex of a signed zone goes to the zone above it, for a client that may ask the
+            // zone.
+            Route::Zone(zone) => policy
+                .ds_above_for(zone, &target, question.qtype, &deciding)
+                .unwrap_or_else(|| policy.elsewhere(&target)),
             route => route,
         };
         // A stub with no servers to start at has somebody to ask, and cannot yet. Review found it
@@ -2347,8 +2411,19 @@ impl DnsService {
                 qtype: question.qtype,
                 qclass: question.qclass,
             };
+            // A DS question at the apex of a signed zone goes straight to the chase on the route of
+            // the zone above, which keeps the verdict of the aliases. A stopped zone and a route
+            // with nobody to ask stay with the zone, which fails them.
+            let past = |zone: &zone::Zone| {
+                let above = policy.ds_above_for(zone, &target, question.qtype, &deciding);
+                let asked = match above {
+                    Some(Route::Upstream) => policy.forwarder.is_some(),
+                    above => above.is_some(),
+                };
+                asked && !crate::stop::stopped(zone, deciding.clock)
+            };
             match policy.route(&chased, dnssec_ok(request), deciding.clock) {
-                Route::Zone(zone) => {
+                Route::Zone(zone) if !past(zone) => {
                     let authoritative = aliased.authoritative;
                     let source = aliased.source;
                     let hops = aliased.hops;

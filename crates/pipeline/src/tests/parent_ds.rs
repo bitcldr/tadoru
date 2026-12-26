@@ -12,6 +12,11 @@ use tadoru_core::{Fault, Unsigned, Validation};
 
 use super::*;
 
+/// A DS question of a client at the apex of a signed zone here. Its zones come from `signed_zone`,
+/// which needs debug assertions.
+#[cfg(debug_assertions)]
+mod at_apex;
+
 type Key = (String, RecordType);
 type Asked = Arc<Mutex<Vec<Key>>>;
 

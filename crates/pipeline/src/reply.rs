@@ -699,11 +699,12 @@ fn negative_codes(
                 ..question.clone()
             };
             // The clock of the query: a DS question at the apex of a child reads the stop of the
-            // zone above it.
-            if !matches!(
-                policy.route(&asked_here, asked.dnssec_ok, clock),
-                Route::Zone(_)
-            ) {
+            // zone above it. One that went to the zone above is no answer of a zone here.
+            let here = match policy.route(&asked_here, asked.dnssec_ok, clock) {
+                Route::Zone(zone) => policy.ds_above(zone, name, question.qtype, clock).is_none(),
+                _ => false,
+            };
+            if !here {
                 entries.push(entry);
             }
         }

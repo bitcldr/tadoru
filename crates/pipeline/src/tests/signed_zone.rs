@@ -43,8 +43,13 @@ pub(super) fn home() -> zone::Zone {
 
 /// The zone `home.test` of `text`, signed.
 fn home_of(text: &str) -> zone::Zone {
-    let id = zone::ZoneId::new("home-test").expect("an id");
-    let apex = Name::from_text("home.test").expect("a name");
+    signed_at("home.test", text)
+}
+
+/// The zone `apex` of `text`, signed.
+pub(super) fn signed_at(apex: &str, text: &str) -> zone::Zone {
+    let id = zone::ZoneId::new(&apex.replace('.', "-")).expect("an id");
+    let apex = Name::from_text(apex).expect("a name");
     let source = Arc::new(zone::Zone::read(id, apex, text).expect("a zone"));
     let keys = [Key(Dnskey::new(
         DnskeyFlags::new(257),

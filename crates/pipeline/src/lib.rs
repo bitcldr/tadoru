@@ -2452,11 +2452,19 @@ impl Forwarder {
         }
         match walked {
             Ok(walked) => {
-                let Some((walked, exit)) = chase::handed_off(walked, request.question.qtype) else {
+                let Some((walked, exit)) = chase::handed_off(walked, request.question.qtype)
+                    .and_then(|(walked, exit)| match (walk, exit) {
+                        (RouteWalk::Root(_), None) => {
+                            chase::cut_at_apex(walked, policy, request, clock)
+                        }
+                        (_, exit) => Some((walked, exit)),
+                    })
+                else {
                     return Unjudged::Unknown.answer();
                 };
                 // A chain that leaves its route is no answer until it is chased on the route of its
-                // target: a stub's, or the walk's at the name of a forward.
+                // target: a stub's, or the walk's at the name of a forward or at the apex of a zone
+                // here.
                 let leaves = match walk {
                     RouteWalk::Stub(walk) => chain_exit_outside(
                         &walked.reply.answers,
@@ -2464,7 +2472,7 @@ impl Forwarder {
                         walk.start().apex(),
                     )
                     .is_some(),
-                    RouteWalk::Root(_) => walked.handed_to().is_some(),
+                    RouteWalk::Root(_) => exit.is_some() || walked.handed_to().is_some(),
                 };
                 // The walk from the root judges its answer itself. The walk of a stub cannot reach
                 // the parent of its apex, so the route judges its reply by the chain of trust, as it

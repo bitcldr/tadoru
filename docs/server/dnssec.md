@@ -102,6 +102,19 @@ query with DO or CD goes past the cache in both directions. Nothing on that rout
 records, so the cache holds no signatures for them to give. A client that asked for them gets them
 from the upstream.
 
+## A signed zone on this server
+
+No build signs a zone yet. This section says how the server answers for a signed zone.
+
+The DS record of a zone is data of the zone above it. If that zone is not on this server, the server
+asks for the DS record there, and gives that answer to each client that can use recursion. If the
+zone above does not answer, the client gets SERVFAIL.
+
+A private name, such as `corp.lan`, does not exist in the public DNS, so the answer for its DS record
+is NXDOMAIN. The other answers of the zone do not change. But a cache behind this server that follows
+RFC 8020 can take that NXDOMAIN for the whole name. A resolver behind this server that checks
+signatures needs a trust anchor for a private zone, or an exception from the check.
+
 ## Turning the check off
 
 The check is on unless `server.toml` turns it off:

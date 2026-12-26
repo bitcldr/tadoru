@@ -25,6 +25,8 @@ use std::sync::Arc;
 use std::time::Instant;
 use tadoru_core::Generation;
 
+mod ds_above;
+
 /// Where one chain question goes ([`Policy::chain_route`]).
 #[derive(Debug)]
 pub(crate) enum ChainRoute<'p> {
@@ -1130,7 +1132,7 @@ impl Policy {
             Route::Upstream => RouteKind::Ordinary,
         };
         match self.route(&question, dnssec_ok, clock) {
-            Route::Zone(zone) if past_a_cut(zone, name, qtype, clock) => kind(self.elsewhere(name)),
+            Route::Zone(zone) => kind(self.past_zone(zone, name, qtype, clock)),
             route => kind(route),
         }
     }
@@ -1166,7 +1168,7 @@ impl Policy {
     /// what the server does there: the first name of another route, the places of the aliases
     /// before it, and whether the chase asks that name on its own route.
     ///
-    /// Two rules give such an exit.
+    /// Three rules give such an exit.
     ///
     /// - A chain that reaches a name that a `[[forward]]` other than `answering` owns, with
     ///   validation on or off, and whatever the answer says past that name: records, nothing, or a
@@ -1176,6 +1178,8 @@ impl Policy {
     ///   any test of its end, so a loop through the name of the forward is cut too, before its links
     ///   reach the cache. A question of type ANY or RRSIG takes the cut with no chase: the answer of
     ///   ANY at an alias is the alias, and an RRSIG question asks for no target.
+    /// - The same for a DS question whose chain reaches the apex of a signed zone here, where the
+    ///   route of the zone above is another one than `answering` ([`Policy::ds_above`]).
     /// - Where the route validates, an answer that holds an alias and not its target, whose chain
     ///   reaches a name of another route, and a denial of the ordinary route there, NXDOMAIN or
     ///   NODATA with its SOA. A public resolver that follows an alias into the suffix of a forward or
@@ -1208,9 +1212,10 @@ impl Policy {
             let end = resolver::ChainEnd::of(records, question);
             matches!(end, resolver::ChainEnd::Terminal(_)) && !end.is_answered_in(records, question)
         };
-        // With no forward, only the rule of an alias alone can give an exit, so a server with no
-        // forward reads no route for an answered chain.
-        if !open && self.settings.forwards.is_empty() {
+        // With no forward, only the rule of an alias alone and that of a DS question can give an
+        // exit, so a server with no forward reads no route for any other answered chain.
+        let ds = question.qtype == RecordType::DS;
+        if !open && !ds && self.settings.forwards.is_empty() {
             return None;
         }
         let mut name = question.name.clone().into_owned();
@@ -1239,7 +1244,9 @@ impl Policy {
             }
             // A name of a forward other than `answering` always crosses, so `first` holds the
             // first crossing at or before it.
-            if matches!(kind, RouteKind::Forward(_)) && kind != *answering {
+            let elsewhere = matches!(kind, RouteKind::Forward(_))
+                || ds && self.asks_above(&next, question.qtype, dnssec_ok, clock);
+            if elsewhere && kind != *answering {
                 return first;
             }
             // A name passed before closes a loop. What the loop leads to was read at its first pass.
@@ -1267,7 +1274,7 @@ impl Policy {
             qclass: Class::IN,
         };
         let route = match self.route(&question, false, clock) {
-            Route::Zone(zone) if past_a_cut(zone, name, qtype, clock) => self.elsewhere(name),
+            Route::Zone(zone) => self.past_zone(zone, name, qtype, clock),
             route => route,
         };
         match route {
@@ -1293,7 +1300,7 @@ impl Policy {
             qclass: Class::IN,
         };
         let route = match self.route(&question, false, clock) {
-            Route::Zone(zone) if past_a_cut(zone, name, qtype, clock) => self.elsewhere(name),
+            Route::Zone(zone) => self.past_zone(zone, name, qtype, clock),
             route => route,
         };
         match route {
@@ -2107,6 +2114,26 @@ impl DnsService {
         }
     }
 
+    /// The answer of `route`, which leads past a zone of this server and is never one.
+    async fn ask_past_zone<'a>(
+        &self,
+        request: &Message<'a>,
+        policy: &Arc<Policy>,
+        route: Route<'_>,
+        deciding: &Deciding<'_>,
+    ) -> Answer<'a> {
+        let forwarder = match route {
+            Route::Stub(stub) => {
+                let stub = stub.clone();
+                return self.ask_stub(request, policy, &stub, deciding).await;
+            }
+            Route::Forwarded(forwarder) => Some(Arc::clone(forwarder)),
+            Route::Zone(_) | Route::Upstream => None,
+        };
+        self.ask_elsewhere(request, policy, forwarder, deciding)
+            .await
+    }
+
     /// The answer of the walk of `stub`, or SERVFAIL with code 22 where the stub has no servers to
     /// start at.
     async fn ask_stub<'a>(
@@ -2464,6 +2491,45 @@ impl DnsService {
                         },
                     };
                 }
+                // A DS question at the apex of a signed zone goes to the zone above, for a client that
+                // gets recursion. Every other client gets the NODATA of this zone.
+                if question.qtype == RecordType::DS
+                    && !refers(request, policy, recursion)
+                    && let Some(above) =
+                        policy.ds_above(holder, &name, question.qtype, deciding.clock)
+                {
+                    // Nobody to ask. The NODATA of this zone would say that no DS set is there, which
+                    // this server does not know.
+                    if matches!(above, Route::Upstream) && policy.forwarder.is_none() {
+                        break 'walk Answer {
+                            rcode: Rcode::SERVFAIL,
+                            authoritative: authoritative && !answer.is_empty(),
+                            ..Answer::authoritative(answer)
+                        }
+                        .with_extended(InfoCode::NO_REACHABLE_AUTHORITY);
+                    }
+                    if answer.is_empty() {
+                        // Boxed: a cold arm, so its state stays out of the future of a plain query.
+                        break 'walk Box::pin(
+                            self.ask_past_zone(request, policy, above, &deciding),
+                        )
+                        .await;
+                    }
+                    let target = name.clone().into_owned();
+                    break 'walk Box::pin(self.chase_outside(
+                        request,
+                        Answer {
+                            authoritative,
+                            ..Answer::authoritative(answer)
+                        },
+                        target,
+                        state,
+                        policy,
+                        deciding,
+                        recursion,
+                    ))
+                    .await;
+                }
                 // A signed zone looks the name up on its own, so an unsigned one pays for no more than the
                 // test, and no value of it lives across a wait below.
                 let signed = match holder.signed().is_some() && dnssec_ok(request) {
@@ -2652,25 +2718,12 @@ impl DnsService {
                                 break 'walk Answer::referral(holder, cut, answer);
                             }
                             if answer.is_empty() {
-                                break 'walk match policy.elsewhere(&name) {
-                                    Route::Stub(stub) => {
-                                        let stub = stub.clone();
-                                        self.ask_stub(request, policy, &stub, &deciding).await
-                                    }
-                                    Route::Forwarded(forwarder) => {
-                                        let forwarder = Arc::clone(forwarder);
-                                        self.ask_elsewhere(
-                                            request,
-                                            policy,
-                                            Some(forwarder),
-                                            &deciding,
-                                        )
-                                        .await
-                                    }
-                                    Route::Zone(_) | Route::Upstream => {
-                                        self.ask_elsewhere(request, policy, None, &deciding).await
-                                    }
-                                };
+                                let past = policy.elsewhere(&name);
+                                // Boxed, as the question for the zone above is.
+                                break 'walk Box::pin(
+                                    self.ask_past_zone(request, policy, past, &deciding),
+                                )
+                                .await;
                             }
                             let target = name.clone().into_owned();
                             // Boxed: a chase across routes is a cold arm, so its state stays out of the future of a plain
