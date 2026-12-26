@@ -20,7 +20,7 @@ use config::{AskHolds, ConfigManager, CopyTransfer, Payload, RootLoad, RootLoade
 use dns_proto::transfer::{Pack, TRANSFER_MESSAGE, Transferred};
 use dns_proto::{Class, Edns, Message, Name, Question, RData, Record, RecordType};
 use resolver::local_root::Origin;
-use resolver::zonemd::{ZonemdTrust, authenticate_apex};
+use resolver::zonemd::{ApexTrust, ZonemdTrust, authenticate_apex};
 use resolver::{CopyExpiry, CopyGeneration, CryptoBudget, CryptoLimits, LocalRoot, RootIndex};
 use settings::{Live, local_root_state::HeldRoot};
 use tadoru_core::ClockGate;
@@ -364,7 +364,7 @@ impl Server {
         let mut budget = CryptoBudget::uncounted(CryptoLimits::default());
         let apex = authenticate_apex(
             &index.apex_sets(),
-            &self.anchors.load(),
+            ApexTrust::Anchors(&self.anchors.load()),
             resolver::Wall::of(clock, wall, false),
             resolver::Support::new(resolver::Sha1::Validate),
             &mut budget,

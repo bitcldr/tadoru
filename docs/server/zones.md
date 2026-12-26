@@ -316,7 +316,8 @@ takes `zonemd` too, and `PATCH /api/zones/{id}` changes it, with `null` to take 
 or `null` where the zone takes `zones.zonemd`. `secondary.verification` shows the last check of a
 copy, by a try or at the start: when it ran, the serial of the copy, its `outcome` (`verified`,
 `absent`, `unsupported` or `refused`), the `reason` of a refusal, such as `digest` or `serial`, the
-`scheme` and the `algorithm` of the record that decided, and the words of the server. It is absent
+`scheme` and the `algorithm` of the record that decided, whether DNSSEC proved the copy against its
+parent (`dnssec`), and the words of the server. It is absent
 before the first check of this run of the server, where `zonemd` is `off`, and for a zone that
 `enabled = false` turns off. A copy that a check refused does not load, so the zone keeps the copy
 that it had, and `last_try` names the reason as `zonemd: digest` and the like. [A copy fails its

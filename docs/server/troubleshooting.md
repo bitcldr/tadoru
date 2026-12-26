@@ -880,7 +880,8 @@ sync that adds or moves a member in between sends the route back to read the mem
 A secondary zone checks each copy against the ZONEMD record of its apex, where its `zonemd` is not
 `off` ([ZONEMD of a secondary](configuration.md#zonemd-of-a-secondary)). A copy that the check
 refuses does not load, and the zone keeps the copy that it had. After an IXFR the server asks the
-same primary once for the whole zone, and after a whole transfer it tries the next primary.
+same primary once for the whole zone, and after a whole transfer it tries the next primary. The
+reason `parent-unknown` ends the try at once, because the copy of each primary meets the same.
 `GET /api/zones/{id}` names the reason in `secondary.verification.reason`, `last_try` names it as
 `zonemd: <reason>` with the words of the server, and the log says `the ZONEMD verification of a copy
 failed`.
@@ -896,8 +897,19 @@ failed`.
 | `malformed`   | A ZONEMD record holds fewer than 6 bytes of data                            | Fix or delete the record at the primary                                              |
 | `soa`         | The copy holds no SOA record at its apex, or two that differ                | Fix the zone at the primary                                                          |
 
-The words `keys`, `signature`, `missing`, `unproved`, `clock` and `budget` come from the DNSSEC
-check of a copy of the root ([The local root is not in use](#the-local-root-is-not-in-use)).
+The other reasons come from the DNSSEC check. A secondary zone runs it where `zonemd` is `require`
+([The parent of the zone](configuration.md#the-parent-of-the-zone)), and a local root always runs it
+([The local root is not in use](#the-local-root-is-not-in-use)). For a secondary zone they mean:
+
+| `reason`         | Means                                                                    | Do                                                                                   |
+| ---------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
+| `parent-unknown` | The parent of the zone did not prove whether the zone has a DS set. The words of the server say why, such as no answer in time, DNSSEC that is off, or a zone of this server above it with no delegation. A zone below a built-in zone, such as `home.arpa` or a reverse name of `local_zones`, gets this reason, and so does one below a `[[forward]]` with `dnssec = "insecure"` where the replies of that forward give no proof | Mend the path to the parent, or add the delegation to the zone above it. A built-in zone takes no delegation, so hold the zone above as a primary with one. For a reverse name, `local_zones = false` also sends the question out. Else set `zonemd` to `verify` |
+| `keys`           | The parent has a DS set, and the copy holds no key that it names. A copy with no signatures gives this too | Take the zone from a primary that has its signed form, or correct the DS set at the parent. After a change of the DS set, wait until the old one ends in the cache |
+| `signature`      | A signature over the keys, the SOA record, the ZONEMD record or the proof that there is none does not verify, or it ended | Sign the zone again at its publisher                                                 |
+| `missing`        | A signed record says that the zone has a ZONEMD record, and the copy holds none | Something took the record out. Check the primary, and the path to it          |
+| `unproved`       | The copy holds no ZONEMD record, and no signed record proves that the zone has none | Fix the NSEC or NSEC3 records at the publisher of the zone                 |
+| `clock`          | The clock of this server is not trusted, so it cannot judge the signatures | Set the clock, or let NTP set it                                                     |
+| `budget`         | The check of the signatures needed more work than this server gives one copy | Take keys and signatures that nobody needs out of the zone                           |
 
 ## A secondary whose primaries fail the TSIG check
 
@@ -1727,6 +1739,7 @@ and the `zones` list of the health route names each zone with the reason.
 | `unsettled` | With or without the update | An update did not finish: its write to the journal, or the change of the answers after it. The answers can hold that update or not, and come from the files after a later change of the configuration                                                                                                                                                                                                                                                                           |
 | `unloaded`  | SERVFAIL                   | A secondary zone that holds no copy yet. Its first copy from its primaries serves it. `GET /api/zones/{id}` shows its primaries and its last try in `secondary` |
 | `expired`   | SERVFAIL                   | The copy of a secondary zone passed its deadline with no check of its primaries that worked. A check that works, or a new copy, serves it again. The copy stays on the disk |
+| `zonemd_off` | From its copy | The signed copy of a secondary zone loaded while its `zonemd` was `off`, so nothing checked it against the DS set of its parent. Set `zonemd` to `verify`. The state ends with the next transfer that passes the check |
 | `frozen`    | As before                  | `tadoru zone freeze` or `POST /api/zones/{id}/freeze` froze it, so you can edit its files. It answers REFUSED to an update until its thaw. After a day, the entry carries a `note`, because a freeze that was forgotten refuses every update of a DHCP server. Run `tadoru zone thaw`                                                                                                                                                                                           |
 
 A zone is `stopped` for its journal, too, where its journal is no regular file: a named pipe, a

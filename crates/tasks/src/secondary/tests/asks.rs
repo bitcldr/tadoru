@@ -343,6 +343,7 @@ fn free(task: &mut Task, held: tokio::task::Id) {
 /// What the tries in memory share: no manager, so a try that starts ends at once with no answer.
 fn shared() -> Arc<Shared> {
     Arc::new(Shared {
+        parents: None,
         manager: std::sync::Weak::new(),
         state_root: PathBuf::new(),
         places: Places::default(),

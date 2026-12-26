@@ -143,6 +143,7 @@ pub(super) fn boot_delayed(
         .unwrap();
     let manager = Arc::new(manager);
     let shared = Arc::new(Shared {
+        parents: None,
         manager: Arc::downgrade(&manager),
         state_root: dir.path().join("state"),
         places: Places::default(),

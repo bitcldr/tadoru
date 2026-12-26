@@ -1237,7 +1237,8 @@ fn serving_never_says_frozen_and_the_health_entry_does() {
             "unsettled",
             "unloaded",
             "expired",
-            "frozen"
+            "frozen",
+            "zonemd_off"
         ]
     );
 }
@@ -1245,3 +1246,5 @@ fn serving_never_says_frozen_and_the_health_entry_does() {
 mod exposure;
 #[path = "tests/frozen.rs"]
 mod frozen;
+#[path = "tests/unchecked.rs"]
+mod unchecked;

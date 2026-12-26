@@ -3573,7 +3573,8 @@ zone, which the publisher of the zone made. `zonemd` says what a copy needs of i
   it. A copy with no ZONEMD record loads, and so does a copy whose ZONEMD records this server
   cannot check.
 - `require`: the copy must match a ZONEMD record of its apex. A copy with no ZONEMD record, or with
-  none that this server can check, is refused.
+  none that this server can check, is refused. The parent of the zone also has a say, as
+  [the parent of the zone](#the-parent-of-the-zone) tells.
 
 ```toml
 # zones/corp-example/zone.toml: only a copy whose ZONEMD record matches loads
@@ -3591,7 +3592,8 @@ the key in `zone.toml`, with the words of a key of a secondary. Each copy that a
 checked, and so is each saved copy at a start.
 
 At a start, where `zonemd` is not `off`, the server checks the digest of each saved copy before the
-zone serves: the digest alone, with no DNSSEC check and no clock of a signature. Each saved copy
+zone serves: the digest alone, with no DNSSEC check, no question to the parent and no clock of a
+signature. Each saved copy
 says what its own check found when it loaded. A copy that loaded with a digest that matched, and
 whose digest no longer matches, was changed on the disk. It goes to `secondary.zone.damaged`, the
 zone starts with no copy, and a new copy comes from the primary at once. Any other copy whose check
@@ -3607,6 +3609,47 @@ check of the start found the saved copy as its last load found it, under the val
 While those tries fail, no check of the serial moves the deadline of the copy, so the copy expires
 at its deadline. That happens, for example, where the primary gives
 this server no AXFR, or where the zone of the primary does not meet the value.
+
+#### The parent of the zone
+
+A digest alone does not say who made it. So a copy that needs the word of its parent gets one more
+check: this server asks for the DS record set of the zone, and proves the answer with DNSSEC. The
+DS set names the keys of the zone. `require` asks the parent for each copy. `verify` asks only for a
+copy that holds signatures. This build refuses each signed copy at its transfer, so `verify` asks
+nobody yet.
+
+- The parent has a DS set that this server supports: the copy must hold a key that the set names.
+  The keys must sign the ZONEMD record, the SOA record and the key set. A copy with no signatures is
+  refused.
+- The parent proves that the zone has no DS set, or a zone above it is unsigned: the digest alone
+  decides, as above.
+- The parent does not answer, or its answer has no proof: the copy is refused with the reason
+  `parent-unknown`, and the try ends. No other primary is asked, because its copy needs the same
+  answer. The next try asks again.
+
+A zone of this server decides first. Where this server is primary for the zone above, it reads the
+DS records at the delegation there, and asks nobody. A copy of the zone above counts too, where DNSSEC
+proved its ZONEMD record and its digest matched since the last start. The answer is not known where
+the zone above has no delegation for this one here, or where it is another copy.
+
+The first check after a start, and the first one after the copy expired, ask for the whole zone
+(AXFR), so the parent has its say again. A saved copy serves from a start to its deadline with the
+digest alone.
+
+`require` therefore needs a working path to the DNS servers of the parent, and DNSSEC validation. A
+server with no such path keeps `verify`. A private zone such as `corp.internal` loads under
+`require` where the question goes to the public DNS, which proves that the name does not exist. In
+these cases no such proof comes, and each copy gets `parent-unknown`:
+
+- This server holds the zone above, with no delegation for this one. Add the delegation, or keep
+  `verify`.
+- The zone is below a built-in zone of this server: `home.arpa`, `test`, `local`, or a reverse name
+  of `local_zones`, such as `1.168.192.in-addr.arpa` below `168.192.in-addr.arpa`. Keep `verify`,
+  or hold the zone above as a primary with a delegation for this one. For a reverse name,
+  `local_zones = false` also sends the question out.
+- The zone is below the suffix of a [`[[forward]]`](#sending-some-names-to-a-resolver-you-choose)
+  with `dnssec = "insecure"`, and the replies of that forward give no proof. Keep `verify`, or
+  hold the zone above as a primary with a delegation for this one.
 
 ### Forwarding updates: `[[update.forward]]`
 

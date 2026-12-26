@@ -262,6 +262,7 @@ impl RootIndex {
             soa: self.apex.soa.clone(),
             zonemd: self.apex.other(RecordType::ZONEMD).cloned(),
             nsec: self.apex.other(RecordType::NSEC).cloned(),
+            nsec3: None,
         }
     }
 

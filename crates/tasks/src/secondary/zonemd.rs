@@ -7,10 +7,27 @@
 use std::fmt;
 
 use dns_proto::Serial;
-use zone::copy::{CopyMark, CopyTransferKind};
-use zone::zonemd::HashAlgorithm;
+use resolver::zonemd::ZonemdDistrust;
+use zone::copy::{CopyMark, CopyTransferKind, CopyVerification};
+use zone::zonemd::{HashAlgorithm, REASON_CLOCK, REASON_PARENT_UNKNOWN};
 
-pub(super) use settings::zonemd_check::{Judged, Verification, judged, pairs_of};
+pub(super) use settings::zonemd_check::{Judged, Verification, judged, pairs_of, refused};
+
+/// A verification of a copy with its judgment, or the report of a copy that was refused before its
+/// digest ran.
+pub(super) type Verdict = Result<Judged, CopyVerification>;
+
+/// The word of `distrust`, the reason of a copy whose apex DNSSEC does not prove.
+pub(super) fn apex_word(distrust: &ZonemdDistrust) -> &'static str {
+    match distrust {
+        ZonemdDistrust::Keys(_) => "keys",
+        ZonemdDistrust::Signature { .. } => "signature",
+        ZonemdDistrust::Missing => "missing",
+        ZonemdDistrust::Unproved => "unproved",
+        ZonemdDistrust::Clock => REASON_CLOCK,
+        ZonemdDistrust::Budget(_) => "budget",
+    }
+}
 
 /// A copy that its verification refused: its serial, the transfer that brought it, the word of
 /// its reason and the words of the server about it.
@@ -20,6 +37,15 @@ pub(super) struct Refusal {
     pub(super) transfer: CopyTransferKind,
     pub(super) reason: &'static str,
     pub(super) detail: String,
+}
+
+impl Refusal {
+    /// Whether the refusal ends the try: the parent proved nothing, and the copy of another primary
+    /// needs its same word. A clock that is not confirmed ends no try, because the signatures of the
+    /// next copy can hold at that time.
+    pub(super) fn ends(&self) -> bool {
+        self.reason == REASON_PARENT_UNKNOWN
+    }
 }
 
 /// The words that `last_try` holds: `zonemd: digest, the SHA-384 digest of 4,210 records does not

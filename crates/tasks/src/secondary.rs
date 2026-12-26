@@ -88,6 +88,7 @@ use zone::copy::{
     CopyTries, CopyTry, CopyVerification,
 };
 
+mod asks;
 mod attempt;
 mod catalog;
 mod identity;
@@ -100,6 +101,7 @@ mod tests;
 mod wall;
 mod zonemd;
 
+pub use asks::Asks;
 use attempt::{Places, Tried, Way, Why};
 pub use catalog::{
     CATALOG_MESSAGES, CATALOG_OCTETS, CATALOG_RECORDS, REFUSED_SEEN, SYNC_DAY, SYNC_GAP,
@@ -136,102 +138,6 @@ const BOOK_WAIT: Duration = Duration::from_secs(60);
 /// secondaries of a revision, or to expire a copy whose last answer left it due with no publish
 /// since.
 const REMOVAL_RETRY: Duration = Duration::from_secs(60);
-
-/// The end of the refresh on demand that the task keeps: the asks of the API, and the report of the
-/// tries that the API reads.
-pub struct Asks {
-    asks: tokio::sync::mpsc::Receiver<zone::RefreshAsk>,
-    tries: Arc<arc_swap::ArcSwap<CopyTries>>,
-    notifies: Option<pipeline::NotifyWake>,
-    root: Option<root::follow::RootFollow>,
-    catalogs: Option<catalog::Syncs>,
-    releases: Option<tokio::sync::mpsc::Receiver<config::CatalogRelease>>,
-    xot: Option<resolver::xot::XotClients>,
-    identity: Option<tokio::sync::watch::Receiver<u64>>,
-}
-
-impl Asks {
-    /// The task's end: it takes the asks from `asks`, and stores its report in `tries`.
-    pub fn new(
-        asks: tokio::sync::mpsc::Receiver<zone::RefreshAsk>,
-        tries: Arc<arc_swap::ArcSwap<CopyTries>>,
-    ) -> Self {
-        Self {
-            asks,
-            tries,
-            notifies: None,
-            root: None,
-            catalogs: None,
-            releases: None,
-            xot: None,
-            identity: None,
-        }
-    }
-
-    /// The same, with the clients of TLS and QUIC, which ask the encrypted primaries. Without
-    /// them, each try of a zone with encrypted primaries ends with `tls-unserved`: the task has no
-    /// client of TLS or QUIC, so the try sends nothing.
-    #[must_use]
-    pub fn with_xot(mut self, clients: resolver::xot::XotClients) -> Self {
-        self.xot = Some(clients);
-        self
-    }
-
-    /// The same, with the wake of the client identity, whose value moves at each show of a new
-    /// key to the clients. A zone whose try failed with `tls-no-identity` on its channel of now
-    /// tries again at once after the next show. Without it, such a zone waits for its retry.
-    #[must_use]
-    pub fn with_identity_wake(mut self, wake: tokio::sync::watch::Receiver<u64>) -> Self {
-        self.identity = Some(wake);
-        self
-    }
-
-    /// The same, with the end of the slots of NOTIFY of the pipeline, whose wake the task follows.
-    /// Without it, the task takes no NOTIFY.
-    #[must_use]
-    pub fn with_notifies(mut self, wake: pipeline::NotifyWake) -> Self {
-        self.notifies = Some(wake);
-        self
-    }
-
-    /// The same, with the slot of the walk that the task puts the copy of the local root in, and
-    /// the trust anchors and the clock gate that prove the apex of each copy. Without it, the task
-    /// follows no local root.
-    #[must_use]
-    pub fn with_local_root(
-        mut self,
-        slot: Arc<resolver::LocalRoot>,
-        anchors: Arc<resolver::Anchors>,
-        clock: Arc<tadoru_core::ClockGate>,
-    ) -> Self {
-        self.root = Some(root::follow::RootFollow::new(slot, anchors, clock));
-        self
-    }
-
-    /// The same, with the sync of the secondary catalog zones, which stores its report in
-    /// `reports`, and whose pace waits at a start until `clock` trusts the wall clock. Without it,
-    /// the task syncs no catalog zone.
-    #[must_use]
-    pub fn with_catalog_reports(
-        mut self,
-        reports: Arc<arc_swap::ArcSwap<zone::CatalogReports>>,
-        clock: Arc<tadoru_core::ClockGate>,
-    ) -> Self {
-        self.catalogs = Some(catalog::Syncs::new(reports, clock));
-        self
-    }
-
-    /// The same, with the end of the releases of the API, each of which the task answers once.
-    /// A release finds no catalog zone where [`Asks::with_catalog_reports`] gave no sync.
-    #[must_use]
-    pub fn with_catalog_releases(
-        mut self,
-        releases: tokio::sync::mpsc::Receiver<config::CatalogRelease>,
-    ) -> Self {
-        self.releases = Some(releases);
-        self
-    }
-}
 
 /// One reading of the two clocks: the wall clock of the task for the timers and the report, and
 /// the monotonic one for the floor of an ask, which a wall clock that jumps does not move.
@@ -349,6 +255,10 @@ fn seconds(at: SystemTime) -> i64 {
 #[cfg(test)]
 #[derive(Debug)]
 struct Hooks {
+    /// Each try takes the copy of a zone that another server signs.
+    takes_signed: std::sync::atomic::AtomicBool,
+    /// The service that asks the parents, in place of the one of the tests.
+    parents: std::sync::Mutex<Option<pipeline::DnsService>>,
     /// The next try panics at its start.
     panic_next: std::sync::atomic::AtomicBool,
     /// The checks that reached their call of the applier.
@@ -554,6 +464,8 @@ impl Hooks {
 impl Default for Hooks {
     fn default() -> Self {
         Self {
+            takes_signed: std::sync::atomic::AtomicBool::new(false),
+            parents: std::sync::Mutex::new(None),
             panic_next: std::sync::atomic::AtomicBool::new(false),
             checks: std::sync::atomic::AtomicUsize::new(0),
             before_check: std::sync::Mutex::new(()),
@@ -736,6 +648,8 @@ struct Shared {
     state_root: PathBuf,
     places: Places,
     wall: Wall,
+    /// The service that asks the parent of a zone for its DS set. Without it, no parent is known.
+    parents: Option<pipeline::DnsService>,
     /// The incarnation of each zone that the task follows, which the lock of the applier asks
     /// through each load and check ([`config::CopyAsk`]).
     incarnations: Mutex<HashMap<ZoneId, u64>>,
@@ -2657,6 +2571,7 @@ pub fn watch(
         state_root,
         places: Places::default(),
         wall: Wall::default(),
+        parents: asks.parents.clone(),
         incarnations: Mutex::default(),
         stop: Stop::default(),
         #[cfg(test)]
@@ -2746,6 +2661,7 @@ fn spawned(
         releases: releasing,
         xot,
         identity,
+        parents: _,
     } = asks;
     let task = tokio::spawn(async move {
         // The gauge of the states reads 0 once the task ends, however it ends, and so do the gauges

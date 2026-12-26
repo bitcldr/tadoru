@@ -64,6 +64,9 @@ impl Refresh {
     /// and the clock gate that the validator of each walk reads. So it proves the apex of each copy
     /// with the trust that the walk judges its replies with. A `Walking` with no clock gate, which
     /// only a test makes, gives the walk no validator, and the task then follows no local root.
+    ///
+    /// The task asks the parent of a zone through the service of the queries, so a copy is proved
+    /// with the configuration and the trust that a query meets.
     pub(super) fn with_asks(
         reload: &Arc<Reload>,
         wake: pipeline::NotifyWake,
@@ -81,7 +84,8 @@ impl Refresh {
         // identity, and the wake that a show of a new key moves.
         let asks = asks
             .with_xot(reload.client_identity.clients())
-            .with_identity_wake(reload.client_identity.identity_wake());
+            .with_identity_wake(reload.client_identity.identity_wake())
+            .with_parents(reload.service.clone());
         let asks = match &walking.clock {
             Some(clock) => asks.with_local_root(
                 Arc::clone(&walking.local_root),

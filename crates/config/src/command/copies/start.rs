@@ -441,6 +441,7 @@ impl Locked<'_> {
         // transport that the header names, `tcp` where it names none.
         let checked = stored.checked().unwrap_or(transferred);
         let stamp = CopyStamp::new(from, header.over(), transferred, checked);
+        stamp.set_unverified(header.mark() == Some(CopyMark::Off));
         let mut copy = stored.into_copy();
         let served = served_zone(snapshot, id);
         if let Some(served) = served {
@@ -458,6 +459,7 @@ impl Locked<'_> {
             start,
             key,
             proof: None,
+            parent: None,
         };
         // A copy whose rekey left its mark proves nothing under its key: a crash came after the
         // load marked the apex and before the batch of its row, so the copy on the disk can be the

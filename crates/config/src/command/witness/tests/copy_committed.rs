@@ -10,7 +10,8 @@ use zone_store::secondary_copies::Checked;
 use super::copies::*;
 use super::*;
 use crate::command::copies::{
-    AskHolds, CheckAsk, CheckDone, Committed, CopyAsk, CopyExpired, CopyLoaded, CopyTransfer,
+    AskHolds, CheckAsk, CheckDone, CheckRefused, Committed, CopyAsk, CopyExpired, CopyLoaded,
+    CopyTransfer, LoadRefused, ParentWord, hooks,
 };
 
 /// The zone `copy-test` that `live` publishes now: its serial and its cell.
@@ -33,6 +34,7 @@ fn ask_of(manager: &ConfigManager, live: &Live, expire: Option<u32>) -> CopyAsk 
         .unwrap()
         .generation;
     CopyAsk {
+        parent: None,
         expire,
         generation,
         holds: Box::new(|| AskHolds::Holds),
@@ -73,7 +75,7 @@ fn check_asked(
     };
     manager
         .zones()
-        .checked_asked(&copy_id(), &ask, UnixSeconds::new(now))
+        .checked_asked(&copy_id(), &ask, || UnixSeconds::new(now))
         .unwrap()
 }
 
@@ -238,4 +240,66 @@ fn a_commit_that_brings_a_deadline_earlier_moves_the_count() {
     assert!(matches!(checked, Ok(CheckDone::Checked)), "{checked:?}");
     assert_eq!(published(&live).1.unwrap().at(), at(NOW + 3_000));
     assert_eq!(count(&live), before, "a later deadline of a check");
+}
+
+/// A copy whose deadline passes while its check waits for the lock counts as expired there, though
+/// the primary answered before: the check asks for the word of the parent again and moves no
+/// deadline. The control: the same check with no wait moves it. Break: the time of the try for the
+/// time under the lock.
+#[test]
+fn a_check_reads_the_clock_under_the_lock() {
+    let (_dir, manager, live) = secondary();
+    let zonemd = settings::zones::ZonemdPolicy::Require;
+    let meta =
+        meta_with("name = \"copy.test\"\nprimaries = [\"192.0.2.53\"]\nzonemd = \"require\"\n");
+    generation(&manager, "require", meta, NOW + 150);
+    let mut load = load_from(
+        &manager,
+        copy_of(5, ""),
+        primary(),
+        CopyTransfer::Whole,
+        NOW + 200,
+    );
+    load.zonemd = zonemd;
+    let ask = CopyAsk {
+        parent: Some(ParentWord {
+            stands: Box::new(|| true),
+            authenticated: false,
+        }),
+        ..ask_of(&manager, &live, None)
+    };
+    let loaded = manager
+        .zones()
+        .load_copy_asked(load, &ask, UnixSeconds::new(NOW + 200))
+        .unwrap();
+    let deadline = loaded.held().deadline().clone();
+    let (before, ends) = (NOW + 210, deadline.at());
+    let clock = std::rc::Rc::new(std::cell::Cell::new(before));
+    let check = || {
+        let ask = CheckAsk {
+            serial: Serial::new(5),
+            from: primary(),
+            at: at(before),
+            ask: ask_of(&manager, &live, None),
+            zonemd,
+        };
+        let now = || UnixSeconds::new(clock.get());
+        let done = manager.zones().checked_asked(&copy_id(), &ask, now);
+        done.map(|committed| *committed.done())
+    };
+    let (late, past) = (std::rc::Rc::clone(&clock), NOW + 210 + i64::from(WEEK));
+    assert!(at(past) > ends);
+    hooks::before_next_lock(move |_| late.set(past));
+    let refused = check();
+    assert!(
+        matches!(
+            refused,
+            Err(CheckRefused::Refused(LoadRefused::ParentUnasked))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(deadline.at(), ends);
+    clock.set(before);
+    assert_eq!(check().unwrap(), CheckDone::Checked);
+    assert!(deadline.at() > ends);
 }

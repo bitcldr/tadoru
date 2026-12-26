@@ -976,7 +976,8 @@ fn the_values_of_a_secondary_are_named_by_literal() {
                 "unsettled",
                 "unloaded",
                 "expired",
-                "frozen"
+                "frozen",
+                "zonemd_off"
             ]),
         ),
         (

@@ -108,6 +108,7 @@ fn the_health_line_reads_the_states_the_route_writes() {
             zone(api::routes::ZoneHealthState::Stopped),
             zone(api::routes::ZoneHealthState::AtFiles),
             zone(api::routes::ZoneHealthState::Unsettled),
+            zone(api::routes::ZoneHealthState::ZonemdOff),
             zone(api::routes::ZoneHealthState::Frozen),
         ],
         local_root: None,
@@ -120,8 +121,8 @@ fn the_health_line_reads_the_states_the_route_writes() {
     assert_eq!(
         super::health_line(12, &health),
         "ok, revision 12, query log ready, 1 zone turned off, 1 zone stopped, 1 zone serving \
-         files and taking no update, 1 zone unsettled and taking no update, 1 zone frozen, 1 \
-         for more than a day"
+         files and taking no update, 1 zone unsettled and taking no update, 1 zone with a \
+         signed copy that nothing checked, 1 zone frozen, 1 for more than a day"
     );
 }
 

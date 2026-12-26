@@ -196,6 +196,13 @@ pub const REASON_ABSENT: &str = "absent";
 /// this build does not support, where a copy must verify.
 pub const REASON_UNSUPPORTED: &str = "unsupported";
 
+/// The word of the reason of a refusal of a copy whose parent did not prove what its DS set is.
+pub const REASON_PARENT_UNKNOWN: &str = "parent-unknown";
+
+/// The word of the reason of a refusal of a copy whose signatures the clock of this server cannot
+/// judge.
+pub const REASON_CLOCK: &str = "clock";
+
 /// The words of [`ZonemdFailure::NoSoa`].
 fn no_soa(count: usize) -> String {
     match count {

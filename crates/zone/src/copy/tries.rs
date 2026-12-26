@@ -75,9 +75,8 @@ pub enum VerificationOutcome {
     /// `zonemd` lets the copy load.
     Unsupported,
     /// The copy was refused, for `reason`: a word of the table of the reasons of a refusal, such
-    /// as `digest` ([`crate::zonemd::ZonemdFailure::reason`]), or
-    /// [`crate::zonemd::REASON_ABSENT`] or [`crate::zonemd::REASON_UNSUPPORTED`] where a copy must
-    /// verify.
+    /// as `digest` ([`crate::zonemd::ZonemdFailure::reason`]), one of the `REASON_` constants of
+    /// [`crate::zonemd`], or a word of the DNSSEC part.
     Refused { reason: &'static str },
 }
 
@@ -111,7 +110,8 @@ pub struct CopyVerification {
     pub outcome: VerificationOutcome,
     /// The numbers of the scheme and of the algorithm of the record that decided, where one did.
     pub pair: Option<(u8, u8)>,
-    /// Whether the DNSSEC part of the verification ran and proved the apex. A secondary runs none.
+    /// Whether the DNSSEC part of the verification ran and proved the apex: for the root zone from
+    /// its trust anchors, and for a copy that `zonemd` checks against its parent from the DS set.
     pub dnssec: bool,
     pub detail: String,
 }

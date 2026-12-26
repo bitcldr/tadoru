@@ -9,7 +9,8 @@ pub const REASON: &str = "reason";
 /// `refused`. The tries of a secondary and the start count here.
 pub const ZONEMD_VERIFICATIONS: &str = "dns_zonemd_verifications_total";
 /// Each copy that its ZONEMD verification refused, by [`REASON`]: `digest`, `serial`, `length`,
-/// `twice`, `malformed`, `soa`, `absent` or `unsupported`.
+/// `twice`, `malformed`, `soa`, `absent`, `unsupported`, `parent-unknown`, `clock`, or a word of
+/// the DNSSEC part.
 pub const ZONEMD_REFUSALS: &str = "dns_zonemd_refusals_total";
 /// The time of each ZONEMD verification that hashed the copy, in seconds.
 pub const ZONEMD_SECONDS: &str = "dns_zonemd_verification_seconds";

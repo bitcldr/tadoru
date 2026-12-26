@@ -6,10 +6,11 @@
 
 use std::fmt::Display;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType};
-use resolver::Request;
+use resolver::zonemd::{ApexSets, ApexTrust, ZonemdDistrust, ZonemdTrust};
+use resolver::{CryptoBudget, CryptoLimits, Request, Wall};
 use tadoru_core::{RecordSet, Unsigned, Validation};
 
 use super::Unjudged;
@@ -70,6 +71,39 @@ enum Giver {
     Held,
     /// The parent was asked by this route, and judged with this trust.
     Asked(ProbeTrust),
+}
+
+impl ParentDs {
+    /// What the DS set of the parent proves about the apex of a copy, whose sets are `sets`, at
+    /// `wall`. `None` where the parent proved that the child is unsigned for a validator, so its
+    /// copy proves nothing by DNSSEC. It verifies signatures, so it runs on a blocking thread.
+    ///
+    /// # Errors
+    ///
+    /// [`ZonemdDistrust`] where the copy does not prove its ZONEMD, or that it has none.
+    pub fn authenticate(
+        &self,
+        sets: &ApexSets<'_>,
+        wall: SystemTime,
+    ) -> Option<Result<ZonemdTrust, ZonemdDistrust>> {
+        let ParentAnswer::Ds(ds) = &self.answer else {
+            return None;
+        };
+        // An answer comes only from a policy that validates. One of another policy has no clock to
+        // judge a signature at.
+        let Some(validator) = &self.given_by.policy.settings.dnssec else {
+            return Some(Err(ZonemdDistrust::Clock));
+        };
+        let clock = validator.clock.clock(wall, Instant::now());
+        let mut budget = CryptoBudget::uncounted(CryptoLimits::default());
+        Some(resolver::zonemd::authenticate_apex(
+            sets,
+            ApexTrust::Ds(ds),
+            Wall::of(clock, wall, false),
+            validator.support,
+            &mut budget,
+        ))
+    }
 }
 
 /// Why nothing is known of the DS set of a child.
@@ -225,7 +259,14 @@ impl DnsService {
         }
         let policy = self.inner.policy.load();
         let clock = Clock::for_work();
-        if policy.settings.dnssec.is_none() {
+        // A DS set of two algorithms can stay the same answer where the support of one of them changed,
+        // and that one can be the proof of the copy.
+        let support = |policy: &Policy| {
+            let validator = policy.settings.dnssec.as_ref();
+            validator.map(|validator| validator.support)
+        };
+        let now = support(&policy);
+        if now.is_none() || now != support(&parent.given_by.policy) {
             return false;
         }
         match &parent.given_by.by {
@@ -234,7 +275,6 @@ impl DnsService {
                 let now = holder(&policy, apex, &clock);
                 let same =
                     matches!((before, now), (Some(before), Some(now)) if std::ptr::eq(before, now));
-                // The same zone gives another answer where the support of an algorithm changed.
                 let answer = held(&policy, apex, &clock).and_then(Result::ok);
                 same && answer.is_some_and(|(answer, _)| answer == parent.answer)
             }
@@ -320,10 +360,13 @@ fn held(
     Some(decided())
 }
 
-/// Whether the cuts of `zone` are facts: the zone is a primary. A copy holds what its primary sent,
-/// and no served copy says yet that a DNSSEC proof covers its records.
+/// Whether the cuts of `zone` are facts: the zone is a primary, or a copy whose digest matched a
+/// ZONEMD that DNSSEC proved. Another copy holds what its primary sent.
 fn cuts_are_proved(zone: &zone::Zone) -> bool {
     zone.overrides().notifiers().is_none()
+        || zone
+            .copy_stamp()
+            .is_some_and(zone::copy::CopyStamp::authenticated)
 }
 
 /// An authenticated DS set, which leaves the child unsigned where this server supports no record of

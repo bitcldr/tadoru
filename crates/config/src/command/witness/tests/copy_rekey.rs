@@ -38,6 +38,7 @@ fn ask(manager: &ConfigManager, live: &Live, key: Option<&str>) -> CopyAsk {
         .secondary_book(&live.snapshot(), &copy_id(), None)
         .unwrap();
     CopyAsk {
+        parent: None,
         expire: None,
         generation: book.generation,
         holds: Box::new(|| AskHolds::Holds),
@@ -212,7 +213,7 @@ fn a_copy_that_the_key_signed_keeps_the_witness_rules_after_a_restart() {
     };
     manager
         .zones()
-        .checked_asked(&copy_id(), &check, UnixSeconds::new(NOW + 520))
+        .checked_asked(&copy_id(), &check, || UnixSeconds::new(NOW + 520))
         .unwrap();
     assert_eq!(
         manager
@@ -242,7 +243,7 @@ fn a_check_of_an_unproven_copy_moves_no_deadline() {
         };
         manager
             .zones()
-            .checked_asked(&copy_id(), &ask, UnixSeconds::new(now))
+            .checked_asked(&copy_id(), &ask, || UnixSeconds::new(now))
     };
     check(&manager, None, NOW + 250).unwrap();
     let moved = manager
@@ -420,7 +421,7 @@ fn a_line_of_another_key_leaves_the_copy_unproven() {
     };
     let refused = manager
         .zones()
-        .checked_asked(&copy_id(), &check, UnixSeconds::new(NOW + 510));
+        .checked_asked(&copy_id(), &check, || UnixSeconds::new(NOW + 510));
     assert!(
         matches!(refused, Err(CheckRefused::Refused(LoadRefused::Unproven))),
         "{refused:?}"

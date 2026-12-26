@@ -46,6 +46,18 @@ impl ZonemdPolicy {
             Self::Require => "require",
         }
     }
+
+    /// Whether a copy of a secondary loads only with the word of its parent: every copy under
+    /// `require`, and under `verify` one that is `signed`, which holds the records of a signer. A
+    /// copy that lost those records loads under `verify`, as a zone that no signer keeps does.
+    #[must_use]
+    pub fn asks_parent(self, signed: bool) -> bool {
+        match self {
+            Self::Off => false,
+            Self::Verify => signed,
+            Self::Require => true,
+        }
+    }
 }
 
 /// The value of `word`, written at `setting` of `file`, or its refusal, which names the setting.

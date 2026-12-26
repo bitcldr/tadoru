@@ -60,6 +60,18 @@ pub struct CopyAsk {
     /// [`LoadRefused::ChannelChanged`]: a revision changed how the zone asks its primaries, also to
     /// TLS and back.
     pub channel_turn: u64,
+    /// Whether what the parent of the zone proved about the copy still stands, where the try asked
+    /// it. The lock asks it, so it reads no network. `None` where the copy needs no such word.
+    pub parent: Option<ParentWord>,
+}
+
+/// What the parent of a zone proved about a copy.
+pub struct ParentWord {
+    /// Whether it still stands.
+    pub stands: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Whether the keys that the parent names proved the ZONEMD that the digest of the copy
+    /// matched.
+    pub authenticated: bool,
 }
 
 impl std::fmt::Debug for CopyAsk {
@@ -96,6 +108,16 @@ impl CopyAsk {
         match turn == self.channel_turn {
             true => Ok(()),
             false => Err(LoadRefused::ChannelChanged),
+        }
+    }
+
+    /// The refusal where the copy of the load `needs` the word of its parent and the try has none,
+    /// or where that word no longer stands.
+    pub(super) fn parent_refusal(&self, needs: bool) -> Result<(), LoadRefused> {
+        match &self.parent {
+            Some(word) if !(word.stands)() => Err(LoadRefused::ParentMoved),
+            None if needs => Err(LoadRefused::ParentUnasked),
+            _ => Ok(()),
         }
     }
 
@@ -230,7 +252,8 @@ impl ZonesHandle<'_> {
 
     /// [`ZonesHandle::checked`] for the refresh task. Under the lock, before anything is written,
     /// the check asks `ask.ask` whether the try holds, then sets its deadline from the bounds in
-    /// force, the EDNS EXPIRE of the answer and the deadline that the copy held.
+    /// force, the EDNS EXPIRE of the answer and the deadline that the copy held. The lock also reads
+    /// `now`, so a copy that ran out while the check waited for it counts as expired.
     ///
     /// # Errors
     ///
@@ -245,11 +268,11 @@ impl ZonesHandle<'_> {
         self,
         id: &ZoneId,
         ask: &CheckAsk,
-        now: UnixSeconds,
+        now: impl FnOnce() -> UnixSeconds,
     ) -> Result<Committed<CheckDone>, CheckRefused> {
         let (serial, at, from, expire) = (ask.serial, ask.at, ask.from, ask.ask.expire);
         let asked = Some((&ask.ask, ask.zonemd));
-        self.checked_by(id, serial, from, asked, now.value(), |held, secondary| {
+        self.checked_by(id, serial, from, asked, now, |held, secondary| {
             let timers = CopyTimers::of(held.copy.zone().soa(), secondary.bounds());
             let expires = timers.after_check(at, expire, held.deadline.at());
             Checked::new(serial, at, expires, from)

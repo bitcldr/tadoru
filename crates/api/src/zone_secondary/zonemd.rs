@@ -58,8 +58,10 @@ pub struct ZonemdVerificationRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub algorithm: Option<u8>,
-    /// Whether DNSSEC proved the apex of the copy. A secondary zone runs no DNSSEC part, so it
-    /// reads `false`.
+    /// Whether DNSSEC proved the apex of the copy: against the DS set that its parent proves for a
+    /// secondary zone, and against the trust anchors for the local root. `false` where the parent
+    /// proves that the zone is unsigned, for a copy that needs no word of its parent, and at a
+    /// start.
     pub dnssec: bool,
     /// The words of the server, such as `the SHA-384 digest of 4,210 records matches`.
     pub detail: String,
@@ -101,25 +103,29 @@ pub enum ZonemdReason {
     Malformed,
     /// The apex holds no SOA record, or two that differ.
     Soa,
-    /// The copy of a local root holds no key that a trust anchor of this server matches.
+    /// The copy holds no key that its parent names in its DS set, or, for a local root, that a
+    /// trust anchor of this server matches.
     Keys,
-    /// A signature over a set of the apex of a local root does not verify.
+    /// A signature over a set of the apex does not verify.
     Signature,
-    /// The signed NSEC record of the apex of a local root names ZONEMD, and the copy holds none.
+    /// The signed NSEC or NSEC3 record of the apex names ZONEMD, and the copy holds none.
     Missing,
-    /// The copy of a local root holds no ZONEMD record, and no signed NSEC record of its apex
-    /// proves that the zone has none.
+    /// The copy holds no ZONEMD record, and no signed NSEC or NSEC3 record of its apex proves that
+    /// the zone has none.
     Unproved,
-    /// The clock of this server is not trusted, so the signatures of a local root cannot be
-    /// judged.
+    /// The clock of this server is not trusted, so the signatures of the copy cannot be judged.
     Clock,
-    /// The check of the signatures of a local root stopped at the work limit of this server.
+    /// The check of the signatures of the copy stopped at the work limit of this server.
     Budget,
+    /// The parent of a secondary zone did not prove what its DS set is, so nothing says which keys
+    /// the copy must hold. `detail` says why.
+    #[serde(rename = "parent-unknown")]
+    ParentUnknown,
 }
 
 impl ZonemdReason {
     /// Every reason, in the order of the table of the reasons of a refusal.
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 15] = [
         Self::Absent,
         Self::Unsupported,
         Self::Digest,
@@ -134,6 +140,7 @@ impl ZonemdReason {
         Self::Unproved,
         Self::Clock,
         Self::Budget,
+        Self::ParentUnknown,
     ];
 
     /// The word of the reason, as the log, the metrics and `last_try` name it.
@@ -153,6 +160,7 @@ impl ZonemdReason {
             Self::Unproved => "unproved",
             Self::Clock => "clock",
             Self::Budget => "budget",
+            Self::ParentUnknown => zone::zonemd::REASON_PARENT_UNKNOWN,
         }
     }
 

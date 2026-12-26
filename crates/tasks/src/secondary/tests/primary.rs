@@ -155,7 +155,7 @@ fn www(apex: &Name<'static>, serial: u32) -> Record<'static> {
 }
 
 /// The records of `apex` at `serial` after its SOA.
-fn records(apex: &Name<'static>, serial: u32) -> Vec<Record<'static>> {
+pub(super) fn records(apex: &Name<'static>, serial: u32) -> Vec<Record<'static>> {
     vec![
         Record::new(
             apex.clone(),
@@ -174,10 +174,22 @@ fn records(apex: &Name<'static>, serial: u32) -> Vec<Record<'static>> {
 }
 
 /// The ZONEMD record of `apex` at `serial` by `digest`, over its SOA with `timers` and its records.
-fn zonemd(
+fn zonemd_of(
     apex: &Name<'static>,
     serial: u32,
     timers: (u32, u32, u32),
+    digest: Digest,
+) -> Option<Record<'static>> {
+    let mut zone = records(apex, serial);
+    zone.push(soa(apex, serial, timers));
+    zonemd(apex, serial, &zone, digest)
+}
+
+/// The ZONEMD record of `apex` at `serial` by `digest`, over the records of `zone`.
+pub(super) fn zonemd(
+    apex: &Name<'static>,
+    serial: u32,
+    zone: &[Record<'static>],
     digest: Digest,
 ) -> Option<Record<'static>> {
     let (scheme, algorithm, wrong) = match digest {
@@ -186,9 +198,7 @@ fn zonemd(
         Digest::Wrong => (1, HashAlgorithm::Sha384, true),
         Digest::Private => (241, HashAlgorithm::Sha384, false),
     };
-    let mut zone = records(apex, serial);
-    zone.push(soa(apex, serial, timers));
-    let mut hash = zone::zonemd::simple_digest(apex, &zone, algorithm);
+    let mut hash = zone::zonemd::simple_digest(apex, zone, algorithm);
     if wrong {
         hash[0] ^= 1;
     }
@@ -693,7 +703,7 @@ impl Primary {
                     reply.answers.push(soa(&apex, served.serial, served.timers));
                     let www_at = served.www.unwrap_or(served.serial);
                     reply.answers.extend(records(&apex, www_at));
-                    reply.answers.extend(zonemd(
+                    reply.answers.extend(zonemd_of(
                         &apex,
                         served.serial,
                         served.timers,

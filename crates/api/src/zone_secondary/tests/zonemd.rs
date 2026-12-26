@@ -300,7 +300,8 @@ fn the_schemas_of_zonemd_are_named_by_literal() {
                 "missing",
                 "unproved",
                 "clock",
-                "budget"
+                "budget",
+                "parent-unknown"
             ]),
         ),
     ] {

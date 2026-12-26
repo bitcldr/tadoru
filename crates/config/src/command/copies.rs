@@ -121,7 +121,7 @@ mod removal;
 pub mod root;
 pub(in crate::command) mod start;
 
-pub use asked::{AskHolds, CheckAsk, CopyAsk, SecondaryBook};
+pub use asked::{AskHolds, CheckAsk, CopyAsk, ParentWord, SecondaryBook};
 pub use check::{CheckDone, CheckRefused, CopyExpired};
 pub use removal::CopyFiles;
 
@@ -312,6 +312,21 @@ pub enum LoadRefused {
          catalog zone yet, so the check moves no deadline and no differences load"
     )]
     Unencrypted,
+    /// The word of the parent of the zone ended before the lock, or the configuration in force asks
+    /// the parent another way.
+    #[error(
+        "what the parent of the zone proved about its DS set no longer stands, so the copy does \
+         not load"
+    )]
+    ParentMoved,
+    /// A copy that needs the word of its parent came with none: a check of such a copy that ran
+    /// out, or that no transfer proved under the `zonemd` in force in this run. Only a whole
+    /// transfer that asks the parent replaces it, so the check moves no deadline.
+    #[error(
+        "the copy needs what the parent of the zone proves about its DS set, so the check moves no \
+         deadline"
+    )]
+    ParentUnasked,
     /// The serial of the row, with other records. The primary changed its zone and kept its
     /// serial.
     #[error(
@@ -379,6 +394,10 @@ pub struct HeldCopy {
     /// a copy that came over TCP, for a copy that the start read from the disk, and for a load with
     /// no try. Only memory holds it, so each start proves each copy again.
     proof: Option<u64>,
+    /// The value of `zonemd` under which the copy took the word of its parent in this run of the
+    /// server, or that a load found it current with. `None` for a copy that needed no such word,
+    /// and for one that the start read from the disk.
+    parent: Option<ZonemdPolicy>,
 }
 
 impl HeldCopy {
@@ -419,6 +438,14 @@ impl HeldCopy {
     /// where one did.
     pub fn proof(&self) -> Option<u64> {
         self.proof
+    }
+
+    /// Whether a check cannot extend the copy under `zonemd`, because only a transfer
+    /// that asks its parent again proves it: the copy needs the word of its parent, and it did not
+    /// take that word under this value in this run, or it `ran_out` since then.
+    fn waits_for_parent(&self, zonemd: ZonemdPolicy, ran_out: bool) -> bool {
+        zonemd.asks_parent(self.copy.zone().signed().is_some())
+            && (self.parent != Some(zonemd) || ran_out)
     }
 
     /// This copy of the book with `copy` in its place, the same copy with other values of
@@ -609,6 +636,8 @@ impl ConfigManager {
         if let Some(ask) = ask {
             ask.key_refusal(&secondary, locked.zone_book().key_turn_of(&published, id))?;
             ask.channel_refusal(locked.zone_book().channel_turn_of(&published, id).0)?;
+            let signed = load.copy.zone().signed().is_some();
+            ask.parent_refusal(load.zonemd.asks_parent(signed))?;
         }
         // A copy that the key in force did not sign takes only a whole transfer under the key, and
         // the first one that loads may move the serial witness back once: the copy before came
@@ -966,6 +995,7 @@ impl Locked<'_> {
             start: None,
             key: load.key.map(Box::new),
             proof: load.proof,
+            parent: load.parent,
         };
         self.zone_book().keep_copy(id, held.clone());
         held
@@ -1043,10 +1073,17 @@ struct Kept {
     key: Option<Name<'static>>,
     /// The proof of the channel that the copy keeps ([`proof_of_load`]).
     proof: Option<u64>,
+    /// The value of `zonemd` of a load with the word of the parent.
+    parent: Option<ZonemdPolicy>,
+    /// Whether nothing verified the ZONEMD of the copy.
+    unverified: bool,
+    /// Whether DNSSEC proved the ZONEMD that the digest of the copy matched.
+    authenticated: bool,
 }
 
 impl Kept {
     fn of(load: &CopyLoad, ask: Option<&CopyAsk>, proof: Option<u64>) -> Self {
+        let word = ask.and_then(|ask| ask.parent.as_ref());
         Self {
             from: load.from,
             over: StoredOver::Known(load.staged.over()),
@@ -1054,6 +1091,9 @@ impl Kept {
             expires: load.expires,
             key: ask.and_then(|ask| ask.key.clone()),
             proof,
+            parent: word.map(|_| load.zonemd),
+            unverified: load.zonemd == ZonemdPolicy::Off,
+            authenticated: word.is_some_and(|word| word.authenticated),
         }
     }
 }
@@ -1127,7 +1167,7 @@ fn stamp_of(copy: &Copy, load: &Kept) -> CopyStamp {
         copy.zone().copy_stamp().is_some(),
         "a copy that a load keeps carries a stamp of its own"
     );
-    match copy.zone().copy_stamp() {
+    let stamp = match copy.zone().copy_stamp() {
         Some(stamp) => {
             // The header on the disk now names this transfer, so a check before it counts for
             // nothing there, and the floor of the last check follows it.
@@ -1136,7 +1176,10 @@ fn stamp_of(copy: &Copy, load: &Kept) -> CopyStamp {
             stamp.clone()
         }
         None => CopyStamp::new(load.from, load.over, load.transferred, load.transferred),
-    }
+    };
+    stamp.set_unverified(load.unverified);
+    stamp.set_authenticated(load.authenticated);
+    stamp
 }
 
 /// `copy` with what the revision of `published` sets on the zone at its id

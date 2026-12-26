@@ -12,6 +12,8 @@ use crate::crypto::testing::Signer;
 use crate::signature::{CryptoLimits, signature_for_test};
 use crate::telemetry;
 
+mod parent;
+
 // The signed zone of RFC 8976 Appendix A.4, as a file of the tests of `zone`. Each test judges
 // through `judge`, below.
 
@@ -80,34 +82,8 @@ fn name(text: &str) -> Name<'static> {
     Name::from_text(text).unwrap()
 }
 
-/// The set of `rtype` at `owner` among `records`, with the RRSIG records there that cover it.
-fn set_at(records: &[Record<'static>], owner: &Name<'_>, rtype: RecordType) -> Option<RecordSet> {
-    let at = |record: &&Record<'static>| record.name == *owner;
-    let data = records
-        .iter()
-        .filter(at)
-        .filter(|record| record.record_type() == rtype)
-        .cloned()
-        .collect();
-    let signatures = records
-        .iter()
-        .filter(at)
-        .filter(
-            |record| matches!(&record.rdata, RData::Rrsig(rrsig) if rrsig.type_covered() == rtype),
-        )
-        .cloned()
-        .collect();
-    RecordSet::new(data)?.with_signatures(signatures)
-}
-
 fn sets_of<'c>(records: &[Record<'static>], apex: &'c Name<'static>) -> ApexSets<'c> {
-    ApexSets {
-        apex,
-        dnskey: set_at(records, apex, RecordType::DNSKEY),
-        soa: set_at(records, apex, RecordType::SOA).expect("an apex SOA"),
-        zonemd: set_at(records, apex, RecordType::ZONEMD),
-        nsec: set_at(records, apex, RecordType::NSEC),
-    }
+    ApexSets::of(apex, records.iter()).expect("an apex SOA")
 }
 
 /// The key of A.4 with this tag, as the one trust anchor.
@@ -337,6 +313,7 @@ impl Root {
             soa: self.signed(self.soa()),
             zonemd: Some(self.signed(self.zonemd(0))),
             nsec: Some(self.signed(self.unsigned(&self.apex, vec![self.nsec("aaa.", &named)]))),
+            nsec3: None,
         }
     }
 
@@ -391,7 +368,13 @@ fn judge(
     wall: Wall,
 ) -> Result<ZonemdTrust, ZonemdDistrust> {
     let mut budget = CryptoBudget::uncounted(CryptoLimits::default());
-    authenticate_apex(sets, anchors, wall, Support::default(), &mut budget)
+    authenticate_apex(
+        sets,
+        ApexTrust::Anchors(anchors),
+        wall,
+        Support::default(),
+        &mut budget,
+    )
 }
 
 fn checked() -> Wall {
@@ -795,11 +778,12 @@ fn each_refusal_reads_as_words() {
     let cases = [
         (
             ZonemdDistrust::Keys(Unmatched::NoKey),
-            "no key of the apex DNSKEY set is a trust anchor",
+            "no key of the apex DNSKEY set is one that a trust anchor or the parent names",
         ),
         (
             ZonemdDistrust::Keys(Unmatched::KeySize(512)),
-            "the key of the apex DNSKEY set that a trust anchor names has an RSA modulus of 512 bits",
+            "the key of the apex DNSKEY set that a trust anchor or the parent names has an RSA modulus of \
+             512 bits",
         ),
         (
             ZonemdDistrust::Signature {
@@ -814,7 +798,7 @@ fn each_refusal_reads_as_words() {
                 why: Unverified::NoKey,
             },
             "the DNSKEY set of the apex does not verify: no signature is by the key that a trust \
-             anchor names",
+             anchor or the parent names",
         ),
         (
             ZonemdDistrust::Signature {
@@ -825,7 +809,7 @@ fn each_refusal_reads_as_words() {
         ),
         (
             ZonemdDistrust::Missing,
-            "the signed NSEC record of the apex names ZONEMD, and the copy holds no ZONEMD record",
+            "the signed record of denial of the apex names ZONEMD, and the copy holds no ZONEMD record",
         ),
         (
             ZonemdDistrust::Budget(CryptoLimit::PerSet),
@@ -837,8 +821,8 @@ fn each_refusal_reads_as_words() {
     }
     assert_eq!(
         ZonemdDistrust::Unproved.to_string(),
-        "the copy holds no ZONEMD record, and no signed NSEC record of the apex proves that the \
-         zone has none"
+        "the copy holds no ZONEMD record, and no signed NSEC or NSEC3 record of the apex proves \
+         that the zone has none"
     );
     assert_eq!(
         ZonemdDistrust::Clock.to_string(),

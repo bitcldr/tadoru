@@ -81,7 +81,9 @@ pub struct Health {
     /// can hold an update that did not finish. A secondary zone with no copy yet, or whose copy
     /// expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen
     /// zone answers as before until its thaw, and carries a note where it has been frozen for more
-    /// than a day. None of them takes a dynamic update. Absent where every zone takes updates.
+    /// than a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded
+    /// with `zonemd` `off` answers from it, as `zonemd_off` says. Absent where no zone has a
+    /// state to name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
     /// The local root, where the revision holds one that is on and not idle: `not_in_use` says why
@@ -513,13 +515,14 @@ impl QueryLogHealth {
     }
 }
 
-/// A zone that takes no dynamic update as its journal says, or a zone that `zone.toml` turns off.
+/// A zone that takes no dynamic update as its journal says, a zone that `zone.toml` turns off, or a
+/// secondary zone whose signed copy nothing checked.
 #[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ZoneHealth {
     /// The id of the zone, the name of its directory under `zones/`.
     pub zone: String,
     /// What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it
-    /// off, or a freeze.
+    /// off, or a freeze. Or `zonemd_off`, for a copy that nothing checked.
     pub state: ZoneHealthState,
     /// Why, in plain words.
     pub reason: String,
@@ -588,6 +591,11 @@ pub enum ZoneHealthState {
     /// As before: a freeze stands, so the operator can edit its files, and it takes no update
     /// until its thaw.
     Frozen,
+    /// Its copy, as its primary sent it: a secondary zone of a signed zone, whose copy loaded
+    /// while its `zonemd` was `off`, so nothing checked it against the DS set of its parent. A
+    /// transfer under `verify` or `require` ends this state, and a change of the setting alone
+    /// does not.
+    ZonemdOff,
 }
 
 /// The `zones` list of the health answer, in the order given. A zone of `secondaries` stopped with
@@ -679,6 +687,36 @@ fn with_frozen(
         }
     }
     listed.extend(frozen);
+    listed
+}
+
+/// `listed` with each zone of `secondaries` in `zones` that answers from a signed copy that nothing
+/// checked, after the others. It reads what the copy that serves was loaded with, and no setting,
+/// so a change of `zonemd` whose transfer failed leaves the entry.
+fn with_unchecked(
+    zones: &zone::Zones,
+    secondaries: &std::collections::HashSet<zone::ZoneId>,
+    mut listed: Vec<ZoneHealth>,
+) -> Vec<ZoneHealth> {
+    let unchecked = zones.iter().filter(|zone| {
+        secondaries.contains(zone.id())
+            && zone.enabled()
+            && zone.stopped().is_none()
+            && zone.signed().is_some()
+            && zone
+                .copy_stamp()
+                .is_some_and(zone::copy::CopyStamp::unverified)
+    });
+    listed.extend(unchecked.map(|zone| ZoneHealth {
+        zone: zone.id().to_string(),
+        state: ZoneHealthState::ZonemdOff,
+        reason: String::from(
+            "its signed copy loaded with zonemd off, so nothing checked it against the DS set \
+                 of its parent",
+        ),
+        witness_stop: None,
+        note: None,
+    }));
     listed
 }
 
@@ -1162,6 +1200,7 @@ pub(super) async fn health(
         .as_ref()
         .map(|gate| seconds(gate.report(wall, instant).floor));
     let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
+    let zones = with_unchecked(&snapshot.zones, &snapshot.secondaries, zones);
     let zones = zones
         .into_iter()
         .filter(|entry| sees_zone(&entry.zone))

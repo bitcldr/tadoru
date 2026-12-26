@@ -147,6 +147,7 @@ fn rooted(sources: &[&Source]) -> Rooted {
     );
     let manager = Arc::new(manager);
     let shared = Shared {
+        parents: None,
         manager: Arc::downgrade(&manager),
         state_root: dir.path().join("state"),
         places: Places::default(),

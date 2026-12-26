@@ -80,7 +80,7 @@ async fn signing_primary(timers: (u32, u32, u32)) -> Primary {
 }
 
 /// The try of `apex` that an ask of the API starts, `full` or not, and the answer of the ask.
-async fn ask_now(running: &Running, apex: &str, full: bool) -> zone::RefreshAsked {
+pub(super) async fn ask_now(running: &Running, apex: &str, full: bool) -> zone::RefreshAsked {
     let (answer, answered) = tokio::sync::oneshot::channel();
     let reply = Box::new(move |asked: zone::RefreshAsked| answer.send(asked).is_ok());
     running

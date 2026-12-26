@@ -16,7 +16,11 @@
 //! 3. The build of the copy and its ZONEMD verification, where `zonemd` is not `off`, together on
 //!    one blocking thread, outside the lock and within the time of the try ([`super::zonemd`]). A
 //!    copy that its verification refuses writes nothing: after IXFR the try asks for AXFR once
-//!    from the same primary, and after AXFR this primary fails with the reason `zonemd`.
+//!    from the same primary, and after AXFR this primary fails with the reason `zonemd`. Between
+//!    the two, a copy that needs the word of its parent asks for the DS set of the zone, and the
+//!    keys that it names prove the ZONEMD before the digest counts. A parent that proves nothing
+//!    ends the try, since no other primary changes that. A check then extends such a copy only
+//!    where this run proved it and it did not run out, and else the try asks for AXFR.
 //! 4. The load: the temporary file of the copy with its mark outside the lock, then the load under
 //!    the lock of the applier, which the try waits for to its end, past [`TRY_LIMIT`] too. A check
 //!    that works waits for the lock the same way. Under the lock, the applier asks the try whether
@@ -42,10 +46,12 @@ use tadoru_core::UnixSeconds;
 
 use config::{
     AskHolds, CheckAsk, CheckRefused, CopyAsk, CopyLoad, CopyLoaded, CopyTransfer, HeldCopy,
-    LoadRefused,
+    LoadRefused, ParentWord,
 };
 use dns_proto::transfer::{Limits, TransferError, Transferred};
 use dns_proto::{Name, RData, Rcode, Record, Serial};
+use pipeline::{DnsService, ParentDs};
+use resolver::zonemd::{ApexSets, ZonemdDistrust};
 use resolver::{CheckFailed, TransferAsk, TransferFailed, UpstreamError};
 use settings::zones::ZonemdPolicy;
 use tadoru_core::TsigKey;
@@ -53,12 +59,15 @@ use tadoru_core::tsig::ReplyFault;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use zone::ZoneId;
-use zone::copy::{Copy, CopyMark, CopyOutcome, CopyTimers, CopyTransferKind, CopyVerification};
-use zone::zonemd::ZonemdOutcome;
+use zone::copy::{
+    Copy, CopyMark, CopyOutcome, CopyTimers, CopyTransferKind, CopyVerification,
+    VerificationOutcome,
+};
+use zone::zonemd::{REASON_PARENT_UNKNOWN, ZonemdOutcome};
 use zone_store::secondary_copies::PlaceError;
 
 use super::meters::{self, Ended};
-use super::zonemd::{self, Judged, Refusal, Verification};
+use super::zonemd::{self, Judged, Refusal, Verdict, Verification};
 use super::{BOOK_WAIT, Definition, PER_PRIMARY, Seen, Shared, TRY_LIMIT, on_manager, seconds};
 use crate::signing::Signing;
 
@@ -410,6 +419,17 @@ pub(super) fn metered<T>(shared: &Shared, count: impl FnOnce() -> T) -> T {
     count()
 }
 
+/// The verification of `copy` judged under `policy`, on the blocking thread of its build.
+fn verdict(shared: &Shared, policy: ZonemdPolicy, copy: &Copy) -> Judged {
+    #[cfg(test)]
+    shared.hooks.before_verification();
+    let verification = Verification::of(copy);
+    let serial = copy.zone().soa().serial;
+    metered(shared, || {
+        zonemd::judged(policy, verification, serial, shared.wall.now())
+    })
+}
+
 /// The stop of a try for a refusal of a load.
 pub(super) fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
     match refused {
@@ -423,6 +443,8 @@ pub(super) fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
         | LoadRefused::KeyChanged { .. }
         | LoadRefused::ChannelChanged
         | LoadRefused::Unproven
+        | LoadRefused::ParentMoved
+        | LoadRefused::ParentUnasked
         | LoadRefused::Unencrypted => Stop::End(Why::Other(refused.to_string())),
         LoadRefused::SameSerial { serial } => Stop::Next(Why::KeptSerial { serial: *serial }),
         LoadRefused::Behind { serial, witness } => Stop::Next(Why::Behind {
@@ -461,6 +483,8 @@ pub(super) fn load_class(refused: &LoadRefused) -> Ended {
         | LoadRefused::KeyChanged { .. }
         | LoadRefused::ChannelChanged
         | LoadRefused::Unproven
+        | LoadRefused::ParentMoved
+        | LoadRefused::ParentUnasked
         | LoadRefused::Unencrypted
         | LoadRefused::Source(_)
         | LoadRefused::Check(_)
@@ -733,6 +757,7 @@ pub(super) async fn attempt_linked(
             unsupported: Vec::new(),
             passed: Vec::new(),
             over,
+            parent: None,
         };
         let asked = with.ask(held.as_ref(), way).await;
         with.release().await;
@@ -852,6 +877,9 @@ struct With<'a> {
     passed: Vec<String>,
     /// Over plain DNS, or on the link of an encrypted entry.
     over: Over<'a>,
+    /// What the parent of the zone proved for the last copy, with the service that says whether it
+    /// still stands. `None` where that copy asked no parent.
+    parent: Option<(DnsService, Arc<ParentDs>)>,
 }
 
 impl With<'_> {
@@ -881,7 +909,31 @@ impl With<'_> {
             key: self.definition.key.clone(),
             key_turn: self.key_turn,
             channel_turn: self.channel_turn,
+            parent: self.parent.clone().map(|(service, parent)| {
+                let apex = self.definition.apex.clone();
+                let verified = |of: &CopyVerification| {
+                    of.dnssec && of.outcome == VerificationOutcome::Verified
+                };
+                ParentWord {
+                    stands: Box::new(move || service.parent_stands(&apex, &parent)),
+                    authenticated: self.verification.as_ref().is_some_and(verified),
+                }
+            }),
         }
+    }
+
+    /// Whether the try takes the copy of a zone that another server signs. No start reads such a
+    /// copy back yet, so only a test takes one, and never as a catalog zone.
+    fn takes_signed(&self) -> bool {
+        #[cfg(test)]
+        let takes = self
+            .shared
+            .hooks
+            .takes_signed
+            .load(std::sync::atomic::Ordering::SeqCst);
+        #[cfg(not(test))]
+        let takes = false;
+        takes && !self.definition.catalog
     }
 
     /// The check, then the transfer where the serial moved ahead or the zone holds no copy. A
@@ -924,7 +976,14 @@ impl With<'_> {
         };
         let copy = held.copy().zone().soa().serial;
         if checked.serial() == copy && !full {
-            return self.checked(held, checked.expire()).await;
+            let (turn, _) = self.checked(held, checked.expire()).await;
+            return match turn {
+                Turn::Done(done) => done,
+                Turn::Whole(why) => {
+                    self.pass(&why);
+                    self.transfer(None, Some(held), checked.edns()).await
+                }
+            };
         }
         if checked.serial() != copy && !checked.serial().is_ahead_of(copy) {
             return Err(Stop::Next(Why::Behind {
@@ -1028,12 +1087,17 @@ impl With<'_> {
                 Turn::Done(done) => return done,
                 // A try over TLS or QUIC keeps why in its detail, also where the AXFR loads.
                 Turn::Whole(why) => {
-                    if self.over.linked() {
-                        self.passed.push(why.to_string());
-                    }
+                    self.pass(&why);
                     incremental = None;
                 }
             }
+        }
+    }
+
+    /// Keep `why` in the detail of a try over TLS or QUIC, which goes on with the same primary.
+    fn pass(&mut self, why: &Why) {
+        if self.over.linked() {
+            self.passed.push(why.to_string());
         }
     }
 
@@ -1107,6 +1171,11 @@ impl With<'_> {
         copy: Option<Serial>,
     ) -> (Turn, Ended) {
         let failed = |failed: &dyn fmt::Display| Stop::Next(Why::Other(failed.to_string()));
+        // A refusal that no other copy and no other primary changes.
+        let ended = |refusal| {
+            let stop = Stop::End(Why::Zonemd(refusal));
+            (Turn::Done(Err(stop)), Ended::Local)
+        };
         let expire = received.expire();
         let started = start.map(|start| start.copy().zone().soa().serial);
         match received.into_transferred() {
@@ -1114,11 +1183,7 @@ impl With<'_> {
             // the copy, it reads on, and a stream that ends there fails as unfinished.
             Transferred::Current { soa } => match (start, started, serial_of(&soa)) {
                 (Some(held), Some(copy), Some(serial)) if serial == copy => {
-                    let checked = self.checked_classed(held, expire).await;
-                    let ended = checked
-                        .as_ref()
-                        .map_or_else(|(_, ended)| *ended, |_| Ended::Ok);
-                    (Turn::Done(checked.map_err(|(stop, _)| stop)), ended)
+                    self.checked(held, expire).await
                 }
                 (Some(_), Some(copy), Some(serial)) => (
                     Turn::Done(Err(Stop::Next(Why::Behind { serial, copy }))),
@@ -1146,8 +1211,11 @@ impl With<'_> {
                 }
                 records.push(soa);
                 let (id, apex) = (self.id.clone(), self.definition.apex.clone());
-                let (copy, judged) = match self.built(move || Copy::whole(id, apex, records)).await
-                {
+                let build = match self.takes_signed() {
+                    true => Copy::whole_signed,
+                    false => Copy::whole,
+                };
+                let (copy, judged) = match self.built(move || build(id, apex, records)).await {
                     Ok(Ok(built)) => built,
                     Ok(Err(refused)) => {
                         let stop = failed(&format_args!("the copy is refused: {refused}"));
@@ -1159,6 +1227,7 @@ impl With<'_> {
                 // stream stops at the bound, which counts both SOA records.
                 let mark = match self.judged(judged) {
                     Ok(mark) => mark,
+                    Err(refusal) if refusal.ends() => return ended(refusal),
                     Err(refusal) => {
                         let stop = Stop::Next(Why::Zonemd(refusal));
                         return (Turn::Done(Err(stop)), Ended::Build);
@@ -1173,13 +1242,19 @@ impl With<'_> {
                 };
                 let transfer = CopyTransfer::incremental(&differences);
                 let base = Arc::clone(from.copy());
-                match self.built(move || base.apply(&differences)).await {
+                let signed = self.takes_signed();
+                let build = move || match signed {
+                    true => base.apply_signed(&differences),
+                    false => base.apply(&differences),
+                };
+                match self.built(build).await {
                     // AXFR gives the same zone, so a copy past the bound asks the next primary.
                     Ok(Ok((copy, _))) if let Some(stop) = self.oversized(&copy) => {
                         (Turn::Done(Err(stop)), Ended::Build)
                     }
                     Ok(Ok((copy, judged))) => match self.judged(judged) {
                         Ok(mark) => Turn::loaded(self.load(copy, transfer, expire, mark).await),
+                        Err(refusal) if refusal.ends() => ended(refusal),
                         // A primary whose differences were wrong can still hold the true
                         // zone, so the try asks it for AXFR once.
                         Err(refusal) => {
@@ -1214,19 +1289,8 @@ impl With<'_> {
 
     /// A check that worked at the serial of `held`, whose answer carried the EDNS EXPIRE
     /// `expire`: the applier writes it and moves the deadline, unless a revision changed `zonemd`
-    /// since the start of the try.
-    async fn checked(&mut self, held: &HeldCopy, expire: Option<u32>) -> Result<Done, Stop> {
-        self.checked_classed(held, expire)
-            .await
-            .map_err(|(stop, _)| stop)
-    }
-
-    /// [`Self::checked`], with how a transfer that it ends ended where it fails.
-    async fn checked_classed(
-        &mut self,
-        held: &HeldCopy,
-        expire: Option<u32>,
-    ) -> Result<Done, (Stop, Ended)> {
+    /// since the start of the try. A copy that only the word of its parent proves asks for AXFR.
+    async fn checked(&mut self, held: &HeldCopy, expire: Option<u32>) -> (Turn, Ended) {
         // The link waits on no lock of the applier.
         self.release().await;
         let (id, primary, zonemd) = (self.id.clone(), self.primary, self.definition.zonemd);
@@ -1244,9 +1308,9 @@ impl With<'_> {
                 ask,
                 zonemd,
             };
-            let done = manager
-                .zones()
-                .checked_asked(&id, &checked, UnixSeconds::new(seconds(at)));
+            let done = manager.zones().checked_asked(&id, &checked, || {
+                UnixSeconds::new(seconds(shared.wall.now()))
+            });
             #[cfg(test)]
             if let Some(place) = shared.hooks.place_refused(&id) {
                 return Err(CheckRefused::Write(place));
@@ -1255,8 +1319,11 @@ impl With<'_> {
             shared.hooks.after_commit(done.is_ok());
             done
         })
-        .await
-        .map_err(|why| (Stop::End(why), Ended::Local))?;
+        .await;
+        let done = match done {
+            Ok(done) => done,
+            Err(why) => return (Turn::Done(Err(Stop::End(why))), Ended::Local),
+        };
         let ended = match &done {
             Ok(_) => Ended::Ok,
             Err(CheckRefused::Refused(refused)) => load_class(refused),
@@ -1269,11 +1336,15 @@ impl With<'_> {
         };
         let stop = match done {
             Ok(committed) => {
-                return Ok(Done::Current {
+                let done = Done::Current {
                     serial,
                     mark: None,
                     held: committed.into_parts().1,
-                });
+                };
+                return (Turn::Done(Ok(done)), ended);
+            }
+            Err(CheckRefused::Refused(refused @ LoadRefused::ParentUnasked)) => {
+                return (Turn::Whole(Why::Other(refused.to_string())), ended);
             }
             // The words of a check, not of a load, where the try no longer holds.
             Err(CheckRefused::Refused(LoadRefused::Late)) => Stop::End(Why::Other(String::from(
@@ -1305,7 +1376,7 @@ impl With<'_> {
                 Stop::Next(Why::Other(spoken(self.id, &refused, true)))
             }
         };
-        Err((stop, ended))
+        (Turn::Done(Err(stop)), ended)
     }
 
     /// The build of a copy by `build`, and its ZONEMD verification where the value of the try is
@@ -1313,32 +1384,42 @@ impl With<'_> {
     /// time of the try. The judge of the verification and its count in the metrics run on that
     /// thread too. A build that runs past the time ends the try: its work runs on, its
     /// verification still counts, and what it gives is dropped. Nothing is written.
+    ///
+    /// A copy that needs the word of its parent takes its verification after it ([`Self::proved`]).
     async fn built<E: Send + 'static>(
-        &self,
+        &mut self,
         build: impl FnOnce() -> Result<Copy, E> + Send + 'static,
-    ) -> Result<Result<(Copy, Option<Judged>), E>, (Stop, Ended)> {
+    ) -> Result<Result<(Copy, Option<Verdict>), E>, (Stop, Ended)> {
         #[cfg(test)]
         self.shared
             .hooks
             .builds
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.parent = None;
         let policy = self.definition.zonemd;
+        let asks = move |copy: &Copy| policy.asks_parent(copy.zone().signed().is_some());
         let shared = Arc::clone(self.shared);
-        let work = tokio::task::spawn_blocking(move || {
-            let copy = build()?;
-            let judged = (policy != ZonemdPolicy::Off).then(|| {
-                #[cfg(test)]
-                shared.hooks.before_verification();
-                let verification = Verification::of(&copy);
-                let serial = copy.zone().soa().serial;
-                metered(&shared, || {
-                    zonemd::judged(policy, verification, serial, shared.wall.now())
-                })
-            });
-            Ok((copy, judged))
-        });
-        match tokio::time::timeout_at(self.until, work).await {
-            Ok(Ok(built)) => Ok(built),
+        let built = self
+            .on_thread(move || {
+                let copy = build()?;
+                let verified = policy != ZonemdPolicy::Off && !asks(&copy);
+                let judged = verified.then(|| Ok(verdict(&shared, policy, &copy)));
+                Ok((copy, judged))
+            })
+            .await?;
+        match built {
+            Ok((copy, _)) if asks(&copy) => self.proved(copy).await.map(Ok),
+            built => Ok(built),
+        }
+    }
+
+    /// `work`, a part of the build of a copy, on a blocking thread within the time of the try.
+    async fn on_thread<T: Send + 'static>(
+        &self,
+        work: impl FnOnce() -> T + Send + 'static,
+    ) -> Result<T, (Stop, Ended)> {
+        match tokio::time::timeout_at(self.until, tokio::task::spawn_blocking(work)).await {
+            Ok(Ok(done)) => Ok(done),
             Ok(Err(_)) => Err((
                 Stop::Next(Why::Other(String::from(
                     "the build of the copy stopped without an answer",
@@ -1354,42 +1435,94 @@ impl With<'_> {
         }
     }
 
+    /// `copy` with its verification against what its parent proves: the DS set of the parent names
+    /// the keys, the keys prove the ZONEMD of the apex or that it has none, and the digest decides
+    /// last. Where the parent proves that the zone is unsigned, the digest alone decides. A parent
+    /// that proves nothing refuses the copy.
+    async fn proved(&mut self, copy: Copy) -> Result<(Copy, Option<Verdict>), (Stop, Ended)> {
+        let shared = Arc::clone(self.shared);
+        let policy = self.definition.zonemd;
+        let serial = copy.zone().soa().serial;
+        let asked = match &shared.parents {
+            // The question holds a whole resolution, so it lives on the heap and not in the future
+            // of each try.
+            Some(service) => Box::pin(service.parent_ds(&self.definition.apex, self.until))
+                .await
+                .map(|parent| (service.clone(), Arc::new(parent)))
+                .map_err(|why| why.to_string()),
+            None => Err(String::from("this task has no resolver to ask it")),
+        };
+        let (service, parent) = match asked {
+            Ok(asked) => asked,
+            Err(why) => {
+                let detail = format!("the DS set of the parent of the zone is not known: {why}");
+                let refused = metered(&shared, || {
+                    let (reason, at) = (REASON_PARENT_UNKNOWN, shared.wall.now());
+                    zonemd::refused(reason, detail, false, serial, at)
+                });
+                return Ok((copy, Some(Err(refused))));
+            }
+        };
+        self.parent = Some((service, Arc::clone(&parent)));
+        self.on_thread(move || {
+            let wall = shared.wall.now();
+            let proof = match ApexSets::of(copy.zone().apex(), copy.received()) {
+                Some(sets) => parent.authenticate(&sets, wall),
+                None => Some(Err(ZonemdDistrust::Unproved)),
+            };
+            let judged = match proof {
+                Some(Err(distrust)) => {
+                    let (reason, detail) = (zonemd::apex_word(&distrust), distrust.to_string());
+                    Err(metered(&shared, || {
+                        zonemd::refused(reason, detail, false, serial, wall)
+                    }))
+                }
+                proof => {
+                    let mut judged = verdict(&shared, policy, &copy);
+                    judged.reported.dnssec = proof.is_some();
+                    Ok(judged)
+                }
+            };
+            (copy, Some(judged))
+        })
+        .await
+    }
+
     /// The mark of a copy whose verification was judged as `judged`, or `off` where none ran,
     /// with the report and the words of the verification. A copy that does not pass gives its
     /// refusal.
-    fn judged(&mut self, judged: Option<Judged>) -> Result<CopyMark, Refusal> {
-        let Some(Judged {
-            verification,
-            judged,
-            reported,
-        }) = judged
-        else {
-            return Ok(CopyMark::Off);
+    fn judged(&mut self, judged: Option<Verdict>) -> Result<CopyMark, Refusal> {
+        let judged = match judged {
+            None => return Ok(CopyMark::Off),
+            Some(Ok(judged)) => judged,
+            Some(Err(reported)) => return Err(self.refused(reported)),
         };
-        let serial = reported.serial;
-        let detail = reported.detail.clone();
-        self.verification = Some(reported);
-        match (judged, &verification.outcome) {
-            (Ok(mark), ZonemdOutcome::Verified { scheme, algorithm }) => {
-                tracing::debug!(target: TARGET, zone = %self.id, apex = %self.definition.apex, serial = serial.value(), %scheme, %algorithm, records = verification.records, seconds = verification.took.as_secs_f64(), "verified the ZONEMD of a copy");
-                Ok(mark)
+        let Ok(mark) = judged.judged else {
+            return Err(self.refused(judged.reported));
+        };
+        let verification = judged.verification;
+        match verification.outcome {
+            ZonemdOutcome::Verified { scheme, algorithm } => {
+                tracing::debug!(target: TARGET, zone = %self.id, apex = %self.definition.apex, serial = judged.reported.serial.value(), %scheme, %algorithm, records = verification.records, seconds = verification.took.as_secs_f64(), "verified the ZONEMD of a copy");
             }
-            (Ok(mark), ZonemdOutcome::Unsupported { pairs }) => {
-                self.unsupported.clone_from(pairs);
-                Ok(mark)
-            }
-            (Ok(mark), _) => Ok(mark),
-            (Err(reason), _) => {
-                let refusal = Refusal {
-                    serial,
-                    transfer: self.transfer,
-                    reason,
-                    detail,
-                };
-                self.refusals.push(refusal.clone());
-                Err(refusal)
-            }
+            ZonemdOutcome::Unsupported { pairs } => self.unsupported = pairs,
+            _ => {}
         }
+        self.verification = Some(judged.reported);
+        Ok(mark)
+    }
+
+    /// The refusal of the copy that `reported` refused, which the report of the try keeps.
+    fn refused(&mut self, reported: CopyVerification) -> Refusal {
+        let refusal = Refusal {
+            serial: reported.serial,
+            transfer: self.transfer,
+            reason: reported.outcome.reason().unwrap_or_default(),
+            detail: reported.detail.clone(),
+        };
+        self.verification = Some(reported);
+        self.refusals.push(refusal.clone());
+        refusal
     }
 
     /// The load of `copy`, which came by `transfer` with the EDNS EXPIRE `expire`, and whose

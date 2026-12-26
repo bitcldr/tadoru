@@ -374,6 +374,7 @@ impl Server {
         let now = self.now();
         let load = self.copy_load(id, copy, now);
         let ask = CopyAsk {
+            parent: None,
             expire: None,
             generation,
             holds: Box::new(|| crate::command::copies::AskHolds::Holds),
@@ -416,6 +417,7 @@ impl Server {
             .secondary_book(&snapshot, id, snapshot.encrypted_secondaries.get(id))
             .unwrap();
         let ask = CopyAsk {
+            parent: None,
             expire: None,
             generation: book.generation,
             holds: Box::new(|| crate::command::copies::AskHolds::Holds),

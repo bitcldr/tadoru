@@ -46,6 +46,7 @@ fn read(id: &str, apex: &str) -> Read {
             start: None,
             key: None,
             proof: None,
+            parent: None,
         },
         fate: Fate::Serves(None),
     }

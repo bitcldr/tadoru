@@ -41,6 +41,7 @@ mod identity_wake;
 mod metrics;
 mod moved;
 mod notified;
+mod parent;
 mod primary;
 mod retries;
 mod stop;
@@ -247,7 +248,8 @@ fn boot_over(
         })
         .unwrap();
     let manager = Arc::new(manager);
-    let shared = Shared {
+    let mut shared = Shared {
+        parents: None,
         manager: Arc::downgrade(&manager),
         state_root: dir.path().join("state"),
         places: Places::default(),
@@ -259,6 +261,9 @@ fn boot_over(
         hooks: Hooks::default(),
     };
     before(&shared.hooks, &shared.state_root);
+    shared.parents = Some(
+        (shared.hooks.parents.lock().unwrap().take()).unwrap_or_else(parent::unsigned_parents),
+    );
     let shared = Arc::new(shared);
     let tries = Arc::<arc_swap::ArcSwap<CopyTries>>::default();
     let (asks, asking) = tokio::sync::mpsc::channel(crate::learned::ASKS);

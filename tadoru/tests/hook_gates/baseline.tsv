@@ -852,10 +852,9 @@ finding	b	crates/tasks/src/secondary/attempt.rs	attempt_linked	a statement under
 finding	b	crates/tasks/src/secondary/attempt.rs	attempt_linked	a statement under cfg(test): let _held
 finding	b	crates/tasks/src/secondary/attempt.rs	attempt_linked	a statement under cfg(test): shared
 finding	b	crates/tasks/src/secondary/attempt.rs	built	a statement under cfg(test): self.shared
-finding	b	crates/tasks/src/secondary/attempt.rs	built	a statement under cfg(test): shared.hooks.before_verification
-finding	b	crates/tasks/src/secondary/attempt.rs	checked_classed	a statement under cfg(test): if let Some
-finding	b	crates/tasks/src/secondary/attempt.rs	checked_classed	a statement under cfg(test): let _held
-finding	b	crates/tasks/src/secondary/attempt.rs	checked_classed	a statement under cfg(test): shared.hooks.after_commit
+finding	b	crates/tasks/src/secondary/attempt.rs	checked	a statement under cfg(test): if let Some
+finding	b	crates/tasks/src/secondary/attempt.rs	checked	a statement under cfg(test): let _held
+finding	b	crates/tasks/src/secondary/attempt.rs	checked	a statement under cfg(test): shared.hooks.after_commit
 finding	b	crates/tasks/src/secondary/attempt.rs	copy_ask	a statement under cfg(test): shared
 finding	b	crates/tasks/src/secondary/attempt.rs	load	a statement under cfg(not(test)): let refused: Option<PlaceError>
 finding	b	crates/tasks/src/secondary/attempt.rs	load	a statement under cfg(test): let _answered
@@ -864,8 +863,11 @@ finding	b	crates/tasks/src/secondary/attempt.rs	load	a statement under cfg(test)
 finding	b	crates/tasks/src/secondary/attempt.rs	load	a statement under cfg(test): shared.hooks.after_commit
 finding	b	crates/tasks/src/secondary/attempt.rs	metered	a statement under cfg(not(test)): let _
 finding	b	crates/tasks/src/secondary/attempt.rs	metered	a statement under cfg(test): if let Some
+finding	b	crates/tasks/src/secondary/attempt.rs	takes_signed	a statement under cfg(not(test)): let takes
+finding	b	crates/tasks/src/secondary/attempt.rs	takes_signed	a statement under cfg(test): let takes
 finding	b	crates/tasks/src/secondary/attempt.rs	transfer	a statement under cfg(test): self.held_before_transfer
 finding	b	crates/tasks/src/secondary/attempt.rs	transfer	a statement under cfg(test): self.held_before_transfer
+finding	b	crates/tasks/src/secondary/attempt.rs	verdict	a statement under cfg(test): shared.hooks.before_verification
 finding	b	crates/tasks/src/secondary/attempt/linked.rs	dial	a statement under cfg(test): shared.hooks.link_ends.fetch_add
 finding	b	crates/tasks/src/secondary/attempt/linked.rs	gate	a statement under cfg(test): let pause
 finding	b	crates/tasks/src/secondary/attempt/linked.rs	gate	a statement under cfg(test): pause.wait

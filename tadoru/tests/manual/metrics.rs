@@ -40,7 +40,7 @@ struct Declared {
 /// The metrics whose name reaches the macro through a variable: the file, the argument of the macro,
 /// its kind, and each constant that the variable can hold. The scan cannot follow a variable, so
 /// each of these constants must stand in the file, and the macro must be of its kind.
-const THROUGH_A_VARIABLE: [(&str, &str, &str, &[&str]); 4] = [
+const THROUGH_A_VARIABLE: [(&str, &str, &str, &[&str]); 3] = [
     (
         "crates/api/src/quic.rs",
         "gauge",
@@ -58,12 +58,6 @@ const THROUGH_A_VARIABLE: [(&str, &str, &str, &[&str]); 4] = [
         "gauge",
         "gauge",
         &["QUIC_CONNECTIONS_HELD"],
-    ),
-    (
-        "crates/tasks/src/secondary/root.rs",
-        "refusals",
-        "counter",
-        &["ZONEMD_REFUSALS"],
     ),
 ];
 

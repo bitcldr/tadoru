@@ -7575,7 +7575,7 @@ Whether the server is answering, and what it is answering with.
 | `transfer_identity` | [`TransferIdentityHealth`](#schema-transferidentityhealth) | no | The client identity of zone transfers, while the identity in force does not read: its key does not match its certificate, its chain holds more than one certificate, or `current` of `pki/transfer-client/` under the state root does not name a generation that reads. While it does not, each try of a zone that shows a client certificate fails with `tls-no-identity`. The node never makes a new identity by itself, because a new one has a new pin that no primary knows. A repair by hand that puts back `current` and its generation keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity` with `{"replace": true, "pin": null}` makes a new identity with a new pin, and only while none that reads is in force. `unopened` where the store did not open, such as one that a backup held or one of a wrong mode, while a zone that is on shows the identity: the server opens it again by itself, every 60 seconds at most, and each try of such a zone fails with `tls-no-identity` until it opens. Absent where the node has no identity, where it reads, where no call opened the store yet, where a change of the store is not settled yet, where a failed open meets no zone that is on and shows the identity, and on the answer that needs no credential. |
 | `tsig_keys` | [`TsigKeysHealth`](#schema-tsigkeyshealth) | no | Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read. While it does not, the server holds no TSIG key at all, and a change of the keys is refused until a read of the file passes again. Fix the owner, the mode or the text of the file, or remove it. A fix by hand takes effect at the next start, or at the next change of the keys, which reads the file again first. `unsettled` clears the same way: the next start or the next change of the keys reads the disk again. Absent where the file reads or is absent, and on the answer that needs no credential. |
 | `upstreams` | integer | no | How many upstreams are configured. Absent for an account that cannot view `resolver`. |
-| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. Absent where every zone takes updates. |
+| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded with `zonemd` `off` answers from it, as `zonemd_off` says. Absent where no zone has a state to name. |
 
 <a id="schema-heldcounts"></a>
 
@@ -10791,13 +10791,14 @@ What blocks the expiry sweep of one zone. Present for a primary zone with `recor
 
 ### ZoneHealth
 
-A zone that takes no dynamic update as its journal says, or a zone that `zone.toml` turns off.
+A zone that takes no dynamic update as its journal says, a zone that `zone.toml` turns off, or a
+secondary zone whose signed copy nothing checked.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `note` | string | no | What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses every dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone in another state that is frozen too carries it in that entry. The time of the freeze is on `GET /api/zones`, which needs a credential, as `frozen_since`. |
 | `reason` | string | yes | Why, in plain words. |
-| `state` | [`ZoneHealthState`](#schema-zonehealthstate) | yes | What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it off, or a freeze. |
+| `state` | [`ZoneHealthState`](#schema-zonehealthstate) | yes | What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it off, or a freeze. Or `zonemd_off`, for a copy that nothing checked. |
 | `witness_stop` | [`WitnessStopCode`](#schema-witnessstopcode) | no | The cause of the stop, where the serial witness stops the zone: a code that a client reads in place of the words of `reason`. Absent for every other state and for every other stop. |
 | `zone` | string | yes | The id of the zone, the name of its directory under `zones/`. |
 
@@ -10809,7 +10810,7 @@ What a zone of the health report answers, and why it takes no update: the states
 `serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
 says `frozen`: a zone row says that in its `state`.
 
-One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`, `frozen`.
+One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`, `frozen`, `zonemd_off`.
 
 <a id="schema-zonekind"></a>
 
@@ -10906,7 +10907,7 @@ One of `off`, `verify`, `require`.
 
 Why a ZONEMD verification refused a copy.
 
-One of `absent`, `unsupported`, `digest`, `serial`, `length`, `twice`, `malformed`, `soa`, `keys`, `signature`, `missing`, `unproved`, `clock`, `budget`.
+One of `absent`, `unsupported`, `digest`, `serial`, `length`, `twice`, `malformed`, `soa`, `keys`, `signature`, `missing`, `unproved`, `clock`, `budget`, `parent-unknown`.
 
 <a id="schema-zonemdverificationoutcome"></a>
 
@@ -10927,7 +10928,7 @@ The last ZONEMD verification of a copy of a secondary zone, by a try or by the s
 | `algorithm` | integer | no | The number of the hash algorithm of the ZONEMD record that decided: 1 for SHA-384, 2 for SHA-512. Absent where no record decided. |
 | `at` | integer | yes | When the verification ran, in seconds since 1970. |
 | `detail` | string | yes | The words of the server, such as `the SHA-384 digest of 4,210 records matches`. |
-| `dnssec` | boolean | yes | Whether DNSSEC proved the apex of the copy. A secondary zone runs no DNSSEC part, so it reads `false`. |
+| `dnssec` | boolean | yes | Whether DNSSEC proved the apex of the copy: against the DS set that its parent proves for a secondary zone, and against the trust anchors for the local root. `false` where the parent proves that the zone is unsigned, for a copy that needs no word of its parent, and at a start. |
 | `outcome` | [`ZonemdVerificationOutcome`](#schema-zonemdverificationoutcome) | yes | What it decided. |
 | `reason` | [`ZonemdReason`](#schema-zonemdreason) | no | Why the copy was refused. Present with the outcome `refused` alone. |
 | `scheme` | integer | no | The number of the scheme of the ZONEMD record that decided, such as 1 for SIMPLE. Absent where no record decided, as for a copy with no ZONEMD record. |

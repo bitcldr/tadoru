@@ -549,3 +549,29 @@ fn a_read_that_panics_stops_the_start_before_its_publish() {
     assert!(ended.is_err());
     assert_eq!(live.revision(), Live::NOTHING_PUBLISHED);
 }
+
+/// A start says of a saved copy that nothing checked it where its header has the mark `off`, and
+/// with no other mark, though its digest matches now. No start says that DNSSEC proved it. Break:
+/// the mark of the header not read, or another mark compared.
+#[test]
+fn a_start_reads_from_the_mark_that_nothing_checked_the_copy() {
+    let algorithm = HashAlgorithm::Sha384;
+    let verified = CopyMark::Verified {
+        scheme: Scheme::Simple,
+        algorithm,
+    };
+    let good = || digested(WWW, algorithm, true);
+    for (copy, mark, unverified) in [
+        (good(), CopyMark::Off, true),
+        (good(), verified, false),
+        (copy_of(5, WWW), CopyMark::Absent, false),
+    ] {
+        let dir = secondary_with("");
+        put(&dir, &copy, mark, false);
+        let (manager, live) = start(&dir, NOW + 300);
+        assert_eq!(standing(&manager, &live).0, Some((5, None)), "{mark:?}");
+        let held = manager.zones().held_copy(&copy_id()).unwrap();
+        assert_eq!(held.stamp().unverified(), unverified, "{mark:?}");
+        assert!(!held.stamp().authenticated(), "{mark:?}");
+    }
+}

@@ -61,6 +61,7 @@ pub(super) fn ask_now(server: &Server, id: &ZoneId) -> CopyAsk {
         .secondary_book(&snapshot, id, snapshot.encrypted_secondaries.get(id))
         .unwrap();
     CopyAsk {
+        parent: None,
         expire: None,
         generation: book.generation,
         holds: Box::new(|| AskHolds::Holds),
@@ -159,7 +160,7 @@ fn check_tls(server: &Server, serial: u32) -> Result<(), CheckRefused> {
     server
         .manager()
         .zones()
-        .checked_asked(&catalog_id(), &ask, UnixSeconds::new(now))
+        .checked_asked(&catalog_id(), &ask, || UnixSeconds::new(now))
         .map(|_| ())
 }
 

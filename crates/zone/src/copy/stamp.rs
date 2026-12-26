@@ -19,7 +19,7 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use super::Copy;
@@ -47,6 +47,10 @@ struct Cells {
     checked: AtomicU64,
     /// The earliest last check: the end of the transfer that the copy on the disk names.
     floor: AtomicU64,
+    /// Whether the copy loaded with no verification of its ZONEMD.
+    unverified: AtomicBool,
+    /// Whether DNSSEC proved the ZONEMD that the digest of the copy matched.
+    authenticated: AtomicBool,
 }
 
 impl PartialEq for CopyStamp {
@@ -78,6 +82,8 @@ impl CopyStamp {
             cells: Arc::new(Cells {
                 checked: AtomicU64::new(whole_seconds(checked).max(transferred)),
                 floor: AtomicU64::new(transferred),
+                unverified: AtomicBool::new(false),
+                authenticated: AtomicBool::new(false),
             }),
         }
     }
@@ -124,6 +130,33 @@ impl CopyStamp {
             .floor
             .fetch_max(whole_seconds(at), Ordering::Relaxed);
     }
+
+    /// Whether the mark of the copy is `off`: `zonemd` was `off` at the transfer that the copy on
+    /// the disk names, so nothing verified its ZONEMD. A later `zonemd` does not change it, and a
+    /// verified transfer that keeps the copy does.
+    pub fn unverified(&self) -> bool {
+        self.cells.unverified.load(Ordering::Relaxed)
+    }
+
+    /// Set [`CopyStamp::unverified`] for every holder of the stamp, from the mark that the header
+    /// of the copy on the disk holds.
+    pub fn set_unverified(&self, unverified: bool) {
+        self.cells.unverified.store(unverified, Ordering::Relaxed);
+    }
+
+    /// Whether each record of the copy is a fact: a ZONEMD that DNSSEC proved from the DS set of
+    /// the parent matched the digest of the copy. A copy that a start read says no, until its next
+    /// transfer.
+    pub fn authenticated(&self) -> bool {
+        self.cells.authenticated.load(Ordering::Relaxed)
+    }
+
+    /// Set [`CopyStamp::authenticated`] for every holder of the stamp.
+    pub fn set_authenticated(&self, authenticated: bool) {
+        self.cells
+            .authenticated
+            .store(authenticated, Ordering::Relaxed);
+    }
 }
 
 impl core::fmt::Debug for CopyStamp {
@@ -134,6 +167,8 @@ impl core::fmt::Debug for CopyStamp {
             .field("transferred", &self.transferred)
             .field("checked", &self.cells.checked.load(Ordering::Relaxed))
             .field("floor", &self.cells.floor.load(Ordering::Relaxed))
+            .field("unverified", &self.unverified())
+            .field("authenticated", &self.authenticated())
             .finish()
     }
 }

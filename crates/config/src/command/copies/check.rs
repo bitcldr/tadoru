@@ -100,7 +100,7 @@ impl ZonesHandle<'_> {
             checked.serial(),
             checked.from(),
             None,
-            now.value(),
+            || now,
             |_, _| checked.clone(),
         )
         .map(|committed| committed.into_parts().0)
@@ -110,14 +110,14 @@ impl ZonesHandle<'_> {
     /// `make` gives the check under the lock, from the copy that the book holds and the secondary
     /// of the revision in force. Where `ask` is some, the lock asks it first whether the try
     /// holds, and the check is refused as [`LoadRefused::Changed`] where the `zonemd` of the try
-    /// is not the one in force. The answer holds the copy that the book holds after the check.
+    /// is not the one in force. The lock reads `now`, after every wait. The answer holds the copy that the book holds after the check.
     pub(super) fn checked_by(
         self,
         id: &ZoneId,
         serial: Serial,
         from: std::net::SocketAddr,
         ask: Option<(&super::CopyAsk, settings::zones::ZonemdPolicy)>,
-        now: i64,
+        now: impl FnOnce() -> UnixSeconds,
         make: impl FnOnce(&super::HeldCopy, &settings::zones::SecondaryZone) -> Checked,
     ) -> Result<Committed<CheckDone>, CheckRefused> {
         let manager = self.manager;
@@ -133,6 +133,7 @@ impl ZonesHandle<'_> {
             .hold_for(Purpose::Write)
             .map_err(CheckRefused::from)?;
         let locked = applying.locked();
+        let now = now().value();
         if let Some((ask, _)) = ask {
             ask.refusal().map_err(CheckRefused::Refused)?;
         }
@@ -173,6 +174,12 @@ impl ZonesHandle<'_> {
                 .map_err(CheckRefused::Refused)?;
             if super::unproven(secondary.primary_key(), Some(&held)) {
                 return Err(CheckRefused::Refused(LoadRefused::Unproven));
+            }
+            let stop = served_zone(&published, id).and_then(zone::Zone::stopped);
+            let at = crate::command::witness::system_time(now);
+            let ran_out = stop == Some(STOP_EXPIRED) || held.deadline.expired(at);
+            if held.waits_for_parent(secondary.zonemd(), ran_out) {
+                return Err(CheckRefused::Refused(LoadRefused::ParentUnasked));
             }
         }
         // A copy of a catalog over TLS or QUIC with no proof of its channel moves no deadline, on

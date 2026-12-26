@@ -26,6 +26,7 @@ fn secondary(more: &str) -> settings::zones::SecondaryZone {
 /// The ask of a try that signed with `key`.
 fn ask(key: Option<&str>) -> CopyAsk {
     CopyAsk {
+        parent: None,
         expire: None,
         generation: 1,
         holds: Box::new(|| AskHolds::Holds),
@@ -85,5 +86,29 @@ fn a_try_that_a_turn_of_the_key_crossed_loads_nothing() {
             matches!(refused, LoadRefused::KeyChanged { .. }),
             "{refused:?}"
         );
+    }
+}
+
+/// A load of a copy that needs the word of its parent, with a try that did not ask, is refused, and
+/// so is a word that no longer stands, also where the copy needs none. Break: a try with no word
+/// taken as one whose parent said nothing against it.
+#[test]
+fn only_a_word_of_the_parent_that_stands_loads() {
+    let with = |stands: Option<bool>| CopyAsk {
+        parent: stands.map(|stands| super::ParentWord {
+            stands: Box::new(move || stands),
+            authenticated: false,
+        }),
+        ..ask(None)
+    };
+    assert!(with(None).parent_refusal(false).is_ok());
+    assert!(with(Some(true)).parent_refusal(true).is_ok());
+    let unasked = with(None).parent_refusal(true).expect_err("a refusal");
+    assert!(matches!(unasked, LoadRefused::ParentUnasked), "{unasked:?}");
+    for needs in [false, true] {
+        let moved = with(Some(false))
+            .parent_refusal(needs)
+            .expect_err("a refusal");
+        assert!(matches!(moved, LoadRefused::ParentMoved), "{moved:?}");
     }
 }

@@ -703,10 +703,29 @@ async fn a_parent_on_this_server_decides_by_its_cut() {
         let from = zone::Overrides::default().with_notifiers(zone::Notifiers::new(primaries, None));
         held_zone("example", tail).with_overrides(from)
     };
+    // A copy that serves, whose digest DNSSEC proved or not.
+    let proved = |tail: &str, authenticated| {
+        let at = std::time::SystemTime::now();
+        let from = SocketAddr::new(SERVER.into(), 53);
+        let over = zone::copy::StoredOver::Known(zone::copy::CopyOver::Tcp);
+        let stamp = zone::copy::CopyStamp::new(from, over, at, at);
+        stamp.set_authenticated(authenticated);
+        let source = copy(tail);
+        let records = source.holds().cloned().collect();
+        zone::copy::Copy::whole(source.id().clone(), source.apex().clone(), records)
+            .unwrap()
+            .with_stamp(&stamp)
+            .into_zone()
+            .with_overrides(source.overrides().clone())
+    };
     let of = async |zones| {
         let service = DnsService::new().built_with(with_zones(&world, server, zones));
         ask(&service).await
     };
+    let parent = of(vec![proved(&signed, true)]).await.unwrap();
+    assert!(is_the_ds(&world, &parent), "{parent:?}");
+    let none = of(vec![proved(CUT_TEXT, true)]).await;
+    assert_eq!(unsigned(none), NoDs::HeldCut);
     let parent = of(vec![held_zone("example", &signed)]).await.unwrap();
     assert!(is_the_ds(&world, &parent), "{parent:?}");
     assert_eq!(parent.zone, name("example"));
@@ -722,6 +741,11 @@ async fn a_parent_on_this_server_decides_by_its_cut() {
         ),
         (copy(&signed), ParentUnknown::HeldUnproved),
         (copy(CUT_TEXT), ParentUnknown::HeldUnproved),
+        (proved(&signed, false), ParentUnknown::HeldUnproved),
+        (
+            proved(&signed, true).with_stopped("expired".into()),
+            ParentUnknown::HeldStopped,
+        ),
         (
             copy(CUT_TEXT).with_stopped("expired".into()),
             ParentUnknown::HeldStopped,
@@ -864,17 +888,29 @@ async fn an_answer_of_a_learned_stub_ends_with_its_servers() {
     assert_eq!(ask(&service).await.unwrap_err(), ParentUnknown::NoReply);
 }
 
-/// A held parent whose DS set has algorithm 7 alone gives another answer where `dnssec_sha1`
-/// changes, so the first answer does not stand, in both directions. Breaks: any answer of the same
-/// zone taken, and the zone alone compared.
+/// A change of `dnssec_sha1` ends the answer of a parent, in both directions. A held DS set of
+/// algorithm 7 alone then gives another answer. One with a strong algorithm beside it gives the
+/// same, but the key that proved the copy can be the one of algorithm 7. The ordinary route is as
+/// the second, with its store of links kept. Breaks: the zone alone compared, the zone with its
+/// answer alone, and the support compared for a held parent alone.
 #[tokio::test]
-async fn a_change_of_dnssec_sha1_ends_the_answer_of_a_held_parent() {
+async fn a_change_of_dnssec_sha1_ends_the_answer_of_a_parent() {
     let world = World::new();
     let (server, _) = world.serve().await;
-    let ds = Ds::new(1, Algorithm::new(7), DigestType::SHA256, vec![1; 32]);
-    let zone = held_zone("example", &format!("{CUT_TEXT}c IN DS {ds}\n"));
-    let settings = with_zones(&world, server, vec![zone]);
-    let with = |sha1| {
+    let ds = |algorithm| {
+        let ds = Ds::new(1, algorithm, DigestType::SHA256, vec![1; 32]);
+        format!("c IN DS {ds}\n")
+    };
+    let old = format!("{CUT_TEXT}{}", ds(Algorithm::new(7)));
+    let mixed = format!("{old}{}", ds(Algorithm::ED25519));
+    let elsewhere = World::saying(|world| {
+        let ds = Ds::new(1, Algorithm::new(7), DigestType::SHA256, vec![1; 32]);
+        let set = vec![record(CHILD, RData::Ds(ds)), world.child.ds()];
+        Says::answer(world.example.sign(set))
+    });
+    let asked = elsewhere.settings(elsewhere.serve().await.0);
+    let held = |tail: &str| with_zones(&world, server, vec![held_zone("example", tail)]);
+    let with = |settings: &Settings, sha1| {
         let validator = settings.dnssec.as_deref().unwrap();
         Settings {
             dnssec: Some(Arc::new(resolver::Validator {
@@ -885,18 +921,21 @@ async fn a_change_of_dnssec_sha1_ends_the_answer_of_a_held_parent() {
         }
     };
     let (insecure, validate) = (resolver::Sha1::Insecure, resolver::Sha1::Validate);
-    for (before, after) in [(insecure, validate), (validate, insecure)] {
-        let service = DnsService::new().built_with(with(before));
-        let parent = ask(&service).await.unwrap();
-        assert_eq!(
-            matches!(parent.answer, ParentAnswer::Ds(_)),
-            before == validate
-        );
-        service.reload(tadoru_core::Revision::new(2), with(before));
-        assert!(service.parent_stands(&name(CHILD), &parent));
-        service.reload(tadoru_core::Revision::new(3), with(after));
-        assert!(!service.parent_stands(&name(CHILD), &parent));
-        assert_ne!(ask(&service).await.unwrap().answer, parent.answer);
+    for (settings, is_mixed) in [(held(&old), false), (held(&mixed), true), (asked, true)] {
+        for (before, after) in [(insecure, validate), (validate, insecure)] {
+            let service = DnsService::new().built_with(with(&settings, before));
+            let parent = ask(&service).await.unwrap();
+            assert_eq!(
+                matches!(parent.answer, ParentAnswer::Ds(_)),
+                is_mixed || before == validate
+            );
+            service.reload(tadoru_core::Revision::new(2), with(&settings, before));
+            assert!(service.parent_stands(&name(CHILD), &parent));
+            service.reload(tadoru_core::Revision::new(3), with(&settings, after));
+            assert!(!service.parent_stands(&name(CHILD), &parent));
+            let same = ask(&service).await.unwrap().answer == parent.answer;
+            assert_eq!(same, is_mixed);
+        }
     }
 }
 

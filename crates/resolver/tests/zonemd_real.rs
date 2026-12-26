@@ -22,7 +22,7 @@ use resolver::keys::Support;
 use resolver::serial_time::SerialTime;
 use resolver::signature::{CryptoBudget, CryptoLimits, Unverified};
 use resolver::wall::Wall;
-use resolver::zonemd::{ApexSets, ZonemdDistrust, ZonemdTrust, authenticate_apex};
+use resolver::zonemd::{ApexSets, ApexTrust, ZonemdDistrust, ZonemdTrust, authenticate_apex};
 
 const ROOT_FILE: &str = "../zone/tests/data/zonemd/root-2026-12-09.zone.gz";
 
@@ -91,7 +91,13 @@ fn judge(
     wall: Wall,
 ) -> Result<ZonemdTrust, ZonemdDistrust> {
     let mut budget = CryptoBudget::uncounted(CryptoLimits::default());
-    authenticate_apex(sets, anchors, wall, Support::default(), &mut budget)
+    authenticate_apex(
+        sets,
+        ApexTrust::Anchors(anchors),
+        wall,
+        Support::default(),
+        &mut budget,
+    )
 }
 
 fn checked(seconds: u64) -> Wall {

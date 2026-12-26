@@ -1,8 +1,9 @@
 //! The ZONEMD verification of the copy of a secondary (RFC 8976), which a try of the refresh task
 //! and the start share: the verification itself, the judge of its outcome under the value of
 //! `zonemd`, the mark that the copy keeps, and the report, the words and the metrics of each
-//! verification. It runs no DNSSEC part and reads no clock but the time it takes, so a secondary
-//! verifies the digest alone.
+//! verification. It verifies the digest alone, and reads no clock but the time it takes. The
+//! DNSSEC part of a copy runs before it in the task that loads the copy: that of a local root, and
+//! that of a secondary whose parent names its keys. A start runs none.
 //!
 //! What a copy needs to load:
 //!
@@ -13,8 +14,8 @@
 //! | Unsupported | loads, `unsupported`     | refused, `unsupported`  |
 //! | Failed      | refused, its reason      | refused, its reason     |
 //!
-//! Under `off` no verification runs, and the copy loads with the mark `off`. A secondary runs no
-//! DNSSEC part, so its report says `dnssec: false`.
+//! Under `off` no verification runs, and the copy loads with the mark `off`. The report
+//! says `dnssec: false`, which the caller changes where its DNSSEC part proved the apex.
 
 use std::time::{Duration, SystemTime};
 
@@ -94,6 +95,28 @@ pub fn judged(
         verification,
         judged,
         reported,
+    }
+}
+
+/// The report of the copy at `serial` that the DNSSEC part refused at `at` for `reason`, or that it
+/// proved to hold no ZONEMD where `dnssec` holds. It is counted in the metrics. No digest ran, so
+/// no seconds count.
+pub fn refused(
+    reason: &'static str,
+    detail: String,
+    dnssec: bool,
+    serial: Serial,
+    at: SystemTime,
+) -> CopyVerification {
+    let outcome = VerificationOutcome::Refused { reason };
+    count_outcome(outcome);
+    CopyVerification {
+        at,
+        serial,
+        outcome,
+        pair: None,
+        dnssec,
+        detail,
     }
 }
 
@@ -189,13 +212,16 @@ fn grouped(count: usize) -> String {
 
 /// Count `verification`, reported as `reported`, in the three metrics.
 fn count(verification: &Verification, reported: &CopyVerification) {
-    counter!(crate::telemetry::ZONEMD_VERIFICATIONS, "outcome" => reported.outcome.as_str())
-        .increment(1);
-    if let Some(reason) = reported.outcome.reason() {
-        counter!(crate::telemetry::ZONEMD_REFUSALS, crate::telemetry::REASON => reason)
-            .increment(1);
-    }
+    count_outcome(reported.outcome);
     if verification.hashed {
         histogram!(crate::telemetry::ZONEMD_SECONDS).record(verification.took.as_secs_f64());
+    }
+}
+
+fn count_outcome(outcome: VerificationOutcome) {
+    counter!(crate::telemetry::ZONEMD_VERIFICATIONS, "outcome" => outcome.as_str()).increment(1);
+    if let Some(reason) = outcome.reason() {
+        counter!(crate::telemetry::ZONEMD_REFUSALS, crate::telemetry::REASON => reason)
+            .increment(1);
     }
 }

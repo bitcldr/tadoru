@@ -438,6 +438,7 @@ fn memory(apexes: &[&str], primaries: &[SocketAddr]) -> Memory {
     Memory {
         task,
         shared: Arc::new(Shared {
+            parents: None,
             manager: std::sync::Weak::new(),
             state_root: PathBuf::new(),
             places: Places::default(),

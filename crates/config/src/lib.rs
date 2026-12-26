@@ -108,7 +108,7 @@ pub use command::{RIGHTS_LAST, apex_in, ask_in};
 pub use command::copies::CopyFiles;
 // The load and the check that the refresh task of a secondary asks for.
 pub use command::ChannelTurn;
-pub use command::copies::{AskHolds, CheckAsk, CopyAsk, SecondaryBook};
+pub use command::copies::{AskHolds, CheckAsk, CopyAsk, ParentWord, SecondaryBook};
 // The load, the check and the state of the copy of a local root, which the task of a local root
 // and the slot of the resolver read.
 pub use command::copies::root::{RootAside, RootCheck, RootLoad, RootLoaded};

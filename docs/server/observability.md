@@ -1244,7 +1244,7 @@ is a digest of the zone that its publisher adds.
 | Metric                            | Type      | Labels    | What it counts                                                    |
 | --------------------------------- | --------- | --------- | ----------------------------------------------------------------- |
 | `dns_zonemd_verifications_total`  | counter   | `outcome` | Each check of a copy: `verified`, `absent` where the apex holds no ZONEMD record, `unsupported` where each of its ZONEMD records uses a pair that this server cannot check, and `refused` |
-| `dns_zonemd_refusals_total`       | counter   | `reason`  | Each copy that its check refused: `digest`, `serial`, `length`, `twice`, `malformed`, `soa`, and `absent` or `unsupported` where `zonemd` is `require` |
+| `dns_zonemd_refusals_total`       | counter   | `reason`  | Each copy that its check refused: `digest`, `serial`, `length`, `twice`, `malformed`, `soa`, and `absent` or `unsupported` where `zonemd` is `require`. The DNSSEC check gives `keys`, `signature`, `missing`, `unproved`, `clock` and `budget`, and `parent-unknown` where the parent of the zone proved nothing |
 | `dns_zonemd_verification_seconds` | histogram |           | How long each check took that computed the digest of a copy       |
 
 Each check counts, also one that ends after the time of its try. A refused copy does not load, and

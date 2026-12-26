@@ -57,6 +57,7 @@ fn started_catalog(primary: SocketAddr) -> Running {
         .unwrap();
     let manager = Arc::new(manager);
     let shared = Arc::new(Shared {
+        parents: None,
         manager: Arc::downgrade(&manager),
         state_root: dir.path().join("state"),
         places: Places::default(),

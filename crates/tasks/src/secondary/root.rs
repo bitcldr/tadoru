@@ -34,7 +34,7 @@ use tadoru_core::UnixSeconds;
 use config::{AskHolds, CheckRefused, CopyTransfer, LoadRefused, RootCheck, RootLoad, RootLoaded};
 use dns_proto::transfer::{Difference, TransferError, Transferred};
 use dns_proto::{Name, Rcode, Serial};
-use resolver::zonemd::{ZonemdDistrust, ZonemdTrust, authenticate_apex};
+use resolver::zonemd::{ApexTrust, ZonemdDistrust, ZonemdTrust, authenticate_apex};
 use resolver::{Anchors, CryptoBudget, CryptoLimits, RootIndex, Support, TransferAsk};
 use settings::local_root_state::HeldRoot;
 use settings::zones::{LocalRootZone, RootSources, ZonemdPolicy};
@@ -42,7 +42,6 @@ use tadoru_core::ClockGate;
 use tokio::time::Instant;
 use zone::copy::{
     CopyBounds, CopyMark, CopyOutcome, CopyTimers, CopyTransferKind, CopyVerification, RootRecords,
-    VerificationOutcome,
 };
 use zone::{ContentDigest, ZoneId};
 
@@ -51,7 +50,7 @@ use super::attempt::{
     serial_of, spoken, spoken_place,
 };
 use super::meters::{self, Ended};
-use super::zonemd::{Refusal, Verification, judged};
+use super::zonemd::{self, Refusal, Verification, apex_word, judged};
 use super::{Seen, Shared, TRY_LIMIT, on_manager, seconds};
 
 /// The target of the log events of this module, as [`super::attempt`] names its own.
@@ -175,18 +174,6 @@ pub(super) struct Loaded {
     pub(super) loaded: RootLoaded,
     /// The mark of the verification of the copy.
     pub(super) mark: CopyMark,
-}
-
-/// The word of `distrust` in the reasons of a refusal, after `apex:`.
-pub(super) fn apex_word(distrust: &ZonemdDistrust) -> &'static str {
-    match distrust {
-        ZonemdDistrust::Keys(_) => "keys",
-        ZonemdDistrust::Signature { .. } => "signature",
-        ZonemdDistrust::Missing => "missing",
-        ZonemdDistrust::Unproved => "unproved",
-        ZonemdDistrust::Clock => "clock",
-        ZonemdDistrust::Budget(_) => "budget",
-    }
 }
 
 /// What the cell of the copy of the book holds, as a try of a secondary sees it.
@@ -744,7 +731,7 @@ fn proved(
     let mut budget = CryptoBudget::uncounted(CryptoLimits::default());
     let apex = authenticate_apex(
         &index.apex_sets(),
-        &trust.anchors.load(),
+        ApexTrust::Anchors(&trust.anchors.load()),
         resolver::Wall::of(clock, wall, false),
         trust.support,
         &mut budget,
@@ -752,28 +739,17 @@ fn proved(
     // A refusal of the apex, or a copy that the apex proved to hold no ZONEMD, for `reason`. No
     // digest ran, so no seconds count.
     let refused = |part: &str, reason: &'static str, detail: String, dnssec: bool, ends: bool| {
-        metered(shared, || {
-            metrics::counter!(settings::telemetry::ZONEMD_VERIFICATIONS, "outcome" => "refused")
-                .increment(1);
-            let refusals = settings::telemetry::ZONEMD_REFUSALS;
-            metrics::counter!(refusals, settings::telemetry::REASON => reason).increment(1);
+        let verification = metered(shared, || {
+            zonemd::refused(reason, detail.clone(), dnssec, serial, wall)
         });
         let why = Why::Other(format!("{part}: {reason}, {detail}"));
-        let outcome = VerificationOutcome::Refused { reason };
         Built {
             ready: Err(if ends {
                 Stop::End(why)
             } else {
                 Stop::Next(why)
             }),
-            verification: Some(CopyVerification {
-                at: wall,
-                serial,
-                outcome,
-                pair: None,
-                dnssec,
-                detail: detail.clone(),
-            }),
+            verification: Some(verification),
             refusal: Some(Refusal {
                 serial,
                 transfer,
