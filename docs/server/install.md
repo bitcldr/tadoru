@@ -1188,9 +1188,11 @@ with the flag of that root or in `bootstrap.toml`. A link higher up in the path 
 the directory of `--data-dir` can be one.
 
 On macOS, put the config root and the state root on a local APFS or HFS+ volume. The server syncs its
-files with a call that empties the cache of the disk. A volume that refuses that call, as many network
-shares do, makes the write fail with an error such as `Operation not supported (os error 45)`. The
-query log is in the state root too, because `telemetry_storage = "memory"` works on Linux alone.
+files and its databases with a call that empties the cache of the disk. On a volume that refuses that
+call, as many network shares do, the write of a file fails with an error such as
+`Operation not supported (os error 45)`. A database gives no error there, but a power cut can
+take back its last changes. The query log is in the state root too, because
+`telemetry_storage = "memory"` works on Linux alone.
 
 With no flag at all, the three roots on Linux are `/etc/tadoru`, `/var/lib/tadoru` and
 `/run/tadoru`. On macOS they are `/usr/local/etc/tadoru`, `/usr/local/var/lib/tadoru` and

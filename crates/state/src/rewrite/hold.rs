@@ -12,7 +12,7 @@ use super::{
     digest_of, fault, gate, identity_of, refusal, size_in_words, step, untouched,
 };
 use crate::error::StoreError;
-use crate::open::{DATABASE_MODE, rustix_mode};
+use crate::open::{DATABASE_MODE, Durability, rustix_mode};
 
 /// Whether SQLite answered that another connection holds the file.
 pub(super) fn busy(error: &rusqlite::Error) -> bool {
@@ -99,9 +99,9 @@ pub(crate) fn rewrite_spec(root: &Root, spec: &Spec, look: &Look) -> Result<Rewr
     connection
         .execute_batch(
             "PRAGMA main.locking_mode = EXCLUSIVE;
-             PRAGMA temp_store = MEMORY;
-             PRAGMA main.synchronous = FULL;",
+             PRAGMA temp_store = MEMORY;",
         )
+        .and_then(|()| Durability::Flush.set(&connection))
         .and_then(|()| connection.busy_timeout(std::time::Duration::ZERO))
         .map_err(|error| first_read(file, "setting up the connection", &error))?;
     step("fold");

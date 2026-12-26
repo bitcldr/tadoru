@@ -877,7 +877,8 @@ fn a_name_that_does_not_read_after_the_rename_is_unknown() {
 fn the_hold_keeps_its_temporary_storage_in_memory() {
     let (dir, _) = fixture("NONE", 4096, true);
     rewrite_in(dir.path(), &SPEC).unwrap();
-    assert_eq!(hooks::temp_store(), Some(2));
+    let apple = i64::from(cfg!(target_vendor = "apple"));
+    assert_eq!(hooks::pragmas(), Some([2, 2, apple]));
 }
 
 /// A store that another process replaces after the last check, right before the exchange, is held

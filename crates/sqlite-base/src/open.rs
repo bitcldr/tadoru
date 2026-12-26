@@ -40,10 +40,31 @@ pub enum Durability {
 }
 
 impl Durability {
-    pub(crate) fn setting(self) -> &'static str {
-        match self {
-            Self::Flush => "FULL",
-            Self::Relaxed => "NORMAL",
+    /// Set how `connection` syncs. Every connection that chooses a `synchronous` takes it from here,
+    /// so none on macOS keeps the plain `fsync` of SQLite, which leaves a commit in the cache of the
+    /// disk.
+    ///
+    /// # Errors
+    ///
+    /// The error of SQLite, where the connection does not take a pragma.
+    pub fn set(self, connection: &Connection) -> rusqlite::Result<()> {
+        self.pragmas(cfg!(target_vendor = "apple"))
+            .iter()
+            .try_for_each(|(pragma, value)| connection.pragma_update(None, pragma, value))
+    }
+
+    /// The pragmas of [`Self::set`] and their values, on macOS where `apple` is true.
+    ///
+    /// `fullfsync` makes each sync of a commit and of a checkpoint a full one. A relaxed connection
+    /// syncs no commit, but its checkpoint moves the commits of every connection of the file out of
+    /// the log, those of a part that flushes too, and the log is then written over. So its
+    /// checkpoints are full.
+    fn pragmas(self, apple: bool) -> &'static [(&'static str, &'static str)] {
+        match (self, apple) {
+            (Self::Flush, true) => &[("synchronous", "FULL"), ("fullfsync", "ON")],
+            (Self::Flush, false) => &[("synchronous", "FULL")],
+            (Self::Relaxed, true) => &[("synchronous", "NORMAL"), ("checkpoint_fullfsync", "ON")],
+            (Self::Relaxed, false) => &[("synchronous", "NORMAL")],
         }
     }
 }
@@ -473,8 +494,8 @@ fn open_with(
         });
     }
 
-    connection
-        .pragma_update(None, "synchronous", durability.setting())
+    durability
+        .set(&connection)
         .map_err(|error| StoreError::unopenable(path, &error))?;
 
     // Before the migrations, so a step that rewrites rows zeroes what it frees too. A store that
@@ -1242,6 +1263,45 @@ mod tests {
                 .query_row("PRAGMA synchronous", [], |row| row.get(0))
                 .unwrap();
             assert_eq!(synchronous, expected, "{name}");
+
+            // On macOS alone: a full sync of each commit, or of each checkpoint.
+            let apple = i64::from(cfg!(target_vendor = "apple"));
+            let full = ["fullfsync", "checkpoint_fullfsync"].map(|pragma| {
+                connection
+                    .query_row(&format!("PRAGMA {pragma}"), [], |row| row.get::<_, i64>(0))
+                    .unwrap()
+            });
+            let expected = match durability {
+                Durability::Flush => [apple, 0],
+                Durability::Relaxed => [0, apple],
+            };
+            assert_eq!(full, expected, "{name}");
+        }
+    }
+
+    /// The pragmas for macOS, which only a Mac sets, read back in SQLite on any system. Breaks: the
+    /// name of one misspelt, which SQLite ignores; no `fullfsync` for `Flush`.
+    #[test]
+    fn a_durability_on_macos_asks_for_full_syncs() {
+        for (durability, expected) in [
+            (Durability::Flush, [2, 1, 0]),
+            (Durability::Relaxed, [1, 0, 1]),
+        ] {
+            let connection = Connection::open_in_memory().unwrap();
+            for (pragma, value) in durability.pragmas(true) {
+                connection.pragma_update(None, pragma, value).unwrap();
+            }
+            let read = ["synchronous", "fullfsync", "checkpoint_fullfsync"].map(|pragma| {
+                connection
+                    .query_row(&format!("PRAGMA {pragma}"), [], |row| row.get::<_, i64>(0))
+                    .unwrap()
+            });
+            assert_eq!(read, expected, "{durability:?}");
+            assert_eq!(
+                durability.pragmas(false),
+                &durability.pragmas(true)[..1],
+                "no other system sets more than `synchronous`"
+            );
         }
     }
 

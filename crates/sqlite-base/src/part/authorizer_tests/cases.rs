@@ -88,6 +88,8 @@ fn each_part_is_refused_what_is_outside_it_at_the_prepare() {
             refused("PRAGMA secure_delete"),
             refused("PRAGMA synchronous = OFF"),
             refused("PRAGMA synchronous"),
+            refused("PRAGMA fullfsync = OFF"),
+            refused("PRAGMA checkpoint_fullfsync = OFF"),
             refused("PRAGMA writable_schema = ON"),
             refused("PRAGMA journal_mode = DELETE"),
             refused("PRAGMA journal_mode"),

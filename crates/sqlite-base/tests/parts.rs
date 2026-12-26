@@ -21,7 +21,7 @@ use sqlite_base::open::Migration;
 use sqlite_base::part::{self, Busy, Part};
 
 /// The pragmas of a connection of a part, read with its authorizer taken off: `journal_mode`,
-/// `synchronous`, `page_size`, `auto_vacuum`, `secure_delete`, `journal_size_limit`,
+/// `synchronous`, `fullfsync`, `checkpoint_fullfsync`, `page_size`, `auto_vacuum`, `secure_delete`, `journal_size_limit`,
 /// `busy_timeout`, `foreign_keys`, `wal_autocheckpoint` and `application_id`.
 fn pragmas(connection: &mut Connection) -> Vec<(&'static str, String)> {
     connection
@@ -30,6 +30,8 @@ fn pragmas(connection: &mut Connection) -> Vec<(&'static str, String)> {
     [
         "journal_mode",
         "synchronous",
+        "fullfsync",
+        "checkpoint_fullfsync",
         "page_size",
         "auto_vacuum",
         "secure_delete",
@@ -54,17 +56,24 @@ fn pragmas(connection: &mut Connection) -> Vec<(&'static str, String)> {
     .collect()
 }
 
-/// What each part reads back: WAL, `synchronous` by the part, a page of 4096 bytes,
+/// What each part reads back: WAL, `synchronous` by the part, the full syncs of macOS, a page of 4096 bytes,
 /// `INCREMENTAL`, `secure_delete = ON`, a log of 1 MiB, the wait, keys on, the default checkpoint
 /// and "TDST".
 fn expected(part: Part, busy: &str) -> Vec<(&'static str, String)> {
-    let synchronous = match part {
-        Part::RecordTimes => "1",
-        _ => "2",
+    let apple = if cfg!(target_vendor = "apple") {
+        "1"
+    } else {
+        "0"
+    };
+    let (synchronous, commits, checkpoints) = match part {
+        Part::RecordTimes => ("1", "0", apple),
+        _ => ("2", apple, "0"),
     };
     [
         ("journal_mode", "wal"),
         ("synchronous", synchronous),
+        ("fullfsync", commits),
+        ("checkpoint_fullfsync", checkpoints),
         ("page_size", "4096"),
         ("auto_vacuum", "2"),
         ("secure_delete", "1"),

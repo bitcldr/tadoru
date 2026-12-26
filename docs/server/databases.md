@@ -24,7 +24,10 @@ side files `-wal` and `-shm` while the server runs, and mode 0600. It has a tabl
 of `state.sqlite` that the server can make again, `record_times` or `query_log`, comes back empty instead.
 
 `synchronous` says how much a power cut can lose. `FULL` flushes on every commit, so a committed write survives.
-`NORMAL` leaves the flush to the operating system, so a power cut can lose the last rows.
+`NORMAL` leaves the flush to the operating system, so a power cut can lose the last rows. On macOS, the flush of
+`FULL` also empties the cache of the disk (`PRAGMA fullfsync`), and so does each checkpoint of either setting, which
+moves the log into the file. On a volume that refuses this call, SQLite makes a plain flush and gives no error, so
+use a local APFS or HFS+ volume.
 
 | File                  | What it is for                                              | `tadoru backup`                 | `tadoru restore`                     | Secret | Journal and sync | Delete zeroes                  |
 | --------------------- | ----------------------------------------------------------- | ------------------------------- | ------------------------------------ | ------ | ---------------- | ------------------------------ |

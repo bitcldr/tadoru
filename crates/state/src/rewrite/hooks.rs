@@ -21,7 +21,7 @@ thread_local! {
     static FAULT: Cell<Option<Fault>> = const { Cell::new(None) };
     static FREE: Cell<Option<Option<u64>>> = const { Cell::new(None) };
     static EUID: Cell<Option<u32>> = const { Cell::new(None) };
-    static TEMP_STORE: Cell<Option<i64>> = const { Cell::new(None) };
+    static HELD_PRAGMAS: Cell<Option<[i64; 3]>> = const { Cell::new(None) };
 }
 
 /// Run `at` at each gate of the rewrites on this thread, until [`clear`].
@@ -54,10 +54,11 @@ pub(crate) fn give_euid(euid: u32) {
     EUID.with(|slot| slot.set(Some(euid)));
 }
 
-/// The `PRAGMA temp_store` that the last hold on this thread read at its gate `Held`.
+/// `PRAGMA temp_store`, `synchronous` and `fullfsync`, as the last hold on this thread read them at its
+/// gate `Held`.
 #[cfg(test)]
-pub(crate) fn temp_store() -> Option<i64> {
-    TEMP_STORE.with(Cell::get)
+pub(crate) fn pragmas() -> Option<[i64; 3]> {
+    HELD_PRAGMAS.with(Cell::get)
 }
 
 /// The steps that the rewrites on this thread took since the last call, in order.
@@ -73,7 +74,7 @@ pub(crate) fn clear() {
     FAULT.with(|slot| slot.set(None));
     FREE.with(|slot| slot.set(None));
     EUID.with(|slot| slot.set(None));
-    TEMP_STORE.with(|slot| slot.set(None));
+    HELD_PRAGMAS.with(|slot| slot.set(None));
     STEPS.with(|steps| steps.borrow_mut().clear());
 }
 
@@ -175,12 +176,15 @@ fn euid_of_the_environment() -> Option<u32> {
     None
 }
 
-/// The hold took the file: the `PRAGMA temp_store` of `connection`, for [`temp_store`].
+/// The hold took the file: the pragmas of `connection`, for [`pragmas`].
 #[cfg(test)]
 pub(super) fn held_temp_store(connection: &rusqlite::Connection) {
-    if let Ok(value) = connection.query_row("PRAGMA temp_store", [], |row| row.get(0)) {
-        TEMP_STORE.with(|slot| slot.set(Some(value)));
-    }
+    let read = ["temp_store", "synchronous", "fullfsync"].map(|pragma| {
+        connection
+            .query_row(&format!("PRAGMA {pragma}"), [], |row| row.get(0))
+            .unwrap_or(-1)
+    });
+    HELD_PRAGMAS.with(|slot| slot.set(Some(read)));
 }
 
 /// Outside the tests of this crate, the hold reads no pragma for a test.

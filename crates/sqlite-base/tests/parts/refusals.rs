@@ -11,6 +11,16 @@ use sqlite_base::part::{self, Busy, Part};
 
 use super::fixtures::{administrator, open, root, snapshot, steps};
 
+/// Make a pipe at `path`, with the tool of the system: `rustix` makes none on macOS.
+fn make_pipe(path: &Path) {
+    let made = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(made.success());
+}
+
 /// What an open that refuses must leave: the same files with the same modes and bytes.
 fn refuses_and_changes_nothing(dir: &Path, why: &str) -> StoreError {
     let before = snapshot(dir);
@@ -375,14 +385,7 @@ fn a_link_and_a_pipe_at_the_name_are_refused_at_once() {
     );
 
     std::fs::remove_file(&path).unwrap();
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        &path,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        0,
-    )
-    .unwrap();
+    make_pipe(&path);
     let root = dir.path().to_path_buf();
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -494,14 +497,7 @@ fn a_link_at_a_side_name_refuses_before_any_mode_changes() {
 fn a_pipe_at_the_journal_is_named_in_the_refusal() {
     let (dir, _path) = root();
     let journal = side(dir.path(), "-journal");
-    rustix::fs::mknodat(
-        rustix::fs::CWD,
-        &journal,
-        rustix::fs::FileType::Fifo,
-        rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR,
-        0,
-    )
-    .unwrap();
+    make_pipe(&journal);
     let refused = refuses_and_changes_nothing(dir.path(), "a pipe at -journal");
     let StoreError::NotTheStateFile { path, problem } = &refused else {
         panic!("{refused}");

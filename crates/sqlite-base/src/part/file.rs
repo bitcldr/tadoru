@@ -851,7 +851,7 @@ fn broken_key(connection: &Connection, part: Part) -> rusqlite::Result<Option<(S
     Ok(None)
 }
 
-/// Set the pragmas that every connection of the state file sets: `synchronous` by `durability`,
+/// Set the pragmas that every connection of the state file sets: its syncs by `durability`,
 /// `secure_delete = ON`, the limit of the log and `foreign_keys = ON`. Each that SQLite answers is
 /// read back, and a connection that does not take one is refused.
 ///
@@ -864,9 +864,7 @@ fn set_connection(
     durability: Durability,
 ) -> Result<(), StoreError> {
     let failed = |error: rusqlite::Error| StoreError::unopenable(path, &error);
-    connection
-        .pragma_update(None, "synchronous", durability.setting())
-        .map_err(failed)?;
+    durability.set(connection).map_err(failed)?;
     let zeroed: i64 = connection
         .query_row("PRAGMA secure_delete = ON", [], |row| row.get(0))
         .map_err(failed)?;
