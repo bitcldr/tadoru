@@ -90,7 +90,7 @@ fn the_threshold_is_two_and_a_half_gibibytes_and_a_minute() {
 #[test]
 fn nobody_passes_the_first_one_in_the_queue() {
     let of = small(100, LONG);
-    let first = pass(&of, Asker::Renewal, 60, soon()).unwrap();
+    let first = pass(&of, Asker::Renewal, 60, long()).unwrap();
     let order = Mutex::new(Vec::new());
     thread::scope(|scope| {
         let ask = |octets| {
@@ -142,7 +142,7 @@ fn the_first_one_starts_alone_after_its_time() {
     drop(pass);
     // With nothing beside it, a run above the threshold waits for nothing.
     let of = small(100, LONG);
-    drop(self::pass(&of, Asker::Renewal, 200, soon()).unwrap());
+    drop(self::pass(&of, Asker::Renewal, 200, long()).unwrap());
     assert_empty(&of);
 }
 
@@ -202,13 +202,13 @@ fn a_ninth_command_is_refused_and_an_update_waits() {
         }
         until_state(&of, |state| state.for_ticket.len() == 2);
         let commands: Vec<Pass> = (0..4)
-            .map(|_| pass(&of, Asker::Command, 1, soon()).unwrap())
+            .map(|_| pass(&of, Asker::Command, 1, long()).unwrap())
             .collect();
         assert_eq!(
             pass(&of, Asker::Command, 1, long()).unwrap_err(),
             NoPass::Busy
         );
-        assert!(pass(&of, Asker::Renewal, 1, soon()).is_ok());
+        assert!(pass(&of, Asker::Renewal, 1, long()).is_ok());
         assert_eq!(got.load(Ordering::SeqCst), 0);
         drop(updates);
         until_state(&of, |_| got.load(Ordering::SeqCst) == 2);
@@ -224,11 +224,11 @@ fn a_ninth_command_is_refused_and_an_update_waits() {
     drop(state);
     commands.pop();
     assert_eq!(
-        pass(&of, Asker::Command, 1, soon()).unwrap_err(),
+        pass(&of, Asker::Command, 1, long()).unwrap_err(),
         NoPass::Busy
     );
     of.0.state().for_ticket.clear();
-    assert!(pass(&of, Asker::Command, 1, soon()).is_ok());
+    assert!(pass(&of, Asker::Command, 1, long()).is_ok());
 }
 
 /// The place is one, and the passes get it in their order, whoever asks first. Breaks: no look at the
@@ -237,8 +237,8 @@ fn a_ninth_command_is_refused_and_an_update_waits() {
 fn one_run_has_the_place_and_the_oldest_pass_is_next() {
     let of = small(100, LONG);
     let [mut first, mut second, mut third] =
-        [(); 3].map(|()| pass(&of, Asker::Renewal, 1, soon()).unwrap());
-    let place = first.place(soon()).unwrap();
+        [(); 3].map(|()| pass(&of, Asker::Renewal, 1, long()).unwrap());
+    let place = first.place(long()).unwrap();
     assert!(matches!(second.place(soon()), Err(NoPass::Late)));
     let order = Mutex::new(Vec::new());
     thread::scope(|scope| {
@@ -262,7 +262,7 @@ fn one_run_has_the_place_and_the_oldest_pass_is_next() {
 #[test]
 fn a_free_place_waits_for_the_first_one() {
     let of = small(100, LONG);
-    let [mut first, mut second] = [(); 2].map(|()| pass(&of, Asker::Renewal, 1, soon()).unwrap());
+    let [mut first, mut second] = [(); 2].map(|()| pass(&of, Asker::Renewal, 1, long()).unwrap());
     drop(of.retire(version(), 1, Instant::now() - LIMITS.kept_for));
     let (frees, is_freeing) = mpsc::channel();
     let (goes_on, may_go_on) = mpsc::channel();
@@ -281,7 +281,7 @@ fn a_free_place_waits_for_the_first_one() {
         assert_eq!(refused, Err(NoPass::Late));
         assert_eq!(head.join().unwrap(), Ok(()));
     });
-    drop(second.place(soon()).unwrap());
+    drop(second.place(long()).unwrap());
     drop((first, second));
     assert_empty(&of);
 }
@@ -293,12 +293,12 @@ fn a_free_place_waits_for_the_first_one() {
 fn a_later_turn_comes_after_those_that_wait() {
     let of = small(100, LONG);
     let [mut first, mut second, mut third] =
-        [(); 3].map(|()| pass(&of, Asker::Renewal, 1, soon()).unwrap());
-    drop(first.place(soon()).unwrap());
-    let place = third.place(soon()).unwrap();
+        [(); 3].map(|()| pass(&of, Asker::Renewal, 1, long()).unwrap());
+    drop(first.place(long()).unwrap());
+    let place = third.place(long()).unwrap();
     assert!(matches!(second.place(soon()), Err(NoPass::Late)));
     // One that asks for its first turn after the later turn of the first pass has a lower number.
-    let mut fourth = pass(&of, Asker::Renewal, 1, soon()).unwrap();
+    let mut fourth = pass(&of, Asker::Renewal, 1, long()).unwrap();
     let order = Mutex::new(Vec::new());
     thread::scope(|scope| {
         let waits = [(4, &mut fourth), (1, &mut first), (2, &mut second)];
@@ -328,24 +328,24 @@ fn a_deadline_that_passed_takes_nothing_that_is_free() {
     for asker in [Asker::Command, Asker::Update, Asker::Renewal] {
         assert_eq!(pass(&of, asker, 1, past()).unwrap_err(), NoPass::Late);
         assert_empty(&of);
-        let ticket = pass(&of, asker, 1, soon()).unwrap().into_ticket();
+        let ticket = pass(&of, asker, 1, long()).unwrap().into_ticket();
         let again = of.pass(asker, Some(ticket), wants(1, 0), past());
         assert_eq!(again.unwrap_err(), NoPass::Late);
         assert_empty(&of);
     }
     // With no ticket free, a late command is late and not refused as one too many.
     let ticket = |_| {
-        let pass = pass(&of, Asker::Command, 1, soon()).unwrap();
+        let pass = pass(&of, Asker::Command, 1, long()).unwrap();
         pass.into_ticket()
     };
     let tickets: Vec<Ticket> = (0..TICKETS).map(ticket).collect();
     let refused = |until| pass(&of, Asker::Command, 1, until).unwrap_err();
     assert_eq!(refused(past()), NoPass::Late);
-    assert_eq!(refused(soon()), NoPass::Busy);
+    assert_eq!(refused(long()), NoPass::Busy);
     drop(tickets);
-    let mut pass = pass(&of, Asker::Renewal, 1, soon()).unwrap();
+    let mut pass = pass(&of, Asker::Renewal, 1, long()).unwrap();
     assert!(matches!(pass.place(past()), Err(NoPass::Late)));
-    drop(pass.place(soon()).unwrap());
+    drop(pass.place(long()).unwrap());
     drop(pass);
     assert_empty(&of);
 }
@@ -357,7 +357,8 @@ fn a_stop_or_a_deadline_during_the_free_of_a_version_is_seen() {
     for asker in [Asker::Renewal, Asker::Update] {
         for is_stop in [true, false] {
             let of = small(100, LONG);
-            let until = soon();
+            // Only the case of the deadline has one that passes, also on a busy host.
+            let until = if is_stop { long() } else { soon() };
             drop(of.retire(version(), 1, Instant::now() - LIMITS.kept_for));
             assert_eq!(of.0.state().kept.len(), 1);
             let stops = of.clone();
@@ -373,7 +374,7 @@ fn a_stop_or_a_deadline_during_the_free_of_a_version_is_seen() {
     }
     // The place too.
     let of = small(100, LONG);
-    let mut pass = pass(&of, Asker::Renewal, 1, soon()).unwrap();
+    let mut pass = pass(&of, Asker::Renewal, 1, long()).unwrap();
     drop(of.retire(version(), 1, Instant::now() - LIMITS.kept_for));
     let stops = of.clone();
     FREED.set(Some(Box::new(move || stops.stop())));
@@ -445,13 +446,13 @@ fn a_pass_above_every_count_leaves_the_others_as_they_were() {
 fn each_guard_comes_back() {
     let of = small(100, LONG);
     let mut updates: Vec<Pass> = (0..UPDATE_TICKETS)
-        .map(|_| pass(&of, Asker::Update, 25, soon()).unwrap())
+        .map(|_| pass(&of, Asker::Update, 25, long()).unwrap())
         .collect();
     let [first, second, ..] = &mut updates[..] else {
         panic!("two updates");
     };
     // A deadline in the queue of the tickets, of the room and of the place.
-    let held = first.place(soon()).unwrap();
+    let held = first.place(long()).unwrap();
     assert_eq!(
         pass(&of, Asker::Update, 1, soon()).unwrap_err(),
         NoPass::Late
@@ -494,8 +495,8 @@ fn each_guard_comes_back() {
     let of = small(100, LONG);
     let run = of.clone();
     let panicked = thread::spawn(move || {
-        let mut pass = pass(&run, Asker::Command, 100, soon()).unwrap();
-        let _place = pass.place(soon()).unwrap();
+        let mut pass = pass(&run, Asker::Command, 100, long()).unwrap();
+        let _place = pass.place(long()).unwrap();
         panic!("a run");
     });
     assert!(panicked.join().is_err());
@@ -509,7 +510,7 @@ fn each_guard_comes_back() {
 fn a_version_takes_its_share_out_of_the_pass() {
     let of = small(100, LONG);
     let mut pass = of
-        .pass(Asker::Command, None, wants(60, 30), soon())
+        .pass(Asker::Command, None, wants(60, 30), long())
         .unwrap();
     assert!(pass.covers(wants(60, 30)));
     assert!(!pass.covers(wants(61, 30)) && !pass.covers(wants(60, 31)));
@@ -520,7 +521,7 @@ fn a_version_takes_its_share_out_of_the_pass() {
     assert_eq!(of.0.state().used, 40);
     assert_eq!(of.0.state().commands, 1);
     let again = of
-        .pass(Asker::Command, Some(ticket), wants(60, 0), soon())
+        .pass(Asker::Command, Some(ticket), wants(60, 0), long())
         .unwrap();
     assert_eq!(of.0.state().commands, 1);
     let refused = of.try_pass(Asker::Command, Some(again.into_ticket()), wants(61, 0));
