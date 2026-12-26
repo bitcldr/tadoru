@@ -133,7 +133,7 @@ async fn a_mixed_revision_shows_the_own_zone_alone() {
         replace("zones/hidden/records.zone", &records(2)),
         replace(
             "zones/hidden/zone.toml",
-            "name = \"hidden.test\"\nkind = \"primary\"\ndefault_ttl = 777\n",
+            "name = \"hidden.test\"\nkind = \"primary\"\ndefault_ttl = 7654321\n",
         ),
         replace("server.toml", "max_retries = 7\n"),
     ];
@@ -145,7 +145,7 @@ async fn a_mixed_revision_shows_the_own_zone_alone() {
             "hidden.",
             "/hidden",
             "-hidden",
-            "777",
+            "7654321",
             "max_retries",
             "server.toml",
         ] {
