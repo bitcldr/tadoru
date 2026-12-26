@@ -78,7 +78,7 @@ pub struct RevisionRow {
 }
 
 /// The `problem` of a refused change for an account that cannot view each part of the configuration.
-pub(super) const REFUSED: &str =
+pub(crate) const REFUSED: &str =
     "it was refused, and the reason can name something that this account cannot view";
 
 /// The most files that a summary names.
@@ -89,14 +89,42 @@ impl RevisionRow {
     /// the revision changed. The words that the ledger holds go in each case: a summary quotes a value or
     /// names a file that did not change, and a reason names whatever a check met.
     fn shown_to(&mut self, caller: &auth::Caller, parts: &mut config::command::parts::Parts<'_>) {
+        let refused = self.state == RevisionState::Failed;
+        let shown = Shown::of(&mut self.changed, self.revision, refused, caller, parts);
+        self.hidden = shown.hidden;
+        self.summary = shown.summary;
+        self.problem = self.problem.take().map(|_| String::from(REFUSED));
+        if self.hidden || self.origin != RevisionOrigin::Api {
+            self.command = String::from("hidden");
+            self.actor = None;
+        }
+    }
+}
+
+/// What an account that cannot view each part of the configuration is told of one revision. The history
+/// and the audit both take it, so neither says more than the other.
+pub(crate) struct Shown {
+    /// The revision changed something that the account cannot view, or nobody can tell what it changed.
+    pub(crate) hidden: bool,
+    pub(crate) summary: String,
+}
+
+impl Shown {
+    /// Leave in `changed` the files that `caller` can view.
+    pub(crate) fn of(
+        changed: &mut Option<settings::changes::Changes>,
+        revision: Revision,
+        refused: bool,
+        caller: &auth::Caller,
+        parts: &mut config::command::parts::Parts<'_>,
+    ) -> Self {
         use config::command::parts::Before;
-        let revision = self.revision;
         let views = |needed: Vec<tadoru_core::rights::Touched>| {
             needed.iter().all(|part| caller.rights.allows(part))
         };
         let mut files = Vec::new();
-        self.hidden = true;
-        if let Some(changed) = &mut self.changed {
+        let mut hidden = true;
+        if let Some(changed) = changed {
             let all = changed.files.len();
             changed
                 .files
@@ -112,13 +140,12 @@ impl RevisionRow {
                 changed.more = 0;
             }
             // A change with no file changed the state of a zone, or repeated what ran.
-            let refused = self.state == RevisionState::Failed;
             if whole && !refused {
                 let beside = parts.needed_for_thaws(revision);
                 whole = views(beside.clone()) && !(changed.files.is_empty() && beside.is_empty());
             }
             whole &= !(refused && changed.files.is_empty());
-            self.hidden = !whole;
+            hidden = !whole;
             files = changed
                 .files
                 .iter()
@@ -130,11 +157,9 @@ impl RevisionRow {
                     .map(|_| String::from("more files")),
             );
         }
-        self.summary = summary_of(&files, self.hidden);
-        self.problem = self.problem.take().map(|_| String::from(REFUSED));
-        if self.hidden || self.origin != RevisionOrigin::Api {
-            self.command = String::from("hidden");
-            self.actor = None;
+        Self {
+            hidden,
+            summary: summary_of(&files, hidden),
         }
     }
 }

@@ -3,6 +3,9 @@
 //! manager with nothing of its own, which takes no lock and holds nothing past the call of one of
 //! its methods.
 
+use state::StoreError;
+use tadoru_core::{CommandId, Revision};
+
 use super::ConfigManager;
 
 /// The zones of a manager: their journals, with the checkpoints, the freezes and the thaws, the
@@ -44,8 +47,56 @@ pub struct ActsHandle<'a> {
 
 impl ActsHandle<'_> {
     /// [`ControlStore::begin_act`]: where it gives an error, the act must not run.
-    pub fn begin(self, act: &state::NewAct<'_>) -> Result<Option<state::ActId>, state::StoreError> {
+    pub fn begin(self, act: &state::NewAct<'_>) -> Result<Option<state::ActId>, StoreError> {
         self.manager.control.begin_act(act)
+    }
+
+    /// The acts below the row `below`, the newest write first, and with `only` those actions alone.
+    pub fn page(
+        self,
+        below: i64,
+        limit: usize,
+        only: Option<&[state::ActAction]>,
+    ) -> Result<Vec<state::Act>, StoreError> {
+        self.manager.control.acts_page(Some(below), limit, only)
+    }
+
+    /// The commands below the place `below`, the newest write first, for the same list, and with
+    /// `revisions` those that made a revision alone.
+    pub fn commands(
+        self,
+        below: i64,
+        limit: usize,
+        revisions: bool,
+    ) -> Result<Vec<state::CommandRow>, StoreError> {
+        self.manager
+            .control
+            .commands_page(Some(below), limit, revisions)
+    }
+
+    /// The command `id`, as the list has it.
+    pub fn command(self, id: &CommandId) -> Result<Option<state::CommandRow>, StoreError> {
+        self.manager.control.command_row(id)
+    }
+
+    /// The command that made `revision`, as the list has it.
+    pub fn command_of(self, revision: Revision) -> Result<Option<state::CommandRow>, StoreError> {
+        self.manager.control.command_row_of(revision)
+    }
+
+    /// [`state::ControlStore::changes_of`].
+    pub fn changes_of(self, id: &CommandId) -> Result<Option<String>, StoreError> {
+        self.manager.control.changes_of(id)
+    }
+
+    /// The zones whose records or keys the command `id` changed, in name order.
+    pub fn zones_of(self, id: &CommandId) -> Result<Vec<String>, StoreError> {
+        self.manager.control.zones_of(id)
+    }
+
+    /// [`state::ControlStore::values_of`].
+    pub fn values_of(self, id: &CommandId) -> Result<Option<String>, StoreError> {
+        self.manager.control.values_of(id)
     }
 
     /// [`ControlStore::end_act`]: the end of an act that is known to have ended.
@@ -54,12 +105,12 @@ impl ActsHandle<'_> {
         id: state::ActId,
         ended: Result<Option<&str>, &str>,
         now: tadoru_core::UnixSeconds,
-    ) -> Result<(), state::StoreError> {
+    ) -> Result<(), StoreError> {
         self.manager.control.end_act(id, ended, now)
     }
 
     /// The acts, newest first, at most `limit`.
-    pub fn recent(self, limit: usize) -> Result<Vec<state::Act>, state::StoreError> {
+    pub fn recent(self, limit: usize) -> Result<Vec<state::Act>, StoreError> {
         self.manager.control.acts(limit)
     }
 }

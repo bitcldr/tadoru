@@ -1,4 +1,5 @@
 crates/api/src/acts.rs	%error	1
+crates/api/src/audit.rs	%error	1
 crates/api/src/auth.rs	%class	2
 crates/api/src/auth.rs	?key	2
 crates/api/src/auth/guessed.rs	%account	1

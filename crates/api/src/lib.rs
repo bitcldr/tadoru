@@ -20,6 +20,7 @@
 
 mod acts;
 pub mod alt_svc;
+mod audit;
 pub mod auth;
 pub mod blocking_refresh;
 pub mod cache;

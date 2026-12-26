@@ -249,6 +249,25 @@ impl ControlStore {
 
     /// The acts, newest first, at most `limit`.
     pub fn acts(&self, limit: usize) -> Result<Vec<Act>, StoreError> {
+        self.acts_page(None, limit, None)
+    }
+
+    /// The acts before the row `before`, the newest write first, at most `limit`. With `only`, the acts
+    /// of these actions alone.
+    pub fn acts_page(
+        &self,
+        before: Option<i64>,
+        limit: usize,
+        only: Option<&[ActAction]>,
+    ) -> Result<Vec<Act>, StoreError> {
+        if only.is_some_and(<[_]>::is_empty) {
+            return Ok(Vec::new());
+        }
+        // The words, each between two spaces. No word holds a space.
+        let only = only.map(|only| {
+            let words = only.iter().map(|action| format!(" {} ", action.label()));
+            words.collect::<String>()
+        });
         let failed = |error| StoreError::failed("reading the acts", &error);
         let limit = i64::try_from(limit.min(super::MAX_AUDIT_ROWS)).unwrap_or(i64::MAX);
         let connection = self.lock();
@@ -256,11 +275,13 @@ impl ControlStore {
             .prepare(
                 "SELECT seq, at, action, object, detail, outcome, problem, finished_at, actor,
                         actor_name, how, credential, client
-                 FROM acts ORDER BY seq DESC LIMIT ?1",
+                 FROM acts
+                 WHERE seq < ?1 AND (?3 IS NULL OR instr(?3, ' ' || action || ' ') > 0)
+                 ORDER BY seq DESC LIMIT ?2",
             )
             .map_err(failed)?;
         let rows = statement
-            .query_map([limit], |row| {
+            .query_map(params![before.unwrap_or(i64::MAX), limit, only], |row| {
                 let outcome: String = row.get(5)?;
                 let ended: Option<i64> = row.get(7)?;
                 let outcome = match (outcome.as_str(), ended.map(UnixSeconds::new)) {

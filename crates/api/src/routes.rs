@@ -58,7 +58,7 @@ mod query_filter;
 #[path = "routes/query_path.rs"]
 mod query_path;
 #[path = "routes/revisions.rs"]
-mod revisions;
+pub(crate) mod revisions;
 #[path = "routes/session.rs"]
 mod session;
 #[path = "routes/stats.rs"]
@@ -180,6 +180,8 @@ pub fn router() -> Router<ApiState> {
         .route("/blocking/check", post(crate::dry_run::check_blocking))
         .route("/clients/check", post(crate::dry_run::check_clients))
         .route("/revisions", get(revisions::revisions))
+        .route("/audit", get(crate::audit::audit))
+        .route("/audit/{ledger}/{row}", get(crate::audit::entry))
         .route("/revisions/{revision}/rollback", post(revisions::rollback))
         .route(
             "/revisions/{revision}/difference",
@@ -334,6 +336,8 @@ const OTHER_PATHS: &[&str] = &[
     "/api/account-groups/{group}/rights",
     "/api/account-groups/{group}/members/{account}",
     "/api/revisions",
+    "/api/audit",
+    "/api/audit/{ledger}/{row}",
     "/api/revisions/{revision}/rollback",
     "/api/revisions/{revision}/difference",
     "/api/revisions/{revision}/changes",
@@ -1311,6 +1315,8 @@ pub(crate) fn now_seconds() -> i64 {
         account_groups::read_account_rights,
         revisions::revisions,
         revisions::rollback,
+        crate::audit::audit,
+        crate::audit::entry,
         crate::difference::difference,
         crate::difference::changes::changes,
         first_admin::setup_state,
@@ -1398,6 +1404,11 @@ pub(crate) fn now_seconds() -> i64 {
         settings::raw::Clients,
         crate::setting_rules::ClientsPatch,
         RevisionRow,
+        crate::audit::AuditList,
+        crate::audit::AuditEntry,
+        crate::audit::AuditRow,
+        crate::audit::AuditLedger,
+        crate::audit::AuditOutcome,
         crate::difference::Difference,
         crate::difference::FileDifference,
         crate::difference::SettingDifference,

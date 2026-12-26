@@ -1,0 +1,170 @@
+//! The pages of the commands and of the acts, as the audit reads them.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use rusqlite::Connection;
+use tadoru_core::{Acting, ChangeOrigin, CommandId, Revision, UnixSeconds, WayIn};
+
+use crate::control::{ActAction, ControlStore, NewAct};
+use crate::state_file::STATE_FILE as FILE;
+
+fn store() -> (tempfile::TempDir, ControlStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::state_file::testing::control(dir.path()).unwrap();
+    (dir, store)
+}
+
+fn id(text: &str) -> CommandId {
+    CommandId::new(text).unwrap()
+}
+
+fn alice() -> Acting {
+    let client = "2001:db8::7".parse().unwrap();
+    Acting::session("a-1", "alice", "s-1", Some(client))
+}
+
+/// Write `names` as commands, each with the time beside it. Every second one makes no revision.
+fn write(store: &ControlStore, names: &[(&str, i64)]) {
+    let origin = ChangeOrigin::Api {
+        user: "alice".into(),
+    };
+    for (at, (name, time)) in names.iter().enumerate() {
+        let now = UnixSeconds::new(*time);
+        if at % 2 == 0 {
+            store
+                .record(&id(name), &origin, &alice(), "a change", now)
+                .unwrap();
+        } else {
+            store
+                .record_without_revision(&id(name), &origin, &alice(), "records", &["z"], now)
+                .unwrap();
+        }
+    }
+}
+
+/// The pages go by the order of the writes, whatever the clock did, and hold each command once. Break:
+/// order by the time, or take `<=` for the place.
+#[test]
+fn the_pages_go_by_the_order_of_the_writes() {
+    let (_dir, store) = store();
+    write(
+        &store,
+        &[("a", 50), ("b", 10), ("c", 90), ("d", 20), ("e", 20)],
+    );
+    let mut seen = Vec::new();
+    let mut before = None;
+    loop {
+        let page = store.commands_page(before, 2, false).unwrap();
+        let Some(last) = page.last() else { break };
+        assert!(page.len() <= 2);
+        before = Some(last.place);
+        seen.extend(page.into_iter().map(|row| row.id.to_string()));
+    }
+    assert_eq!(seen, ["e", "d", "c", "b", "a"]);
+}
+
+/// A row says who gave the command and from where, and one command reads as its row of the page.
+/// Break: mix two columns.
+#[test]
+fn a_row_holds_the_facts_of_its_command() {
+    let (_dir, store) = store();
+    write(&store, &[("a", 50), ("b", 10)]);
+    let page = store.commands_page(None, 10, false).unwrap();
+    let [records, change] = page.as_slice() else {
+        panic!("{page:?}")
+    };
+    assert_eq!((change.revision, records.revision), (Some(1), None));
+    assert_eq!(
+        store.commands_page(None, 10, true).unwrap(),
+        std::slice::from_ref(change)
+    );
+    let plan: String = store
+        .lock()
+        .query_row(
+            "EXPLAIN QUERY PLAN SELECT revision, summary FROM commands WHERE revision < 9
+             ORDER BY revision DESC LIMIT 5",
+            [],
+            |row| row.get(3),
+        )
+        .unwrap();
+    assert!(plan.contains("SEARCH commands USING INDEX"), "{plan}");
+    assert_eq!(change.at, UnixSeconds::new(50));
+    assert_eq!((change.origin.as_str(), change.keys), ("api", false));
+    assert_eq!(
+        (change.state.as_str(), change.summary.as_str()),
+        ("received", "a change")
+    );
+    assert_eq!(change.given.id.as_deref(), Some("a-1"));
+    assert_eq!(change.given.name.as_deref(), Some("alice"));
+    assert_eq!(change.given.how, Some(WayIn::Session));
+    assert_eq!(change.given.credential.as_deref(), Some("s-1"));
+    assert_eq!(change.given.client, alice().client());
+    assert_eq!(store.command_row(&id("a")).unwrap().as_ref(), Some(change));
+    assert_eq!(store.command_row(&id("none")).unwrap(), None);
+    let one = store.command_row_of(Revision::new(1)).unwrap();
+    assert_eq!(one.as_ref(), Some(change));
+    assert_eq!(store.command_row_of(Revision::new(2)).unwrap(), None);
+}
+
+/// A word that this build does not know is a row, and does not end the page. Break: read the origin
+/// or the state as their types.
+#[test]
+fn a_word_of_another_build_does_not_end_the_page() {
+    let (dir, store) = store();
+    write(&store, &[("a", 50), ("b", 10)]);
+    Connection::open(dir.path().join(FILE))
+        .unwrap()
+        .execute_batch(
+            "UPDATE commands SET origin = 'aging', state = 'odd', how = 'odd', client = 'odd'
+             WHERE id = 'a'",
+        )
+        .unwrap();
+    let page = store.commands_page(None, 10, false).unwrap();
+    assert_eq!(page.len(), 2);
+    let old = &page[1];
+    assert_eq!((old.origin.as_str(), old.state.as_str()), ("aging", "odd"));
+    assert_eq!((old.given.how, old.given.client), (None, None));
+}
+
+/// The names of what changed come for a revision alone: the column of another command can name a file of
+/// a key. Break: read the column of each command.
+#[test]
+fn what_changed_is_read_for_a_revision_alone() {
+    let (dir, store) = store();
+    write(&store, &[("a", 50), ("b", 10)]);
+    assert_eq!(store.changes_of(&id("a")).unwrap(), None);
+    Connection::open(dir.path().join(FILE))
+        .unwrap()
+        .execute_batch("UPDATE commands SET changes = '{}'")
+        .unwrap();
+    assert_eq!(store.changes_of(&id("a")).unwrap().as_deref(), Some("{}"));
+    assert_eq!(store.changes_of(&id("b")).unwrap(), None);
+}
+
+/// The acts go in pages too. Break: leave the place out of the query.
+#[test]
+fn the_acts_go_in_pages() {
+    let (_dir, store) = store();
+    let by = alice();
+    for time in [9, 3, 7] {
+        let act = NewAct {
+            action: ActAction::CacheFlush,
+            object: None,
+            detail: None,
+            by: &by,
+            now: UnixSeconds::new(time),
+        };
+        let _ = store.begin_act(&act).unwrap().unwrap();
+    }
+    let at = |before, limit| -> Vec<i64> {
+        let page = store.acts_page(before, limit, None).unwrap();
+        page.iter().map(|act| act.seq).collect()
+    };
+    assert_eq!(at(None, 2), [3, 2]);
+    assert_eq!(at(Some(2), 2), [1]);
+    assert_eq!(at(Some(1), 2), [0; 0]);
+    let of = |only: &[ActAction]| store.acts_page(None, 9, Some(only)).unwrap().len();
+    let all = ActAction::ALL;
+    let made = store.acts_page(None, 1, None).unwrap()[0].action.clone();
+    let others: Vec<_> = all.into_iter().filter(|one| one.label() != made).collect();
+    assert_eq!((of(&all), of(&others), of(&[])), (3, 0, 0));
+}

@@ -233,32 +233,44 @@ impl AuthStore {
 
     /// The acts of the sessions, newest first, at most `limit`.
     pub fn session_acts(&self, limit: usize) -> Result<Vec<SessionAct>, StoreError> {
+        self.session_acts_page(None, limit)
+    }
+
+    /// The acts of the sessions before the row `before`, the newest write first, at most `limit`.
+    pub fn session_acts_page(
+        &self,
+        before: Option<i64>,
+        limit: usize,
+    ) -> Result<Vec<SessionAct>, StoreError> {
         let failed = |error| StoreError::failed("reading the acts of the sessions", &error);
         let limit = i64::try_from(limit.min(crate::control::MAX_AUDIT_ROWS)).unwrap_or(i64::MAX);
         let connection = self.locked();
         let mut statement = connection
             .prepare(
                 "SELECT seq, at, action, object, detail, actor, actor_name, how, credential, client
-                 FROM session_acts ORDER BY seq DESC LIMIT ?1",
+                 FROM session_acts WHERE seq < ?1 ORDER BY seq DESC LIMIT ?2",
             )
             .map_err(failed)?;
         let rows = statement
-            .query_map([limit], |row| {
-                let how: String = row.get(7)?;
-                let client: Option<String> = row.get(9)?;
-                Ok(SessionAct {
-                    seq: row.get(0)?,
-                    at: UnixSeconds::new(row.get(1)?),
-                    action: row.get(2)?,
-                    account: row.get(3)?,
-                    detail: row.get(4)?,
-                    actor: row.get(5)?,
-                    actor_name: row.get(6)?,
-                    how: WayIn::from_label(&how),
-                    credential: row.get(8)?,
-                    client: client.and_then(|text| text.parse().ok()),
-                })
-            })
+            .query_map(
+                rusqlite::params![before.unwrap_or(i64::MAX), limit],
+                |row| {
+                    let how: String = row.get(7)?;
+                    let client: Option<String> = row.get(9)?;
+                    Ok(SessionAct {
+                        seq: row.get(0)?,
+                        at: UnixSeconds::new(row.get(1)?),
+                        action: row.get(2)?,
+                        account: row.get(3)?,
+                        detail: row.get(4)?,
+                        actor: row.get(5)?,
+                        actor_name: row.get(6)?,
+                        how: WayIn::from_label(&how),
+                        credential: row.get(8)?,
+                        client: client.and_then(|text| text.parse().ok()),
+                    })
+                },
+            )
             .map_err(failed)?;
         rows.collect::<Result<_, _>>().map_err(failed)
     }

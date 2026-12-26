@@ -5017,6 +5017,139 @@ curl -s -X POST --unix-socket $S -H "$A" \
   http://localhost/api/dns-client
 ```
 
+## Audit
+
+### GET /api/audit
+
+The audit, newest first: who did what, from where, and how it ended.
+
+Each revision is in it, whoever made it, also the server itself. A change of the records or of the keys
+of a zone that the server made for a machine or for itself is in it with `machines=true` alone.
+
+Role: `admin`, `operator` or `viewer`, or the right `view` on `history`. The rows of the ledgers
+`accounts` and `sessions`, and the fields `actor`, `credential` and `client`, are for an admin and for
+the socket. Each other row needs the right that a read of the same thing needs.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| query | `before` | string | no | The `next` of the page before, with the same filters. Absent, the page starts at the newest row. |
+| query | `limit` | integer | no | The most rows of the page, from 1 to 1000, and 200 by default. |
+| query | `from` | integer | no | The rows of this time and later, in seconds since the Unix epoch. |
+| query | `to` | integer | no | The rows of this time and earlier, in seconds since the Unix epoch. |
+| query | `actor` | string | no | The rows of this actor, by the whole name or the whole identifier. |
+| query | `action` | string | no | The rows of this action. |
+| query | `object` | string | no | The rows whose `object` is this one. |
+| query | `ledger` | [`AuditLedger`](#schema-auditledger) | no | The rows of this ledger alone. |
+| query | `machines` | boolean | no | `true` shows the changes of the records and of the keys of a zone too that the server made for a machine or for itself, such as a dynamic update. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`AuditList`](#schema-auditlist) as `application/json` | One page of the audit. Inside one ledger the rows stand in the order of the writes. Between the ledgers the newest goes first, so a clock that jumped can put two rows of two ledgers in the wrong order |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | A parameter does not read. Or `before` is of an earlier run of the server (`cursor-old`), or of other filters or other rights (`cursor-other`): start at the first page. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the audit failed (`storage`) |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read did not end within 3 seconds (`accounts-busy`), or two such pages are made already for accounts that cannot view each part of the configuration (`busy-comparing`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  "http://localhost/api/audit?limit=200&from=1789137416&to=1789223816&actor=alice&action=cache-flush"
+```
+
+```json
+{
+  "rows": [
+    {
+      "action": "cache-flush",
+      "actor": "b470dfe3a6d01b92",
+      "actor_name": "alice",
+      "at": 1789137420,
+      "client": "192.0.2.7",
+      "credential": "5f0c",
+      "how": "session",
+      "ledger": "acts",
+      "object": "all",
+      "outcome": "done",
+      "row": "12"
+    },
+    {
+      "action": "change",
+      "actor": "b470dfe3a6d01b92",
+      "actor_name": "alice",
+      "at": 1789137416,
+      "client": "192.0.2.7",
+      "credential": "91ab",
+      "detail": "set max_retries to 4 in server.toml",
+      "how": "token",
+      "ledger": "configuration",
+      "outcome": "done",
+      "revision": 43,
+      "row": "r43"
+    }
+  ]
+}
+```
+
+### GET /api/audit/{ledger}/{row}
+
+One row of the audit, with the values before and after of a change of the configuration.
+
+Role: as for `GET /api/audit`. The values are those of the files that the account can view.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `ledger` | [`AuditLedger`](#schema-auditledger) | yes | The `ledger` of the row |
+| path | `row` | string | yes | The `row` of the row |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`AuditEntry`](#schema-auditentry) as `application/json` | The row |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such ledger. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to read this, or a ledger that is for an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | There is no such row, or the account cannot view it |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the audit failed (`storage`) |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The read did not end within 3 seconds (`accounts-busy`), or too many comparisons run at once (`busy-comparing`). Try again. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/audit/{ledger}/r43
+```
+
+```json
+{
+  "action": "change",
+  "actor_name": "alice",
+  "at": 1789137416,
+  "detail": "set max_retries to 4 in server.toml",
+  "how": "token",
+  "ledger": "configuration",
+  "outcome": "done",
+  "revision": 43,
+  "row": "r43",
+  "values": {
+    "files": [
+      {
+        "file": "server.toml",
+        "values": {
+          "settings": [
+            {
+              "setting": "max_retries",
+              "value": {
+                "after": 4,
+                "before": 3
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
+```
+
 ## Blocking
 
 ### GET /api/blocking/catalog
@@ -5876,6 +6009,89 @@ How the attempts of the last hour ended, and how long the usable replies took.
 | `p50` | [`LatencyBand`](#schema-latencyband) | no | The band of time that holds the median of the usable replies. Absent where `answered` is 0. |
 | `p95` | [`LatencyBand`](#schema-latencyband) | no | The band that holds the 95th percentile, the same way. |
 | `since` | integer | yes | The start of what the counts cover, in milliseconds since the Unix epoch. It is less than an hour ago after a start of the server, because a start empties the counts. A reload keeps the counts of an upstream that stays in its route with nothing about it changed. A new address, protocol, server name, path or proxy starts its counts again. |
+
+<a id="schema-auditentry"></a>
+
+### AuditEntry
+
+One row of the audit with its values.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | string | yes | What was done. In the ledger `configuration`: `change` for a revision, `records` for a change of the records of a zone, and `keys` for a change of the keys of a signed zone. |
+| `actor` | string | no | Who did it, by identifier. An admin alone gets it. |
+| `actor_name` | string | no | The name of who did it, at that time. |
+| `at` | integer | yes | When it was written, in seconds since the Unix epoch. |
+| `client` | string | no | The address that they came from. An admin alone gets it. |
+| `command` | string | no | The id of the command, in the ledger `configuration`. Absent where the history says `hidden` in its place. |
+| `credential` | string | no | The public identifier of their session or token, which is no secret. An admin alone gets it. |
+| `detail` | string | no | More about it, in a few words. |
+| `hidden` | boolean | no | `true` where the revision changed something that the account cannot view. |
+| `how` | string | no | How they came to the server: `session`, `token`, `socket`, `cli` or `server`. Absent in a row of an older version. |
+| `ledger` | [`AuditLedger`](#schema-auditledger) | yes |  |
+| `name` | string | no | The name that an account or a group had at the time. |
+| `object` | string | no | What it was done to: an account, a group, a list, a zone, the name of a secret or of a key. |
+| `outcome` | [`AuditOutcome`](#schema-auditoutcome) | yes |  |
+| `problem` | string | no | Why it failed. |
+| `revision` | integer | no | The revision that the change became. |
+| `row` | string | yes | The name of the row in its ledger, for `GET /api/audit/{ledger}/{row}`. |
+| `was` | string | no | What `detail` was before, for a new role and for a new display name, where an empty text is no display name. |
+| `changed` | [`Changes`](#schema-changes) | no | The files that the revision changed, and the names of their settings, where the account can view them. Absent for each other row. |
+| `values` | [`KeptChanges`](#schema-keptchanges) | no | What the revision changed, with the values before and after. Absent for each other row, for a change that did not apply, and for a row of an older version. A secret, a note and a path are never in it: `hidden` says that such a setting changed. |
+
+<a id="schema-auditledger"></a>
+
+### AuditLedger
+
+A ledger of the audit.
+
+One of `configuration`, `accounts`, `sessions`, `acts`.
+
+<a id="schema-auditlist"></a>
+
+### AuditList
+
+One page of the audit.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `next` | string | no | What the next page sends as `before`. Absent at the end of the audit. |
+| `rows` | array of [`AuditRow`](#schema-auditrow) | yes | The rows, newest first. A page can hold fewer rows than `limit`, or none, and still have a `next`. |
+
+<a id="schema-auditoutcome"></a>
+
+### AuditOutcome
+
+How something ended.
+
+One of `started`, `done`, `failed`.
+
+<a id="schema-auditrow"></a>
+
+### AuditRow
+
+One row of the audit: who did what, when, from where, and how it ended.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | string | yes | What was done. In the ledger `configuration`: `change` for a revision, `records` for a change of the records of a zone, and `keys` for a change of the keys of a signed zone. |
+| `actor` | string | no | Who did it, by identifier. An admin alone gets it. |
+| `actor_name` | string | no | The name of who did it, at that time. |
+| `at` | integer | yes | When it was written, in seconds since the Unix epoch. |
+| `client` | string | no | The address that they came from. An admin alone gets it. |
+| `command` | string | no | The id of the command, in the ledger `configuration`. Absent where the history says `hidden` in its place. |
+| `credential` | string | no | The public identifier of their session or token, which is no secret. An admin alone gets it. |
+| `detail` | string | no | More about it, in a few words. |
+| `hidden` | boolean | no | `true` where the revision changed something that the account cannot view. |
+| `how` | string | no | How they came to the server: `session`, `token`, `socket`, `cli` or `server`. Absent in a row of an older version. |
+| `ledger` | [`AuditLedger`](#schema-auditledger) | yes |  |
+| `name` | string | no | The name that an account or a group had at the time. |
+| `object` | string | no | What it was done to: an account, a group, a list, a zone, the name of a secret or of a key. |
+| `outcome` | [`AuditOutcome`](#schema-auditoutcome) | yes |  |
+| `problem` | string | no | Why it failed. |
+| `revision` | integer | no | The revision that the change became. |
+| `row` | string | yes | The name of the row in its ledger, for `GET /api/audit/{ledger}/{row}`. |
+| `was` | string | no | What `detail` was before, for a new role and for a new display name, where an empty text is no display name. |
 
 <a id="schema-belowentry"></a>
 
@@ -7821,6 +8037,65 @@ in an hour whose rows show the other N, or in an hour of counts alone. The first
 other N reads `one_in` with that N.
 
 One of `all`, `one_in`, `mixed`, `counts_alone`.
+
+<a id="schema-keptchange"></a>
+
+### KeptChange
+
+How a setting differs.
+
+One of object or object or object.
+
+<a id="schema-keptchanges"></a>
+
+### KeptChanges
+
+What the audit keeps of one change.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `files` | array of [`KeptPath`](#schema-keptpath) | no | Each file that differs, in the order of the paths. |
+| `more` | integer | no | How many more files differ, which did not fit. |
+| `unread` | boolean | no | The record of the revision before did not read, so nothing is known of what changed. |
+
+<a id="schema-keptfile"></a>
+
+### KeptFile
+
+What the audit keeps of one file of settings.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `settings` | array of [`KeptSetting`](#schema-keptsetting) | yes | Each setting that differs, in the order of the names. |
+| `unknown` | integer | no | How many settings differ that this build does not know. Their names can be any text. |
+
+<a id="schema-keptpart"></a>
+
+### KeptPart
+
+What the audit keeps of one file.
+
+One of object or object or object or object.
+
+<a id="schema-keptpath"></a>
+
+### KeptPath
+
+One file that differs.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `file` | string | yes |  |
+
+<a id="schema-keptsetting"></a>
+
+### KeptSetting
+
+One setting that differs.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `setting` | string | yes | The dotted name, up to the setting that hides what is below it. |
 
 <a id="schema-keyfaultcode"></a>
 

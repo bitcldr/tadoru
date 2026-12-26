@@ -25,6 +25,8 @@ mod acts;
 pub use acts::{Act, ActAction, ActId, ActOutcome, NewAct};
 mod values;
 pub use values::MAX_VALUES_BYTES;
+mod audit_rows;
+pub use audit_rows::CommandRow;
 mod catalog_rows;
 pub use catalog_rows::CatalogMarks;
 pub(crate) mod check;

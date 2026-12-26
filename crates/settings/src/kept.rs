@@ -24,7 +24,7 @@ use classes::Class;
 pub const MAX_KEPT_BYTES: usize = 64 * 1024;
 
 /// What the audit keeps of one change.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct KeptChanges {
     /// Each file that differs, in the order of the paths.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -38,7 +38,7 @@ pub struct KeptChanges {
 }
 
 /// One file that differs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct KeptPath {
     pub file: String,
     #[serde(flatten)]
@@ -46,7 +46,7 @@ pub struct KeptPath {
 }
 
 /// What the audit keeps of one file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum KeptPart {
     /// The values of a file of settings.
@@ -54,9 +54,9 @@ pub enum KeptPart {
     /// How many lines of a file of records or of a list came and went. A line that moved is neither.
     Lines { added: u64, removed: u64 },
     /// One side did not read, or did not match its record.
-    Unread(True),
+    Unread(#[schema(inline)] True),
     /// The values pass the bound, or the file is too large to count its lines.
-    TooLarge(True),
+    TooLarge(#[schema(inline)] True),
 }
 
 impl KeptChanges {
@@ -133,7 +133,7 @@ pub fn kept_lines(before: Option<&[u8]>, after: Option<&[u8]>) -> KeptPart {
 }
 
 /// What the audit keeps of one file of settings.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct KeptFile {
     /// Each setting that differs, in the order of the names.
     pub settings: Vec<KeptSetting>,
@@ -143,7 +143,7 @@ pub struct KeptFile {
 }
 
 /// One setting that differs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct KeptSetting {
     /// The dotted name, up to the setting that hides what is below it.
     pub setting: String,
@@ -152,11 +152,11 @@ pub struct KeptSetting {
 }
 
 /// How a setting differs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum KeptChange {
     /// It changed, and its value is not kept.
-    Hidden(True),
+    Hidden(#[schema(inline)] True),
     /// A value, where an absent side is `null`: the default applied there.
     Value {
         before: Option<serde_json::Value>,
@@ -173,6 +173,14 @@ pub enum KeptChange {
 /// `true`, so a hidden setting reads `"hidden": true`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct True;
+
+impl utoipa::PartialSchema for True {
+    fn schema() -> utoipa::openapi::RefOr<utoipa::openapi::schema::Schema> {
+        bool::schema()
+    }
+}
+
+impl utoipa::ToSchema for True {}
 
 impl Serialize for True {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

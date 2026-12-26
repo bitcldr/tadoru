@@ -47,6 +47,8 @@ const TABLE: &[Row] = &[
     ("GET", "/api/node", Old::Viewer, Some((Section::Node, Level::View)), true),
     ("GET", "/api/blocking", Old::Viewer, Some((Section::Blocking, Level::View)), true),
     ("GET", "/api/revisions", Old::Viewer, Some((Section::History, Level::View)), true),
+    ("GET", "/api/audit", Old::Viewer, Some((Section::History, Level::View)), true),
+    ("GET", "/api/audit/{ledger}/{row}", Old::Viewer, Some((Section::History, Level::View)), true),
     ("GET", "/api/revisions/{revision}/difference", Old::Viewer, Some((Section::History, Level::View)), true),
     ("GET", "/api/revisions/{revision}/changes", Old::Viewer, Some((Section::History, Level::View)), true),
     ("GET", "/api/blocking/catalog", Old::Viewer, Some((Section::Blocking, Level::View)), false),

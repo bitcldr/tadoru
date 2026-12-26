@@ -369,10 +369,8 @@ impl Reader {
         hidden
     }
 
-    /// Whether the value `value` of `setting` names a zone that the caller cannot view. A `zone.toml`
-    /// names another zone of this server by its id in these three settings alone.
+    /// Whether the value `value` of `setting` names a zone that the caller cannot view.
     pub(crate) fn withholds(&self, setting: &str, value: &serde_json::Value) -> bool {
-        const NAMES_A_ZONE: [&str; 3] = ["catalog", "catalog_leaving", "member_of"];
         if !NAMES_A_ZONE.contains(&setting) || self.caller.views_every_zone() {
             return false;
         }
@@ -396,8 +394,11 @@ impl Reader {
     }
 }
 
+/// The settings of a `zone.toml` that name another zone of this server, by its id.
+pub(crate) const NAMES_A_ZONE: [&str; 3] = ["catalog", "catalog_leaving", "member_of"];
+
 /// The value of a setting that names a zone that the account cannot view.
-const WITHHELD_ZONE: &str = "a zone that this account cannot view";
+pub(crate) const WITHHELD_ZONE: &str = "a zone that this account cannot view";
 
 /// The body of one page: `target` against `running`, past `after`, at most `limit` files, and of them
 /// what `reader` can view.
