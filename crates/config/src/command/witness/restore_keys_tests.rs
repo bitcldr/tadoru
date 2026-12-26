@@ -14,7 +14,7 @@ pub(in crate::command) struct Files {
     pub(in crate::command) root: Arc<tempfile::TempDir>,
     /// The fault that the next call of this name gives.
     pub(in crate::command) fault: Arc<Mutex<Option<(&'static str, KeyFileFault)>>>,
-    calls: Arc<Mutex<Vec<String>>>,
+    pub(in crate::command) calls: Arc<Mutex<Vec<String>>>,
 }
 
 impl Files {

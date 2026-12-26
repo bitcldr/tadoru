@@ -38,7 +38,7 @@ fn served(grants: &Grants) -> Served {
 }
 
 /// A token of a new `limited` account with `grants`, and the identifier of the account.
-pub(super) fn limited_with(state: &ApiState, grants: &Grants) -> (String, String) {
+pub(crate) fn limited_with(state: &ApiState, grants: &Grants) -> (String, String) {
     token_of(state, Role::Limited, grants)
 }
 
@@ -77,7 +77,7 @@ pub(super) fn token_of(state: &ApiState, role: Role, grants: &Grants) -> (String
 }
 
 /// The answer of `router` to the holder of `token`.
-pub(super) async fn send(
+pub(crate) async fn send(
     router: &axum::Router,
     token: &str,
     (method, path): (&Method, &str),
@@ -98,7 +98,7 @@ pub(super) async fn send(
     (status, headers, String::from_utf8_lossy(&body).into_owned())
 }
 
-pub(super) fn on(zone: &str, level: Level) -> Grants {
+pub(crate) fn on(zone: &str, level: Level) -> Grants {
     let apex = dns_proto::Name::from_text(zone).unwrap();
     Grants::new([], [(apex, level)]).unwrap()
 }

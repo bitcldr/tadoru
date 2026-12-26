@@ -349,6 +349,14 @@ impl Caller {
                 .is_some_and(|apex| self.rights.allows(&Touched::Zone(apex, Level::View)))
     }
 
+    /// Whether this caller can view a zone with the name `apex`.
+    pub(crate) fn views_name(&self, apex: &dns_proto::Name<'static>) -> bool {
+        self.views_every_zone()
+            || self
+                .rights
+                .allows(&Touched::Zone(apex.clone(), Level::View))
+    }
+
     /// Whether this caller has what `need` names for the zone `id` of a path. A zone that the caller
     /// cannot view answers as one that is not there, to the byte. Where the caller can view it, the
     /// refusal says which right is missing.

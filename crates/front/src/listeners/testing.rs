@@ -187,6 +187,7 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
         writing: Arc::new(tokio::sync::Semaphore::new(api::WRITING_AT_ONCE)),
         checking: Arc::new(tokio::sync::Semaphore::new(api::CHECKING_AT_ONCE)),
         looking: Arc::new(tokio::sync::Semaphore::new(api::LOOKING_AT_ONCE)),
+        signing_reads: Arc::new(tokio::sync::Semaphore::new(api::SIGNING_READS_AT_ONCE)),
         hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
         debug_report: None,
         comparing: api::difference::places(),

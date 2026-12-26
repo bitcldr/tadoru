@@ -62,6 +62,7 @@ const TABLE: &[Row] = &[
     ("GET", "/api/zones/{id}", Old::Viewer, Some((Section::Zones, Level::View)), true),
     ("GET", "/api/zones/{id}/records", Old::Viewer, Some((Section::Zones, Level::View)), true),
     ("GET", "/api/zones/{id}/export", Old::Viewer, Some((Section::Zones, Level::View)), true),
+    ("GET", "/api/zones/{id}/signing", Old::Viewer, Some((Section::Zones, Level::View)), true),
     ("GET", "/api/clients", Old::Viewer, Some((Section::Clients, Level::View)), true),
     ("GET", "/api/queries", Old::Viewer, Some((Section::Queries, Level::View)), false),
     ("GET", "/api/stats/hourly", Old::Viewer, Some((Section::Queries, Level::View)), false),

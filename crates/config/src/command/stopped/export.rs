@@ -58,33 +58,11 @@ pub fn zone_at_head(
     id: &zone::ZoneId,
     lock: &state::Owner,
 ) -> Result<Option<ZoneAtHead>, CommandError> {
-    let _ = lock;
-    let state_root = &roots.state.path;
-    let generations = Generations::new(state_root);
-    let Some(revision) = generations.current().map_err(CommandError::Invalid)? else {
+    let words = ("the zone at its head is", "export");
+    let Some((manager, revision)) = opened_to_read(roots, lock, words)? else {
         return Ok(None);
     };
-    let store = state::ControlStore::open_read_only(state_root)?;
-    let manager = ConfigManager::of_store(roots, generations, store);
-    let next_start = |what: String| {
-        CommandError::Invalid(ConfigError::invalid(
-            &state_root.join(state::STATE_FILE),
-            "commands",
-            format!(
-                "{what}, which the next start decides, so the zone at its head is not known yet. \
-                 Start the server once, then export"
-            ),
-        ))
-    };
-    if let Some(command) = manager.control.unfinished()?.first() {
-        return Err(next_start(format!(
-            "command {} of the last run is {}",
-            command.id, command.state
-        )));
-    }
-    if let Some((zone, why)) = manager.zones().waiting_thaw()? {
-        return Err(next_start(format!("{why} of zone {zone}")));
-    }
+    let state_root = &roots.state.path;
     manager.verified_base(revision)?;
     let unserved = manager.snapshot_of(revision)?;
     let (snapshot, replayed) = manager.replay_journals_as(unserved, ReadFor::Generation)?;
@@ -143,6 +121,51 @@ pub fn zone_at_head(
             .as_ref()
             .is_some_and(|reading| matches!(reading.end, zone::journal::End::Short { .. })),
     }))
+}
+
+/// A manager that only reads the state root of `roots`, with no server and under `lock`, and the
+/// revision that the pointer names. `None` where the state root has adopted nothing. The ledger opens
+/// to read alone, so nothing is migrated, and no directory of an interrupted stage is swept.
+/// `unknown` and `then` are the words of a refusal: what is not known yet, and what a person does after
+/// a start.
+///
+/// # Errors
+///
+/// A ledger that does not open to read alone, such as one of an older schema, and what the next start
+/// decides: a command that the last run left unfinished, and a thaw that waits.
+pub(in crate::command) fn opened_to_read(
+    roots: &crate::Roots,
+    lock: &state::Owner,
+    (unknown, then): (&str, &str),
+) -> Result<Option<(ConfigManager, tadoru_core::Revision)>, CommandError> {
+    let _ = lock;
+    let state_root = &roots.state.path;
+    let generations = Generations::new(state_root);
+    let Some(revision) = generations.current().map_err(CommandError::Invalid)? else {
+        return Ok(None);
+    };
+    let store = state::ControlStore::open_read_only(state_root)?;
+    let manager = ConfigManager::of_store(roots, generations, store);
+    let next_start = |what: String| {
+        CommandError::Invalid(ConfigError::invalid(
+            &state_root.join(state::STATE_FILE),
+            "commands",
+            format!(
+                "{what}, which the next start decides, so {unknown} not known yet. Start the server \
+                 once, then {then}"
+            ),
+        ))
+    };
+    if let Some(command) = manager.control.unfinished()?.first() {
+        return Err(next_start(format!(
+            "command {} of the last run is {}",
+            command.id, command.state
+        )));
+    }
+    if let Some((zone, why)) = manager.zones().waiting_thaw()? {
+        return Err(next_start(format!("{why} of zone {zone}")));
+    }
+    Ok(Some((manager, revision)))
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ use super::{
 
 pub(in crate::cli) mod zone_catalog;
 pub(in crate::cli) mod zone_convert;
+pub(in crate::cli) mod zone_signing;
 
 /// The kind that `zone create` makes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -422,6 +423,11 @@ pub enum ZoneCommand {
         #[command(subcommand)]
         what: zone_catalog::ZoneCatalogCommand,
     },
+    /// The signing of a zone: its keys and the DS records for its parent zone.
+    Signing {
+        #[command(subcommand)]
+        what: zone_signing::ZoneSigningCommand,
+    },
 }
 
 /// What a `zone clock` command asks for.
@@ -822,6 +828,14 @@ fn zone_with(
                 zone_catalog::release_zone(&roots, &zone, digest.as_deref(), input)
                     .map(|said| say(format_args!("{said}")))
             }),
+        ),
+        ZoneCommand::Signing {
+            what: zone_signing::ZoneSigningCommand::Show { zone, json },
+        } => (
+            "signing show",
+            roots()
+                .and_then(|roots| zone_signing::show(&roots, &zone, json))
+                .map(|text| print!("{text}")),
         ),
         ZoneCommand::Witness { what } => {
             let word = match &what {

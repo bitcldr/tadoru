@@ -3828,6 +3828,7 @@ async fn run(
         writing: Arc::new(tokio::sync::Semaphore::new(api::WRITING_AT_ONCE)),
         checking: Arc::new(tokio::sync::Semaphore::new(api::CHECKING_AT_ONCE)),
         looking: Arc::new(tokio::sync::Semaphore::new(api::LOOKING_AT_ONCE)),
+        signing_reads: Arc::new(tokio::sync::Semaphore::new(api::SIGNING_READS_AT_ONCE)),
         hashing: Arc::new(tokio::sync::Semaphore::new(api::HASHING_AT_ONCE)),
         comparing: api::difference::places(),
         narrowing: api::difference::places(),

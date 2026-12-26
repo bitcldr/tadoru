@@ -70,6 +70,7 @@ one command's own.
 | `zone freeze`       | Works. The server waits for the updates of the zone, then freezes it |
 | `zone thaw`         | Works. The server reads the edit and thaws the zone             |
 | `zone clock resume` | Works. The server resumes its [zone clock](glossary.md#zone-clock)                        |
+| `zone signing show` | Works. It asks the server for the keys and the state of the signing |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `zone journal settle-freeze` | Refused. It writes the journal and `state.sqlite`, which the server holds |
@@ -751,6 +752,7 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone checkpoint` | A zone, by its directory under `zones/`      | none                                                                     |
 | `zone freeze` | A zone, by its directory under `zones/`          | none                                                                     |
 | `zone thaw`   | A zone, by its directory under `zones/`          | `--serial-bump`                                                          |
+| `zone signing show` | A zone, by its directory under `zones/`    | `--json`                                                                 |
 | `zone journal remake` | A zone, by its directory under `zones/`  | none                                                                     |
 | `zone journal cut` | A zone, by its directory under `zones/`     | `--at`                                                                   |
 | `zone journal settle-freeze` | A zone, by its directory under `zones/` | `--not-frozen` or `--frozen-at`                                  |
@@ -1229,6 +1231,49 @@ again never applies a second plan: run the command again, and it shows whether a
 ```bash
 tadoru zone catalog release partner --digest ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12cd34ef56ab12
 ```
+
+`zone signing show` prints how far the DNSSEC signing of a zone is: its state, the public part of
+each key, and the DS records for the parent zone. It changes nothing, and it prints no private key
+and no name of a key file.
+
+```bash
+tadoru zone signing show home-arpa
+```
+
+While a DS record has the state `wait`, do not add it to the parent zone. Each server of the zone
+must have the signed zone first, and old answers must leave each cache. If you add the record too
+early, resolvers that check signatures refuse the zone. This version gives each DS record that
+state.
+
+While the server runs, the command asks it over the socket, as `GET /api/zones/{id}/signing`. With
+the server stopped, it takes the lock of the state root and reads the files, so run it as the user
+of the server or as root. It changes no record, no key and no revision that the server did not
+finish. Its read of `state.sqlite` can leave the `-shm` and an empty `-wal` beside the file, and it can
+narrow the permissions of the file. If a command of the last run did not end, or if an older version
+wrote the state, the command refuses and says what to do. `--json` prints the answer as JSON, in the
+form that [API Reference](api.md) describes.
+
+A secondary zone and a catalog zone are `not_signed`, because this server does not sign them. If the
+name of such a zone is held, the state is `held`. If the signing stops such a zone, for example
+because its name was served signed before, the state is `stopped`, and the code says why.
+
+A zone that gives no signed answer has a code that says why:
+
+| Code                  | Why                                                        | What to do |
+| --------------------- | ---------------------------------------------------------- | ---------- |
+| `not_served`          | No server serves the zone now, because the server is stopped | Start the server |
+| `waits_for_signature` | The zone asks for a signature, and none was made yet       | Wait, then read the log |
+| `signing_held`        | Nothing says which key the parent zone names               | See `signing-held:` in [Troubleshooting](troubleshooting.md) |
+| `signing_lost`        | The server lost the facts of the signing                   | See `signing-lost:` in [Troubleshooting](troubleshooting.md) |
+| `signed_before`       | The zone was served signed, and is not signed now          | Bring the `[signing]` table of the zone back |
+| `signing_owed`        | A step of the signing did not end                          | Read the log, then start the server again |
+| `signing_files`       | A file of a signed version is in the way                   | Read the reason with `tadoru zone list` |
+| `other`               | Something else stops the zone                              | Read the reason with `tadoru zone list` |
+
+A later version can add a code, a state or a warning. The command prints a code that it does not know
+as it is, but it prints an unknown state of a DS record as `wait`. `--json` keeps each word of the
+server. A script must accept such a value in each field that holds a code. It must treat an unknown
+state of a DS record as `wait`.
 
 `zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new
 revision. The server makes such a checkpoint on its own once the journal of a zone passes its

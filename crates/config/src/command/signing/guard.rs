@@ -23,6 +23,7 @@ use std::sync::Arc;
 use dns_proto::Name;
 use settings::Snapshot;
 use settings::error::ConfigError;
+pub(super) use settings::zones::SigningKind as Kind;
 use signer::KeyFileId;
 use state::{DecisionHead, WitnessRow};
 use tadoru_core::{Revision, UnixSeconds};
@@ -112,9 +113,17 @@ pub(in crate::command) struct Bar {
     pub(in crate::command) proves: bool,
 }
 
-/// The name of a zone, its signing policy, or `None` for a zone that is not signed, and whether it is
-/// turned on.
+/// The name of a zone, its signing policy, or `None` for a zone that is not signed, whether it is
+/// turned on, and its kind.
 pub(super) type Named = settings::zones::Declared;
+
+/// The kind of `zone`, for its signing. No set holds a stub zone or a local root as a zone.
+pub(super) fn kind_of(zone: &Zone) -> Kind {
+    match Candidate::Zone(zone).is_primary() {
+        true => Kind::Primary,
+        false => Kind::NeverSigned,
+    }
+}
 
 /// Why a `zone.toml` says no name.
 pub(super) struct Unread {
@@ -810,6 +819,29 @@ impl ConfigManager {
         self.last_said(id).named
     }
 
+    /// [`ConfigManager::said_name`] by the running generation alone. A zone that only an older one
+    /// holds is not there now.
+    pub(super) fn said_now(&self, id: &ZoneId) -> Result<Named, String> {
+        let running = self
+            .generations
+            .current()
+            .map_err(|error| error.to_string())?;
+        let record = match running {
+            Some(revision) => self
+                .recorded_generation(revision)
+                .map_err(|error| error.to_string())?,
+            None => None,
+        };
+        let record = record.ok_or("the running generation has no record that reads")?;
+        match self.signing_before(&record, id) {
+            None => Err(String::from(
+                "the running generation does not hold the zone",
+            )),
+            Some(Ok(named)) => Ok(named),
+            Some(Err(unread)) => self.said_by_copy(&record, id, unread).named,
+        }
+    }
+
     /// The name and the policy of the zone `id` of `holder`, whose own `zone.toml` says none for
     /// `unread`, by the file of any other generation on the disk that has the octets which the record
     /// of `holder` names.
@@ -915,6 +947,7 @@ impl ConfigManager {
             apex: zone.apex().clone(),
             policy: zone.overrides().signing().cloned(),
             enabled: zone.enabled(),
+            kind: kind_of(zone),
         })
     }
 }

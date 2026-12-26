@@ -3297,6 +3297,64 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+### GET /api/zones/{id}/signing
+
+The signing of one zone: its state, its public keys and the DS records for the parent zone.
+
+It changes nothing. The answer has no private key and no name of a key file. A client accepts a
+value that it does not know in each field that is a code, and it treats an unknown state of a DS
+record as `wait`.
+
+Role: `admin`, `operator` or `viewer`, or the right `view` on `zones` or on this zone, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `id` | string | yes | The id of the zone, the name of its directory under `zones/` |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`ZoneSigning`](#schema-zonesigning) as `application/json` | The signing of the zone. A key that does not apply is absent, never null. A secondary and a catalog zone read as `not_signed`, because this server does not sign them, unless the name is held or the signing stops the zone. Carries `cache-control`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | The account has no right to view this (`forbidden`). An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The running revision holds no zone of an operator with this id, or the id is that of a stub zone or of the local root, which this route does not serve. A zone that the account cannot view answers the same |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | A key gave no DS record, or the read broke (`signing-unread`). The log has the reason |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet, or the server is stopping. Or a change holds the zones for longer than 2 seconds, or other reads of this kind keep every place for as long (`signing-busy`), with `Retry-After: 1`. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/zones/{id}/signing
+```
+
+```json
+{
+  "ds": [
+    {
+      "record": "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A",
+      "state": "wait",
+      "tag": 60485
+    }
+  ],
+  "keys": [
+    {
+      "algorithm": "ecdsap256sha256",
+      "dnskey": "257 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWz",
+      "role": "csk",
+      "state": "active",
+      "tag": 60485
+    }
+  ],
+  "name": "example.org.",
+  "retired_keys": 0,
+  "serial": 2026122501,
+  "source_serial": 2026122500,
+  "state": "signed",
+  "warnings": [],
+  "zone": "example-org"
+}
+```
+
 ### POST /api/zones/{id}/thaw
 
 Thaw a zone: read its files from the configuration root, check them, and serve them as a new
@@ -7161,6 +7219,27 @@ name under it, and this server does not turn validation off by itself.
 | `ok` | boolean | yes | Whether every route that validates answered the probe with the signatures, and the root keys are ok where `anchors` is present. |
 | `signatures_stripped` | array of string | no | The routes that answered the root's keys with no signature over them, by the suffix of a `[[forward]]` or `upstreams` for the ordinary route. Absent where no route did. |
 
+<a id="schema-dsrow"></a>
+
+### DsRow
+
+One DS record for the parent zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `record` | string | yes | The data of the DS record in its text form. |
+| `state` | [`DsStateCode`](#schema-dsstatecode) | yes |  |
+| `tag` | integer | yes | The tag of the key that it names. |
+
+<a id="schema-dsstatecode"></a>
+
+### DsStateCode
+
+Whether a DS record can go to the parent zone. A later server can add a value. A client that does
+not know a value treats it as `wait`.
+
+One of `wait`.
+
 <a id="schema-effectiveplace"></a>
 
 ### EffectivePlace
@@ -7741,6 +7820,15 @@ in an hour whose rows show the other N, or in an hour of counts alone. The first
 other N reads `one_in` with that N.
 
 One of `all`, `one_in`, `mixed`, `counts_alone`.
+
+<a id="schema-keyfaultcode"></a>
+
+### KeyFaultCode
+
+Why the key file of a zone gave no key. A later server can add a value, so a client accepts one
+that it does not know.
+
+One of `unreadable`, `refused`, `damaged`, `later_form`, `other_zone`.
 
 <a id="schema-labelorder"></a>
 
@@ -9841,6 +9929,57 @@ route.
 | `needed` | boolean | yes | True while no account with the role `admin` can log in. That is when a start writes a setup token. |
 | `token_usable` | boolean | no | Whether a start would keep the setup token in the state root. There while `needed` is true. False means that the next start writes a new token: the file is missing, does not read, or no longer matches its row, its row expired, or, on Unix, its mode is wider than 0600. Until that start, a token copied before can still redeem. |
 
+<a id="schema-signingholdrow"></a>
+
+### SigningHoldRow
+
+The hold of the name of a zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `by` | string | yes | What made the hold: `start` or `restore`. A client accepts a value that it does not know. |
+| `key_file` | string | yes | The key file that the held zone has: `node`, the one of this server, `archive`, one of a backup, or `none`. A client accepts a value that it does not know. |
+| `since` | integer | yes | When it began, in seconds since 1970. |
+
+<a id="schema-signingstate"></a>
+
+### SigningState
+
+Where the signing of a zone stands. A later server can add a value, so a client accepts one that it
+does not know.
+
+One of `not_signed`, `key_ready`, `waits`, `stopped`, `signed`, `held`.
+
+<a id="schema-signingstopcode"></a>
+
+### SigningStopCode
+
+Why a zone gives no signed answer. A later server can add a value, so a client accepts one that it
+does not know.
+
+One of `signing_held`, `signed_before`, `signing_lost`, `signing_owed`, `signing_files`, `waits_for_signature`, `not_served`, `other`.
+
+<a id="schema-signingwarningcode"></a>
+
+### SigningWarningCode
+
+What a warning is about. A later server can add a value, so a client accepts one that it does not
+know.
+
+One of `facts_unknown`, `no_proof_of_time`, `expire_too_long`, `retired_keys`.
+
+<a id="schema-signingwarningrow"></a>
+
+### SigningWarningRow
+
+One warning about the signing of a zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `at_most` | integer | no | The longest EXPIRE that is safe, in seconds. Present with `expire_too_long` alone. |
+| `code` | [`SigningWarningCode`](#schema-signingwarningcode) | yes |  |
+| `expire` | integer | no | The EXPIRE of the SOA record in seconds. Present with `expire_too_long` alone. |
+
 <a id="schema-socketcountshealth"></a>
 
 ### SocketCountsHealth
@@ -10824,6 +10963,21 @@ says `frozen`: a zone row says that in its `state`.
 
 One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`, `frozen`, `zonemd_off`, `signatures_end_soon`, `signatures_ended`.
 
+<a id="schema-zonekeyrow"></a>
+
+### ZoneKeyRow
+
+The public part of a key of a zone. A client accepts a value of `algorithm`, `role` and `state` that
+it does not know.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `algorithm` | string | yes | `rsasha256`, `ecdsap256sha256` or `ed25519`. |
+| `dnskey` | string | yes | The data of the DNSKEY record in its text form, for a registrar that asks for the key. |
+| `role` | string | yes | `csk`, one key for everything, `ksk`, which signs the key set alone, or `zsk`, which signs the rest. |
+| `state` | string | yes | `active`, or `incoming` and `outgoing` while a new key takes the place of an old one. |
+| `tag` | integer | yes | The key tag. |
+
 <a id="schema-zonekind"></a>
 
 ### ZoneKind
@@ -10885,6 +11039,27 @@ One zone of an operator, as the server runs it.
 | `stub` | [`StubRow`](#schema-stubrow) | no | Where the servers of a stub zone come from, and where its last refresh stands. Present for a stub zone on `GET /api/zones/{id}` alone, so the list stays small. |
 | `update` | [`UpdateRow`](#schema-updaterow) | no | The `[update]` table of `zone.toml`, as the file writes it: who can change the zone with an RFC 2136 update, and the intervals of aging. `PATCH` writes it by its keys, `update.allow` as a list of objects in the shape of `allow`, and `update.aging.no_refresh_interval` and `update.aging.refresh_interval`, so the parts of a read go back as they came. Present for a primary zone on `GET /api/zones/{id}` alone, with both parts `null` where the file has no table. Absent where the file did not read, or the server could not read it now (no free place, or past 2 s). A line of the log says which, and the rest of the row answers as before. |
 | `witness_stop` | [`WitnessStopCode`](#schema-witnessstopcode) | no | The cause of the stop, where the serial witness stops the zone: a code that a client reads in place of the words of `reason`. Absent for every other state and for every other stop. |
+
+<a id="schema-zonesigning"></a>
+
+### ZoneSigning
+
+The signing of one zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `ds` | array of [`DsRow`](#schema-dsrow) | yes | The DS records for the parent zone. |
+| `hold` | [`SigningHoldRow`](#schema-signingholdrow) | no | The hold of the name. Where `warnings` has `facts_unknown`, an absent hold does not say that none is there. |
+| `key_fault` | [`KeyFaultCode`](#schema-keyfaultcode) | no | Why the key file gave no key. Absent where the file read, and where none is there. |
+| `keys` | array of [`ZoneKeyRow`](#schema-zonekeyrow) | yes | The public part of each key, in the order of the key file. |
+| `name` | string | yes | The apex of the zone, with its final dot. |
+| `retired_keys` | integer | no | How many old key files stay on the disk of the server. Absent where the list of them failed. |
+| `serial` | integer | no | The serial that the server serves. Absent where no signed version serves. |
+| `source_serial` | integer | no | The serial of the records before they were signed. Absent where `serial` is. |
+| `state` | [`SigningState`](#schema-signingstate) | yes |  |
+| `stop` | [`SigningStopCode`](#schema-signingstopcode) | no | Why the zone gives no signed answer. Present with `waits` and `stopped` alone. |
+| `warnings` | array of [`SigningWarningRow`](#schema-signingwarningrow) | yes | What needs a look and stops nothing. |
+| `zone` | string | yes | The id of the zone. |
 
 <a id="schema-zonestate"></a>
 

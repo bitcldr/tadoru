@@ -317,6 +317,11 @@ pub(super) fn with_witness_stop(stop: &str, reason: &str) -> String {
     format!("{stop}. {STOPS_TOO}{reason}")
 }
 
+/// The stops that `reason` puts together, each with the word of its cause first.
+pub(super) fn stops_in(reason: &str) -> impl Iterator<Item = &str> {
+    reason.split(STOPS_TOO)
+}
+
 /// The words between the reason of another stop and the reason of the witness in one reason.
 const STOPS_TOO: &str = "The serial witness stops it too: ";
 

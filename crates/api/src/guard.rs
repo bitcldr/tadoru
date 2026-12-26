@@ -468,6 +468,7 @@ pub const ROUTES: &[Route] = &[
     read("/api/zones/{id}", Needs::Zone(Level::View), true),
     read("/api/zones/{id}/records", Needs::Zone(Level::View), true),
     read("/api/zones/{id}/export", Needs::Zone(Level::View), true),
+    read("/api/zones/{id}/signing", Needs::Zone(Level::View), true),
     read("/api/clients", Needs::view(Section::Clients), true),
     read("/api/queries", Needs::view(Section::Queries), false),
     read("/api/stats/hourly", Needs::view(Section::Queries), false),
@@ -1803,7 +1804,7 @@ mod tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod zone_tests;
+pub(crate) mod zone_tests;
 
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]

@@ -15,6 +15,7 @@ pub(super) const PATHS: &[&str] = &[
     "/api/zones/{id}/records",
     "/api/zones/{id}/records/import",
     "/api/zones/{id}/export",
+    "/api/zones/{id}/signing",
     "/api/zones/{id}/import",
     "/api/zones/{id}/freeze",
     "/api/zones/{id}/thaw",
@@ -48,6 +49,7 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
             post(crate::zone_records::import::merge),
         )
         .route("/zones/{id}/export", get(crate::zones::export))
+        .route("/zones/{id}/signing", get(crate::zone_signing::show))
         // One master file, which no other route takes.
         .route(
             "/zones/{id}/import",
@@ -88,6 +90,7 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
         crate::zone_records::change,
         crate::zone_records::import::merge,
         crate::zones::export,
+        crate::zone_signing::show,
         crate::zone_freeze::freeze,
         crate::zone_freeze::thaw,
         crate::zone_checkpoint::checkpoint,
@@ -98,6 +101,16 @@ pub(super) fn mount(router: Router<ApiState>) -> Router<ApiState> {
     ),
     components(schemas(
         crate::zones::ZoneRow,
+        crate::zone_signing::ZoneSigning,
+        crate::zone_signing::SigningState,
+        crate::zone_signing::SigningStopCode,
+        crate::zone_signing::KeyFaultCode,
+        crate::zone_signing::SigningHoldRow,
+        crate::zone_signing::ZoneKeyRow,
+        crate::zone_signing::DsRow,
+        crate::zone_signing::DsStateCode,
+        crate::zone_signing::SigningWarningRow,
+        crate::zone_signing::SigningWarningCode,
         crate::zone_changes::NewZone,
         crate::zone_convert::ConvertZone,
         crate::zone_convert::Converted,

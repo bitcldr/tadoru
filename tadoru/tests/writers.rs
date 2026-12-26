@@ -2346,6 +2346,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "a test of a command of the binary that builds the store",
             ),
             (
+                "tadoru/src/cli/tests/zone_signing.rs",
+                "a test of the signing of a zone that leaves the staged command of an earlier server",
+            ),
+            (
                 "tadoru/src/main.rs",
                 "the start passes the ledger that the step of the state file opened to the manager",
             ),

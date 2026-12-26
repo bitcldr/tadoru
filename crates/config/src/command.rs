@@ -582,7 +582,10 @@ pub use seams::{
 pub use set_names::check_set_names;
 use settings::live::ZonesCommitted;
 pub use signing::renew::{NotRenewed, Renewed};
-pub use signing::show::{DsState, PublicKey, ShowError, ShownState, SignWarning, SigningShown};
+pub use signing::show::{
+    DsState, KeyFaultKind, PublicKey, ShowError, ShownState, SignWarning, SigningShown,
+    SigningStop, shown_with_no_server,
+};
 pub use signing::version::NotMade;
 pub use stopped::cut::{Cut, CutDecision};
 pub use stopped::export;

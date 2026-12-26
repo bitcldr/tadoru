@@ -1,16 +1,20 @@
 //! What a person has to know of the signing of one zone: its keys, the DS records for the parent,
 //! what serves, and what needs a look. It writes nothing, signs nothing and asks no clock.
 
+use std::time::Instant;
+
 use dns_proto::{Dnskey, Ds, Name, Serial};
-use signer::{DsError, KeyFile, KeyRole, RolloverState, SigningAlgorithm};
+use signer::{DsError, KeyFile, KeyFileError, KeyRole, RolloverState, SigningAlgorithm};
 use state::SigningHold;
 use tadoru_core::Clock;
 use zone::{Origin, ZoneId};
 
-#[cfg(doc)]
-use crate::command::KeyFiles;
+use super::guard::{Kind, Named, STOP_HELD, STOP_LOST, STOP_OWED, STOP_UNSIGNED, kind_of};
+use super::start::STOP_FILES;
+use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
-use crate::command::{ConfigManager, KeyFileFault, RetiredFiles};
+use crate::command::stopped::export::opened_to_read;
+use crate::command::{ConfigManager, KeyFileFault, KeyFiles, RetiredFiles};
 
 /// The signing of one zone. It has the public part of each key and nothing else of a key file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +45,74 @@ pub struct PublicKey {
     pub state: RolloverState,
 }
 
+impl PublicKey {
+    /// The name of the algorithm, in lower case.
+    pub const fn algorithm_word(&self) -> &'static str {
+        match self.algorithm {
+            SigningAlgorithm::RsaSha256 => "rsasha256",
+            SigningAlgorithm::EcdsaP256Sha256 => "ecdsap256sha256",
+            SigningAlgorithm::Ed25519 => "ed25519",
+        }
+    }
+
+    pub const fn role_word(&self) -> &'static str {
+        match self.role {
+            KeyRole::Csk => "csk",
+            KeyRole::Ksk => "ksk",
+            KeyRole::Zsk => "zsk",
+        }
+    }
+
+    pub const fn state_word(&self) -> &'static str {
+        match self.state {
+            RolloverState::Incoming => "incoming",
+            RolloverState::Active => "active",
+            RolloverState::Outgoing => "outgoing",
+        }
+    }
+}
+
+/// What a fault says of the key file, with no name of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyFaultKind {
+    /// A step of the read failed, so nothing is known of the file.
+    Unreadable,
+    /// The file or its directory has the wrong kind, owner, mode or name. It is not read.
+    Refused,
+    /// The octets are not those of a key file.
+    Damaged,
+    /// A build that is later than this one wrote it.
+    LaterForm,
+    /// It is the key file of another zone.
+    OtherZone,
+}
+
+impl KeyFaultKind {
+    pub const fn of(fault: KeyFileFault) -> Self {
+        match fault {
+            KeyFileFault::Refused(_) | KeyFileFault::Linked | KeyFileFault::Spelling => {
+                Self::Refused
+            }
+            KeyFileFault::Content(error) => match error {
+                KeyFileError::Version => Self::LaterForm,
+                KeyFileError::OtherApex => Self::OtherZone,
+                // A good key can fail to load too.
+                KeyFileError::Unread(_) | KeyFileError::Key(_) => Self::Unreadable,
+                KeyFileError::TooLarge
+                | KeyFileError::NotTheForm
+                | KeyFileError::Set(_)
+                | KeyFileError::Tag => Self::Damaged,
+            },
+            KeyFileFault::Step { .. }
+            | KeyFileFault::Other
+            | KeyFileFault::NameTaken
+            | KeyFileFault::NextThere
+            | KeyFileFault::TooManyNames
+            | KeyFileFault::LastRevision => Self::Unreadable,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShownState {
     /// The zone asks for no signature and has no key that reads.
@@ -54,6 +126,56 @@ pub enum ShownState {
     Signed,
     /// The name is held, whatever else is true of the zone.
     Held,
+}
+
+impl ShownState {
+    /// Which stop the zone has, where it waits or is stopped. The words of the state can name a key
+    /// file, and this names none.
+    pub fn stop(&self) -> Option<SigningStop> {
+        match self {
+            Self::Waits(reason) | Self::Stopped(reason) => Some(SigningStop::of(reason)),
+            Self::NotSigned | Self::KeyReady | Self::Signed | Self::Held => None,
+        }
+    }
+}
+
+/// Why a zone gives no signed answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigningStop {
+    /// The name is held.
+    Held,
+    /// The name was served signed, and no signed zone is there now.
+    SignedBefore,
+    /// The facts of the signing are lost.
+    Lost,
+    /// A step of the signing did not end.
+    Owed,
+    /// A file of a signed version stops the zone.
+    Files,
+    /// The zone asks for a signature, and none was made yet.
+    WaitsForSignature,
+    /// No set of this process has the zone, as with the server stopped.
+    NotServed,
+    /// A stop that is not one of the signing.
+    Other,
+}
+
+impl SigningStop {
+    fn of(reason: &str) -> Self {
+        match reason {
+            zone::Zone::WAITS_FOR_SIGNATURE => return Self::WaitsForSignature,
+            NOT_SERVED => return Self::NotServed,
+            _ => {}
+        }
+        match reason.split(':').next() {
+            Some(STOP_HELD) => Self::Held,
+            Some(STOP_UNSIGNED) => Self::SignedBefore,
+            Some(STOP_LOST) => Self::Lost,
+            Some(STOP_OWED) => Self::Owed,
+            Some(STOP_FILES) => Self::Files,
+            _ => Self::Other,
+        }
+    }
 }
 
 /// How far a DS record of the parent is.
@@ -84,6 +206,15 @@ pub enum ShowError {
     NoZone { zone: ZoneId, problem: String },
     #[error("the key files are not open")]
     NotOpen,
+    #[error("the server is stopping")]
+    Stopping,
+    /// The time of the read was over before it had the lock, so it looked at nothing.
+    #[error("a change held the zones for longer than the time of the read")]
+    Late,
+    /// With the server stopped, the state root does not open to read alone, or the next start has
+    /// something to decide first.
+    #[error("{0}")]
+    NotReadable(String),
     #[error(transparent)]
     Ds(#[from] DsError),
 }
@@ -95,6 +226,7 @@ const NOT_SERVED: &str = "the server does not serve the zone now";
 struct Facts {
     apex: Name<'static>,
     policy: Option<zone::SigningPolicy>,
+    kind: Kind,
     /// `None` where no set of this process holds the zone.
     served: Option<Served>,
 }
@@ -111,21 +243,41 @@ impl SigningHandle<'_> {
     /// server stopped, the generations say the name of the zone, and the caller holds the lock of
     /// the state root.
     ///
-    /// The caller excludes each other writer of the key files, as [`KeyFiles`] asks. Else a change of
-    /// keys can be between its two renames, and the answer has no key and no reason.
+    /// It waits for the lock of the applier, and holds it while it reads. So no change of keys is
+    /// between its two renames, and the keys, the hold and the state are of one moment. Where it gets
+    /// the lock after `until`, nobody waits for the answer any more, so it reads no file.
+    ///
+    /// A secondary and a catalog zone are not signed, and no key file of one is read. The hold of the
+    /// name, a stop with a cause of the signing and the count of its retired key files are still shown.
     ///
     /// # Errors
     ///
     /// [`ShowError`]. Key files that do not open, read or list are none, because the rest of the answer
     /// says what a person needs then.
-    pub fn shown(&self, id: &ZoneId, gate: Clock) -> Result<SigningShown, ShowError> {
+    pub fn shown(
+        &self,
+        id: &ZoneId,
+        gate: Clock,
+        until: Option<Instant>,
+    ) -> Result<SigningShown, ShowError> {
+        let _applying = self
+            .manager
+            .hold_for(Purpose::Read)
+            .map_err(|_| ShowError::Stopping)?;
+        if until.is_some_and(|until| Instant::now() >= until) {
+            return Err(ShowError::Late);
+        }
         let facts = self.manager.facts_of(id)?;
         let open = self.manager.key_files.as_ref().ok_or(ShowError::NotOpen)?;
+        let has_keys = facts.kind == Kind::Primary;
         let (read, retired) = match open() {
-            Ok(files) => (files.read(id, &facts.apex), files.retired(id)),
-            Err(fault) => (Err(fault), Err(fault)),
+            Ok(files) => (
+                has_keys.then(|| files.read(id, &facts.apex)),
+                files.retired(id),
+            ),
+            Err(fault) => (has_keys.then_some(Err(fault)), Err(fault)),
         };
-        let (file, key_fault) = match read {
+        let (file, key_fault) = match read.unwrap_or(Ok(None)) {
             Ok(file) => (file, None),
             Err(fault) => (None, Some(fault)),
         };
@@ -166,6 +318,32 @@ impl SigningHandle<'_> {
     }
 }
 
+/// The signing of the zone `id` with no server, from the files of `roots` alone. `lock` is the lock of
+/// the state root, which the caller holds, and `open` opens the key files. It changes nothing: the
+/// ledger opens to read alone, and no directory of an interrupted stage is swept. The files say nothing
+/// of a time client, so the answer has no warning about the time.
+///
+/// # Errors
+///
+/// As [`SigningHandle::shown`], and [`ShowError::NotReadable`].
+pub fn shown_with_no_server(
+    roots: &crate::Roots,
+    id: &ZoneId,
+    lock: &state::Owner,
+    open: impl Fn() -> Result<Box<dyn KeyFiles>, KeyFileFault> + Send + Sync + 'static,
+) -> Result<SigningShown, ShowError> {
+    let words = ("the signing of the zone is", "run this again");
+    let manager = opened_to_read(roots, lock, words)
+        .map_err(|error| ShowError::NotReadable(error.to_string()))?
+        .map(|(manager, _)| crate::command::with_key_files(manager, open))
+        .ok_or_else(|| ShowError::NoZone {
+            zone: id.clone(),
+            problem: String::from("nothing has been adopted yet"),
+        })?;
+    let signing = manager.zones().signing();
+    signing.shown(id, Clock::Unconfirmed, None)
+}
+
 fn state_of(facts: &Facts, is_held: bool, has_key: bool) -> ShownState {
     if is_held {
         return ShownState::Held;
@@ -174,6 +352,16 @@ fn state_of(facts: &Facts, is_held: bool, has_key: bool) -> ShownState {
         .served
         .as_ref()
         .and_then(|served| served.stopped.clone());
+    if facts.kind != Kind::Primary {
+        // Its own stop, such as that of a missing copy, can come first in the reason.
+        let of_signing = stopped.as_deref().and_then(|reason| {
+            crate::command::witness::stops_in(reason)
+                .find(|stop| SigningStop::of(stop) != SigningStop::Other)
+        });
+        return of_signing.map_or(ShownState::NotSigned, |stop| {
+            ShownState::Stopped(stop.to_owned())
+        });
+    }
     if facts.policy.is_none() {
         return match (stopped, has_key) {
             (Some(reason), _) => ShownState::Stopped(reason),
@@ -222,7 +410,8 @@ fn longest_expire(signature_days: u16) -> u32 {
 }
 
 impl ConfigManager {
-    /// The zone `id` as this process serves it, else as the generations name it.
+    /// The zone `id` as this process serves it, else as the generations name it: the running one
+    /// alone where a server runs, because a zone that only an older one holds was deleted.
     fn facts_of(&self, id: &ZoneId) -> Result<Facts, ShowError> {
         let snapshot = self.live.as_ref().map(|live| live.snapshot());
         let served = snapshot.as_ref().and_then(|snapshot| {
@@ -233,6 +422,7 @@ impl ConfigManager {
             return Ok(Facts {
                 apex: zone.apex().clone(),
                 policy: zone.overrides().signing().cloned(),
+                kind: kind_of(zone),
                 served: Some(Served {
                     stopped: zone.stopped().map(str::to_owned),
                     is_signed: zone.signed().is_some(),
@@ -241,14 +431,26 @@ impl ConfigManager {
                 }),
             });
         }
-        let settings::zones::Declared { apex, policy, .. } =
-            self.said_name(id).map_err(|problem| ShowError::NoZone {
-                zone: id.clone(),
-                problem,
-            })?;
+        let no_zone = |problem| ShowError::NoZone {
+            zone: id.clone(),
+            problem,
+        };
+        let said = match snapshot.is_some() {
+            true => self.said_now(id),
+            false => self.said_name(id),
+        };
+        let Named {
+            apex, policy, kind, ..
+        } = said.map_err(no_zone)?;
+        if kind == Kind::NoRecords {
+            return Err(no_zone(String::from(
+                "it is a stub zone or a local root, which has no records to sign",
+            )));
+        }
         Ok(Facts {
             apex,
             policy,
+            kind,
             served: None,
         })
     }

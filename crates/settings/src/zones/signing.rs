@@ -43,6 +43,31 @@ pub struct Declared {
     pub policy: Option<SigningPolicy>,
     /// Whether the zone is turned on.
     pub enabled: bool,
+    pub kind: SigningKind,
+}
+
+/// What the kind of a zone says of its signing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SigningKind {
+    /// A primary, the one kind that this server signs.
+    Primary,
+    /// A secondary or a catalog zone, which serves records and is never signed here.
+    NeverSigned,
+    /// A stub zone or a local root, which is no zone with records to a client.
+    NoRecords,
+}
+
+impl SigningKind {
+    fn of(kind: &super::ZoneKind) -> Self {
+        use super::ZoneKind;
+        match kind {
+            ZoneKind::Primary => Self::Primary,
+            ZoneKind::Secondary(_) | ZoneKind::Catalog | ZoneKind::SecondaryCatalog(_) => {
+                Self::NeverSigned
+            }
+            ZoneKind::Stub(_) | ZoneKind::LocalRoot(_) => Self::NoRecords,
+        }
+    }
 }
 
 /// What the `zone.toml` with the text `text` at `meta` says of signing.
@@ -59,6 +84,7 @@ pub fn signing_in(text: &str, meta: &Path) -> Result<Declared, ConfigError> {
         apex: checked.apex().clone(),
         policy,
         enabled: checked.enabled(),
+        kind: SigningKind::of(checked.kind()),
     })
 }
 

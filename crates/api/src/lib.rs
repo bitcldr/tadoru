@@ -72,6 +72,7 @@ pub mod zone_local_root;
 pub mod zone_records;
 pub mod zone_refresh;
 pub mod zone_secondary;
+pub mod zone_signing;
 pub mod zone_update;
 pub mod zones;
 
@@ -126,6 +127,9 @@ pub struct ApiState {
     /// past the time of its read too, so many reads of zones cannot fill the threads of blocking
     /// work.
     pub looking: Arc<tokio::sync::Semaphore>,
+    /// How many reads of the signing of a zone may run at once: [`SIGNING_READS_AT_ONCE`]. Each one
+    /// waits for the lock of the write path on a blocking thread, past the time of its request too.
+    pub signing_reads: Arc<tokio::sync::Semaphore>,
     /// How many passwords may be hashed at once.
     ///
     /// argon2id asks for 19 MiB and about 100 milliseconds each time, on purpose.
@@ -655,6 +659,10 @@ pub const CHECKING_AT_ONCE: usize = WRITING_AT_ONCE / 2;
 /// one zone, may run at once on the threads of blocking work. A read that finds no place free does
 /// not wait: its `journal` reads `true`.
 pub const LOOKING_AT_ONCE: usize = 4;
+
+/// How many reads of the signing of a zone may run at once. One more waits for a place, in its own
+/// time.
+pub const SIGNING_READS_AT_ONCE: usize = 4;
 
 /// How many reads of the query log that its indexes do not answer alone run at once. On the
 /// longest names, one page of such a read took 86 to 200 milliseconds, and eight at once about 1.1
@@ -1484,6 +1492,7 @@ pub(crate) mod testing {
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
             looking: Arc::new(tokio::sync::Semaphore::new(LOOKING_AT_ONCE)),
+            signing_reads: Arc::new(tokio::sync::Semaphore::new(SIGNING_READS_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             comparing: difference::places(),
             narrowing: difference::places(),
@@ -1839,6 +1848,7 @@ pub(crate) mod testing {
             writing: Arc::new(tokio::sync::Semaphore::new(WRITING_AT_ONCE)),
             checking: Arc::new(tokio::sync::Semaphore::new(CHECKING_AT_ONCE)),
             looking: Arc::new(tokio::sync::Semaphore::new(LOOKING_AT_ONCE)),
+            signing_reads: Arc::new(tokio::sync::Semaphore::new(SIGNING_READS_AT_ONCE)),
             hashing: Arc::new(tokio::sync::Semaphore::new(HASHING_AT_ONCE)),
             comparing: difference::places(),
             narrowing: difference::places(),

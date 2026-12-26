@@ -1,16 +1,17 @@
 use std::sync::Arc;
 
 use settings::live::Live;
-use signer::KeyFileError;
 use state::HoldWord;
 
 use super::*;
+use crate::command::Payload;
+use crate::command::journal::updates::tests::generation;
 use crate::command::signing::guard::tests::{
     adopted, hold, id as zone, name, serve_signed, sign_live_for,
 };
 use crate::command::signing::lost::tests::lose;
 use crate::command::signing::start::tests::Fixture;
-use crate::command::tests::{ZONE_META, roots_of};
+use crate::command::tests::{ZONE_META, replace, roots_of};
 use crate::command::witness::restore_keys::tests::{Files, key};
 use crate::command::witness::tests::{NOW, started, state_root};
 
@@ -30,7 +31,11 @@ fn running(dir: &tempfile::TempDir, files: &Files) -> (ConfigManager, Arc<Live>)
 }
 
 fn shown(manager: &ConfigManager) -> SigningShown {
-    manager.zones().signing().shown(&zone(), GATE).unwrap()
+    manager
+        .zones()
+        .signing()
+        .shown(&zone(), GATE, None)
+        .unwrap()
 }
 
 /// Each file below `dir`, with its octets.
@@ -93,6 +98,7 @@ fn a_zone_that_waits_or_is_held_says_so() {
     let waits = shown(&manager);
     let reason = zone::Zone::WAITS_FOR_SIGNATURE.to_owned();
     assert_eq!(waits.state, ShownState::Waits(reason));
+    assert_eq!(waits.state.stop(), Some(SigningStop::WaitsForSignature));
     assert_eq!((waits.serials, waits.ds.len()), (None, 1));
     drop(manager);
 
@@ -106,7 +112,7 @@ fn a_zone_that_waits_or_is_held_says_so() {
         assert_eq!(held.ds.len(), 1);
     }
     let other = ZoneId::new("no-such-zone").unwrap();
-    let refused = stopped().zones().signing().shown(&other, GATE);
+    let refused = stopped().zones().signing().shown(&other, GATE, None);
     assert!(matches!(refused, Err(ShowError::NoZone { .. })));
 }
 
@@ -161,7 +167,243 @@ fn an_answer_with_no_facts_says_so() {
         matches!(&served.state, ShownState::Stopped(reason) if !reason.is_empty()),
         "{served:?}"
     );
+    assert_eq!(served.state.stop(), Some(SigningStop::SignedBefore));
     assert_eq!((served.hold, served.warnings), (None, vec![]));
+}
+
+/// Each reason that a rule of the signing writes gives its own code, and one of another rule gives
+/// `Other`, also where it names a word of these in its middle. Breaks: a word is compared with the
+/// whole reason; a word is looked for anywhere.
+#[test]
+fn each_stop_has_its_code() {
+    let of = |reason: &str| ShownState::Stopped(reason.to_owned()).stop().unwrap();
+    for (word, stop) in [
+        (STOP_HELD, SigningStop::Held),
+        (STOP_UNSIGNED, SigningStop::SignedBefore),
+        (STOP_LOST, SigningStop::Lost),
+        (STOP_OWED, SigningStop::Owed),
+        (STOP_FILES, SigningStop::Files),
+    ] {
+        assert_eq!(
+            of(&format!("{word}: secrets/dnssec/a/keys.toml: why")),
+            stop
+        );
+        assert_eq!(
+            of(&format!("a disk fault: {word}: why")),
+            SigningStop::Other
+        );
+    }
+    assert_eq!(of(NOT_SERVED), SigningStop::NotServed);
+    for state in [
+        ShownState::NotSigned,
+        ShownState::KeyReady,
+        ShownState::Signed,
+        ShownState::Held,
+    ] {
+        assert_eq!(state.stop(), None);
+    }
+}
+
+/// The answer waits while a writer holds the lock of the applier, so no change of keys is between
+/// its two renames. After the close of the manager there is no answer. Break: the read takes no lock.
+#[test]
+fn a_read_waits_for_the_writer() {
+    let dir = adopted(ZONE_META, &[]);
+    let (manager, _live) = running(&dir, &Files::new());
+    let held = crate::command::hold_applier_for_tests(&manager).unwrap();
+    let (sends, answers) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let manager = &manager;
+        scope.spawn(move || sends.send(shown(manager).state).unwrap());
+        let early = answers.recv_timeout(std::time::Duration::from_millis(200));
+        drop(held);
+        assert!(early.is_err(), "{early:?}");
+        assert_eq!(answers.recv().unwrap(), ShownState::NotSigned);
+    });
+    manager.close();
+    let closed = manager.zones().signing().shown(&zone(), GATE, None);
+    assert!(matches!(closed, Err(ShowError::Stopping)), "{closed:?}");
+}
+
+/// A read that gets the lock after its time opens no key file, and one in its time does. Break: the
+/// time is not asked behind the lock.
+#[test]
+fn a_read_past_its_time_opens_no_key_file() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::time::Duration;
+    let dir = adopted(ZONE_META, &[]);
+    let (manager, _live) = running(&dir, &Files::new());
+    let opened = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&opened);
+    let manager = crate::command::with_key_files(manager, move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        Err(KeyFileFault::Linked)
+    });
+    let read = |until| manager.zones().signing().shown(&zone(), GATE, Some(until));
+    let held = crate::command::hold_applier_for_tests(&manager).unwrap();
+    // The time is over before the lock is free, however late the worker comes. In all of that time but
+    // a moment, the worker waits for the lock.
+    let until = Instant::now() + Duration::from_secs(1);
+    let (asks, asked) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let late = scope.spawn(move || {
+            asks.send(()).unwrap();
+            read(until)
+        });
+        asked.recv().unwrap();
+        while Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        drop(held);
+        let late = late.join().unwrap();
+        assert!(matches!(late, Err(ShowError::Late)), "{late:?}");
+    });
+    assert_eq!(opened.load(Ordering::SeqCst), 0);
+    assert!(read(Instant::now() + Duration::from_secs(600)).is_ok());
+    assert_eq!(opened.load(Ordering::SeqCst), 1);
+}
+
+/// A `zone.toml` that takes no update, so a generation can change the files of the zone.
+const PLAIN: &str = "name = \"example.test\"\nkind = \"primary\"\n";
+
+/// `example.test` with no records of its own, as the kind and the lines of `rest` say.
+fn turned(rest: &str) -> Payload {
+    Payload::Batch(vec![
+        replace(
+            "zones/example-test/zone.toml",
+            &format!("name = \"{APEX}\"\n{rest}"),
+        ),
+        Payload::DeleteFile {
+            path: "zones/example-test/records.zone".into(),
+        },
+    ])
+}
+
+/// A secondary with no copy yet and a catalog zone are not signed, and no key file of one is read. A stop
+/// with a cause of the signing is shown with its code, also behind another stop, and the hold of the name
+/// comes before both. A secondary gets that stop once its copy loads, so with no copy it has only the stop
+/// for the missing copy. With the server stopped, nothing stops the zone. Breaks: a missing copy is a stop
+/// of the signing; the kind hides each stop; only the first stop counts; the kind is not asked before the
+/// key file; the kind comes before the hold.
+#[test]
+fn a_zone_that_is_never_signed_here_says_so() {
+    let kinds = [
+        "kind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n",
+        "kind = \"catalog\"\n",
+    ];
+    for kind in kinds {
+        let dir = adopted(PLAIN, &[]);
+        let files = Files::new();
+        let (manager, _live) = running(&dir, &files);
+        generation(&manager, "turned", turned(kind), NOW + 20);
+        drop(manager);
+        files.put(&zone(), &key(APEX).0);
+        for step in ["plain", "served", "held"] {
+            match step {
+                "served" => serve_signed(&dir, APEX),
+                "held" => hold(&dir, APEX),
+                _ => {}
+            }
+            let (server, _live) = running(&dir, &files);
+            let stopped = with(ConfigManager::open(&roots_of(&dir)).unwrap(), &files);
+            files.calls.lock().unwrap().clear();
+            let (online, offline) = (shown(&server), shown(&stopped));
+            let stop = online.state.stop();
+            let is_stopped = step == "served" && kind.contains("catalog");
+            let expected = is_stopped.then_some(SigningStop::SignedBefore);
+            assert_eq!(stop, expected, "{kind} {step}: {online:?}");
+            match step {
+                "plain" => assert_eq!(online.state, ShownState::NotSigned, "{kind}"),
+                "served" if !is_stopped => assert_eq!(online.state, ShownState::NotSigned),
+                "held" => assert_eq!(online.state, ShownState::Held, "{kind}"),
+                _ => {}
+            }
+            let is_held = step == "held";
+            let state = match is_held {
+                true => ShownState::Held,
+                false => ShownState::NotSigned,
+            };
+            assert_eq!(offline.state, state, "{kind} {step}");
+            for answer in [online, offline] {
+                assert_eq!(answer.hold.is_some(), is_held, "{kind} {step}");
+                assert_eq!((answer.keys.len(), answer.ds.len()), (0, 0), "{kind}");
+                assert_eq!((answer.key_fault, answer.serials), (None, None), "{kind}");
+            }
+            let calls = files.calls.lock().unwrap().clone();
+            assert!(
+                calls.iter().all(|call| !call.starts_with("read")),
+                "{calls:?}"
+            );
+        }
+    }
+    let stop = |kind, reason: &str| {
+        let facts = Facts {
+            apex: name(APEX),
+            policy: None,
+            kind,
+            served: Some(Served {
+                stopped: Some(reason.to_owned()),
+                is_signed: false,
+                serials: (Serial::new(1), Serial::new(1)),
+                expire: 1,
+            }),
+        };
+        state_of(&facts, false, false)
+    };
+    let before = format!("{STOP_UNSIGNED}: why");
+    let both = crate::command::witness::with_witness_stop(zone::Zone::UNLOADED, &before);
+    assert_eq!(stop(Kind::NeverSigned, &both), ShownState::Stopped(before));
+    assert_eq!(
+        stop(Kind::NeverSigned, zone::Zone::UNLOADED),
+        ShownState::NotSigned
+    );
+}
+
+/// A zone that a running server no longer holds is not there, though an older generation holds it. With
+/// the server stopped, that generation still says its name. A stub zone is not there on either way. A zone
+/// that is turned off keeps its answer. Break: a running server asks the older generations.
+#[test]
+fn a_deleted_zone_is_not_there_while_a_server_runs() {
+    let ask = |manager: &ConfigManager| manager.zones().signing().shown(&zone(), GATE, None);
+    let gone = |answer: Result<SigningShown, ShowError>| {
+        assert!(
+            matches!(answer, Err(ShowError::NoZone { .. })),
+            "{answer:?}"
+        );
+    };
+    let files = Files::new();
+    let dir = adopted(PLAIN, &[]);
+    let (manager, _live) = running(&dir, &files);
+    let off = replace(
+        "zones/example-test/zone.toml",
+        &format!("enabled = false\n{PLAIN}"),
+    );
+    generation(&manager, "off", off, NOW + 20);
+    assert_eq!(ask(&manager).unwrap().state, ShownState::NotSigned);
+    let deleted = ["zone.toml", "records.zone"].map(|file| Payload::DeleteFile {
+        path: format!("zones/example-test/{file}").into(),
+    });
+    generation(
+        &manager,
+        "deleted",
+        Payload::Batch(deleted.into()),
+        NOW + 30,
+    );
+    gone(ask(&manager));
+    drop(manager);
+    let stopped = with(ConfigManager::open(&roots_of(&dir)).unwrap(), &files);
+    assert_eq!(ask(&stopped).unwrap().apex, name(APEX));
+
+    let dir = adopted(PLAIN, &[]);
+    let (manager, _live) = running(&dir, &files);
+    let stub = turned("kind = \"stub\"\nprimaries = [\"192.0.2.53\"]\n");
+    generation(&manager, "stub", stub, NOW + 20);
+    gone(ask(&manager));
+    drop(manager);
+    gone(ask(&with(
+        ConfigManager::open(&roots_of(&dir)).unwrap(),
+        &files,
+    )));
 }
 
 /// A zone that serves a signed version shows the served serial beside the one of its source. The
@@ -212,7 +454,7 @@ fn each_warning_stands_at_its_bound() {
     let all = manager
         .zones()
         .signing()
-        .shown(&zone(), Clock::Assumed)
+        .shown(&zone(), Clock::Assumed, None)
         .unwrap();
     assert_eq!(
         all.warnings,
