@@ -291,19 +291,71 @@ async fn a_set_above_a_bound_is_missing() {
     }
 }
 
+/// Two keys with one tag.
+fn twins() -> (Signed, Signed) {
+    let mut by_tag: HashMap<u16, Signed> = HashMap::new();
+    loop {
+        let next = key();
+        if let Some(one) = by_tag.remove(&next.dnskey.key_tag()) {
+            return (one, next);
+        }
+        by_tag.insert(next.dnskey.key_tag(), next);
+    }
+}
+
+/// The first SOA is judged again with the keys of the server, and one of them makes that scan stop
+/// at its bound before the old key. What the first scan found stays.
+/// Breaks: the second judgment takes the place of the first. The end of the first one counts.
+#[tokio::test]
+async fn an_old_signer_of_the_first_soa_stays() {
+    let (own, twin) = twins();
+    let old = key();
+    let records = vec![soa(APEX)];
+    let mut signatures: Vec<_> = (0..4)
+        .map(|at| own.signature(records.clone(), 3_600 + at))
+        .collect();
+    signatures.push(old.signature(records.clone(), 3_600));
+    let keys = signed(key_records(&[&own, &twin, &old]), &[&own]);
+    let server = Server::default().holds(APEX, [records, signatures, keys].concat());
+    let reply = ask(&plain(server).await, &[&own, &old]).await;
+    let first = reply.soa[0].as_ref().expect("an answer");
+    assert!(first.keys.contains(&old.dnskey) && first.keys.contains(&own.dnskey));
+    assert_eq!((first.keys.len(), first.ended), (2, false));
+    let second = reply.soa[1].as_ref().expect("an answer");
+    assert_eq!((second.keys.len(), second.ended), (1, false));
+}
+
+/// Where the DNSKEY answer is lost or too large, the signers are those of the question alone, and
+/// the reply has no set, so a reader can tell.
+/// Break: a set above the bound still gives its keys.
+#[tokio::test]
+async fn with_no_key_set_the_signers_are_those_of_the_question() {
+    let (own, other) = (key(), key());
+    let others: Vec<Signed> = (0..15).map(|_| key()).collect();
+    let mut keys = vec![&own, &other];
+    keys.extend(&others);
+    let large = zone(&keys, &[&own, &other]);
+    let small = zone(&[&own, &other], &[&own, &other]);
+    let lost = move |_, query: &Message<'_>| {
+        let is_lost = query.questions[0].qtype == RecordType::DNSKEY;
+        (!is_lost).then(|| small.reply(query))
+    };
+    for server in [plain(large).await, scripted(Box::new(lost)).await] {
+        let reply = ask(&server, &[&own]).await;
+        assert_eq!(reply.keys, KeysReply::Missing);
+        for soa in &reply.soa {
+            assert!(by(soa.as_ref(), &[&own]), "{soa:?}");
+        }
+        assert!(by(reply.denial.as_ref(), &[&own]), "{reply:?}");
+    }
+}
+
 /// Five signatures by a key that shares its tag with another one need ten calls, and one set has
 /// eight. The signer that was found stays, and the answer says that the scan did not end.
 /// Break: a scan that was cut reads as one that ended.
 #[tokio::test]
 async fn a_scan_that_did_not_end_says_so() {
-    let mut by_tag: HashMap<u16, Signed> = HashMap::new();
-    let (one, two) = loop {
-        let next = key();
-        if let Some(one) = by_tag.remove(&next.dnskey.key_tag()) {
-            break (one, next);
-        }
-        by_tag.insert(next.dnskey.key_tag(), next);
-    };
+    let (one, two) = twins();
     let records = vec![soa(APEX)];
     let signatures = (0..5).map(|at| one.signature(records.clone(), 3_600 + at));
     let server = [records.clone(), signatures.collect()].concat();

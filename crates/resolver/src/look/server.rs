@@ -70,8 +70,10 @@ pub enum Heard {
 pub struct SignedBy<T> {
     pub what: T,
     pub keys: Vec<Dnskey<'static>>,
-    /// Whether each signature was tried with each key that fits it. If so, a key of the question
-    /// signed. If not, the answer confirms nothing, and the keys that were found still count.
+    /// Whether each signature was tried with each key that fits it, of the question and of
+    /// [`KeysReply::Set`]. If so, a key of the question signed. If not, the answer confirms nothing,
+    /// and the keys that were found still count. Where the reply has no such set, a key that only
+    /// this server has can have signed too.
     pub ended: bool,
 }
 
@@ -92,7 +94,8 @@ pub struct ServerReply {
     pub heard: Heard,
     /// Whether the clock was confirmed at each judgment. If not, no signature counts.
     pub clock: bool,
-    /// Whether no later reply of this server comes.
+    /// Whether no later reply of this server comes. A reader joins all replies of a server, because
+    /// the last one can lack what an earlier one had where the look failed in between.
     pub last: bool,
     pub soa: [Option<SignedBy<Serial>>; 2],
     pub keys: KeysReply,
@@ -219,7 +222,8 @@ impl Look {
                     reply.keys = KeysReply::Set(signed.with(held.clone()));
                 }
                 // A key that only this server has can sign the SOA too.
-                reply.soa[0] = self.soa(first, &held, &mut reply.clock).await;
+                let again = self.soa(first, &held, &mut reply.clock).await;
+                reply.soa[0] = joined(reply.soa[0].take(), again);
             }
         }
         if !self.deliver(reply.clone()).await {
@@ -368,6 +372,24 @@ impl SignedBy<()> {
             ended: self.ended,
         }
     }
+}
+
+/// Two judgments of one SOA, the second with more keys. A key that the first one found stays, also
+/// where a bound, the time or the clock ended the second one before it came to that key.
+fn joined(
+    first: Option<SignedBy<Serial>>,
+    second: Option<SignedBy<Serial>>,
+) -> Option<SignedBy<Serial>> {
+    let Some(mut all) = first else {
+        return second;
+    };
+    all.ended = second.as_ref().is_some_and(|second| second.ended);
+    for key in second.into_iter().flat_map(|second| second.keys) {
+        if !all.keys.contains(&key) {
+            all.keys.push(key);
+        }
+    }
+    Some(all)
 }
 
 /// How far one question came.
