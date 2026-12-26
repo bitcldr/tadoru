@@ -2726,7 +2726,8 @@ mod dnssec {
                     )
                     .await
             };
-            let heard = heard_while_held(&dcs, "corp", RecordType::DNSKEY, members, fetch).await;
+            let heard =
+                heard_while_held(&dcs, "corp", RecordType::DNSKEY, members, Box::pin(fetch)).await;
             assert_eq!(heard, members, "{trigger:?}");
             // The question itself: one query at the first exchange of work that nobody
             // waits on. A group of a question that a client waits on is not counted here,
@@ -2794,7 +2795,8 @@ mod dnssec {
                     )
                     .await
             };
-            let heard = heard_while_held(&dcs, "lab.corp", RecordType::DS, members, fetch).await;
+            let heard =
+                heard_while_held(&dcs, "lab.corp", RecordType::DS, members, Box::pin(fetch)).await;
             assert_eq!(heard, members, "{trigger:?}");
         }
     }

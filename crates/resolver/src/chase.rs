@@ -296,6 +296,9 @@ pub struct Chase {
     /// The proof that decides the item under judgement. It counts when `judge` stores the item.
     /// A Need before that drops it, so a chase that goes on counts each item once.
     tally: Option<Tally>,
+    /// The checks of sets of the item under judgement that failed, so a chase that goes on after
+    /// the question of another signer does not spend them again.
+    failed_checks: Vec<FailedCheck>,
     /// What decided the item under judgement, which `judge_anew` takes.
     by: Option<Box<DecidedBy>>,
     /// Whether the chase says what decided each item ([`Chase::with_decider`]).
@@ -486,6 +489,17 @@ type Judgement = (Validation, Option<Ttl>, Evidence);
 /// A denial proof as `dns_dnssec_proofs_total` labels it: the records and the outcome.
 type Tally = (&'static str, &'static str);
 
+/// A set whose signatures by one zone, or whose wildcard proof, failed the check with `keys`.
+#[derive(Debug)]
+struct FailedCheck {
+    set: RecordSet,
+    /// The keys that checked it. Newer keys of the same zone check the set again.
+    keys: Arc<ZoneKeys>,
+    state: Validation,
+    /// The wildcard proof that failed, for its count.
+    tally: Option<Tally>,
+}
+
 type Checked<'e> = (Proof, Arc<ZoneKeys>, Instant, Vec<&'e RecordSet>);
 
 /// Why a step cannot finish yet.
@@ -593,6 +607,7 @@ impl Chase {
             pending: None,
             budget: CryptoBudget::default(),
             tally: None,
+            failed_checks: Vec::new(),
             by: None,
             names_decider: false,
             copy: None,
@@ -920,6 +935,7 @@ impl Chase {
             by: self.by.take(),
         };
         self.judged[index] = Some((judged.clone(), now));
+        self.failed_checks.clear();
         Ok(judged)
     }
 
@@ -984,6 +1000,12 @@ impl Chase {
             Zone::Inside(_) => return Ok(alone(Validation::Bogus(Fault::SignerOutside))),
             other => return Ok(alone(unsigned_state(&other))),
         };
+        let known = (self.failed_checks.iter())
+            .find(|failed| Arc::ptr_eq(&failed.keys, &keys) && failed.set == *set);
+        if let Some(failed) = known {
+            self.tally = failed.tally;
+            return Ok(alone(failed.state));
+        }
         // The key set that proved its own zone passed its check there.
         let checked = (self.own_checked.as_deref())
             .filter(|(own, _)| own == set && signer == set.name())
@@ -993,7 +1015,11 @@ impl Chase {
             Ok,
         ) {
             Ok(verified) => verified,
-            Err(unverified) => return Ok(alone(fault_state(unverified, trust.wall))),
+            Err(unverified) => {
+                let state = fault_state(unverified, trust.wall);
+                self.note_failed_check(set, &keys, state);
+                return Ok(alone(state));
+            }
         };
         let mut ttl = verified.ttl;
         let mut proof = Evidence::default();
@@ -1011,7 +1037,11 @@ impl Chase {
             self.tally = Some(tally_of(signer, &evidence, &checked));
             let (checked, used) = match checked {
                 Ok(proved) => proved,
-                Err(failure) => return Ok(alone(failed(failure, trust.wall))),
+                Err(failure) => {
+                    let state = failed(failure, trust.wall);
+                    self.note_failed_check(set, &keys, state);
+                    return Ok(alone(state));
+                }
             };
             // The sets are NSEC and NSEC3 sets of the evidence, so `Evidence::new` takes them. An
             // empty proof here would send the answer with AD set and no proof, as before this rule.
@@ -1031,6 +1061,17 @@ impl Chase {
             Some(cap(ttl, expires_at, now, trust.wall)),
             proof,
         ))
+    }
+
+    /// Keep that the check of `set` with `keys` failed with `state`, with the proof that `tally`
+    /// counts where one failed, until the item under judgement is stored.
+    fn note_failed_check(&mut self, set: &RecordSet, keys: &Arc<ZoneKeys>, state: Validation) {
+        self.failed_checks.push(FailedCheck {
+            set: set.clone(),
+            keys: Arc::clone(keys),
+            state,
+            tally: self.tally,
+        });
     }
 
     /// A set with no signature: its zone decides. A CNAME that a DNAME of this answer made carries

@@ -2624,6 +2624,57 @@ fn a_wildcard_proof_counts_once_for_its_set() {
     });
 }
 
+/// A signature of the root that fails is checked once, although the chase goes on after each question
+/// for the chain of the second signer, whose good signature makes the set Secure. The controls: the
+/// good signature alone fails no check, and the bad one alone fails one. Break: the failure is not
+/// kept, which checks the bad signature again after each question.
+#[test]
+fn a_failed_signer_is_checked_once() {
+    let mut world = World::new();
+    let bad = || {
+        signatures_of(
+            &world.root,
+            vec![record("www.example", RData::A([192, 0, 2, 99].into()))],
+        )
+    };
+    let good = || world.example.sign(vec![a("www.example")]);
+    let unsigned = || vec![a("www.example")];
+    let cases = [
+        (
+            "bad, then good",
+            [unsigned(), bad(), signatures_of(&world.example, unsigned())].concat(),
+            1,
+            true,
+        ),
+        ("good alone", good(), 0, true),
+        ("bad alone", [unsigned(), bad()].concat(), 1, false),
+    ];
+    for (case, answers, failures, secure) in cases {
+        let reply = message(
+            "www.example",
+            RecordType::A,
+            Rcode::NOERROR,
+            answers,
+            vec![],
+        );
+        let asked = question("www.example", RecordType::A);
+        // Each case has a store of its own, which knows no zone yet.
+        world.chain = Chain::default();
+        let mut chase = Chase::new(&reply, &asked, Speaker::Resolver);
+        let (Chased::Done(verdict), asked) = world.run(&mut chase, None) else {
+            panic!("{case}: the chase did not end");
+        };
+        // The second signer needs the DS set and the keys of its zone.
+        assert_eq!(asked.len(), if secure { 3 } else { 1 }, "{case}: {asked:?}");
+        assert_eq!(
+            verdict.validation == Validation::Secure,
+            secure,
+            "{case}: {verdict:?}"
+        );
+        assert_eq!(chase.into_budget().failures(), failures, "{case}");
+    }
+}
+
 /// A wildcard answer is Secure only with the proof that no closer name exists.
 #[test]
 fn a_wildcard_answer_needs_its_proof() {
