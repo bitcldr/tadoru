@@ -227,6 +227,25 @@ fn writes(witness: &crate::SerialWitness) -> Vec<(&'static str, Write)> {
     };
     let bases = || JournalBases::new(Revision::new(4));
     vec![
+        (
+            "begin_act",
+            Box::new(move |store: &ControlStore| {
+                let act = crate::NewAct {
+                    action: crate::ActAction::CacheFlush,
+                    object: Some("all"),
+                    detail: None,
+                    by: crate::control::tests::tester(),
+                    now,
+                };
+                store.begin_act(&act).map(drop)
+            }) as Write,
+        ),
+        (
+            "end_act",
+            Box::new(move |store: &ControlStore| {
+                store.end_act(crate::control::acts::tests::act_id(1), Ok(()), now)
+            }) as Write,
+        ),
         ("record", {
             let api = api.clone();
             Box::new(move |store: &ControlStore| {
@@ -554,7 +573,7 @@ fn every_write_of_the_ledger_behind_a_writer_in_the_queue_fails_at_its_deadline(
             (name, write, dir, store, before)
         })
         .collect();
-    assert_eq!(cases.len(), 31, "the table holds every write of the ledger");
+    assert_eq!(cases.len(), 33, "the table holds every write of the ledger");
     let (release, holder) = held_queue();
     // Each write on a thread of its own, so the short ones wait together. The long ones take the
     // long slot one after another.
@@ -595,7 +614,12 @@ fn every_write_of_the_ledger_behind_a_writer_in_the_queue_fails_at_its_deadline(
         let (_, _, dir, _, before) = cases.iter().find(|case| case.0 == name).unwrap();
         everything(dir.path()) != *before
     };
-    for name in ["record_attempt", "record_highest", "record_journal"] {
+    for name in [
+        "begin_act",
+        "record_attempt",
+        "record_highest",
+        "record_journal",
+    ] {
         assert!(landed(name), "{name} landed");
     }
 }

@@ -539,6 +539,7 @@ fn session(state: &crate::ApiState) -> String {
                     expires_at: tadoru_core::UnixSeconds::new(now + 600),
                 },
                 &verifier,
+                None
             )
             .unwrap()
     );

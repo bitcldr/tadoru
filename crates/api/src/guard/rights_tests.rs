@@ -539,7 +539,7 @@ async fn the_read_of_the_session_checks_its_row() {
         expires_at: UnixSeconds::new(now + 600),
     };
     let verifier = tester.verifier.clone().unwrap();
-    assert!(state.auth.start_session(&row, &verifier).unwrap());
+    assert!(state.auth.start_session(&row, &verifier, None).unwrap());
     let router = crate::testing::router(state, Door::Api);
     let cookie = format!("{}={}", crate::auth::cookie_name(Door::Api), whole.expose());
     let read = Request::builder()

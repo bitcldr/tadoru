@@ -354,10 +354,15 @@ pub(super) async fn delete_account(
 /// A write, so it waits for another writer like every other write to this store.
 /// The answer is the store's, and a blocking task that did not run is a
 /// failure to end the session rather than a session that ended.
-pub(super) async fn forgetting(state: &ApiState, id: &str) -> Result<bool, state::StoreError> {
+pub(super) async fn forgetting(
+    state: &ApiState,
+    id: &str,
+    client: Option<std::net::IpAddr>,
+) -> Result<bool, state::StoreError> {
     let auth = std::sync::Arc::clone(&state.auth);
     let id = id.to_string();
-    match tokio::task::spawn_blocking(move || auth.forget_session(&id)).await {
+    let now = tadoru_core::UnixSeconds::new(now_seconds());
+    match tokio::task::spawn_blocking(move || auth.forget_session(&id, client, now)).await {
         Ok(answer) => answer,
         Err(error) => Err(state::StoreError::Failed {
             operation: "ending a session",

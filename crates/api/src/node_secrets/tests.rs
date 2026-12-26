@@ -219,6 +219,7 @@ fn session(state: &ApiState, door: crate::Door) -> String {
                     expires_at: UnixSeconds::new(now + 600),
                 },
                 &verifier,
+                None
             )
             .unwrap()
     );

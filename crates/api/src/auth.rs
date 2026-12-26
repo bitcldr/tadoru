@@ -2139,7 +2139,7 @@ mod tests {
         assert!(
             state
                 .auth
-                .start_session(&row, tester.verifier.as_deref().unwrap())
+                .start_session(&row, tester.verifier.as_deref().unwrap(), None)
                 .unwrap()
         );
         let cookie = format!("{COOKIE}={}", whole.expose());

@@ -21,6 +21,8 @@ use crate::error::StoreError;
 use crate::open::Migration;
 use crate::part_lock::{PartLock, Taken};
 
+mod acts;
+pub use acts::{Act, ActAction, ActId, ActOutcome, NewAct};
 mod catalog_rows;
 pub use catalog_rows::CatalogMarks;
 pub(crate) mod check;
@@ -162,7 +164,7 @@ fn not_a_record_change(id: &CommandId) -> Result<(), StoreError> {
 }
 
 /// Cut text to a length, on a character boundary.
-fn truncated(text: &str, limit: usize) -> String {
+pub(crate) fn truncated(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_string();
     }
@@ -505,6 +507,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 27,
         statements: given::MIGRATION_27,
+    },
+    // The acts that are no command and lie in no store of their own.
+    Migration {
+        version: 28,
+        statements: acts::MIGRATION_28,
     },
 ];
 
@@ -2830,6 +2837,11 @@ mod hooks {
         _: &Path,
         _: tadoru_core::CommandState,
     ) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn act_fails(_: &Path) -> Result<(), StoreError> {
         Ok(())
     }
 

@@ -214,11 +214,11 @@ fn archives_before_15_come_in_as_they_were() {
                 .contains("the test stops the publication here")
         );
         let installed = state::ControlStore::open_read_only(root)
-            .unwrap_or_else(|error| panic!("the ledger in place is at 27 ({version}): {error}"));
+            .unwrap_or_else(|error| panic!("the ledger in place is at 28 ({version}): {error}"));
         assert_eq!(stamps_in(&installed, "old"), [Some(stamp); 3], "{version}");
         drop(installed);
         restore(&roots, &archive, None, true, "0.1.0").unwrap();
-        assert_eq!(version_of(root), 27, "{version}");
+        assert_eq!(version_of(root), 28, "{version}");
         assert_eq!(stamps(root, "old"), [Some(stamp); 3], "{version}");
         let first = first_process(root, &["old"]);
         let expected = if stamp.is_some() { (0, 3) } else { (3, 0) };
@@ -380,7 +380,7 @@ fn an_archive_at_12_comes_in_and_the_ticks_take_its_old_rows_after_the_hold() {
     let root = &roots.state.path;
     let archive = archive_at(dir.path(), &roots, 12, None, AT_12);
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    assert_eq!(version_of(root), 27);
+    assert_eq!(version_of(root), 28);
     let revisions = count(root, "revision IS NOT NULL");
     assert!(revisions > 1, "the adoption and the sweep with a revision");
     let prune = "revision IS NULL AND origin IN ('dynamic-update', 'acme', 'aging')";
@@ -555,7 +555,7 @@ fn an_archive_of_a_ledger_with_no_facts_restores() {
     assert!(before.how.is_some(), "the control: {before:?}");
     let archive = archive_at(dir.path(), &roots, 26, None, "");
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    assert_eq!(version_of(root), 27);
+    assert_eq!(version_of(root), 28);
     let control = state::ControlStore::open(root).unwrap();
     // By its id, because the list of the audit does not read the short rows that the archive holds.
     let kept = control
@@ -568,4 +568,108 @@ fn an_archive_of_a_ledger_with_no_facts_restores() {
     );
     assert_eq!((kept.id, kept.origin), (row.id, row.origin));
     assert_eq!(control.given(&id).unwrap(), Some(state::Given::default()));
+}
+
+/// Write an act that began, and a login of `account` as the session `session`.
+#[cfg(debug_assertions)]
+fn act_and_login(root: &Path, account: &str, session: &str) {
+    let control = state::ControlStore::open(root).unwrap();
+    let begun = control.begin_act(&state::NewAct {
+        action: state::ActAction::CacheFlush,
+        object: Some(session),
+        detail: None,
+        by: &tadoru_core::Acting::server(),
+        now: UnixSeconds::new(100),
+    });
+    assert!(begun.unwrap().is_some());
+    let auth = state::AuthStore::open(root).unwrap();
+    let row = state::Session {
+        id: session.to_string(),
+        verifier: String::from("hashed"),
+        account: account.to_string(),
+        csrf: String::from("forgery"),
+        created_at: UnixSeconds::new(100),
+        expires_at: UnixSeconds::new(i64::MAX),
+    };
+    assert!(auth.start_session(&row, "held", None).unwrap());
+}
+
+/// The acts come with the ledger of the archive, and the acts of the sessions with its accounts. Where
+/// the accounts stay sealed, those of the node stay, with its sessions. The restore ends the sessions of
+/// the archive and writes no row for them, an act that began stays so, and the number of a row that went
+/// is not given again. Break: leave a table out of the copy, write a row for each session that the
+/// restore ends, or start the numbers again.
+#[cfg(debug_assertions)]
+#[test]
+fn a_restore_takes_the_acts_with_the_part_that_holds_them() {
+    for sealed in [false, true] {
+        let (dir, roots) = adopted();
+        let root = &roots.state.path;
+        let passphrase = dir.path().join("passphrase");
+        std::fs::write(&passphrase, "a long enough passphrase\n").unwrap();
+        let bob = state::AuthStore::open(root)
+            .unwrap()
+            .create_account(
+                "bob",
+                tadoru_core::Role::Operator,
+                None,
+                Some("held"),
+                &tadoru_core::Acting::cli("test", "test"),
+                UnixSeconds::new(100),
+            )
+            .unwrap();
+        act_and_login(root, &bob.id, "in-the-archive");
+        act_and_login(root, &bob.id, "gone");
+        let gone = rusqlite::Connection::open(root.join(state::STATE_FILE))
+            .unwrap()
+            .execute_batch(
+                "DELETE FROM acts WHERE object = 'gone';
+                 DELETE FROM session_acts WHERE detail = 'gone';",
+            );
+        gone.unwrap();
+        let archive = dir.path().join("backup.tar.gz");
+        let secret = sealed.then_some(passphrase.as_path());
+        backup(&roots, Some(archive.clone()), false, secret, "0.1.0").unwrap();
+        act_and_login(root, &bob.id, "after-the-archive");
+
+        restore(&roots, &archive, None, true, "0.1.0").unwrap();
+        let control = state::ControlStore::open(root).unwrap();
+        let acts = control.acts(10).unwrap();
+        assert_eq!(acts.len(), 1, "sealed {sealed}: {acts:?}");
+        assert_eq!(acts[0].object.as_deref(), Some("in-the-archive"));
+        assert_eq!(acts[0].outcome, state::ActOutcome::Started);
+        drop(control);
+
+        let auth = state::AuthStore::open(root).unwrap();
+        let mut logins: Vec<_> = auth
+            .session_acts(10)
+            .unwrap()
+            .into_iter()
+            .map(|act| (act.action, act.detail.unwrap()))
+            .collect();
+        logins.reverse();
+        let mut wanted = vec!["in-the-archive"];
+        wanted.extend(sealed.then_some("after-the-archive"));
+        let wanted: Vec<_> = wanted
+            .into_iter()
+            .map(|session| (String::from("login"), session.to_string()))
+            .collect();
+        assert_eq!(logins, wanted, "sealed {sealed}");
+        let stands = auth.session("in-the-archive").unwrap().is_some();
+        assert_eq!(stands, sealed, "the sessions of the node stay alone");
+        drop(auth);
+
+        act_and_login(root, &bob.id, "the-next");
+        let next = state::ControlStore::open(root).unwrap().acts(1).unwrap();
+        assert_eq!(next[0].seq, 3, "sealed {sealed}: the number of an act");
+        let next = state::AuthStore::open(root)
+            .unwrap()
+            .session_acts(1)
+            .unwrap();
+        let wanted = if sealed { 4 } else { 3 };
+        assert_eq!(
+            next[0].seq, wanted,
+            "sealed {sealed}: the number of a login"
+        );
+    }
 }

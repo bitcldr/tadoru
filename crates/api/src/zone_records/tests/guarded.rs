@@ -82,6 +82,7 @@ pub(super) fn session(state: &crate::ApiState) -> String {
                 expires_at: UnixSeconds::new(now + 600),
             },
             &verifier,
+            None,
         )
         .unwrap();
     assert!(started);

@@ -379,6 +379,37 @@ pub(super) fn activation_fails(
     }
 }
 
+/// The ledgers whose writes of `acts` fail, set by [`ControlStore::fail_acts_for_tests`].
+static FAIL_ACTS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+impl ControlStore {
+    /// Each write of `acts` of this ledger fails while `fails`, as a full disk fails it.
+    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+    pub fn fail_acts_for_tests(&self, fails: bool) {
+        let mut failing = FAIL_ACTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        failing.retain(|path| path != &self.path);
+        if fails {
+            failing.push(self.path.clone());
+        }
+    }
+}
+
+/// The failure that [`ControlStore::fail_acts_for_tests`] asked for on the ledger at `path`.
+pub(super) fn act_fails(path: &Path) -> Result<(), StoreError> {
+    let failing = FAIL_ACTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match failing.iter().any(|failing| failing == path) {
+        true => Err(StoreError::Failed {
+            operation: "recording an act",
+            problem: String::from("a test fails the writes of the acts"),
+        }),
+        false => Ok(()),
+    }
+}
+
 thread_local! {
     /// Set by [`ControlStore::fail_next_close_for_tests`]: the next close on this thread fails.
     static FAIL_NEXT_CLOSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

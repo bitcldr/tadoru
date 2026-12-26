@@ -256,7 +256,7 @@ fn a_build_of_migration_19_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::PartFromTheFuture {
-                found: 27,
+                found: 28,
                 known: 19,
                 ..
             })
@@ -268,7 +268,7 @@ fn a_build_of_migration_19_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::PartFromTheFuture {
-                found: 27,
+                found: 28,
                 known: 21,
                 ..
             })

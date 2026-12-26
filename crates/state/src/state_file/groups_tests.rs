@@ -57,7 +57,7 @@ fn as_version_2(root: &Path) {
     run(
         root,
         &format!(
-            "{} UPDATE schema_parts SET version = 2 WHERE part = 'auth';",
+            "{} DROP TABLE session_acts; UPDATE schema_parts SET version = 2 WHERE part = 'auth';",
             drops.concat()
         ),
     );
@@ -151,7 +151,7 @@ fn a_file_of_the_version_before_is_brought_up() {
     accounts_tests::with_a_session(root.path(), "alice");
     as_version_1(root.path());
     drop(open_at_start(root.path(), &mut |_| {}).unwrap());
-    assert_eq!(version_of(&root.path().join(FILE)), (3, 4));
+    assert_eq!(version_of(&root.path().join(FILE)), (4, 4));
     let store = command_store(root.path()).unwrap();
     assert!(store.session("alice-session").unwrap().is_some());
     assert_eq!(store.account_changes(10).unwrap().len(), 1);
@@ -177,7 +177,7 @@ fn an_archive_of_the_version_before_restores() {
     let new = tempfile::tempdir().unwrap();
     restored(new.path(), &archive);
     drop(open_at_start(new.path(), &mut |_| {}).unwrap());
-    assert_eq!(version_of(&new.path().join(FILE)), (3, 4));
+    assert_eq!(version_of(&new.path().join(FILE)), (4, 4));
     add_a_group(new.path());
     assert_the_group(new.path());
 }
@@ -189,7 +189,7 @@ fn the_groups_live_through_a_restore_and_a_salvage() {
     let root = root_with_a_group();
     let directory = tempfile::tempdir().unwrap();
     let archive = archive_of(root.path(), directory.path());
-    assert_eq!(version_of(&archive), (3, 4));
+    assert_eq!(version_of(&archive), (4, 4));
     accounts_can_restore(&archive).unwrap();
     let new = tempfile::tempdir().unwrap();
     restored(new.path(), &archive);
@@ -218,7 +218,7 @@ fn a_step_that_stops_in_its_middle_leaves_the_version_before() {
     assert_eq!(version_of(&root.path().join(FILE)), (1, 0));
     run(root.path(), "DROP INDEX zone_rights_by_group");
     drop(open_at_start(root.path(), &mut |_| {}).unwrap());
-    assert_eq!(version_of(&root.path().join(FILE)), (3, 4));
+    assert_eq!(version_of(&root.path().join(FILE)), (4, 4));
 }
 
 /// A state file of version 2 that lost one of the new tables is refused at the door, by the open of
@@ -362,7 +362,7 @@ fn a_row_of_the_version_before_has_no_facts() {
     };
     for root in [root.path(), new.path()] {
         drop(open_at_start(root, &mut |_| {}).unwrap());
-        assert_eq!(version_of(&root.join(FILE)), (3, 4));
+        assert_eq!(version_of(&root.join(FILE)), (4, 4));
         assert_eq!(first_change(root), expected);
     }
 }

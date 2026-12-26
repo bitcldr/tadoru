@@ -296,7 +296,7 @@ async fn the_session_read_takes_a_live_session_cookie_alone() {
         expires_at: UnixSeconds::new(now),
     };
     let verifier = tester.verifier.clone().unwrap();
-    assert!(state.auth.start_session(&row, &verifier).unwrap());
+    assert!(state.auth.start_session(&row, &verifier, None).unwrap());
     let bearer = format!("Bearer {}", crate::testing::TOKEN);
     for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
         let name = auth::cookie_name(door);
@@ -471,6 +471,7 @@ async fn a_viewer_can_log_out_and_keep_their_own_tokens() {
                 expires_at: UnixSeconds::new(now + 600),
             },
             &verifier,
+            None
         )
         .unwrap()
     );
@@ -490,6 +491,16 @@ async fn a_viewer_can_log_out_and_keep_their_own_tokens() {
         "a viewer cannot log out: {body}"
     );
     assert!(auth.session(&presented.id).unwrap().is_none());
+    let ended = auth.session_acts(1).unwrap().remove(0);
+    assert_eq!(
+        (ended.action.as_str(), &ended.account),
+        ("logout", &tester.id)
+    );
+    assert_eq!(
+        (&ended.actor, ended.actor_name.as_str()),
+        (&tester.id, "tester")
+    );
+    assert_eq!(ended.credential.as_ref(), Some(&presented.id));
 
     let make = signed()
         .method("POST")
@@ -678,4 +689,36 @@ async fn the_proof_refuses_two_session_cookies_beside_a_token() {
         .map(|_| ())
         .unwrap_err();
     assert_eq!(refused.status, 400, "{refused:?}");
+}
+
+/// A login has its row in the ledger of the sessions, with the session and the address. Where that row
+/// cannot be written, the login fails: no session, and no cookie. Break: write the row after the
+/// answer, or keep the session where the row fails.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_login_with_no_row_starts_no_session() {
+    let (dir, state, _manager, _) = crate::testing::served();
+    let auth = std::sync::Arc::clone(&state.auth);
+    let tester = auth.account_named("tester").unwrap().unwrap();
+    let router = crate::testing::router(state, crate::Door::Socket);
+    let (status, _, body) = answered(&router, login()).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let rows = auth.session_acts(10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (rows[0].action.as_str(), &rows[0].actor),
+        ("login", &tester.id)
+    );
+    let session = rows[0].credential.clone().unwrap();
+    assert!(auth.session(&session).unwrap().is_some());
+
+    state::auth::testing::break_table(&dir.path().join("state"), "session_acts").unwrap();
+    let (status, headers, body) = answered(&router, login()).await;
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    assert!(set_cookies(&headers).is_empty());
+    assert_eq!(
+        auth.forget_every_session().unwrap(),
+        1,
+        "the first login alone"
+    );
 }

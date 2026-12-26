@@ -37,9 +37,10 @@ fn marked(store: Store) -> (&'static str, &'static str) {
 
 /// The rows of the parts that an older build kept in files of their own, which the state file
 /// holds now: three of the history of the accounts, two accounts in two groups with rights of each
-/// kind, two commands of the ledger and two rows of the serial witness. Each is written by its own statement here, so the test of the rewrite counts them
+/// kind, two acts of a session, two commands and two acts of the ledger and two rows of the serial
+/// witness. Each is written by its own statement here, so the test of the rewrite counts them
 /// by what it wrote, and not by what a dump finds.
-const MOVED_PARTS: [(&str, &str, i64); 8] = [
+const MOVED_PARTS: [(&str, &str, i64); 10] = [
     (
         "account_changes",
         "INSERT INTO account_changes (at, actor, actor_name, action, account, name, detail,
@@ -82,6 +83,18 @@ const MOVED_PARTS: [(&str, &str, i64); 8] = [
                                actor_id, how, credential, client, actor_name)
          VALUES ('kept-command-' || ?1, ?1, 'api', 'kept-command', 'failed', 1,
                  'a-1', 'session', 's-1', '192.0.2.7', 'alice')",
+        2,
+    ),
+    (
+        "session_acts",
+        "INSERT INTO session_acts (at, action, object, detail, actor, actor_name, how)
+         VALUES (?1, 'login', 'kept-1', 's-1', 'kept-1', 'kept-1', 'session')",
+        2,
+    ),
+    (
+        "acts",
+        "INSERT INTO acts (at, action, outcome, actor, actor_name, how)
+         VALUES (?1, 'cache-flush', 'started', 'kept-1', 'kept-1', 'session')",
         2,
     ),
     (
@@ -290,6 +303,8 @@ fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
                     ("section_rights", 2),
                     ("zone_rights", 2),
                     ("commands", 2),
+                    ("session_acts", 2),
+                    ("acts", 2),
                     ("witness", 2)
                 ]
             );

@@ -761,6 +761,7 @@ fn session_until(state: &crate::ApiState, ends: i64, door: crate::Door) -> Strin
                     expires_at: UnixSeconds::new(ends),
                 },
                 &verifier,
+                None
             )
             .unwrap()
     );

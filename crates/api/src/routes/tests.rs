@@ -1899,6 +1899,7 @@ async fn a_session_is_refused_when_anything_about_it_is_wrong() {
                 expires_at: UnixSeconds::new(now + 60),
             },
             &verifier,
+            None
         )
         .unwrap()
     );
@@ -1930,7 +1931,10 @@ async fn a_session_is_refused_when_anything_about_it_is_wrong() {
     // identifier, so the cookie above is the one presented, which means the first
     // session goes before the ended one starts.
     let tester = auth.account_named("tester").unwrap().expect("the tester");
-    assert!(auth.forget_session(&presented.id).unwrap());
+    assert!(
+        auth.forget_session(&presented.id, None, tadoru_core::UnixSeconds::new(100))
+            .unwrap()
+    );
     assert!(
         auth.start_session(
             &state::Session {
@@ -1942,6 +1946,7 @@ async fn a_session_is_refused_when_anything_about_it_is_wrong() {
                 expires_at: UnixSeconds::new(now - 1),
             },
             &verifier,
+            None
         )
         .unwrap()
     );

@@ -2255,6 +2255,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "a test of a command of the binary that builds the store",
             ),
             (
+                "tadoru/src/cli/tests/restore_ledger.rs",
+                "a test of a command of the binary that builds the store",
+            ),
+            (
                 "tadoru/src/cli/tests/restore_era.rs",
                 "a test of a command of the binary that builds the store",
             ),

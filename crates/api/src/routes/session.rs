@@ -256,7 +256,7 @@ pub(super) async fn log_in(
         let auth = std::sync::Arc::clone(&state.auth);
         let session = session.clone();
         let expected = expected.to_string();
-        tokio::task::spawn_blocking(move || auth.start_session(&session, &expected)).await
+        tokio::task::spawn_blocking(move || auth.start_session(&session, &expected, address)).await
     };
     match started {
         // The prefix counts as one that logged in only once the session is there: a password
@@ -453,7 +453,7 @@ pub(super) async fn log_out(
     }
 
     if let Some(id) = auth::session_id(door, &headers)
-        && let Err(error) = forgetting(&state, &id).await
+        && let Err(error) = forgetting(&state, &id, caller.acting.client()).await
     {
         return Problem::storage("Ending the session failed", error).into_response();
     }

@@ -67,7 +67,7 @@ fn session(store: &AuthStore, id: &str, account: &Account, expires_at: i64) -> S
         expires_at: UnixSeconds::new(expires_at),
     };
     let held = account.verifier.clone().unwrap();
-    assert!(store.start_session(&session, &held).unwrap());
+    assert!(store.start_session(&session, &held, None).unwrap());
     session
 }
 
@@ -219,7 +219,11 @@ fn an_ended_session_leaves_nothing() {
     let kept = of_session(&session(&store, "kept", &bob, 9_000));
     settled(&store, dir.path(), &ended);
 
-    assert!(store.forget_session("ended").unwrap());
+    assert!(
+        store
+            .forget_session("ended", None, tadoru_core::UnixSeconds::new(100))
+            .unwrap()
+    );
     assert_eq!(left(dir.path(), &ended), []);
     assert_eq!(found(dir.path(), &kept[1]), ["file", "backup"]);
 }
@@ -387,7 +391,13 @@ fn a_reader_holds_the_cut_and_the_retry_ends_it() {
     let reader = held_reader(dir.path());
 
     let began = std::time::Instant::now();
-    let text = rendered(|| assert!(store.forget_session("held").unwrap()));
+    let text = rendered(|| {
+        assert!(
+            store
+                .forget_session("held", None, tadoru_core::UnixSeconds::new(100))
+                .unwrap()
+        )
+    });
     assert!(
         began.elapsed() < DEADLINE,
         "the delete waited {:?}",
@@ -509,7 +519,11 @@ fn a_cut_that_fails_for_another_cause_keeps_that_cause() {
     let markers = of_session(&session(&store, "failed", &bob, 9_000));
     settled(&store, dir.path(), &markers);
     FAIL_NEXT_CUT.with(|fail| fail.set(true));
-    assert!(store.forget_session("failed").unwrap());
+    assert!(
+        store
+            .forget_session("failed", None, tadoru_core::UnixSeconds::new(100))
+            .unwrap()
+    );
     assert_eq!(
         store.log_cut_pending().as_deref(),
         Some("a test failed the cut")
@@ -572,7 +586,11 @@ fn the_retry_cuts_what_another_store_left() {
     let _: i64 = reader
         .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
         .unwrap();
-    assert!(command.forget_session("theirs").unwrap());
+    assert!(
+        command
+            .forget_session("theirs", None, tadoru_core::UnixSeconds::new(100))
+            .unwrap()
+    );
     assert!(command.log_cut_pending().is_some());
     drop(command);
     reader.execute_batch("COMMIT").unwrap();
@@ -595,7 +613,9 @@ fn a_child_that_ends_a_session() {
         return;
     };
     let store = crate::state_file::testing::command_store(Path::new(&root)).unwrap();
-    store.forget_session("killed").unwrap();
+    store
+        .forget_session("killed", None, tadoru_core::UnixSeconds::new(100))
+        .unwrap();
 }
 
 /// A process killed after the commit of a delete and before its cut: the session stays ended, the
@@ -675,7 +695,11 @@ fn a_publication_beside_a_cut_keeps_the_cut_on_the_gauge() {
         reached.recv().unwrap();
         FAIL_NEXT_CUT.with(|fail| fail.set(true));
         metrics::with_local_recorder(&recorder, || {
-            assert!(store.forget_session("beside").unwrap());
+            assert!(
+                store
+                    .forget_session("beside", None, tadoru_core::UnixSeconds::new(100))
+                    .unwrap()
+            );
         });
         publication.join().unwrap();
     });

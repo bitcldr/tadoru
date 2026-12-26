@@ -28,6 +28,7 @@ const TABLES: [(Part, &[&str]); 5] = [
             "group_members",
             "section_rights",
             "zone_rights",
+            "session_acts",
         ],
     ),
     (
@@ -51,6 +52,7 @@ const TABLES: [(Part, &[&str]); 5] = [
             "freeze_statements",
             "signing_cleared",
             "signing_overrides",
+            "acts",
         ],
     ),
     (

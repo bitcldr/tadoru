@@ -163,7 +163,9 @@ fn a_row_of_the_version_before_has_no_facts() {
         .concat();
     run(
         dir.path(),
-        &format!("{drops} UPDATE schema_parts SET version = 26 WHERE part = 'control';"),
+        &format!(
+            "{drops} DROP TABLE acts; UPDATE schema_parts SET version = 26 WHERE part = 'control';"
+        ),
     );
     let store = crate::state_file::testing::control(dir.path()).unwrap();
     assert_eq!(store.given(&id("a")).unwrap(), Some(Given::default()));

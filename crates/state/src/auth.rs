@@ -307,6 +307,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         ALTER TABLE account_changes ADD COLUMN client TEXT;
     ",
     },
+    // The logins, the logouts and the ends of a session.
+    Migration {
+        version: 4,
+        statements: session_acts::MIGRATION_4,
+    },
 ];
 
 /// The version of the part that this build writes.
@@ -1132,7 +1137,15 @@ impl AuthStore {
     /// A login hashes a password and then writes a session, and a password reset can
     /// land in between. Without this the reset deletes the sessions and the login
     /// then writes one made with the password the reset replaced. Found by review.
-    pub fn start_session(&self, session: &Session, expected: &str) -> Result<bool, StoreError> {
+    ///
+    /// The login is in the ledger of the sessions, in the same write, from `client`. The name is the
+    /// one that the account has in that write.
+    pub fn start_session(
+        &self,
+        session: &Session,
+        expected: &str,
+        client: Option<IpAddr>,
+    ) -> Result<bool, StoreError> {
         short_enough("session", &session.id)?;
         short_enough("verifier", &session.verifier)?;
         short_enough("account", &session.account)?;
@@ -1156,7 +1169,26 @@ impl AuthStore {
                         ],
                     )
                     .map_err(|error| StoreError::failed("starting a session", &error))?;
-                Ok(started > 0)
+                if started == 0 {
+                    return Ok(false);
+                }
+                let name: String = transaction
+                    .query_row(
+                        "SELECT name FROM accounts WHERE id = ?1",
+                        params![session.account],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| StoreError::failed("reading an account", &error))?;
+                let by = session_acts::own(&session.account, &name, &session.id, client);
+                session_acts::write_act(
+                    transaction,
+                    session.created_at,
+                    &by,
+                    SessionAction::Login,
+                    &session.account,
+                    &session.id,
+                )?;
+                Ok(true)
             },
             |_| false,
         )
@@ -1603,19 +1635,6 @@ impl AuthStore {
             .map_err(|error| StoreError::failed("reading a session", &error))
     }
 
-    /// End one session. `false` means there was no such session.
-    pub fn forget_session(&self, id: &str) -> Result<bool, StoreError> {
-        self.write(
-            |transaction| {
-                transaction
-                    .execute("DELETE FROM sessions WHERE id = ?1", params![id])
-                    .map(|removed| removed > 0)
-                    .map_err(|error| StoreError::failed("ending a session", &error))
-            },
-            |removed| *removed,
-        )
-    }
-
     /// Remove every session that has expired, and say how many went.
     ///
     /// A session that is over is not usable, so this is housekeeping rather than
@@ -1723,7 +1742,7 @@ fn busy_or_failed(operation: &'static str, wait: Duration, error: &rusqlite::Err
 
 /// The tables of the part, each of which its open checks. The first [`TABLES_AT_1`] are those of
 /// version 1.
-pub(crate) const TABLES: [&str; 8] = [
+pub(crate) const TABLES: [&str; 9] = [
     "accounts",
     "tokens",
     "sessions",
@@ -1732,10 +1751,14 @@ pub(crate) const TABLES: [&str; 8] = [
     "group_members",
     "section_rights",
     "zone_rights",
+    "session_acts",
 ];
 
 /// How many of [`TABLES`] the part has at version 1, which an archive of an older build holds.
 const TABLES_AT_1: usize = 4;
+
+/// How many of [`TABLES`] the part has at the versions 2 and 3.
+const TABLES_AT_2: usize = 8;
 
 /// Refuse a part of the state file at `path` that lacks one of [`TABLES`], read on `connection`.
 pub(crate) fn tables_stand(connection: &Connection, path: &Path) -> Result<(), StoreError> {
@@ -1763,6 +1786,7 @@ pub(crate) fn missing_table(
 ) -> rusqlite::Result<Option<&'static str>> {
     let tables = match version {
         0 | 1 => TABLES_AT_1,
+        2 | 3 => TABLES_AT_2,
         _ => TABLES.len(),
     };
     for table in TABLES.into_iter().take(tables) {
@@ -1887,6 +1911,8 @@ fn removed(
         return Ok(Removed::LastAdministrator);
     }
 
+    // Before the account goes, because its sessions go with it and leave nothing to record.
+    session_acts::end_sessions(transaction, id, by, now)?;
     transaction
         .execute("DELETE FROM accounts WHERE id = ?1", params![id])
         .map_err(|error| StoreError::failed("removing an account", &error))?;
@@ -2073,9 +2099,7 @@ fn end_every_way_in(
     by: &Acting,
     now: UnixSeconds,
 ) -> Result<usize, StoreError> {
-    transaction
-        .execute("DELETE FROM sessions WHERE account = ?1", params![account])
-        .map_err(|error| StoreError::failed("ending an account's sessions", &error))?;
+    session_acts::end_sessions(transaction, account, by, now)?;
 
     let ended: Vec<String> = {
         let mut statement = transaction
@@ -2241,6 +2265,8 @@ fn allowed_display(display: &str) -> Result<(), StoreError> {
 }
 
 pub(crate) mod groups;
+mod session_acts;
+pub use session_acts::{SessionAct, SessionAction};
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod older;

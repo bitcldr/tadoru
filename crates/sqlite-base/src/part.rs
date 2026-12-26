@@ -103,6 +103,7 @@ impl Part {
                 "group_members",
                 "section_rights",
                 "zone_rights",
+                "session_acts",
             ],
             Self::Control => &[
                 "commands",
@@ -124,6 +125,7 @@ impl Part {
                 // Before the table that it refers to.
                 "signing_cleared",
                 "signing_overrides",
+                "acts",
             ],
             Self::Serials => &[
                 "store",

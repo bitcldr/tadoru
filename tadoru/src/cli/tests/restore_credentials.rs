@@ -36,7 +36,7 @@ fn a_restore_leaves_no_session_of_its_archive_in_the_file() {
                 created_at: UnixSeconds::new(100),
                 expires_at: UnixSeconds::new(i64::MAX),
             };
-            assert!(store.start_session(&session, held).unwrap());
+            assert!(store.start_session(&session, held, None).unwrap());
         }
     }
     let archive = dir.path().join("backup.tar.gz");

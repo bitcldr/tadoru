@@ -36,7 +36,7 @@ pub(super) fn with_a_session(root: &Path, name: &str) {
         created_at: UnixSeconds::new(100),
         expires_at: UnixSeconds::new(i64::MAX),
     };
-    assert!(store.start_session(&session, VERIFIER).unwrap());
+    assert!(store.start_session(&session, VERIFIER, None).unwrap());
 }
 
 /// The names of the accounts of the state file of `root`, and whether the session of each stands.
@@ -413,7 +413,8 @@ fn a_snapshot_of_a_file_with_no_part_auth_carries_none() {
     Connection::open(root.path().join(FILE))
         .unwrap()
         .execute_batch(
-            "DROP TABLE zone_rights; DROP TABLE section_rights; DROP TABLE group_members; \
+            "DROP TABLE session_acts; DROP TABLE zone_rights; DROP TABLE section_rights; \
+             DROP TABLE group_members; \
              DROP TABLE account_groups; DROP TABLE account_changes; DROP TABLE sessions; \
              DROP TABLE tokens; DROP TABLE accounts; DELETE FROM schema_parts WHERE part = 'auth';",
         )

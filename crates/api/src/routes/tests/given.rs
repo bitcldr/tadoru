@@ -92,6 +92,12 @@ async fn a_command_of_a_session_holds_the_session_and_the_client() {
     let login = log_in_through("198.51.100.1", "alice", PASSWORD);
     let (_, headers, body) = answered(&router, login).await;
     let (mut headers, session) = session_of(&headers, &body);
+    let from = |action: &str| {
+        let row = auth.session_acts(1).unwrap().remove(0);
+        assert_eq!((row.action.as_str(), &row.actor), (action, &id));
+        row.client.map(|client| client.to_string())
+    };
+    assert_eq!(from("login").as_deref(), Some(PEER));
     headers.push(("x-forwarded-for", "198.51.100.7".to_string()));
 
     let untrusted = given_of(&router, &manager, &headers, 3).await;
@@ -106,6 +112,9 @@ async fn a_command_of_a_session_holds_the_session_and_the_client() {
         trusted,
         facts((&id, "alice"), WayIn::Session, Some(&session), client)
     );
+    let (status, _) = call(&router, sent("DELETE", "/api/session", &headers, "")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(from("logout").as_deref(), client);
 }
 
 /// The credential that won names the row: a token beside a session cookie is a token, and a token on

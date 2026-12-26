@@ -693,7 +693,7 @@ pub(crate) mod hooks {
     }
 
     /// The tables that [`break_table`] takes, the ones that the part checks at its open.
-    const TABLES: [&str; 8] = crate::auth::TABLES;
+    const TABLES: [&str; 9] = crate::auth::TABLES;
 
     /// Rename `table` of the part `auth` of the state file under `state_root`, through a connection of
     /// its own, while a store may have it open. Every later read or write of that table fails with a

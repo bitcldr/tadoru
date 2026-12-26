@@ -473,7 +473,7 @@ mod tests {
             expires_at: UnixSeconds::new(now + 600),
         };
         let verifier = tester.verifier.clone().unwrap();
-        assert!(state.auth.start_session(&session, &verifier).unwrap());
+        assert!(state.auth.start_session(&session, &verifier, None).unwrap());
         let mut headers = HeaderMap::new();
         let cookie = format!("tadoru_session={}", whole.expose());
         headers.insert("cookie", cookie.parse().unwrap());

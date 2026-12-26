@@ -339,6 +339,7 @@ crates/state/src/backup/staging/restore.rs	%error	1
 crates/state/src/backup/staging/restore.rs	%path	1
 crates/state/src/backup/staging/restore.rs	%stale	1
 crates/state/src/backup/written_names.rs	%clash	1
+crates/state/src/control/acts.rs	%error	1
 crates/state/src/control/record_changes/rebuild.rs	%database	1
 crates/state/src/control/record_changes/rebuild.rs	%error	1
 crates/state/src/flock.rs	%path	1

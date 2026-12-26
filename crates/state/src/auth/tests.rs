@@ -204,7 +204,7 @@ fn open_session(store: &AuthStore, id: &str, account: &Account, expires_at: i64)
     let held = account.verifier.clone().expect("a test account has one");
     let opened = session(id, account, expires_at);
     assert!(
-        store.start_session(&opened, &held).unwrap(),
+        store.start_session(&opened, &held, None).unwrap(),
         "the account does not hold the verifier this passed"
     );
     opened
@@ -1225,9 +1225,18 @@ fn a_session_lasts_until_it_is_ended() {
         "it is over at its expiry"
     );
 
-    assert!(store.forget_session("s1").unwrap());
+    assert!(
+        store
+            .forget_session("s1", None, tadoru_core::UnixSeconds::new(100))
+            .unwrap()
+    );
     assert!(store.session("s1").unwrap().is_none());
-    assert!(!store.forget_session("s1").unwrap(), "it went twice");
+    assert!(
+        !store
+            .forget_session("s1", None, tadoru_core::UnixSeconds::new(100))
+            .unwrap(),
+        "it went twice"
+    );
 }
 
 /// A session cannot name an account that does not exist, and it goes when the
@@ -1245,6 +1254,7 @@ fn a_session_goes_when_the_account_does() {
                     ..session("s0", &made, 200)
                 },
                 &made.verifier.clone().expect("a test account has one"),
+                None
             )
             .unwrap(),
         "it started a session for an account that does not exist"
@@ -1790,7 +1800,7 @@ fn a_password_change_fences_a_login_that_was_in_flight() {
     // The login was hashing while that happened, so its session is refused.
     assert!(
         !store
-            .start_session(&session("late", &alice, 500), &first)
+            .start_session(&session("late", &alice, 500), &first, None)
             .unwrap(),
         "a session was started with the password that was replaced"
     );
@@ -1799,7 +1809,7 @@ fn a_password_change_fences_a_login_that_was_in_flight() {
     // And a login against the new one works.
     assert!(
         store
-            .start_session(&session("fresh", &alice, 500), "the newer one")
+            .start_session(&session("fresh", &alice, 500), "the newer one", None)
             .unwrap()
     );
 }

@@ -67,7 +67,7 @@ pub use auth::groups::{
 };
 pub use auth::{
     Account, AccountAction, AccountChange, AuthStore, Change, Changed, LogCut, Removed, Replaced,
-    Session, SetUp, Token, TokenKind,
+    Session, SessionAct, SessionAction, SetUp, Token, TokenKind,
 };
 /// The guards of the hooks of a test build that damage the ledger.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -80,6 +80,7 @@ pub use control::{
     NewOverride, NodeCopy, NodeLedger, NodeMark, OpenEnds, Outcome, OverrideEnd, OverrideRow,
     OverrideWay, Recorded, Replacement, Stated, StatedOn, UnmatchedJournal, ZoneJournal,
 };
+pub use control::{Act, ActAction, ActId, ActOutcome, NewAct};
 pub use control::{
     AnswerBody, Excerpt, JournalBases, JournalSpan, LinePlace, MAX_ANSWER, MAX_EXCERPT,
     MAX_PRUNE_ROWS, MAX_RECORD_LINES, PlacedRecordChange, PlacedResult, ProblemStatus,

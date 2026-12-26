@@ -380,7 +380,7 @@ fn session_of_tester(state: &ApiState, ends: i64) -> String {
     assert!(
         state
             .auth
-            .start_session(&row, tester.verifier.as_deref().unwrap())
+            .start_session(&row, tester.verifier.as_deref().unwrap(), None)
             .unwrap()
     );
     whole.expose().to_string()
