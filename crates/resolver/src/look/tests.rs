@@ -1184,3 +1184,23 @@ async fn a_question_says_why_it_got_no_reply() {
     server.abort();
     assert_eq!(useless.unwrap_err(), NoReply::Useless);
 }
+
+/// Break: read a server that sends something of no use as one that says nothing.
+#[tokio::test]
+async fn a_server_that_sends_no_message_is_not_silent() {
+    let namespace = Namespace::serve(vec![(vec![v4(1)], None)]).await;
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let at = socket.local_addr().expect("an address");
+    let server = tokio::spawn(async move {
+        let mut buffer = vec![0u8; 4096];
+        while let Ok((_, from)) = socket.recv_from(&mut buffer).await {
+            let _ = socket.send_to(&[1, 2, 3], from).await;
+        }
+    });
+    let wire = wire_of(&namespace, Duration::from_secs(20));
+    let useless = wire.ask_at(&name("test"), RecordType::NS, at).await;
+    server.abort();
+    assert_eq!(useless.unwrap_err(), NoReply::Useless);
+}

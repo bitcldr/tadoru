@@ -228,6 +228,9 @@ pub struct Sends {
     opening: BoundStep,
     /// A reply of the server was read, which [`Exchange::replied`] reports.
     heard: AtomicBool,
+    /// A datagram came that was dropped, as it did not parse or did not fit the question, which
+    /// [`Sends::dropped`] reports.
+    dropped: AtomicBool,
     /// The size that the datagrams of the question offer. The exchange's own where the caller
     /// gives none, and a timeout ends an exchange, so that one changes nothing.
     offer: Offer,
@@ -277,6 +280,7 @@ impl Sends {
             budget: None,
             opening: BoundStep::Initial,
             heard: AtomicBool::new(false),
+            dropped: AtomicBool::new(false),
             offer: Offer::default(),
             lost_large: AtomicBool::new(false),
             uncut: false,
@@ -469,6 +473,12 @@ impl Sends {
     pub fn heard(&self) -> bool {
         self.heard.load(Ordering::Relaxed)
     }
+
+    /// Whether a datagram came to a query of the exchange and was dropped. It is no reply, and
+    /// [`Exchange::replied`] does not say it.
+    pub(crate) fn dropped(&self) -> bool {
+        self.dropped.load(Ordering::Relaxed)
+    }
 }
 
 /// One query taken from a [`Sends`], before anything is set up for it.
@@ -488,6 +498,11 @@ pub(crate) struct SendPermit<'a> {
 }
 
 impl SendPermit<'_> {
+    /// A datagram came to this query and was dropped.
+    fn mark_dropped(&mut self) {
+        self.sends.dropped.store(true, Ordering::Relaxed);
+    }
+
     /// The bytes of the query begin to leave, so it stays counted.
     pub(crate) fn mark_sent(&mut self) {
         if !self.sent {
@@ -1789,6 +1804,7 @@ impl UpstreamClient {
                         }
                         // Not a message, or not a reply to ours. Keep waiting for one.
                         Read::NotOurs | Read::Unparsable(_) => {
+                            permit.mark_dropped();
                             counter!(UPSTREAM_MISMATCHES).increment(1);
                         }
                     }

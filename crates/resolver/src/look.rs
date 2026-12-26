@@ -220,6 +220,7 @@ impl Wire {
         let target = UpstreamAddress::plain(server);
         let client = self.walk.client.clone().with_dnssec(true);
         let mut in_full = true;
+        let mut dropped = false;
         for _ in 0..TRIES {
             let now = Instant::now();
             if now >= self.deadline {
@@ -243,6 +244,7 @@ impl Wire {
             let exchange = client.exchange_counted(ask, &sends).await;
             self.budget
                 .give_back(taken.saturating_sub(exchange.queries));
+            dropped |= sends.dropped();
             match exchange.reply {
                 Ok(reply) => return Ok(reply),
                 Err(UpstreamError::Socket { source, .. })
@@ -265,9 +267,10 @@ impl Wire {
                 }
             }
         }
-        Err(match in_full {
-            true => NoReply::Silent,
-            false => NoReply::Untried,
+        Err(match (dropped, in_full) {
+            (true, _) => NoReply::Useless,
+            (false, true) => NoReply::Silent,
+            (false, false) => NoReply::Untried,
         })
     }
 }
