@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use dns_proto::{Name, Serial, Soa, Ttl};
 
+use crate::counts::Counts;
 use crate::{Origin, Overrides, Shape, Zone, ZoneId};
 
 #[cfg(test)]
@@ -38,6 +39,7 @@ impl Zone {
             apex,
             soa,
             signed: None,
+            counts: Counts::default(),
             soa_ttl: Ttl::ZERO,
             names: HashMap::new(),
             empty: HashSet::new(),

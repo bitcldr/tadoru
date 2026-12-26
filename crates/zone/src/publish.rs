@@ -9,15 +9,21 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use dns_proto::Name;
+use dns_proto::transfer::Difference;
 
 use crate::difference::Owners;
 use crate::differences::{Differences, Unfit, whole_octets_of};
 use crate::digest::wire_form;
-use crate::{DIFFERENCES_BUDGET, DifferenceError, Origin, Zone, ZoneId, Zones, key_of};
+use crate::{
+    ContentDigest, DIFFERENCES_BUDGET, DifferenceError, Origin, Zone, ZoneId, Zones, key_of,
+};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod budget;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod compared;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
@@ -38,8 +44,68 @@ pub enum Publish<'a> {
     Journal { owners: &'a [Name<'static>] },
     /// A generation that changes the zone: a hand edit, a `PATCH`, an import, a thaw, a rollback.
     Generation,
+    /// A generation, or a renewal of signatures, that a run compared before its commit. Where the
+    /// zone before or after is not the very one of the run, it is `Generation`.
+    Compared(&'a Compared),
     /// A publish that starts the list empty, whatever the zone before.
     Fresh(Fresh),
+}
+
+/// All that a publish of one zone as [`Publish::Generation`] reads of its records, worked out
+/// before. So the publish grows with the count of the differences of the list, and not with the
+/// records of the zone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Compared {
+    before: Arc<Zone>,
+    after: Arc<Zone>,
+    digest: ContentDigest,
+    whole_octets: usize,
+    /// The difference, or why the list starts empty where a difference is asked for.
+    difference: Result<Arc<Difference>, Emptied>,
+}
+
+impl Compared {
+    /// `after` against `before`, over every owner. A difference that alone passes
+    /// [`DIFFERENCES_BUDGET`] in memory is dropped here, as the eviction of the publish drops it.
+    pub fn of(before: Arc<Zone>, after: Arc<Zone>) -> Self {
+        Self::of_under(before, after, DIFFERENCES_BUDGET)
+    }
+
+    pub(crate) fn of_under(before: Arc<Zone>, after: Arc<Zone>, budget: usize) -> Self {
+        let whole_octets = whole_octets_of(&after).unwrap_or_default();
+        let soa = after.soa_record().map_or(0, dns_proto::Record::wire_len);
+        let limit = whole_octets.saturating_sub(soa.saturating_mul(2));
+        let difference = match before.difference(&after, Owners::All, limit) {
+            Err(error) => Err(error.into()),
+            Ok(difference) if Differences::cost(&difference) > budget => Err(Emptied::Budget),
+            Ok(difference) => Ok(Arc::new(difference)),
+        };
+        Self {
+            digest: after.digest(),
+            before,
+            after,
+            whole_octets,
+            difference,
+        }
+    }
+
+    /// The digest of the zone after.
+    pub fn digest(&self) -> ContentDigest {
+        self.digest
+    }
+
+    fn is_of(&self, before: &Arc<Zone>, after: &Arc<Zone>) -> bool {
+        Arc::ptr_eq(&self.before, before) && Arc::ptr_eq(&self.after, after)
+    }
+}
+
+impl From<DifferenceError> for Emptied {
+    fn from(error: DifferenceError) -> Self {
+        match error {
+            DifferenceError::TooLarge => Self::Bound,
+            _ => Self::Refused,
+        }
+    }
 }
 
 /// Why a publish starts the list of a zone empty, whatever the zone before.
@@ -137,7 +203,8 @@ impl Zones {
     /// 4. The serial of the list with another SOA record or digest: an empty list (`Digest`).
     /// 5. `Journal`: the list with the difference of the zone before and after at the owners.
     ///    Where either version is signed, over every owner, as `Generation` compares them.
-    /// 6. `Generation`: the list with the difference over every owner.
+    /// 6. `Generation`: the list with the difference over every owner. `Compared` gives the same
+    ///    list, from what the run worked out.
     /// 7. A difference past the room of the list: an empty list (`Bound`). Any other refusal of
     ///    the difference: an empty list (`Refused`).
     ///
@@ -223,20 +290,33 @@ fn decide(
     }
     let zone_before = before.operator(id);
     let list_before = before.lists.get(id);
-    let digest = match (zone_before, list_before) {
-        (Some(zone), Some(list)) if Arc::ptr_eq(zone, after) => list.digest(),
+    let compared = match how {
+        Publish::Compared(run) if zone_before.is_some_and(|zone| run.is_of(zone, after)) => {
+            Some(run)
+        }
+        _ => None,
+    };
+    let digest = match (zone_before, list_before, compared) {
+        (Some(zone), Some(list), _) if Arc::ptr_eq(zone, after) => list.digest(),
+        (_, _, Some(run)) => run.digest,
         _ => after.digest(),
     };
     let empty = |reason: Emptied| {
+        let list = match (compared, after.soa_record()) {
+            (Some(run), Some(soa)) => {
+                Some(Differences::empty_at(soa.clone(), digest, run.whole_octets))
+            }
+            _ => Differences::empty(after, digest),
+        };
         (
-            Differences::empty(after, digest).map(|list| Arc::new(list.started_for(reason))),
+            list.map(|list| Arc::new(list.started_for(reason))),
             Some(reason),
         )
     };
     let owners = match how {
         Publish::Fresh(fresh) => return empty(fresh.into()),
         Publish::Journal { owners } => Some(owners),
-        Publish::Generation => None,
+        Publish::Generation | Publish::Compared(_) => None,
     };
     let Some(zone_before) = zone_before.filter(|zone| zone.serves()) else {
         return empty(Emptied::ServedNothing);
@@ -258,6 +338,16 @@ fn decide(
     };
     if serial_of_list == Some(after.served_soa().serial) {
         return empty(Emptied::Digest);
+    }
+    if let Some(run) = compared {
+        return match &run.difference {
+            Err(reason) => empty(*reason),
+            Ok(difference) => listed(
+                list.with_measured(Arc::clone(difference), digest, run.whole_octets),
+                (soa, digest),
+            )
+            .unwrap_or_else(empty),
+        };
     }
     let whole = match owners {
         Some(owners) => {
@@ -285,18 +375,27 @@ fn decide(
         None => zone_before.difference(after, Owners::All, limit),
     };
     match walked {
-        Err(DifferenceError::TooLarge) => empty(Emptied::Bound),
-        Err(_) => empty(Emptied::Refused),
-        Ok(difference) => match list.with_difference(difference, digest) {
-            Ok(list) => (Some(Arc::new(list)), None),
-            Err(Unfit::Bound { whole_octets }) => (
-                Some(Arc::new(
-                    Differences::empty_at(soa.clone(), digest, whole_octets)
-                        .started_for(Emptied::Bound),
-                )),
-                Some(Emptied::Bound),
-            ),
-            Err(Unfit::Unchained) => empty(Emptied::Refused),
-        },
+        Err(error) => empty(error.into()),
+        Ok(difference) => {
+            listed(list.with_difference(difference, digest), (soa, digest)).unwrap_or_else(empty)
+        }
     }
+}
+
+/// The list and the reason of `decide` for `list`, the list with a new difference, of the zone with
+/// `soa` and `digest`. An error is why the list starts empty instead.
+#[allow(clippy::type_complexity)]
+fn listed(
+    list: Result<Differences, Unfit>,
+    (soa, digest): (&dns_proto::Record<'static>, ContentDigest),
+) -> Result<(Option<Arc<Differences>>, Option<Emptied>), Emptied> {
+    let (list, reason) = match list {
+        Ok(list) => (list, None),
+        Err(Unfit::Bound { whole_octets }) => {
+            let list = Differences::empty_at(soa.clone(), digest, whole_octets);
+            (list.started_for(Emptied::Bound), Some(Emptied::Bound))
+        }
+        Err(Unfit::Unchained) => return Err(Emptied::Refused),
+    };
+    Ok((Some(Arc::new(list)), reason))
 }

@@ -15,7 +15,7 @@ use crate::{Class, Name, RData, Record, RecordType, Serial};
 /// of class IN at one owner, the apex, the newer one ahead of the older one (RFC 1982); in each
 /// list no SOA record, each record of class IN at the apex or below it with a type that holds
 /// data, and each record once.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Eq)]
 pub struct Difference {
     older: Record<'static>,
     newer: Record<'static>,
@@ -25,6 +25,20 @@ pub struct Difference {
     newer_serial: Serial,
     /// The owners below the apex of the NS and DS records of both lists, each once.
     cuts: Vec<Name<'static>>,
+    /// [`Difference::wire_len`], which cannot change after the value is made.
+    wire_len: usize,
+    /// [`Difference::heap_size`].
+    heap_size: usize,
+}
+
+/// Every other field follows from these four, and the memory also from the room of the lists.
+impl PartialEq for Difference {
+    fn eq(&self, other: &Self) -> bool {
+        self.older == other.older
+            && self.newer == other.newer
+            && self.deleted == other.deleted
+            && self.added == other.added
+    }
 }
 
 /// Why [`Difference::new`] refused its parts. The variants come in the order of the checks.
@@ -103,7 +117,7 @@ impl Difference {
                 }
             }
         }
-        Ok(Self {
+        let mut made = Self {
             older,
             newer,
             deleted,
@@ -111,7 +125,12 @@ impl Difference {
             older_serial,
             newer_serial,
             cuts,
-        })
+            wire_len: 0,
+            heap_size: 0,
+        };
+        made.wire_len = sum(made.records().map(Record::wire_len));
+        made.heap_size = made.held();
+        Ok(made)
     }
 
     /// The SOA record of the older version.
@@ -161,16 +180,22 @@ impl Difference {
     }
 
     /// The octets of [`Difference::records`], each with every name in full
-    /// ([`Record::wire_len`]). Compression can only make the answer shorter.
+    /// ([`Record::wire_len`]). Compression can only make the answer shorter. Kept, so the list of a
+    /// zone sums its differences and reads no record.
     pub fn wire_len(&self) -> usize {
-        sum(self.records().map(Record::wire_len))
+        self.wire_len
     }
 
     /// The memory that the difference holds, by the rule of the cache: its own size, the slots of
     /// its two lists and of its cuts at their capacity, and for each record and each cut the octets
     /// of its name and what its data points at ([`RData::heap_size`]). It undercounts on purpose,
-    /// as the cache does, for the budget of the lists of all zones.
+    /// as the cache does, for the budget of the lists of all zones. Kept, as [`Difference::wire_len`]
+    /// is.
     pub fn heap_size(&self) -> usize {
+        self.heap_size
+    }
+
+    fn held(&self) -> usize {
         let record = |record: &Record<'_>| record.name.wire_len() + record.rdata.heap_size();
         let list = |list: &Vec<Record<'static>>| {
             list.capacity() * size_of::<Record<'static>>() + list.iter().map(record).sum::<usize>()

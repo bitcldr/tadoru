@@ -6,7 +6,8 @@
 //! caller names the exact file that the fact names by its whole [`Header`]. The served serial and
 //! the digest do not name one file.
 //!
-//! [`prepare`] writes `signed.next` and never writes over one that stands: its rename keeps a
+//! [`prepare`] writes `signed.next`, as [`stage`], [`seal`] and [`place`] do in three steps of which
+//! the first alone is long, and none writes over one that stands: the rename keeps a
 //! taken name, and a system or a file system with no such rename writes nothing. [`settle`] proves
 //! the whole body of the candidate before it renames it, and holds that file open until its name
 //! was looked at again. Both sync the directory of the zone, `zones` and the state root each time,
@@ -25,14 +26,14 @@
 //! the last look is not seen.
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Seek as _, Write as _};
+use std::io::{BufReader, BufWriter, Seek as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use dns_proto::Name;
 use rustix::fs::FileType;
 use zone::ZoneId;
-use zone::signed_file::{Encoded, FailureClass, Header, Made, SignedFile, SignedFileError};
+use zone::signed_file::{Bodied, Encoded, FailureClass, Header, Made, SignedFile, SignedFileError};
 
 use crate::place::{self, Chain, Directory, PlaceError};
 
@@ -109,6 +110,9 @@ pub enum PrepareError {
     /// A `signed.next` stands, with this header where it reads.
     #[error("a signed.next stands already")]
     NextStands(Option<Box<Header>>),
+    /// The caller asked a [`stage`] to stop. Its file is gone.
+    #[error("the write of the file was stopped")]
+    Stopped,
     /// A step failed. Where it was a sync after the rename, `signed.next` can stand: the caller
     /// calls [`discard_next`].
     #[error(transparent)]
@@ -206,6 +210,9 @@ pub fn can_sign_here(state_root: &Path, id: &ZoneId) -> Result<(), PlaceError> {
 /// Write `encoded` as `signed.next` of the zone `id`, synced with each name on the way to it, and
 /// give its header. Nothing is committed: the caller records the fact that names this header.
 ///
+/// It writes and syncs the whole file. A caller that holds a lock which others wait for takes
+/// [`stage`], [`seal`] and [`place`].
+///
 /// # Errors
 ///
 /// [`PrepareError`]. A `signed.next` that stands stays as it is.
@@ -215,39 +222,386 @@ pub fn prepare(
     encoded: &Encoded,
     made: &Made,
 ) -> Result<Header, PrepareError> {
-    can_replace(state_root).map_err(prepare_error)?;
-    let chain = place::chain_made(state_root, id).map_err(prepare_error)?;
-    let directory = &chain.zone;
-    let stands = || {
-        let header = header_in(directory, NEXT).ok().flatten().map(Box::new);
-        PrepareError::NextStands(header)
-    };
-    if directory.look(NEXT).map_err(prepare_error)?.is_some() {
-        return Err(stands());
+    let mut slot = Slot::free(state_root, id)?;
+    let (header, octets) = encoded
+        .bodied()
+        .header(made)
+        .map_err(|error| slot.io(error))?;
+    let (file, ()) = slot.write(|file| {
+        let mut out = BufWriter::new(file);
+        out.write_all(&octets)?;
+        encoded.write_body(&mut out)?;
+        out.flush()
+    })?;
+    let sealed = Sealed::of(slot, file, header, octets.len())?;
+    place(sealed).map(|placed| placed.0.header)
+}
+
+/// The path of a zone, held open, for one file that this process writes there. Its drop deletes the
+/// temporary file, while it has that name.
+#[derive(Debug)]
+struct Slot {
+    state_root: PathBuf,
+    id: ZoneId,
+    chain: Chain,
+    /// The name of the temporary file, or `None` once the file has a name of its own.
+    temporary: Option<String>,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        if let Some(name) = self.temporary.take() {
+            self.chain.zone.remove(&name).ok();
+        }
     }
-    let temporary = temporary_name();
-    let header = directory
-        .write_temporary_by(&temporary, |file| {
-            let mut out = BufWriter::new(file);
-            let header = encoded.write_to(made, &mut out)?;
-            out.flush()?;
-            Ok(header)
+}
+
+impl Slot {
+    /// The slot of the zone `id`, whose directory is made, where no `signed.next` stands.
+    fn free(state_root: &Path, id: &ZoneId) -> Result<Self, PrepareError> {
+        can_replace(state_root).map_err(prepare_error)?;
+        let chain = place::chain_made(state_root, id).map_err(prepare_error)?;
+        if chain.zone.look(NEXT).map_err(prepare_error)?.is_some() {
+            return Err(stands(&chain.zone));
+        }
+        Ok(Self {
+            state_root: state_root.to_owned(),
+            id: id.clone(),
+            chain,
+            temporary: None,
         })
-        .map_err(prepare_error)?;
-    match directory.rename_new(&temporary, NEXT) {
-        Ok(true) => {}
-        // It arrived after the look.
-        Ok(false) => {
-            directory.remove(&temporary).ok();
-            return Err(stands());
+    }
+
+    fn io(&self, source: std::io::Error) -> PrepareError {
+        let path = self.chain.zone.path_of(self.temporary());
+        PrepareError::Place(PlaceError::Io { path, source })
+    }
+
+    fn temporary(&self) -> &str {
+        self.temporary.as_deref().unwrap_or(NEXT)
+    }
+
+    /// Make the temporary file, let `write` fill it, and sync it.
+    fn write<T>(
+        &mut self,
+        write: impl FnOnce(&mut File) -> std::io::Result<T>,
+    ) -> Result<(File, T), PrepareError> {
+        let name = temporary_name();
+        // A failure deletes the file.
+        let written = self
+            .chain
+            .zone
+            .temporary_by(&name, write)
+            .map_err(prepare_error)?;
+        self.temporary = Some(name);
+        Ok(written)
+    }
+}
+
+/// What a `signed.next` that stands gives.
+fn stands(directory: &Directory) -> PrepareError {
+    PrepareError::NextStands(header_in(directory, NEXT).ok().flatten().map(Box::new))
+}
+
+/// How many octets of a body are written between two questions whether to stop, each with a sync, so
+/// the last sync is short too.
+const PIECE: usize = 32 << 20;
+
+/// A file that is written in pieces.
+struct Pieces<'a> {
+    file: &'a mut File,
+    piece: usize,
+    /// The octets left of this piece.
+    left: usize,
+    stop: &'a dyn Fn() -> bool,
+    stopped: &'a mut bool,
+}
+
+impl Write for Pieces<'_> {
+    fn write(&mut self, octets: &[u8]) -> std::io::Result<usize> {
+        if self.left == 0 {
+            self.file.sync_data()?;
+            self.left = self.piece;
         }
-        Err(error) => {
-            directory.remove(&temporary).ok();
-            return Err(prepare_error(error));
+        if self.left == self.piece && (self.stop)() {
+            *self.stopped = true;
+            return Err(std::io::Error::other("the run was stopped"));
+        }
+        let piece = octets.get(..self.left).unwrap_or(octets);
+        let written = self.file.write(piece)?;
+        self.left -= written;
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
+}
+
+/// The body of a version in a temporary file, with room for its header. Its drop deletes the file.
+#[derive(Debug)]
+pub struct Staged {
+    slot: Slot,
+    file: File,
+    room: usize,
+    body: Bodied,
+}
+
+/// A whole file with no name of a version yet. Its drop deletes the file.
+#[derive(Debug)]
+pub struct Sealed(Kept);
+
+/// The file that [`place`] named `signed.next`, held open, so its identity names no other file.
+#[derive(Debug)]
+pub struct Placed(Kept);
+
+/// A whole file, held open for reading, with what proves it without its body.
+#[derive(Debug)]
+struct Kept {
+    slot: Slot,
+    proved: Proved,
+    header: Header,
+    /// The octets of the file.
+    length: u64,
+}
+
+/// Why [`seal`] gave no whole file. The temporary file is gone.
+#[derive(Debug, thiserror::Error)]
+pub enum SealError {
+    /// The room that [`stage`] left is of another length. A new [`stage`] with this `made` works.
+    #[error("the header has {needs} octets, and its room another count")]
+    OtherLength { needs: usize },
+    #[error(transparent)]
+    Prepare(#[from] PrepareError),
+}
+
+/// Why [`settle_placed`] did not settle its file.
+#[derive(Debug, thiserror::Error)]
+pub enum PlacedError {
+    /// The file that was placed is not at its name as it was. [`settle`] judges what stands there.
+    #[error("the file at signed.next or signed.zone is not the one that this process wrote")]
+    NotThisFile,
+    /// A step failed, and the same call again can end it.
+    #[error(transparent)]
+    Settle(SettleError),
+}
+
+/// Write the body of `encoded` into a temporary file in the directory of the zone `id`, with room
+/// for a header as long as that of `made`, and sync it. Nothing else of `made` counts, so the
+/// caller of [`seal`] can name another change. It needs no lock, and it takes long.
+///
+/// `stop` is asked before the first octet, after each piece of the body and at the end.
+///
+/// # Errors
+///
+/// [`PrepareError`]. Where a `signed.next` stands, nothing is written.
+pub fn stage(
+    state_root: &Path,
+    id: &ZoneId,
+    encoded: &Encoded,
+    made: &Made,
+    stop: &dyn Fn() -> bool,
+) -> Result<Staged, PrepareError> {
+    stage_in(state_root, id, encoded, made, stop, PIECE)
+}
+
+/// [`stage`] with pieces of `piece` octets, so a test stops between two of them.
+fn stage_in(
+    state_root: &Path,
+    id: &ZoneId,
+    encoded: &Encoded,
+    made: &Made,
+    stop: &dyn Fn() -> bool,
+    piece: usize,
+) -> Result<Staged, PrepareError> {
+    let mut slot = Slot::free(state_root, id)?;
+    let body = encoded.bodied();
+    let (_, header) = body.header(made).map_err(|error| slot.io(error))?;
+    let mut stopped = false;
+    let written = slot.write(|file| {
+        let mut out = BufWriter::new(Pieces {
+            file,
+            piece,
+            left: piece,
+            stop,
+            stopped: &mut stopped,
+        });
+        let written = out
+            .write_all(&vec![0; header.len()])
+            .and_then(|()| encoded.write_body(&mut out))
+            .and_then(|()| out.flush());
+        // What a failed write left in the buffer is not tried again.
+        drop(out.into_parts());
+        written
+    });
+    if stopped || stop() {
+        return Err(PrepareError::Stopped);
+    }
+    let (file, ()) = written?;
+    Ok(Staged {
+        slot,
+        file,
+        room: header.len(),
+        body,
+    })
+}
+
+/// Write the header of `made` into its room, and sync the file. Then nothing of this process can
+/// write to it.
+///
+/// # Errors
+///
+/// [`SealError`].
+pub fn seal(staged: Staged, made: &Made) -> Result<Sealed, SealError> {
+    use std::os::unix::fs::FileExt as _;
+
+    let Staged {
+        slot,
+        mut file,
+        room,
+        body,
+    } = staged;
+    let (header, octets) = body.header(made).map_err(|error| slot.io(error))?;
+    if octets.len() != room {
+        return Err(SealError::OtherLength {
+            needs: octets.len(),
+        });
+    }
+    let directory = &slot.chain.zone;
+    directory
+        .synced_by(slot.temporary(), &mut file, |file| {
+            file.write_all_at(&octets, 0)
+        })
+        .map_err(|error| slot.io(error))?;
+    Ok(Sealed::of(slot, file, header, room)?)
+}
+
+impl Sealed {
+    /// The file of `slot` that `writer` wrote, opened again for reading alone.
+    fn of(slot: Slot, writer: File, header: Header, room: usize) -> Result<Self, PrepareError> {
+        let name = slot.temporary();
+        let changed = || PrepareError::Place(PlaceError::Changed(slot.chain.zone.path_of(name)));
+        let written = place::file_id(&writer).map_err(|error| slot.io(error))?;
+        let opened = slot.chain.zone.open(name).map_err(prepare_error)?;
+        let (file, length, named) = opened.ok_or_else(changed)?;
+        if named != written || length != room as u64 + header.octets() {
+            return Err(changed());
+        }
+        Ok(Self(Kept {
+            slot,
+            proved: Proved { held: file, named },
+            header,
+            length,
+        }))
+    }
+
+    pub fn header(&self) -> &Header {
+        &self.0.header
+    }
+}
+
+impl Placed {
+    pub fn header(&self) -> &Header {
+        &self.0.header
+    }
+}
+
+impl Kept {
+    /// Whether `name` in the directory of the zone is this file, whole as far as its length and its
+    /// header say. The path is walked again, so a directory in the place of the one that is held is
+    /// found.
+    fn is_at(&self, name: &str) -> Result<bool, PlaceError> {
+        let Slot {
+            state_root,
+            id,
+            chain,
+            ..
+        } = &self.slot;
+        let Some(now) = place::chain(state_root, id)? else {
+            return Ok(false);
+        };
+        if now.zone.identity()? != chain.zone.identity()?
+            || !chain.zone.still(name, self.proved.named)
+        {
+            return Ok(false);
+        }
+        let mut file = &self.proved.held;
+        let io = |source| PlaceError::Io {
+            path: chain.zone.path_of(name),
+            source,
+        };
+        if file.metadata().map_err(io)?.len() != self.length {
+            return Ok(false);
+        }
+        file.rewind().map_err(io)?;
+        match Header::read_from(&mut BufReader::new(file)) {
+            Ok(header) => Ok(header == self.header),
+            Err(SignedFileError::Io(source)) => Err(io(source)),
+            Err(_) => Ok(false),
         }
     }
-    chain.sync().map_err(prepare_error)?;
-    Ok(header)
+}
+
+/// Give the file the name `signed.next`, sync each name on the way to it, and look at it again
+/// there. Nothing is committed.
+///
+/// # Errors
+///
+/// [`PrepareError`]. A `signed.next` that stands stays as it is. After the rename, the file can
+/// stand there: the caller calls [`discard_next`].
+pub fn place(sealed: Sealed) -> Result<Placed, PrepareError> {
+    let Sealed(mut kept) = sealed;
+    let changed = |kept: &Kept, name: &str| {
+        PrepareError::Place(PlaceError::Changed(kept.slot.chain.zone.path_of(name)))
+    };
+    let temporary = kept.slot.temporary().to_owned();
+    if !kept.is_at(&temporary).map_err(prepare_error)? {
+        return Err(changed(&kept, &temporary));
+    }
+    match kept.slot.chain.zone.rename_new(&temporary, NEXT) {
+        Ok(true) => kept.slot.temporary = None,
+        // It arrived after the look.
+        Ok(false) => return Err(stands(&kept.slot.chain.zone)),
+        Err(error) => return Err(prepare_error(error)),
+    }
+    kept.slot.chain.sync().map_err(prepare_error)?;
+    match kept.is_at(NEXT).map_err(prepare_error)? {
+        true => Ok(Placed(kept)),
+        false => Err(changed(&kept, NEXT)),
+    }
+}
+
+/// Make the file that this process placed the committed one, as [`settle`] does, and read no body:
+/// the file is the one that was written, by its identity, its length and its header. It can run
+/// again after each error of a step, also where the rename worked and a sync after it did not.
+///
+/// It misses octets that changed with no change of the length. A start reads each file whole.
+///
+/// # Errors
+///
+/// [`PlacedError`].
+pub fn settle_placed(placed: &Placed) -> Result<(), PlacedError> {
+    let kept = &placed.0;
+    let chain = &kept.slot.chain;
+    let is_at = |name| {
+        let is_at = kept.is_at(name).map_err(settle_error);
+        is_at.map_err(PlacedError::Settle)
+    };
+    if is_at(NEXT)? {
+        rename_next(chain, &kept.proved).map_err(PlacedError::Settle)?;
+    } else {
+        let next = chain.zone.look(NEXT).map_err(settle_error);
+        if next.map_err(PlacedError::Settle)?.is_some() || !is_at(COMMITTED)? {
+            return Err(PlacedError::NotThisFile);
+        }
+        // An earlier call did the rename.
+        let synced = chain.sync().map_err(settle_error);
+        synced.map_err(PlacedError::Settle)?;
+    }
+    match is_at(COMMITTED)? {
+        true => Ok(()),
+        false => Err(PlacedError::NotThisFile),
+    }
 }
 
 /// The header of the version `which` of the zone `id`, or `None` where no file stands there. It
@@ -315,8 +669,9 @@ fn file_in(
 }
 
 /// A file that was proved, held open, so its identity names no other file while this lives.
+#[derive(Debug)]
 struct Proved {
-    _held: File,
+    held: File,
     named: place::FileId,
 }
 
@@ -345,7 +700,7 @@ fn candidate_in(
     place::body_read();
     let read = SignedFile::read_from(apex, length, &mut file).map_err(unread)?;
     // The file can have been written over between the two reads.
-    Ok((read.header() == candidate).then_some((read, Proved { _held: file, named })))
+    Ok((read.header() == candidate).then_some((read, Proved { held: file, named })))
 }
 
 /// Make the version whose header is `candidate` the committed one of the zone `id`, and give it:
@@ -631,3 +986,7 @@ fn temporary_name() -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
+mod placed_tests;

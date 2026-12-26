@@ -36,6 +36,7 @@
 pub mod catalog;
 mod civil;
 pub mod copy;
+mod counts;
 mod difference;
 mod differences;
 mod digest;
@@ -108,7 +109,7 @@ pub use notify::{Notifiers, NotifySender, NotifyTargets};
 pub use policy::{
     Aging, AgingNow, NamePattern, Sender, Transport, UpdatePolicy, UpdateRule, UpdateTypes,
 };
-pub use publish::{Emptied, Fresh, Publish, PublishError, Published, Publishing};
+pub use publish::{Compared, Emptied, Fresh, Publish, PublishError, Published, Publishing};
 pub use record_expiry::ExpirySweep;
 pub use record_import::{ImportLines, ImportRefusal, Imported, MAX_IMPORT_RECORDS, RecordImport};
 pub use record_line::{NotAddable, addable, record_line};
@@ -149,6 +150,7 @@ use std::sync::Arc;
 use dns_proto::{LowercaseName, LowercaseSuffix, Name, RData, Record, RecordType, Soa, Ttl};
 
 use copy::Rules;
+use counts::Counts;
 
 /// How many zones an operator writes.
 ///
@@ -276,9 +278,9 @@ impl Budget {
     /// Spend what `zone` holds, or refuse the set where that passes the budget. Each target of an
     /// ANAME counts as a record, as each ANAME line counts toward [`MAX_RECORDS`] in the reader.
     pub fn add(&mut self, zone: &Zone) -> Result<(), ZoneError> {
-        let targets: usize = zone.anames.values().map(|owner| owner.targets.len()).sum();
+        debug_assert!(zone.is_counted());
         // The records turned off count too: they are read and held.
-        let records = zone.records() + targets + zone.off.len() + zone.signed_records();
+        let records = zone.served_count() + zone.counts.targets + zone.off.len();
         self.spend(records, zone.names())
     }
 
@@ -1423,6 +1425,7 @@ pub struct Zone {
     soa: Soa<'static>,
     /// The overlay of a signed zone, or `None` for a zone that is not signed.
     signed: Option<Arc<Signed>>,
+    counts: Counts,
     /// The lifetime on the SOA record itself, which a negative answer needs beside the SOA's
     /// own minimum field.
     soa_ttl: Ttl,
@@ -2118,6 +2121,7 @@ impl Zone {
             apex,
             soa,
             signed: None,
+            counts: Counts::default(),
             soa_ttl,
             names,
             empty,
@@ -2148,6 +2152,7 @@ impl Zone {
         // map does not report. The charge of the memory of a version reads the capacity, so each
         // map is settled before the zone is stored (`footprint`).
         zone.settle_maps();
+        zone.counts = Counts::of(&zone);
         zone.check_chains()?;
         zone.check_aname_places()?;
         Ok(zone)
@@ -2947,8 +2952,7 @@ impl Zone {
                 name: record.name.clone(),
             });
         }
-        let targets: usize = self.anames.values().map(|owner| owner.targets.len()).sum();
-        let records = self.records() + targets + off.len();
+        let records = self.records() + self.counts.targets + off.len();
         if records > MAX_RECORDS {
             return Err(ZoneError::TooManyRecords {
                 id: self.id.clone(),
@@ -3059,11 +3063,6 @@ impl Zone {
     /// bounds this count.
     pub fn names(&self) -> usize {
         self.names.len() + self.cuts.len() + self.empty.len()
-    }
-
-    /// How many records the zone holds.
-    pub fn records(&self) -> usize {
-        self.holds().count()
     }
 
     /// Every record the zone holds, in no particular order.

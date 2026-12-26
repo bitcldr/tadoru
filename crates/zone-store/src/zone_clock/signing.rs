@@ -277,6 +277,13 @@ impl SigningTime {
     pub fn wall(&self) -> SystemTime {
         self.at.wall()
     }
+
+    /// How far the wall clock moved against the boot-time clock from `since` to this time, or `None`
+    /// where a signature of `since` still has the time of this clock. So one time says which runs of
+    /// a commit have to be made again. [`Ask::since`] asks the same for all of them at once.
+    pub fn moved_since(&self, since: &SigningTime) -> Option<Step> {
+        step_of(offset(self.at).saturating_sub(offset(since.at)))
+    }
 }
 
 /// What a caller knows when it asks for a time.
@@ -284,8 +291,8 @@ impl SigningTime {
 pub struct Ask<'a> {
     /// The newest inception of the signatures that the zone serves.
     pub newest_inception: Option<SystemTime>,
-    /// The time that this run got at its start. `None` at the start.
-    pub since: Option<&'a SigningTime>,
+    /// The time that each run behind this commit got at its start. Empty at a start.
+    pub since: &'a [SigningTime],
 }
 
 /// Why the clock allows no signature now.
@@ -395,10 +402,8 @@ impl ZoneClock {
         if let Some(cause) = self.causes_at(at).iter().find(refuses) {
             return Err(NoSigning::Held(cause));
         }
-        if let Some(step) = ask
-            .since
-            .and_then(|since| step_of(offset(at).saturating_sub(offset(since.at))))
-        {
+        let now = SigningTime { at };
+        if let Some(step) = ask.since.iter().find_map(|since| now.moved_since(since)) {
             return Err(NoSigning::Moved(step));
         }
         if let Some(newest_inception) = ask.newest_inception.filter(|newest| {
@@ -410,7 +415,7 @@ impl ZoneClock {
         }) {
             return Err(NoSigning::BeforeSignatures { newest_inception });
         }
-        Ok(SigningTime { at })
+        Ok(now)
     }
 
     /// Whether a wait that proved its time can end now.

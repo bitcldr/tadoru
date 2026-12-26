@@ -133,12 +133,14 @@ impl Zone {
             return Err(crate::ZoneError::NoSoa { id, apex }.into());
         };
         let soa = soa.clone();
+        let count = records.len();
         let mut owners = Owners::new();
         for record in records {
             owners.entry(key_of(&record.name)).or_default().push(record);
         }
         settle(&mut owners);
         let signed = Arc::new(Signed {
+            count,
             apex_any: apex_any(held, &soa, owners.get(&apex_key)),
             fields: self.soa.clone(),
             soa,

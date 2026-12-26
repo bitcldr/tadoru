@@ -689,7 +689,7 @@ fn a_step_during_a_run_refuses_its_commit() {
     let first = clock.signing(host.at().into(), Synchronized.into(), Ask::default());
     let first = first.unwrap();
     let ask = Ask {
-        since: Some(&first),
+        since: &[first],
         ..Ask::default()
     };
     host.pass(3 * HOUR);
@@ -717,6 +717,36 @@ fn a_step_during_a_run_refuses_its_commit() {
     );
 }
 
+/// Two runs of one commit that a step of 6 minutes parts: one time says that the first alone has to
+/// be made again, and the question for both refuses, whatever their order. A cause to doubt the clock
+/// is a refusal for all. Breaks: compare the first one alone; compare the last one alone.
+#[test]
+fn one_time_says_which_runs_a_step_left_behind() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::new();
+    let clock = started(dir.path(), host.at());
+    let ask = |host: &Host, since: &[SigningTime]| {
+        let ask = Ask {
+            since,
+            ..Ask::default()
+        };
+        clock.signing(host.at().into(), Synchronized.into(), ask)
+    };
+    let before = ask(&host, &[]).unwrap();
+    host.forward(6 * MINUTE);
+    let after = ask(&host, &[]).unwrap();
+    host.pass(MINUTE);
+    let now = ask(&host, &[after]).unwrap();
+    let step = Step::Forward(6 * MINUTE);
+    let moved = [before, after].map(|since| now.moved_since(&since));
+    assert_eq!(moved, [Some(step), None]);
+    for since in [[before, after], [after, before]] {
+        assert_eq!(ask(&host, &since), Err(NoSigning::Moved(step)));
+    }
+    host.back(HOUR);
+    assert_eq!(ask(&host, &[after]), Err(NoSigning::Held(Cause::Back)));
+}
+
 /// With no time client, a wall more than an hour before the newest signature refuses, until a person
 /// resumes the clock of the running server. A later hold takes that word back, and a resume with the
 /// server stopped never gives it.
@@ -729,7 +759,7 @@ fn a_wall_before_the_signatures_needs_a_resume() {
         let newest_inception = host.wall + ahead;
         let ask = Ask {
             newest_inception: Some(newest_inception),
-            since: None,
+            since: &[],
         };
         let refused = Err(NoSigning::BeforeSignatures { newest_inception });
         let signed = clock.signing(host.at().into(), gate.into(), ask);

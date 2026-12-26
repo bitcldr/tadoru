@@ -180,6 +180,7 @@ impl Zone {
         };
         let owners = Walked::of(&self.apex, owners);
         let shown = (Shown::of(self), Shown::of(after));
+        crate::counts::walked();
         let mut count = Walk::new(limit, spent, None);
         each_owner(shown, &owners, |one, other| count.owner(one, other))?;
         let lists = (

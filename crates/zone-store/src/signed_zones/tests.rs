@@ -20,11 +20,11 @@ use crate::place::hooks::{
 
 mod probe;
 
-fn id() -> ZoneId {
+pub(super) fn id() -> ZoneId {
     ZoneId::new("corp").unwrap()
 }
 
-fn apex() -> Name<'static> {
+pub(super) fn apex() -> Name<'static> {
     Name::from_text("corp.test").unwrap()
 }
 
@@ -72,7 +72,7 @@ fn version(source: u32, served: u32) -> Zone {
     zone.with_signed(soa, overlay).unwrap()
 }
 
-fn made() -> Made {
+pub(super) fn made() -> Made {
     Made {
         key: [3; 32],
         policy: Policy {
@@ -86,12 +86,12 @@ fn made() -> Made {
     }
 }
 
-fn encoded(source: u32, served: u32) -> Encoded {
+pub(super) fn encoded(source: u32, served: u32) -> Encoded {
     Encoded::of(&version(source, served)).unwrap()
 }
 
 /// `signed.next` of the version written under `root`.
-fn prepared(root: &Path, source: u32, served: u32) -> Header {
+pub(super) fn prepared(root: &Path, source: u32, served: u32) -> Header {
     prepare(root, &id(), &encoded(source, served), &made()).unwrap()
 }
 
@@ -102,18 +102,18 @@ fn committed(root: &Path, source: u32, served: u32) -> Header {
     header
 }
 
-fn file(root: &Path, name: &str) -> PathBuf {
+pub(super) fn file(root: &Path, name: &str) -> PathBuf {
     root.join("zones/corp").join(name)
 }
 
-fn header_at(root: &Path, which: Which) -> Option<Header> {
+pub(super) fn header_at(root: &Path, which: Which) -> Option<Header> {
     read(root, &id(), &apex(), which)
         .unwrap()
         .map(|file| file.header().clone())
 }
 
 /// The names in the directory of the zone, with the octets of each file.
-fn held(root: &Path) -> Vec<(String, Vec<u8>)> {
+pub(super) fn held(root: &Path) -> Vec<(String, Vec<u8>)> {
     let Ok(entries) = std::fs::read_dir(root.join("zones/corp")) else {
         return Vec::new();
     };
@@ -551,7 +551,7 @@ fn each_store_deletes_its_own_temporary_files() {
 /// What a disk keeps over a power cut: the names of a directory as they were at its last sync,
 /// and the octets of a file as they were at its last sync.
 #[derive(Default)]
-struct Disk {
+pub(super) struct Disk {
     directories: HashMap<PathBuf, Vec<(String, bool, u64)>>,
     files: HashMap<u64, Vec<u8>>,
 }
@@ -579,7 +579,7 @@ impl Disk {
     }
 
     /// A disk whose tree under `root` is durable as it is, which then records each sync.
-    fn watch(root: &Path) -> Rc<RefCell<Disk>> {
+    pub(super) fn watch(root: &Path) -> Rc<RefCell<Disk>> {
         Self::watch_failing(root, None)
     }
 
@@ -617,7 +617,7 @@ impl Disk {
     }
 
     /// What is left of the tree under `root` after a power cut, in a new directory.
-    fn cut(&self, root: &Path) -> tempfile::TempDir {
+    pub(super) fn cut(&self, root: &Path) -> tempfile::TempDir {
         fn rebuild(disk: &Disk, from: &Path, to: &Path) {
             for (name, is_directory, inode) in disk.directories.get(from).into_iter().flatten() {
                 if *is_directory {

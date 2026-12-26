@@ -1,0 +1,59 @@
+//! How many records a zone holds, kept from the moment that it is built.
+//!
+//! The budget of a set asks each zone of the set at each change of one of them. No setter of a zone
+//! changes its records, so one walk at its build is enough.
+
+use crate::Zone;
+
+/// The counts of the source of a zone. The signed form keeps its own.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Counts {
+    records: usize,
+    /// The targets of the ANAME records.
+    pub(crate) targets: usize,
+}
+
+impl Counts {
+    /// The counts of `zone` by a walk.
+    pub(crate) fn of(zone: &Zone) -> Self {
+        Self {
+            records: zone.holds().count(),
+            targets: zone.anames.values().map(|owner| owner.targets.len()).sum(),
+        }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many walks over each record of a zone this thread began: a digest, a difference and the
+    /// octets of a whole answer.
+    pub(crate) static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count one walk over the records of a zone, in a test.
+pub(crate) fn walked() {
+    #[cfg(test)]
+    WALKS.with(|walks| walks.set(walks.get() + 1));
+}
+
+impl Zone {
+    /// Whether the kept counts are those of a walk.
+    pub(crate) fn is_counted(&self) -> bool {
+        self.counts == Counts::of(self) && self.served_count() == self.served_records().count()
+    }
+
+    /// How many records the zone holds, without those that a signer made.
+    pub fn records(&self) -> usize {
+        self.counts.records
+    }
+
+    /// How many records the zone serves: those of [`Zone::served_records`].
+    pub fn served_count(&self) -> usize {
+        let signed = self.signed.as_deref();
+        self.records() + signed.map_or(0, |signed| signed.count)
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

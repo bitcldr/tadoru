@@ -8,6 +8,7 @@ use std::time::Duration;
 use dns_proto::{Algorithm, DnskeyFlags};
 
 use super::*;
+use crate::digest::wire_form;
 use crate::signed::Signed;
 use crate::{Origin, RowState, ZoneId};
 
@@ -1528,6 +1529,49 @@ fn a_key_that_gives_no_signature_ends_the_run_with_the_name_of_the_set() {
         };
         assert_eq!(run.unwrap_err(), expected);
     }
+}
+
+/// A version with no file gets a new one with one new signature, also where nothing else changed and
+/// the question for a change says so. A publish of it from the run gives the list of a generation.
+/// Breaks: ask `judge`; leave out the look at the fence, or at the keys.
+#[test]
+fn a_run_with_no_question_for_a_change_signs_the_soa_alone() {
+    let source = plain(5);
+    let keys = [TestKey::csk(1)];
+    let served = first(&source, &keys, 5);
+    let drafted = || draft(&source, Reuse::Signed(&served), &keys, NOW);
+    same(drafted().judge(base(&served), &keys, &FREE).unwrap());
+    let count = made(&keys);
+    let changed = drafted().changed(base(&served), &keys).unwrap();
+    let version = changed.finish(Serial::new(6), &keys, &FREE).unwrap();
+    assert_eq!(made(&keys), count + 1);
+    let next = Arc::new(version.into_zone());
+    assert_eq!(next.served_soa().serial, Serial::new(6));
+    let soa = |record: &&Record<'static>| match &record.rdata {
+        RData::Rrsig(rrsig) => rrsig.type_covered() != RecordType::SOA,
+        _ => record.record_type() != RecordType::SOA,
+    };
+    let rest = |zone: &Zone| {
+        let mut forms: Vec<_> = zone.served_records().filter(soa).map(wire_form).collect();
+        forms.sort();
+        forms
+    };
+    assert_eq!(rest(&next), rest(&served));
+
+    let mut fenced = base(&served);
+    let serial = Serial::new(5);
+    let row = Witnessed::new(
+        serial,
+        serial,
+        None,
+        ContentDigest::VERSION,
+        RowState::Fenced,
+    );
+    fenced.row = Some(row.unwrap());
+    let refused = drafted().changed(fenced, &keys).unwrap_err();
+    assert_eq!(refused, DraftError::Fenced);
+    let other = drafted().changed(base(&served), &[TestKey::csk(2)]);
+    assert_eq!(other.unwrap_err(), DraftError::Keys(KeysProblem::Changed));
 }
 
 #[test]

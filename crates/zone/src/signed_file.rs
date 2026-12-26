@@ -732,14 +732,60 @@ impl Encoded {
         self.source
     }
 
+    /// What the header says of the version, which holds no record.
+    pub fn bodied(&self) -> Bodied {
+        Bodied {
+            apex: self.apex.clone(),
+            source: self.source,
+            version: self.version,
+            denial: self.denial,
+            records: self.forms.len() as u64,
+            octets: self.octets,
+        }
+    }
+
+    /// Write the body of the file, all after its header, into `out`.
+    ///
+    /// # Errors
+    ///
+    /// A write that failed.
+    pub fn write_body(&self, out: &mut impl Write) -> io::Result<()> {
+        self.forms.iter().try_for_each(|form| out.write_all(form))
+    }
+
     /// Write the file of the version into `out`, and give its header. One version and one `made`
     /// give the same octets each time.
     ///
     /// # Errors
     ///
-    /// A write that failed, and a `made` that no header holds or that names another chain than the
-    /// version has.
+    /// A write that failed, and those of [`Bodied::header`].
     pub fn write_to(&self, made: &Made, out: &mut impl Write) -> io::Result<Header> {
+        let (header, octets) = self.bodied().header(made)?;
+        out.write_all(&octets)?;
+        self.write_body(out)?;
+        Ok(header)
+    }
+}
+
+/// What a header says of a version, with no record of it. So the header can be made after the body
+/// was written and its [`Encoded`] is gone.
+#[derive(Debug, Clone)]
+pub struct Bodied {
+    apex: Name<'static>,
+    source: ContentDigest,
+    version: VersionId,
+    denial: Option<Denial>,
+    records: u64,
+    octets: u64,
+}
+
+impl Bodied {
+    /// The header of the file of this version with `made`, and its octets.
+    ///
+    /// # Errors
+    ///
+    /// A `made` that no header holds or that names another chain than the version has.
+    pub fn header(&self, made: &Made) -> io::Result<(Header, Vec<u8>)> {
         if self
             .denial
             .is_some_and(|denial| denial != made.policy.denial)
@@ -758,14 +804,11 @@ impl Encoded {
             source: self.source,
             version: self.version,
             made: made.clone(),
-            records: self.forms.len() as u64,
+            records: self.records,
             octets: self.octets,
         };
-        out.write_all(&header.octets_of()?)?;
-        for form in &self.forms {
-            out.write_all(form)?;
-        }
-        Ok(header)
+        let octets = header.octets_of()?;
+        Ok((header, octets))
     }
 }
 

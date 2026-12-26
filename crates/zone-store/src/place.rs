@@ -457,6 +457,13 @@ impl Directory {
         })
     }
 
+    /// What names this directory while it is held.
+    pub(crate) fn identity(&self) -> Result<FileId, PlaceError> {
+        rustix::fs::fstat(&self.held)
+            .map(|stat| id(&stat))
+            .map_err(|errno| io(self.path.clone(), errno))
+    }
+
     /// The device of this directory.
     // The type of `st_dev` differs between the backends of rustix.
     #[allow(clippy::unnecessary_cast)]
@@ -670,26 +677,44 @@ impl Directory {
         temporary: &str,
         write: impl FnOnce(&mut File) -> std::io::Result<T>,
     ) -> Result<T, PlaceError> {
+        self.temporary_by(temporary, write)
+            .map(|(_, written)| written)
+    }
+
+    /// [`Directory::write_temporary_by`], and the file, open for writing.
+    pub(crate) fn temporary_by<T>(
+        &self,
+        temporary: &str,
+        write: impl FnOnce(&mut File) -> std::io::Result<T>,
+    ) -> Result<(File, T), PlaceError> {
         let path = self.path_of(temporary);
         let held = rustix::fs::openat(&self.held, temporary, TEMPORARY, FILE_MODE)
             .map_err(|errno| io(path.clone(), errno))?;
         let mut file = File::from(held);
-        let written = hooks::write(&path)
-            .and_then(|()| write(&mut file))
-            .and_then(|written| {
-                hooks::file_sync(&path)?;
-                file.sync_all()?;
-                hooks::synced(&path);
-                Ok(written)
-            });
-        match written {
-            Ok(written) => Ok(written),
+        match self.synced_by(temporary, &mut file, write) {
+            Ok(written) => Ok((file, written)),
             Err(source) => {
                 drop(file);
                 self.remove(temporary).ok();
                 Err(PlaceError::Io { path, source })
             }
         }
+    }
+
+    /// Let `write` change `file`, the file `name` of this directory, and sync it.
+    pub(crate) fn synced_by<T>(
+        &self,
+        name: &str,
+        file: &mut File,
+        write: impl FnOnce(&mut File) -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let path = self.path_of(name);
+        hooks::write(&path)?;
+        let written = write(file)?;
+        hooks::file_sync(&path)?;
+        file.sync_all()?;
+        hooks::synced(&path);
+        Ok(written)
     }
 
     /// Write `bytes` at `offset` of the temporary file `temporary` of this directory, which stands,
@@ -887,6 +912,11 @@ fn metadata_beneath(above: &OwnedFd, name: &str) -> Result<rustix::fs::Stat, Err
         return Err(Errno::XDEV);
     }
     Ok(stat)
+}
+
+/// What names `file` while it is held.
+pub(crate) fn file_id(file: &File) -> std::io::Result<FileId> {
+    Ok(rustix::fs::fstat(file).map(|stat| id(&stat))?)
 }
 
 /// The device and the inode, which name one file while it is held.

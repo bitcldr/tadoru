@@ -53,6 +53,8 @@ pub struct Signed {
     /// The answer to ANY at the apex: the source records there with the served SOA, the DNSKEY
     /// records and the NSEC3PARAM record.
     pub(crate) apex_any: Vec<Record<'static>>,
+    /// How many records `owners` holds.
+    pub(crate) count: usize,
     /// The chain in its order. A proof searches it.
     chain: Chain,
 }
@@ -66,6 +68,7 @@ impl Signed {
             fields: self.fields.clone(),
             owners: HashMap::new(),
             apex_any: Vec::new(),
+            count: 0,
             chain: Chain::default(),
         }
     }
@@ -468,7 +471,8 @@ impl Zone {
             return Err(SignedError::Soa);
         }
         let keys_ttl = keys_ttl(&records, &self.apex)?;
-        let mut seen = HashSet::with_capacity(records.len());
+        let count = records.len();
+        let mut seen = HashSet::with_capacity(count);
         let mut owners = Owners::new();
         for record in records {
             self.check_signed_record(&record, &apex_key, keys_ttl)?;
@@ -486,6 +490,7 @@ impl Zone {
             fields,
             owners,
             apex_any,
+            count,
             chain,
         }));
         Ok(self)
@@ -766,13 +771,6 @@ impl Zone {
     /// that no caller names.
     pub(crate) fn compares_whole_with(&self, after: &Zone) -> bool {
         self.signed.is_some() || after.signed.is_some()
-    }
-
-    /// How many records the overlay adds to the source.
-    pub(crate) fn signed_records(&self) -> usize {
-        self.signed
-            .as_deref()
-            .map_or(0, |signed| signed.records().count())
     }
 
     /// Keep the signed form of `before`, the zone that this one was built from, where the source

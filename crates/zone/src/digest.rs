@@ -56,6 +56,7 @@ impl Zone {
     /// network order. So the digest does not depend on the order in which the zone was built, and
     /// no two contents give the same stream.
     pub fn digest(&self) -> ContentDigest {
+        crate::counts::walked();
         self.digest_of(self.transferable())
     }
 

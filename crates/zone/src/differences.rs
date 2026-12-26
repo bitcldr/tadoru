@@ -105,9 +105,6 @@ impl Differences {
         difference: Difference,
         digest: ContentDigest,
     ) -> Result<Self, Unfit> {
-        if wire_form(difference.older()) != wire_form(&self.soa) {
-            return Err(Unfit::Unchained);
-        }
         let octets = |records: &[Record<'static>]| sum(records.iter().map(Record::wire_len));
         let (older, newer) = (difference.older().wire_len(), difference.newer().wire_len());
         let whole_octets = sum([
@@ -117,12 +114,26 @@ impl Differences {
         ])
         .saturating_sub(octets(difference.deleted()))
         .saturating_sub(older.saturating_mul(2));
+        self.with_measured(Arc::new(difference), digest, whole_octets)
+    }
+
+    /// [`Differences::with_difference`] where the caller knows `whole_octets`, the octets of a whole
+    /// answer of the zone after. It reads no record of the difference.
+    pub(crate) fn with_measured(
+        &self,
+        difference: Arc<Difference>,
+        digest: ContentDigest,
+        whole_octets: usize,
+    ) -> Result<Self, Unfit> {
+        if wire_form(difference.older()) != wire_form(&self.soa) {
+            return Err(Unfit::Unchained);
+        }
         let soa = difference.newer().clone();
         if sum([soa.wire_len().saturating_mul(2), difference.wire_len()]) > whole_octets {
             return Err(Unfit::Bound { whole_octets });
         }
         let mut list: Vec<Arc<Difference>> = self.list.to_vec();
-        list.push(Arc::new(difference));
+        list.push(difference);
         let (mut octets, mut span) = (sum(list.iter().map(|one| one.wire_len())), steps(&list));
         let room = whole_octets.saturating_sub(soa.wire_len().saturating_mul(2));
         let mut from = 0;
@@ -194,7 +205,7 @@ impl Differences {
 
     /// What one difference of a list holds there, as [`Differences::heap_size`] counts it: its
     /// pointer, the two counts of its `Arc`, and its memory. A list that drops it holds that less.
-    fn cost(one: &Difference) -> usize {
+    pub(crate) fn cost(one: &Difference) -> usize {
         sum([
             size_of::<Arc<Difference>>(),
             2 * size_of::<usize>(),
@@ -272,6 +283,7 @@ impl Differences {
 /// once, each with every name in full. One pass over the zone, which allocates nothing. `None` for
 /// a stopped zone, which holds no SOA record.
 pub(crate) fn whole_octets_of(zone: &Zone) -> Option<usize> {
+    crate::counts::walked();
     let soa = zone.soa_record()?;
     // The SOA once more than the records hold it.
     Some(sum(

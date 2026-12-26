@@ -17,11 +17,11 @@ use std::time::{Duration, SystemTime};
 
 use dns_proto::{Algorithm, Dnskey, DnskeyFlags, Name, Serial};
 use zone::sign::{
-    Base, Covered, Draft, Judged, Limit, NoSignature, Reuse, SignatureDays, SigningRules, Version,
-    ZoneKey,
+    Base, Covered, Draft, Judged, KeyShape, Limit, NoSignature, Reuse, SignatureDays, SigningRules,
+    Version, ZoneKey,
 };
-use zone::signed_file::Denial;
-use zone::{ContentDigest, RowState, Witnessed, Zone, ZoneId};
+use zone::signed_file::{Denial, Encoded, SignedFile};
+use zone::{Compared, ContentDigest, RowState, Witnessed, Zone, ZoneId};
 
 const SIGNATURE: usize = 512;
 
@@ -31,7 +31,7 @@ const FREE: Limit<'static> = Limit {
     stop: &|| false,
 };
 
-struct Key(Dnskey<'static>);
+struct Key(Dnskey<'static>, usize);
 
 impl ZoneKey for Key {
     fn dnskey(&self) -> &Dnskey<'static> {
@@ -44,7 +44,7 @@ impl ZoneKey for Key {
 
     fn sign(&self, octets: &[u8]) -> Result<Vec<u8>, NoSignature> {
         let last = octets.last().copied().unwrap_or_default();
-        Ok(vec![last; SIGNATURE])
+        Ok(vec![last; self.1])
     }
 
     fn made(&self, _: &[u8], _: &[u8]) -> bool {
@@ -52,13 +52,14 @@ impl ZoneKey for Key {
     }
 }
 
-fn keys(count: u8) -> Vec<Key> {
+fn keys(count: u8, signature: usize) -> Vec<Key> {
     (0..count)
         .map(|number| {
             let algorithm = Algorithm::RSASHA256;
             let public = vec![number; SIGNATURE + 4];
             let flags = DnskeyFlags::new(257);
-            Key(Dnskey::new(flags, Dnskey::PROTOCOL, algorithm, public))
+            let dnskey = Dnskey::new(flags, Dnskey::PROTOCOL, algorithm, public);
+            Key(dnskey, signature)
         })
         .collect()
 }
@@ -73,22 +74,22 @@ struct Case {
 
 impl Case {
     /// The case of `kind`: `nsec`, `nsec3`, or `deep`, which has NSEC3 too.
-    fn new(count: u8, kind: &str) -> Self {
+    fn new(count: u8, kind: &str, signature: usize) -> Self {
         let denial = match kind {
             "nsec" => Denial::Nsec,
             _ => Denial::Nsec3,
         };
         Self {
-            keys: keys(count),
+            keys: keys(count, signature),
             denial,
             deep: kind == "deep",
         }
     }
 }
 
-/// A zone with `names` names of about 150 octets with one address each, and `apex` TXT records at
+/// A zone with a name for each number of `names`, of about 150 octets with one address each, and `apex` TXT records at
 /// its apex.
-fn source(names: usize, apex: usize, deep: bool) -> Arc<Zone> {
+fn source(names: std::ops::Range<usize>, apex: usize, deep: bool) -> Arc<Zone> {
     let (one, other) = ("a".repeat(60), "b".repeat(60));
     let mut text = String::from(
         "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n",
@@ -96,7 +97,7 @@ fn source(names: usize, apex: usize, deep: bool) -> Arc<Zone> {
     for number in 0..apex {
         text += &format!("@ IN TXT \"{number}\"\n");
     }
-    for number in 0..names {
+    for number in names {
         text += &match deep {
             false => format!("h{number}.{one}.{other} IN A 192.0.2.1\n"),
             true => format!("{one}.{other}.h{number} IN A 192.0.2.1\n"),
@@ -122,7 +123,8 @@ fn finish(draft: Draft, base: Base, n: u32, case: &Case) -> Version {
     }
 }
 
-/// One step in this child, `<names>:<apex>:<keys>:<kind>:<step>`.
+/// One step in this child, `<names>:<apex>:<keys>:<kind>:<step>`, with the octets of a signature
+/// after it where they are not [`SIGNATURE`].
 fn ran_as_child() -> bool {
     let Some((step, _)) = child_step() else {
         return false;
@@ -130,8 +132,9 @@ fn ran_as_child() -> bool {
     let parts: Vec<&str> = step.split(':').collect();
     let read = |at: usize| parts[at].parse::<usize>().unwrap();
     let (names, apex) = (read(0), read(1));
-    let case = Case::new(u8::try_from(read(2)).unwrap(), parts[3]);
-    let source = source(names, apex, case.deep);
+    let signature = parts.get(5).map_or(SIGNATURE, |_| read(5));
+    let case = Case::new(u8::try_from(read(2)).unwrap(), parts[3], signature);
+    let source = source(0..names, apex, case.deep);
     match parts[4] {
         "one draft" => report(peak_of(|| {
             let draft = draft(&source, Reuse::Nothing, &case);
@@ -141,6 +144,31 @@ fn ran_as_child() -> bool {
             let drafts = [(); 2].map(|()| draft(&source, Reuse::Nothing, &case));
             assert_eq!(drafts[0].work(), drafts[1].work());
         })),
+        "run" | "replace" | "all" => {
+            let served = finish(
+                draft(&source, Reuse::Nothing, &case),
+                Base::default(),
+                1,
+                &case,
+            );
+            let served = Arc::new(served.into_zone());
+            let raised = peak_of(|| {
+                // The largest difference that is kept has as many octets deleted as stay.
+                let from = match parts[4] {
+                    "run" => 0,
+                    "replace" => names / 2,
+                    _ => names,
+                };
+                let next = self::source(from..from + names + 1, apex, case.deep);
+                let draft = draft(&next, Reuse::Signed(&served), &case);
+                let version = Arc::new(finish(draft, Base::default(), 2, &case).into_zone());
+                let compared = Compared::of(served.clone(), version.clone());
+                let encoded = Encoded::of(&version).unwrap();
+                assert_eq!(compared.digest(), encoded.version().digest);
+            });
+            // The whole process: what the first run freed can be used again, which the rise hides.
+            report(raised.and_then(|_| status_field("VmHWM:")));
+        }
         stage => report(stages(stage, &source, names, apex, &case)),
     }
     true
@@ -168,7 +196,7 @@ fn stages(
         return whole(&mut || {});
     }
     let before = draft(source, Reuse::Signed(&served), case);
-    let next = self::source(names + 1, apex, case.deep);
+    let next = self::source(0..names + 1, apex, case.deep);
     let one = Serial::new(1);
     let row = Witnessed::new(one, one, None, ContentDigest::VERSION, RowState::Served).unwrap();
     let base = Base {
@@ -234,6 +262,50 @@ fn a_draft_holds_each_signature_once() {
         "a draft of {overlay} octets held {peak}{}",
         note()
     );
+}
+
+/// What a run holds, from its source to the octets of its file, is with the version that is served
+/// within the room that their size gives, also where it replaces half of the names, which gives a
+/// large difference, or each name, so the comparison has the most to look at. Printed too, for the
+/// benchmark page. Breaks: leave the octets out of the room, or the count, or the difference.
+#[test]
+#[ignore = "a measure of the largest zones, run by hand in release"]
+fn the_room_of_a_run_holds_what_it_takes() {
+    const TEST: &str = "a_draft_holds_each_signature_once";
+    if ran_as_child() || !can_measure() {
+        return;
+    }
+    for (count, kind) in [(1, "nsec"), (2, "nsec"), (1, "nsec3"), (1, "deep")] {
+        for signature in [64, SIGNATURE] {
+            let case = Case::new(count, kind, signature);
+            let shape = KeyShape {
+                keys: usize::from(count),
+                sign_keys: usize::from(count),
+                sign_rest: usize::from(count),
+                signature,
+                public_key: SIGNATURE + 4,
+            };
+            let size = source(0..89_990, 10_000, case.deep).signed_size(&shape, case.denial);
+            if !SignedFile::fits(size.records, size.octets) {
+                println!("ROOM {count} {kind} {signature}: no file holds it");
+                continue;
+            }
+            let room = size.room(size.records);
+            for run in ["run", "replace", "all"] {
+                let step = format!("89990:10000:{count}:{kind}:{run}:{signature}");
+                let Some(peak) = in_a_child(TEST, &step, &std::env::temp_dir()) else {
+                    continue;
+                };
+                // The version that is served is there too.
+                let all = (2 * room.keeps + room.works) as u64;
+                println!(
+                    "ROOM {count} {kind} {signature} {run}: {} records, {} octets, held {peak}, room {all}",
+                    size.records, size.octets
+                );
+                assert!(peak <= all, "{step}{}", note());
+            }
+        }
+    }
 }
 
 /// The whole memory of a process at each stage of a second round, for the largest zone. Its

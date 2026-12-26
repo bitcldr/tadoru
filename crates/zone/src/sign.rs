@@ -28,7 +28,7 @@ pub(crate) mod nsec3;
 mod size;
 mod times;
 
-pub use size::{KeyShape, SignedSize};
+pub use size::{KeyShape, RunRoom, SignedSize};
 pub use times::{SignatureDays, SignatureTimes};
 
 /// The lifetime of the DNSKEY set.
@@ -701,10 +701,7 @@ impl Draft {
         limit: &Limit<'_>,
     ) -> Result<Judged, DraftError> {
         self.ask(limit)?;
-        self.proves(keys)?;
-        if base.row.is_some_and(|row| row.state() == RowState::Fenced) {
-            return Err(DraftError::Fenced);
-        }
+        self.takes(&base, keys)?;
         let before = self.work.kept;
         if let (Some(served), Some(row), true) = (&base.served, &base.row, self.reuses)
             && let Some((soa, signatures)) = self.kept_soa(served, row.serial(), keys, limit)?
@@ -729,6 +726,25 @@ impl Draft {
         self.work.kept = before;
         self.ask(limit)?;
         Ok(Judged::Changed(Changed { draft: self, base }))
+    }
+
+    /// This draft as one that needs a new serial, with no question whether it changes anything: for a
+    /// zone whose served version has no file, which only a new version gets.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::judge`] for the row and the keys.
+    pub fn changed<K: ZoneKey>(self, base: Base, keys: &[K]) -> Result<Changed, DraftError> {
+        self.takes(&base, keys)?;
+        Ok(Changed { draft: self, base })
+    }
+
+    fn takes<K: ZoneKey>(&self, base: &Base, keys: &[K]) -> Result<(), DraftError> {
+        self.proves(keys)?;
+        match base.row.is_some_and(|row| row.state() == RowState::Fenced) {
+            true => Err(DraftError::Fenced),
+            false => Ok(()),
+        }
     }
 
     fn ask(&self, limit: &Limit<'_>) -> Result<(), DraftError> {

@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::Zone;
+use crate::counts::Counts;
 
 impl Zone {
     /// The zone stopped with `reason`: the query path answers SERVFAIL for every name in it.
@@ -25,6 +26,7 @@ impl Zone {
             apex: self.apex.clone(),
             soa: self.soa.clone(),
             signed: self.signed.as_ref().map(|signed| Arc::new(signed.headed())),
+            counts: Counts::default(),
             soa_ttl: self.soa_ttl,
             names: HashMap::new(),
             empty: HashSet::new(),

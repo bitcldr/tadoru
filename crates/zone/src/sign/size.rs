@@ -36,6 +36,41 @@ pub struct SignedSize {
     pub octets: usize,
 }
 
+/// The memory of a run that signs a zone, in octets, as an estimate that does not undercount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunRoom {
+    /// The new version with its source, which stays after the run.
+    pub keeps: usize,
+    /// What the run alone holds beside it: the draft, then the difference to the version before with
+    /// what checks it, and then the octets of the file.
+    pub works: usize,
+}
+
+impl SignedSize {
+    /// The octets of a record of a version beside its wire form: the record itself, the blocks of
+    /// its names and its data, and its place in a map.
+    const KEPT: usize = 1_200;
+    /// The same for a record of the draft and for the form of one in the file.
+    const WORKED: usize = 650;
+
+    /// A record in a difference: its slot in a list, and its identity in the set that finds a record
+    /// twice. Two versions can have no record in common, so each record of both counts.
+    const COMPARED: usize = 400;
+
+    /// The memory of a run that makes a version of this size, where one of `before` records is
+    /// served. The three parts of `works` come one after the other. The data of a difference has at
+    /// most the octets of a whole answer.
+    pub fn room(&self, before: usize) -> RunRoom {
+        let with = |of: usize| self.octets.saturating_add(of);
+        let worked = self.records.saturating_mul(Self::WORKED);
+        let compared = self.records.saturating_add(before);
+        RunRoom {
+            keeps: with(self.records.saturating_mul(Self::KEPT)),
+            works: with(worked.max(compared.saturating_mul(Self::COMPARED))),
+        }
+    }
+}
+
 impl Zone {
     /// The size of this source with a chain of `denial` and the signatures of `keys`. It needs no
     /// key, and it signs and hashes nothing.
