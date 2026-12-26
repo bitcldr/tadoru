@@ -10,6 +10,7 @@ use zone::journal::Kind;
 use zone_store::journal::{FAIL_NEXT_APPEND, FAIL_NEXT_SYNC};
 
 use super::faults::{held, let_proofs, stop_proofs};
+use super::starts::pass;
 use super::*;
 use crate::command::applying::owner::State;
 use crate::command::hooks::{CRASH_BEFORE, CrashBefore};
@@ -663,5 +664,41 @@ fn no_order_of_faults_loses_or_repeats_a_frame() {
         (6, "open"),
     ] {
         assert!(counts.contains_key(&fault), "{fault:?}: {counts:?}");
+    }
+}
+
+/// The frame of a decided thaw fails during the first restart, and then the journal works. A pass of
+/// the same process ends the thaw, and an unrelated writer is taken.
+/// Break: no pass goes on with a change that the start left open, so each writer waits for one more
+/// restart.
+#[test]
+fn a_frame_that_fails_at_the_start_goes_on_in_a_pass() {
+    for is in EACH {
+        for step in ["append", "sync"] {
+            let frozen = Frozen::new(is);
+            let server = frozen.start();
+            BEFORE_POINTER.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(|_| fail_pointer_sync_for_tests(true)));
+            });
+            let refused = thaw(&server, "thaw", ThawSerial::AsWritten).unwrap_err();
+            BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+            fail_pointer_sync_for_tests(false);
+            assert!(
+                matches!(refused, CommandError::NotSettled { .. }),
+                "{is:?}, {step}: {refused:?}"
+            );
+            assert_eq!(frozen.frames(), [Kind::Freeze], "{is:?}, {step}");
+            drop(server);
+            match step {
+                "append" => FAIL_NEXT_APPEND.set(true),
+                _ => FAIL_NEXT_SYNC.set(true),
+            }
+            let server = frozen.start();
+            assert_eq!(held(&server), [State::Walking], "{is:?}, {step}");
+            assert!(server.serves().is_err(), "{is:?}, {step}");
+            pass(&server, 40);
+            frozen.is_made_here(&server, "thaw", step);
+            server.update("u1", 7).unwrap();
+        }
     }
 }

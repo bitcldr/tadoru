@@ -38,7 +38,7 @@ fn left_open(is_after: bool) -> (Disk, u32, Server) {
     (disk, serial, server)
 }
 
-fn pass(server: &Server, offset: i64) {
+pub(super) fn pass(server: &Server, offset: i64) {
     let watcher = Reconciler::new(Arc::clone(&server.manager));
     watcher.reconcile_on_timer(at(offset)).unwrap();
 }
