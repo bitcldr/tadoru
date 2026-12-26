@@ -330,6 +330,19 @@ impl CandidateKeys {
         &self.keys[at]
     }
 
+    /// The record of the key at `at`, or `None` past the last key.
+    pub(crate) fn record(&self, at: usize) -> Option<Dnskey<'static>> {
+        let key = self.keys.get(at)?;
+        self.set.rdata().iter().find_map(|rdata| {
+            let RData::Dnskey(dnskey) = rdata else {
+                return None;
+            };
+            let mut payload = Vec::new();
+            rdata.write(&mut payload);
+            (*payload == *key.rdata).then(|| dnskey.clone())
+        })
+    }
+
     /// The positions of the usable keys with this tag and algorithm. The usable keys of one tag and
     /// algorithm sort first, so this is a binary search however many unusable keys share the tag. A
     /// hostile set of hundreds of revoked keys of one tag costs each signature no scan.

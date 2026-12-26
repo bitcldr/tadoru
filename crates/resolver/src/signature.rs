@@ -4,8 +4,6 @@
 //! No IO, no lock, and no clock: the time comes in as an argument. So every rule is a unit test
 //! with hand-written records.
 
-use std::ops::ControlFlow;
-
 use dns_proto::{Algorithm, CanonicalSet, Dnskey, Name, ProtoError, Rrsig, Ttl};
 use tadoru_core::{CryptoLimit, RecordSet};
 
@@ -15,6 +13,8 @@ use crate::keys::{CandidateKeys, EntryKeys, ZoneKeys};
 use crate::nsec3::Memo;
 use crate::serial_time::{SerialTime, Window};
 use crate::telemetry;
+
+mod signers;
 
 /// The bounds on the crypto work of one resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -319,14 +319,14 @@ impl ZoneKeys {
         budget: &mut CryptoBudget,
     ) -> Result<Option<Ttl>, CryptoLimit> {
         let mut largest = None;
-        let all = check_each(&self.0, set, now, budget, Mode::Any, &mut |verified| {
+        let all = check_each(&self.0, set, now, budget, Mode::Any, &mut |_, verified| {
             if verified.expansion == Expansion::None {
                 largest = largest.max(Some(verified.original_ttl));
             }
-            ControlFlow::Continue(())
+            Next::Signature
         });
         match all {
-            Err(Unverified::Spent(limit)) => Err(limit),
+            Checks::Cut(Unverified::Spent(limit)) => Err(limit),
             _ => Ok(largest),
         }
     }
@@ -428,29 +428,51 @@ fn check(
     mode: Mode<'_>,
 ) -> Result<Verified, Unverified> {
     let mut first = None;
-    let outcome = check_each(keys, set, now, budget, mode, &mut |verified| {
+    let checks = check_each(keys, set, now, budget, mode, &mut |_, verified| {
         first = Some(verified);
-        ControlFlow::Break(())
+        Next::Stop
     });
-    first.ok_or(outcome.err().unwrap_or(Unverified::NoSignature))
+    first.ok_or(match checks {
+        Checks::Stopped => Unverified::NoSignature,
+        Checks::Ended(why) | Checks::Cut(why) => why,
+    })
+}
+
+/// What [`check_each`] tries after a signature that verified.
+enum Next {
+    /// Nothing.
+    Stop,
+    /// The next signature.
+    Signature,
+    /// The next key that fits the same signature.
+    Key,
+}
+
+/// How [`check_each`] came to its end.
+enum Checks {
+    /// The caller stopped it.
+    Stopped,
+    /// Each signature was tried. The reason is that of the one that got furthest.
+    Ended(Unverified),
+    /// It ended before each signature was tried, for this reason.
+    Cut(Unverified),
 }
 
 /// The five steps, for every signature of `set`, with the keys `mode` allows. Each signature that
-/// verifies goes to `found`, which says whether the next one is tried. `Ok` where `found` ended
-/// the checks. Otherwise the reason of the signature that got furthest.
+/// verifies goes to `found` with the position of its key, and `found` says what is tried next.
 fn check_each(
     keys: &CandidateKeys,
     set: &RecordSet,
     now: SerialTime,
     budget: &mut CryptoBudget,
     mode: Mode<'_>,
-    found: &mut dyn FnMut(Verified) -> ControlFlow<()>,
-) -> Result<(), Unverified> {
+    found: &mut dyn FnMut(usize, Verified) -> Next,
+) -> Checks {
     if let Some(limit) = budget.stopped() {
-        return Err(Unverified::Spent(limit));
+        return Checks::Cut(Unverified::Spent(limit));
     }
     if set.class() != keys.class() {
-        return Err(Unverified::NoKey);
+        return Checks::Cut(Unverified::NoKey);
     }
     let owner_labels = set.name().rrsig_label_count();
     let mut payloads: Option<CanonicalSet<'_>> = None;
@@ -501,11 +523,11 @@ fn check_each(
         if payloads.is_none() {
             match canonical(set) {
                 Ok(built) => payloads = Some(built),
-                Err(_) => return Err(Unverified::Malformed),
+                Err(_) => return Checks::Cut(Unverified::Malformed),
             }
         }
         let Some(built) = &payloads else {
-            return Err(Unverified::Malformed);
+            return Checks::Cut(Unverified::Malformed);
         };
         // The signed data waits for a key whose signature length matches, and for a reserved
         // call. A reply of many signatures of the wrong length then costs no copy of the set per
@@ -523,14 +545,14 @@ fn check_each(
                 continue;
             }
             if let Err(limit) = budget.reserve(made) {
-                return Err(Unverified::Spent(limit));
+                return Checks::Cut(Unverified::Spent(limit));
             }
             made += 1;
             if !signed {
                 data.clear();
                 // The steps above refused each signature that the writer refuses.
                 if built.write_signed_data(rrsig, &mut data).is_err() {
-                    return Err(Unverified::Malformed);
+                    return Checks::Cut(Unverified::Malformed);
                 }
                 signed = true;
             }
@@ -538,9 +560,10 @@ fn check_each(
             if public.verify(&data, rrsig.signature()) {
                 counter!(telemetry::DNSSEC_CRYPTO_CALLS, "algorithm" => algorithm, "result" => "valid")
                     .increment(1);
-                match found(verified(set, rrsig, expiration, left)) {
-                    ControlFlow::Break(()) => return Ok(()),
-                    ControlFlow::Continue(()) => break,
+                match found(at, verified(set, rrsig, expiration, left)) {
+                    Next::Stop => return Checks::Stopped,
+                    Next::Signature => break,
+                    Next::Key => continue,
                 }
             }
             counter!(telemetry::DNSSEC_CRYPTO_CALLS, "algorithm" => algorithm, "result" => "invalid")
@@ -549,7 +572,7 @@ fn check_each(
             outcome = outcome.further(Unverified::Invalid);
         }
     }
-    Err(outcome)
+    Checks::Ended(outcome)
 }
 
 /// The outcome of a signature that verified.
