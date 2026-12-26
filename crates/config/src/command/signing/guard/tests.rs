@@ -1278,9 +1278,9 @@ const APPENDS: [(&str, usize, &str); 8] = [
          no other change is taken",
     ),
     (
-        "command/signing/unsettled.rs",
+        "command/signing/write/again.rs",
         1,
-        "`takes_an_update`: it is the append that the call in `signing/write.rs` makes",
+        "`takes_an_update`: `write_signed` calls it",
     ),
     (
         "command/signing/write.rs",

@@ -38,14 +38,13 @@ use crate::command::{Command, CommandError, ConfigManager, Locked};
 
 mod again;
 
-use again::not_known;
-
 #[cfg(test)]
 pub(super) mod hooks;
 #[cfg(not(test))]
 mod hooks {
     pub(super) enum Step {
         Version,
+        Append,
         Frame,
         Row,
         Served,
@@ -305,12 +304,12 @@ impl Locked<'_> {
             let why = end.why();
             return Err(match self.take_back(id, &work) {
                 Ok(()) => End::Waits(why).into(),
-                Err(later) => not_known(id, &format!("{why}. {}", later.why())),
+                Err(later) => self.not_known(id, &format!("{why}. {}", later.why())),
             });
         }
         hooks::after(hooks::Step::Frame);
         if let Err(end) = self.serve_work(live, id, &work, Some((zones, emptied))) {
-            return Err(not_known(id, &end.why()));
+            return Err(self.not_known(id, &end.why()));
         }
         self.end_update(&write.command.id, place, write.now)?;
         tracing::debug!(

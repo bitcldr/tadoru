@@ -846,12 +846,13 @@ impl Locked<'_> {
                 if let Some(command) = self.unsettled().keys_of(&id) {
                     return Err(CommandError::NotSettled { command });
                 }
-                let again = match is_journal {
-                    true => {
+                let again = match (is_journal, self.zone_book().is_stopped(&id)) {
+                    (true, false) => {
                         "the result of its last update is not known, and the server tries again \
-                             each minute: "
+                         each minute: "
                     }
-                    false => "",
+                    (true, true) => "the result of its last update is not known: ",
+                    (false, _) => "",
                 };
                 return Err(CommandError::Storage(StoreError::Failed {
                     operation: "ending the last write of a signed zone",

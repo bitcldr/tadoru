@@ -1275,7 +1275,7 @@ fn recovered(dir: &tempfile::TempDir) -> crate::command::Recovered {
 }
 
 /// The update `rest` at `owner` in the zone `apex`, both in wire form, `owner` relative.
-fn update_in(apex: &[u8], rest: &[u8], owner: &[u8]) -> Update<'static> {
+pub(in crate::command) fn update_in(apex: &[u8], rest: &[u8], owner: &[u8]) -> Update<'static> {
     let mut bytes = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
     bytes.extend_from_slice(apex);
     bytes.extend_from_slice(&[0, 6, 0, 1]);
@@ -1285,9 +1285,9 @@ fn update_in(apex: &[u8], rest: &[u8], owner: &[u8]) -> Update<'static> {
     Update::parse(&bytes).unwrap().into_owned()
 }
 
-const OTHER: &[u8] = b"\x05other\x04test\x00";
+pub(in crate::command) const OTHER: &[u8] = b"\x05other\x04test\x00";
 
-fn command_other(name: &str, update: Update<'static>) -> Command {
+pub(in crate::command) fn command_other(name: &str, update: Update<'static>) -> Command {
     Command {
         id: id(name),
         origin: ChangeOrigin::DynamicUpdate {

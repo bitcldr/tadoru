@@ -4547,8 +4547,8 @@ again at each update of the zone and each minute, and needs no restart. The zone
 whole or not at all.
 
 If the [serial witness](glossary.md#serial-witness) then has a serial of the zone that this server did not
-write, the zone stops and answers SERVFAIL. Make sure that no other program writes the state root, then
-restart the server.
+write, the zone stops. A query then gets SERVFAIL, and an update still gets no answer. Make sure that no
+other program writes the state root, then restart the server.
 
 If `updates.jnl` of a signed zone is gone, the zone stops as any other zone does, because nothing says
 whether it was frozen. State that with the server stopped, as

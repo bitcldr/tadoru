@@ -1726,8 +1726,16 @@ impl ConfigManager {
         if let Some(except) = except {
             held.remove(except);
         }
+        // The journal of such a zone can have the update that the zone does not serve yet, so its
+        // version counts, and nothing reads that journal.
+        let waiting = applying.locked().unsettled().waiting_but(except);
+        let mut out = Held::default();
+        for version in waiting {
+            held.remove(version.id());
+            out.replays.push(zone::Zone::clone(&version));
+        }
         if held.is_empty() || revision == settings::live::Live::NOTHING_PUBLISHED {
-            return Ok(Held::default());
+            return Ok(out);
         }
         let failed = |error: &dyn std::fmt::Display| UpdateFailed::failed(error.to_string());
         // A ledger that cannot be read does not skip the read: the insert of the row can still
@@ -1741,7 +1749,6 @@ impl ConfigManager {
         let record = record.ok_or_else(|| failed(&format!("revision {revision} has no record")))?;
         let directory = self.generations.directory(revision);
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
-        let mut out = Held::default();
         for id in held {
             // The files of this zone alone, as recorded: the whole running set held up to
             // `MAX_TOTAL_BYTES` for each update, and built a zone from a damaged file. A file that

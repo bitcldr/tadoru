@@ -5,11 +5,13 @@ use std::sync::{Arc, PoisonError};
 
 use settings::live::Live;
 use tadoru_core::{CommandId, UnixSeconds};
+use zone::journal::Transaction;
 use zone::{Zone, ZoneId, Zones};
+use zone_store::journal::Encoded;
 
 use super::hooks;
 use crate::command::Locked;
-use crate::command::journal::updates::{JournalEnd, UpdateFailed};
+use crate::command::journal::updates::{Append, JournalEnd, UpdateFailed};
 use crate::command::signing::renew::{End, Filed, other_row, same_row, shared, waits};
 use crate::command::signing::start::names;
 use crate::command::signing::unsettled::{JournalWork, Open};
@@ -18,6 +20,24 @@ use crate::command::witness::lists::{EmptiedLists, PublishedAs};
 /// Why a command whose frame was taken back is `failed`.
 const TAKEN_BACK: &str =
     "the disk failed at the write of the update, so the update is not in the zone";
+
+/// Why no later turn ends the update of a zone that stopped.
+const STOPPED: &str = "the zone is stopped, so only a restart of the server ends the update";
+
+impl JournalWork {
+    /// Append the frame. An error, or no return, leaves it not known whether the disk has it.
+    pub(super) fn append(
+        &self,
+        transactions: &[Transaction],
+        encoded: Encoded,
+    ) -> Result<(), Append> {
+        let mut written = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, history) = written.journal.append_signed(transactions, encoded)?;
+        hooks::after(hooks::Step::Append);
+        written.history = Some(history);
+        Ok(())
+    }
+}
 
 impl Locked<'_> {
     /// Try again to end the update that the zone `id` owes.
@@ -92,11 +112,19 @@ impl Locked<'_> {
     ) -> Result<(), End> {
         let is_first = ready.is_some();
         let published = live.snapshot();
-        // A stop makes another zone of it. No generation runs beside this work.
+        let now = shared(&published, id);
+        // The stop is recorded before the clients have it, so its publication can be left.
+        if let Some(reason) = self.zone_book().stop_reason(id) {
+            if now.is_some_and(|zone| zone.explicit_stop().is_none()) {
+                self.stop_zone(id, &reason);
+            }
+            return waits(STOPPED);
+        }
+        // No generation runs beside this work, so another zone here has no version of it.
         let is_own =
             |now: &Arc<Zone>| Arc::ptr_eq(now, &work.source) || Arc::ptr_eq(now, &work.version);
-        if !shared(&published, id).is_some_and(is_own) {
-            return waits("the zone is stopped, so only a restart of the server ends the update");
+        if !now.is_some_and(is_own) {
+            return waits(STOPPED);
         }
         let (zones, emptied) = match ready {
             Some(ready) => ready,
@@ -180,15 +208,21 @@ impl Locked<'_> {
         self.stop_zone(id, &reason);
         waits(reason)
     }
-}
-
-/// The result of an update of the zone `id` is not known, so its client gets no answer.
-pub(super) fn not_known(id: &ZoneId, why: &str) -> UpdateFailed {
-    UpdateFailed::NotKnown {
-        reason: format!(
-            "the server does not know the result of the update, so no update of zone {id} gets an \
-             answer until a later try works: {why}. The server tries again each minute. Make sure \
-             that the disk is healthy"
-        ),
+    /// The result of an update of the zone `id` is not known, so its client gets no answer. A zone
+    /// that stopped waits for a restart, so nothing else is promised for it.
+    pub(super) fn not_known(&self, id: &ZoneId, why: &str) -> UpdateFailed {
+        let is_stopped = self.zone_book().is_stopped(id);
+        let reason = match is_stopped {
+            true => format!(
+                "the server does not know the result of the update, so no update of zone {id} gets \
+                 an answer: {why}"
+            ),
+            false => format!(
+                "the server does not know the result of the update, so no update of zone {id} gets \
+                 an answer until a later try works: {why}. The server tries again each minute. Make \
+                 sure that the disk is healthy"
+            ),
+        };
+        UpdateFailed::NotKnown { reason }
     }
 }

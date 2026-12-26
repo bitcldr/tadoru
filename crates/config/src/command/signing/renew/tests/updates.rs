@@ -9,7 +9,10 @@ use zone_store::journal::{
 };
 
 use super::*;
-use crate::command::journal::updates::tests::{add, command as update};
+use crate::command::journal::updates::tests::{
+    OTHER, add, add_room_zone, command as update, command_other, other_command,
+    update as update_of, update_in,
+};
 use crate::command::journal::updates::{UpdateDone, UpdateFailed};
 use crate::command::signing::write::hooks::{STOP_AFTER, Step};
 use crate::command::tests::replace;
@@ -535,34 +538,183 @@ fn a_row_that_is_refused_after_the_frame_is_written_by_a_later_turn() {
 }
 
 /// A row that this server did not write stops the zone. The update keeps no known end, so no client
-/// hears SERVFAIL for one and no save goes on. The start says what the zone has then.
+/// hears SERVFAIL for one and no save goes on. The stop stands where the old row comes back, also
+/// where its publication panicked. A start ends the update.
 /// Breaks: the row is written over. The doubt or the work ends with the stop. A later turn takes the
-/// stopped zone for its own.
+/// stopped zone for its own. The recorded stop is not asked, or is not given to the clients. A text
+/// promises a later try.
 #[test]
 fn another_row_after_the_frame_stops_the_zone() {
+    let note = crate::command::tests::command("note", replace("server.toml", "# a note\n"));
+    let says_restart = |text: String| {
+        let is_right = text.contains("restart") && !text.contains("again each minute");
+        assert!(is_right, "{text}");
+    };
+    for case in ["back", "panic", "start"] {
+        let (fixture, keys, serial) = signed();
+        let mut server = Updated::of(&fixture, &keys);
+        let panics = Arc::new(AtomicBool::new(false));
+        let panics_once = Arc::clone(&panics);
+        server.run.manager =
+            (server.run.manager).with_zones_commit(Box::new(move |_: &Arc<Zones>| {
+                assert!(!panics_once.swap(false, Ordering::SeqCst), "for a test");
+            }));
+        let done = send_with_no_row(&server, &fixture);
+        assert!(is_not_known(&done), "{case}: {done:?}");
+        let other = "DROP TRIGGER no_row; UPDATE witness SET serial = serial + 7";
+        state(&fixture, other);
+        if case == "panic" {
+            panics.store(true, Ordering::SeqCst);
+            let stopped = catch_unwind(AssertUnwindSafe(|| server.send("c", 9)));
+            assert!(stopped.is_err());
+            assert!(server.run.zone().explicit_stop().is_none());
+        } else {
+            for name in ["c", "d"] {
+                let done = server.send(name, 9);
+                assert!(is_not_known(&done), "{case}, {name}: {done:?}");
+                says_restart(done.unwrap_err().to_string());
+                let zone = server.run.zone();
+                says_restart(zone.explicit_stop().unwrap().to_string());
+                assert_eq!(fixture.serial(), serial + 7, "{case}, {name}");
+            }
+        }
+        if case != "start" {
+            state(&fixture, "UPDATE witness SET serial = serial - 7");
+            assert!(is_not_known(&server.send("e", 9)), "{case}");
+            assert_eq!(fixture.serial(), serial, "{case}");
+        }
+        assert!(server.run.zone().explicit_stop().is_some(), "{case}");
+        assert!(server.shares.is_in_doubt(), "{case}");
+        assert_eq!(server.state("b"), CommandState::Received, "{case}");
+        let saved = (server.run.manager).submit(note.clone(), UnixSeconds::new(NOW + 80));
+        says_restart(saved.unwrap_err().logged().to_string());
+        drop(server);
+
+        let server = Updated::of(&fixture, &keys);
+        server.run.renew(T0);
+        assert!(server.has("b") && !server.has("c"), "{case}");
+        assert_eq!(server.state("b"), CommandState::Activated, "{case}");
+        assert!(!server.shares.is_in_doubt(), "{case}");
+        assert_eq!(server.is_unsettled(), None, "{case}");
+        let done = server.send("f", 9);
+        assert!(matches!(done, Ok(UpdateDone::Applied)), "{case}: {done:?}");
+    }
+}
+
+/// An append that returned, and a panic before the server took note of it: the next turn takes the
+/// frame back. The frame of the update before it was answered, so it stays, and the row stays too.
+/// Break: the work stands only after the append.
+#[test]
+fn a_frame_that_the_server_took_no_note_of_is_taken_back() {
     let (fixture, keys, serial) = signed();
     let server = Updated::of(&fixture, &keys);
-    let done = send_with_no_row(&server, &fixture);
-    assert!(is_not_known(&done), "{done:?}");
-    let other = "DROP TRIGGER no_row; UPDATE witness SET serial = serial + 7";
-    state(&fixture, other);
-    for name in ["c", "d"] {
-        assert!(is_not_known(&server.send(name, 9)), "{name}");
-        let zone = server.run.zone();
-        let reason = zone.explicit_stop().unwrap();
-        assert!(reason.contains("restart the server"), "{reason}");
-        assert_eq!(fixture.serial(), serial + 7, "{name}");
-        assert!(server.shares.is_in_doubt(), "{name}");
-        assert_eq!(server.state("b"), CommandState::Received, "{name}");
+    let done = server.send("a1", 9);
+    assert!(matches!(done, Ok(UpdateDone::Applied)), "{done:?}");
+    let (earlier, row) = (frames(&fixture), fixture.row());
+    STOP_AFTER.set(Some(Step::Append));
+    let stopped = catch_unwind(AssertUnwindSafe(|| server.send("b", 9)));
+    assert!(stopped.is_err());
+    assert_eq!(frames(&fixture), earlier + 1);
+    assert!(server.shares.is_in_doubt());
+    let signing = server.run.manager.zones().signing();
+    signing.settle_open(UnixSeconds::new(NOW + 80));
+    assert_eq!(frames(&fixture), earlier);
+    assert_eq!(fixture.row(), row);
+    assert_eq!(server.state("b"), CommandState::Failed);
+    assert!(!server.shares.is_in_doubt());
+    drop(server);
+
+    let server = Updated::of(&fixture, &keys);
+    server.run.renew(T0);
+    assert!(server.has("a1") && !server.has("b"));
+    assert_eq!(server.run.serves(), Ok(serial + 1));
+}
+
+/// A turn that publishes what an earlier one left keeps the books of the checkpoint: the size and the
+/// bound of the text at the new place, and that the zone is due.
+/// Breaks: a book is not kept. A version that serves already ends the turn.
+#[test]
+fn a_publication_that_is_tried_again_keeps_the_books() {
+    for case in ["row", "publication", "served"] {
+        let (fixture, keys, serial) = signed();
+        let mut server = Updated::of(&fixture, &keys);
+        crate::set_checkpoint_limits_for_tests(&server.run.manager, 1, u64::MAX);
+        let panics = AtomicBool::new(case == "publication");
+        server.run.manager =
+            (server.run.manager).with_zones_commit(Box::new(move |_: &Arc<Zones>| {
+                assert!(!panics.swap(false, Ordering::SeqCst), "for a test");
+            }));
+        STOP_AFTER.set(match case {
+            "row" => Some(Step::Row),
+            "served" => Some(Step::Served),
+            _ => None,
+        });
+        let stopped = catch_unwind(AssertUnwindSafe(|| server.send("b", 9)));
+        assert!(stopped.is_err(), "{case}");
+        // What an earlier try left there says nothing of this one.
+        let books = || server.run.manager.checkpoints.lock().unwrap();
+        books().sizes.clear();
+        books().texts.clear();
+        books().due.clear();
+        let signing = server.run.manager.zones().signing();
+        signing.settle_open(UnixSeconds::new(NOW + 80));
+        assert_eq!(server.run.serves(), Ok(serial + 1), "{case}");
+        assert_eq!(server.state("b"), CommandState::Activated, "{case}");
+        let journal = std::fs::read(fixture.root().join("zones/example-test/updates.jnl")).unwrap();
+        let read = zone::journal::outline(&journal).unwrap();
+        let place = JournalPlace {
+            journal: read.header.id.octets(),
+            sequence: read.frames.last().unwrap().sequence,
+        };
+        let place = format!("{place:?}");
+        let books = books();
+        let size = format!("{:?}", books.sizes.get(&id()));
+        let text = format!("{:?}", books.texts.get(&id()));
+        let due = format!("{:?}", books.due.get(&id()));
+        for (book, says) in [("size", size), ("text", text), ("due", due)] {
+            assert!(says.contains(&place), "{case}, {book}: {says}");
+        }
     }
-    // The stop stands also where the row is the old one again.
-    state(&fixture, "UPDATE witness SET serial = serial - 7");
-    assert!(is_not_known(&server.send("e", 9)));
-    assert!(server.run.zone().explicit_stop().is_some());
-    assert_eq!(fixture.serial(), serial);
-    let note = crate::command::tests::command("note", replace("server.toml", "# a note\n"));
-    let saved = (server.run.manager).submit(note, UnixSeconds::new(NOW + 80));
-    assert!(saved.is_err(), "{saved:?}");
+}
+
+/// While an update waits for its row, a change of another zone is judged beside its version. So no
+/// other zone takes a record that the waiting version cannot stand beside, and a later turn serves it.
+/// Break: the version that waits does not count.
+#[test]
+fn another_zone_is_judged_beside_the_version_that_waits() {
+    let (fixture, keys, _) = signed();
+    let server = Updated::of(&fixture, &keys);
+    add_room_zone(&server.run.manager);
+    let mail = b"\x00\x0f\x00\x01\x00\x00\x01\x2c\x00\x13\x00\x0a\x04host\x05other\x04test\x00";
+    let client = Client {
+        wanted: &|| true,
+        commits: &|| {
+            state(&fixture, NO_ROW);
+            Some(server.shares.one())
+        },
+    };
+    let at = UnixSeconds::new(NOW + 70);
+    let zones = server.run.manager.zones();
+    let waiting = update("b", update_of(mail, b"\x01b"));
+    let done = zones.submit_update_while(waiting, at, client, &|| at);
+    assert!(is_not_known(&done), "{done:?}");
+    state(&fixture, "DROP TRIGGER no_row");
+
+    let alias = b"\x00\x05\x00\x01\x00\x00\x01\x2c\x00\x0f\x02ns\x05other\x04test\x00";
+    let alias = command_other("o1", update_in(OTHER, alias, b"\x04host"));
+    let done = zones.submit_update(alias, at);
+    let is_refused = matches!(done, Err(UpdateFailed::Refused { .. }));
+    assert!(is_refused, "{done:?}");
+    let other = fixture.root().join("zones/other-test/updates.jnl");
+    assert!(!other.exists());
+    // One that the version can stand beside goes through.
+    let done = zones.submit_update(other_command("o2", 7), at);
+    assert!(matches!(done, Ok(UpdateDone::Applied)), "{done:?}");
+
+    zones.signing().settle_open(UnixSeconds::new(NOW + 80));
+    assert!(server.has("b"));
+    assert_eq!(server.state("b"), CommandState::Activated);
+    assert!(!server.shares.is_in_doubt());
 }
 
 /// A ledger that does not take the end of a served update leaves it with no answer. The next update

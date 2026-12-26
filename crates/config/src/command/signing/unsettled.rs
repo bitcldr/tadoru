@@ -8,14 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::keys::{KeyWork, Stage};
-use crate::command::journal::updates::{Append, Frame, JournalEnd, OpenJournal, Replayed};
+use crate::command::journal::updates::{Frame, JournalEnd, OpenJournal, Replayed};
 use crate::command::seams::DoubtShare;
 use crate::command::zone_files::room::Carried;
 use state::{JournalPlace, SignedServe, WitnessRow};
 use tadoru_core::CommandId;
-use zone::journal::Transaction;
 use zone::{Zone, ZoneId};
-use zone_store::journal::{Before, Encoded};
+use zone_store::journal::Before;
 
 use super::admission::Room;
 use super::version::NamedFile;
@@ -78,18 +77,6 @@ impl Written {
 }
 
 impl JournalWork {
-    /// Append the frame. An error, or no return, leaves it not known whether the disk has it.
-    pub(super) fn append(
-        &self,
-        transactions: &[Transaction],
-        encoded: Encoded,
-    ) -> Result<(), Append> {
-        let mut written = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
-        let (_, history) = written.journal.append_signed(transactions, encoded)?;
-        written.history = Some(history);
-        Ok(())
-    }
-
     /// Whether the frame is on the disk for sure.
     pub(super) fn has_frame(&self) -> bool {
         let written = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
@@ -192,6 +179,19 @@ impl Unsettled {
         let held = self.held();
         let journal = (held.iter()).filter(|(_, open)| matches!(open, Open::Journal(_)));
         journal.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// The version of each update whose result is not known, but the one of the zone `but`. Its
+    /// journal can have the update, so each change of another zone is judged beside it.
+    pub(in crate::command) fn waiting_but(&self, but: Option<&ZoneId>) -> Vec<Arc<Zone>> {
+        let held = self.held();
+        let others = held.iter().filter(|(id, _)| Some(*id) != but);
+        others
+            .filter_map(|(_, open)| match open {
+                Open::Journal(work) => Some(Arc::clone(&work.version)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// What the versions that wait for their row add to the records of the zones that serve, but for

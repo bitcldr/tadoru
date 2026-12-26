@@ -2510,7 +2510,7 @@ pub(in crate::command) struct Checkpoints {
     pub(in crate::command) due: std::collections::BTreeMap<zone::ZoneId, Due>,
     pub(in crate::command) failed: std::collections::HashMap<zone::ZoneId, Failed>,
     /// The size of each zone at its head, carried from update to update.
-    sizes: std::collections::HashMap<zone::ZoneId, Size>,
+    pub(in crate::command) sizes: std::collections::HashMap<zone::ZoneId, Size>,
     /// What the gauge keeps of the journal of each zone between two samples.
     pub(in crate::command) gauge: std::collections::HashMap<zone::ZoneId, GaugeEntry>,
     /// [`GAUGE_SETTLE`], or another bound for a test.
@@ -2554,7 +2554,7 @@ impl Checkpoints {
 
 /// The size of a zone in records, as this process served it at `place` under `revision`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Size {
+pub(in crate::command) struct Size {
     place: state::JournalPlace,
     revision: u64,
     records: u64,
