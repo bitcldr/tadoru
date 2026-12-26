@@ -4178,7 +4178,7 @@ pub(in crate::command) fn marked_at_head(record: &crate::ConfigGeneration) -> Ma
 }
 
 /// What the start did with the journal of each zone (`ZonesHandle::replay_and_publish`).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct Replayed {
     /// The zones whose journal was replayed, with the count of transactions past the base.
     pub replayed: Vec<(ZoneId, usize)>,

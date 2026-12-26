@@ -8,14 +8,14 @@
 //! next start.
 //!
 //! The frame of a thaw goes into its journal after the pointer and before the row of the zone, so the
-//! row says that the frame is there. The room of the new versions is not proven here yet. No path of
-//! this build decides such a change.
+//! row says that the frame is there. The room of the new versions is proven before the decision
+//! (`signing/generation.rs`), and not again here.
 
 use dns_proto::Name;
 use settings::error::ConfigError;
 use settings::live::Snapshot;
 use state::{
-    BaseRow, DecisionKind, HoldCause, HoldWord, NewHold, SerialWitness, SigningBasis,
+    BaseRow, DecisionKind, HoldCause, HoldWord, NewHold, SerialWitness, SignedFact, SigningBasis,
     SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState,
 };
 use tadoru_core::{CommandId, Revision, UnixSeconds};
@@ -159,7 +159,8 @@ impl Locked<'_> {
         done
     }
 
-    /// Go on with the open decision `command`, once. `Ok` says that the store has its end.
+    /// Go on with the open decision `command`, once. `Ok` says that no target of it is owed: the
+    /// store has its end, or only the cleanup of an old key file is left.
     pub(super) fn walk(&self, command: &CommandId, now: UnixSeconds) -> Result<(), Waits> {
         let decision = self.decision(command)?;
         if decision.head.end.is_some() {
@@ -178,6 +179,11 @@ impl Locked<'_> {
             Some(_) => return Ok(()),
             None => return waits("the store holds no such decision after its proof"),
         };
+        // Its last target settles after the pointer moved. A later generation can run by now, and a
+        // cleanup alone must not hold it.
+        if current != before && is_settled(&decision) {
+            return Ok(());
+        }
         if current == before {
             self.before_pointer(&decision, revision, before, now)?;
         } else if current != Some(revision) {
@@ -307,9 +313,13 @@ impl Locked<'_> {
         for target in renames {
             swap_keys(keys, target)?;
         }
-        // A target with a frame waits for the frame, which comes after the pointer.
+        // A target with a frame waits for the frame, which comes after the pointer. So does the end
+        // of signing of a zone, whose signed version serves until then.
         for target in owed(decision) {
-            if !matches!(target.row, TargetRow::Unsigned(_)) || target.frames.is_some() {
+            if !matches!(target.row, TargetRow::Unsigned(_))
+                || target.frames.is_some()
+                || target.fact == SignedFact::End
+            {
                 continue;
             }
             let moved = match self.source(target, &side, How::Append) {
@@ -344,7 +354,7 @@ impl Locked<'_> {
         now: UnixSeconds,
     ) -> Result<(), Waits> {
         let decision = self.decision(command)?;
-        if decision.head.end.is_some() {
+        if is_settled(&decision) {
             return Ok(());
         }
         let side = match self.side(&decision, revision) {
@@ -446,11 +456,11 @@ impl Locked<'_> {
             );
             by_hand = true;
         }
-        match (self.decision(command)?.head.end, left) {
-            (Some(_), _) => Ok(()),
-            (None, Some(problem)) => waits(problem),
-            (None, None) if by_hand => waits("a zone waits for a person"),
-            (None, None) => waits("a cleanup is left"),
+        match (is_settled(&self.decision(command)?), left) {
+            (true, _) => Ok(()),
+            (false, Some(problem)) => waits(problem),
+            (false, None) if by_hand => waits("a zone waits for a person"),
+            (false, None) => waits("a zone of it is still owed"),
         }
     }
 
@@ -518,7 +528,10 @@ impl Locked<'_> {
             .collect();
         self.twice(active, now, targets, |store, basis| {
             store.hold(&holds, HoldCause::KeyFile, basis, now)
-        })
+        })?;
+        // The held zone answers nothing from now on, however the change goes on.
+        self.stop_held();
+        Ok(())
     }
 
     /// The key files, where a target of `targets` that is owed needs them.
@@ -571,8 +584,10 @@ impl Locked<'_> {
             catalogs: generation.catalogs.clone(),
         };
         let needs_source = |zone: &&zone::Zone| {
-            owed(decision)
-                .any(|target| target.source.is_some() && target.zone_id == zone.id().as_str())
+            decision.targets.iter().any(|stored| {
+                let target = &stored.target;
+                target.source.is_some() && target.zone_id == zone.id().as_str()
+            })
         };
         let at_files = checked.zones.iter().filter(needs_source).cloned().collect();
         // No zone counts as changed, so a journal that the reading stops shows at its target.
@@ -587,6 +602,35 @@ impl Locked<'_> {
             served,
             at_files,
         })
+    }
+
+    /// Each zone of the ended change `decision` that is done and whose records are not the ones of
+    /// the change any more, with why. `revision` runs. A read that failed counts too, because the
+    /// zone can then serve what its files do not hold.
+    pub(super) fn unproven(
+        &self,
+        decision: &SigningDecision,
+        revision: Revision,
+    ) -> Result<Vec<(ZoneId, String)>, Waits> {
+        let side = match self.side(decision, revision) {
+            Ok(side) => side,
+            Err(Unserved::Unknown(problem)) => return waits(problem),
+            Err(Unserved::Wrong(_)) => {
+                return waits(format!(
+                    "revision {revision} runs and does not give its zones"
+                ));
+            }
+        };
+        let done = decision
+            .targets
+            .iter()
+            .filter(|stored| stored.state == TargetState::Done);
+        let wrong = done.filter_map(|stored| {
+            let why = self.source(&stored.target, &side, How::Prove).err()?;
+            let (NoSource::Wrong { problem, .. } | NoSource::Unknown(problem)) = why;
+            Some((ZoneId::new(&stored.target.zone_id).ok()?, problem))
+        });
+        Ok(wrong.collect())
     }
 
     /// What the inputs of `target` say. A key file that the target needs is looked at also beside
@@ -856,6 +900,11 @@ fn owed(decision: &SigningDecision) -> impl Iterator<Item = &SigningTarget> {
         .iter()
         .filter(owed)
         .map(|stored| &stored.target)
+}
+
+/// Whether `decision` ended, or has only the cleanup of an old key file left.
+pub(super) fn is_settled(decision: &SigningDecision) -> bool {
+    decision.head.end.is_some() || owed(decision).next().is_none()
 }
 
 fn shown(revision: Option<Revision>) -> String {

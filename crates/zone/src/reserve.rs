@@ -97,9 +97,7 @@ impl Budget {
     /// ANAME counts as a record, as each ANAME line counts toward [`crate::MAX_RECORDS`] in the reader.
     pub fn add(&mut self, zone: &Zone) -> Result<(), ZoneError> {
         debug_assert!(zone.is_counted());
-        // The records turned off count too: they are read and held.
-        let records = zone.served_count() + zone.counts.targets + zone.off.len();
-        self.spend(records, zone.names())
+        self.spend(zone.own_records() + zone.signed_records(), zone.names())
     }
 
     /// The counts alone, so a test holds the boundary without reading a million records.

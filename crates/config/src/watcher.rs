@@ -30,6 +30,7 @@ use crate::projected::{Projection, Record};
 // The rule of the names that the walk skips, which the checks of a file read too.
 pub(crate) use settings::skipped::{Skipped, skipped};
 
+mod clock_wait;
 pub mod pending;
 
 /// How long a path must be quiet before it is read.
@@ -91,6 +92,8 @@ pub struct Reconciled {
     /// wait for the thaw of the zone, which reads them.
     /// A zone whose journal does not say before the replay of the start waits too. The first pass
     /// of the process that sees a freeze logs it, and the later ones report it here only.
+    /// A signed zone whose files wait for the clock is here too, until the clock allows a
+    /// signature.
     pub waiting: Vec<ZoneId>,
     /// Why the pass judged nothing, when it judged nothing. Nothing was
     /// applied, refused or restored in that case, and what an operator has to
@@ -319,6 +322,15 @@ impl Reconciler {
                 Held::Free => {}
             }
         }
+        for (zone, why) in &pass.clock {
+            if self.manager.first_clock_wait(zone) {
+                tracing::info!(
+                    zone = zone.as_str(),
+                    why,
+                    "the files of a signed zone wait, because the clock allows no signature yet"
+                );
+            }
+        }
         // A frozen zone renamed and edited: its new directory waits, said once in the process for
         // each new zone and each vanished zone.
         let first = self.manager.first_moves(&pass.moves);
@@ -394,7 +406,11 @@ impl Reconciler {
         }
         let mut reconciled = Reconciled {
             unjudged: pass.unjudged,
-            waiting: pass.waiting.into_keys().collect(),
+            waiting: pass
+                .waiting
+                .into_keys()
+                .chain(pass.clock.into_keys())
+                .collect(),
             ..Reconciled::default()
         };
         let deleted = pass.deleted;
@@ -571,6 +587,9 @@ struct Pass {
     /// The frozen zones whose changed files make no command, and how each is held
     /// ([`Waiting`]).
     waiting: std::collections::BTreeMap<ZoneId, Held>,
+    /// The zones whose changed files wait for the clock, with why it allows no signature now
+    /// ([`clock_wait`]).
+    clock: std::collections::BTreeMap<ZoneId, String>,
     /// The new zones that wait because the directory of a frozen zone vanished, with those zones
     /// ([`Waiting::moves`]).
     moves: std::collections::BTreeMap<ZoneId, Vec<ZoneId>>,
@@ -645,7 +664,7 @@ fn decide(
     let bound = manager.bound_at(Revision::new(revision), &record)?;
     let lists = || running_lists(manager, revision);
     let spent = |path: &Path, digest: &[u8; 32]| manager.list_spent(path, digest);
-    let changes = changes(
+    let mut changes = changes(
         root,
         &running,
         &record,
@@ -656,6 +675,7 @@ fn decide(
     )?;
     let moves = std::mem::take(&mut waiting.moves);
     let waiting = waiting.zones;
+    let clock = clock_wait::hold(manager, Revision::new(revision), &mut changes.changes);
     let mut commands = Vec::new();
     let mut deleted = std::collections::HashMap::new();
     let mut paths = std::collections::HashMap::new();
@@ -699,6 +719,7 @@ fn decide(
             deleted,
             paths,
             waiting,
+            clock,
             moves,
             unjudged: None,
         },

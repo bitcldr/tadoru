@@ -6,6 +6,7 @@ use zone::ZoneId;
 
 use crate::command::applying::owner::Owner;
 use crate::command::journal::book::ZoneBook;
+use crate::command::signing::generation::Book as ChangeBook;
 use crate::command::signing::unsettled::Unsettled;
 use crate::command::touched::in_time;
 use crate::command::witness::book::WitnessBook;
@@ -22,6 +23,7 @@ pub(in crate::command) struct Books {
     pub(in crate::command) witness: WitnessBook,
     pub(in crate::command) owner: Owner,
     pub(in crate::command) unsettled: Unsettled,
+    pub(in crate::command) changes: ChangeBook,
 }
 
 /// What a writer takes the lock of the applier for, which says whether it goes on while a
@@ -90,6 +92,11 @@ impl<'a> Locked<'a> {
     /// The signed versions of this manager whose last write has no known end.
     pub(in crate::command) fn unsettled(&self) -> &'a Unsettled {
         &self.turn.state().unsettled
+    }
+
+    /// The change of signed zones of this process that is not at its end.
+    pub(in crate::command) fn changes(&self) -> &'a ChangeBook {
+        &self.turn.state().changes
     }
 
     /// Refuse a new command or generation while one that changes signed zones is not at its end.
@@ -271,21 +278,27 @@ impl ConfigManager {
     /// closed the applier, or has begun to, the lock is let go at once and the writer refuses
     /// before it reads or writes anything. The flag is read with the lock held, so a close that
     /// began while this waited is seen. A [`Purpose::Write`] is refused the same way while a
-    /// generation bars every other writer.
+    /// generation bars every other writer. A writer and a command first try once what a generation
+    /// of this process left, so the first one after a fault that passed goes on.
     pub(in crate::command) fn hold_for(&self, purpose: Purpose) -> Result<Applying<'_>, Shut> {
         let guard = self.applier.lock();
         if !guard.is_open() || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Shut::Stopping);
         }
-        if purpose == Purpose::Write
-            && let Some(command) = guard.turn().state().owner.bar()
-        {
-            return Err(Shut::NotSettled { command });
-        }
-        Ok(Applying {
+        let applying = Applying {
             manager: self,
             guard,
-        })
+        };
+        if matches!(purpose, Purpose::Write | Purpose::Command) {
+            let locked = applying.locked();
+            locked.retry_own();
+            if purpose == Purpose::Write
+                && let Some(command) = locked.owner().bar()
+            {
+                return Err(Shut::NotSettled { command });
+            }
+        }
+        Ok(applying)
     }
 
     /// [`ConfigManager::hold_for`] with [`Purpose::Write`], for a write that goes on in a stop.

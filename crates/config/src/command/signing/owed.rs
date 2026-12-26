@@ -18,7 +18,7 @@ use super::end::{self, Prepared};
 use super::guard::Protected;
 use super::next_keys::{self, Ended, NextFile};
 use super::retired_keys;
-use super::walk::Waits;
+use super::walk::{self, Waits};
 use crate::command::applying::Purpose;
 use crate::command::applying::owner::State;
 use crate::command::{CommandError, ConfigManager, Locked};
@@ -201,24 +201,32 @@ impl Locked<'_> {
         }
     }
 
-    /// Try again each last write that a change of signed zones left. It moves no zone and no
-    /// pointer, so it runs beside every other writer. The set that a start published came from the
-    /// rows of the change, so an end that was not proven then needs its proof alone. An open change
-    /// is not tried here: the start does that, before anything is published.
+    /// Try again each step that a change of signed zones left.
     pub(super) fn retry_signing(&self, now: UnixSeconds) {
         for (command, state) in self.owner().held() {
-            match state {
-                State::Publishing | State::Result => self.signing_ended(&command, now),
-                State::Dropping => {
-                    self.write_off(&command, now);
-                }
-                State::Deciding | State::Walking | State::OtherKind => {}
+            self.retry_one(&command, state, now);
+        }
+    }
+
+    /// Try again the step that `command` left in `state`. A change that this process decided goes on
+    /// from its state. The set that a start published came from the rows of the change, so an end
+    /// that was not proven then needs its proof alone. A change that a start left open is not tried
+    /// here: its zones are stopped, and the next start tries it before anything is published.
+    pub(super) fn retry_one(&self, command: &CommandId, state: State, now: UnixSeconds) {
+        if self.retry_change(command, state, now) {
+            return;
+        }
+        match state {
+            State::Publishing | State::Result => self.signing_ended(command, now),
+            State::Dropping => {
+                self.write_off(command, now);
             }
+            State::Deciding | State::Walking | State::OtherKind => {}
         }
     }
 
     /// Finish the ended change `command`, and let the owner go once the last step is durable.
-    fn signing_ended(&self, command: &CommandId, now: UnixSeconds) {
+    pub(super) fn signing_ended(&self, command: &CommandId, now: UnixSeconds) {
         match self.finish_ended(command, now) {
             Ok(()) => self.owner().put(command, None),
             Err(Waits(problem)) => tracing::warn!(
@@ -238,7 +246,7 @@ impl Locked<'_> {
         };
         // So the ledger never says more than the store.
         let decision = match self.proven(&decision, current, now)? {
-            Some(decision) if decision.head.end.is_some() => decision,
+            Some(decision) if walk::is_settled(&decision) => decision,
             _ => return Err(Waits(String::from("its end is not proven"))),
         };
         self.owner().put(command, Some(State::Result));
@@ -259,9 +267,17 @@ impl Locked<'_> {
             }
         }
         self.drop_next_keys(&decision)?;
-        self.on_store(current, |store, basis| {
-            store.forget_decision(command, basis)
-        })?;
+        if decision.head.end.is_some() {
+            self.on_store(current, |store, basis| {
+                store.forget_decision(command, basis)
+            })?;
+        } else {
+            // The record says which key file still goes, so it stays, and it holds no other writer.
+            tracing::warn!(
+                %command,
+                "a change of signed zones is made, and the cleanup of a key file is left"
+            );
+        }
         Ok(())
     }
 
@@ -276,15 +292,16 @@ impl Locked<'_> {
         now: UnixSeconds,
     ) -> Result<Option<Revision>, Waits> {
         let head = &decision.head;
-        let (Some(end), DecisionKind::Generation { revision, .. }) = (&head.end, head.kind) else {
+        let DecisionKind::Generation { revision, .. } = head.kind else {
             return Ok(None);
         };
         let revision = Revision::new(revision);
-        let runs = match end.result {
-            DecisionResult::Applied => true,
-            DecisionResult::Failed => false,
+        let runs = match head.end.as_ref().map(|end| end.result) {
+            // With no end a cleanup is left, and that is only so after the pointer moved.
+            None | Some(DecisionResult::Applied) => true,
+            Some(DecisionResult::Failed) => false,
             // A restore ended it, and the pointer says on which side.
-            DecisionResult::Void => current == Some(revision),
+            Some(DecisionResult::Void) => current == Some(revision),
         };
         let row = self.control.get(&head.command)?;
         let row = row.filter(|row| row.revision == Some(revision));
@@ -295,11 +312,12 @@ impl Locked<'_> {
         match row {
             Some(row) if !matches!(row.state, CommandState::Received | CommandState::Staged) => {}
             Some(_) => {
+                let problem = head.end.as_ref().and_then(|end| end.problem.clone());
                 let (state, problem) = match runs {
                     true => (CommandState::Activated, left_out(decision)),
                     false => (
                         CommandState::Failed,
-                        Some(end.problem.clone().unwrap_or_else(|| {
+                        Some(problem.unwrap_or_else(|| {
                             String::from("a restore ended the change before it ran")
                         })),
                     ),
@@ -310,7 +328,7 @@ impl Locked<'_> {
                     command = %head.command,
                     revision = revision.value(),
                     state = state.label(),
-                    "finished a change of signed zones that the last run left"
+                    "the ledger has the end of a change of signed zones"
                 );
             }
             None => tracing::warn!(
@@ -323,7 +341,8 @@ impl Locked<'_> {
     }
 
     /// Write off `command`, which has a revision and did not get as far as the pointer: it was not
-    /// staged, or it changes a signed zone and no decision followed. The directory goes first: a row
+    /// staged, or it changes a signed zone and no decision followed. The versions that this process
+    /// made for it go first, and then the directory: a row
     /// that says `failed` is never finished, so nothing would look for it again. Where a step fails
     /// the owner keeps the command, and its row stays as it is. Whether it went.
     pub(in crate::command) fn write_off(&self, command: &CommandId, now: UnixSeconds) -> bool {
@@ -336,7 +355,7 @@ impl Locked<'_> {
                 tracing::error!(
                     %command,
                     error = %error.logged(),
-                    "a command that the last run did not finish could not be written off, and no other \
+                    "a command that did not reach its end could not be written off, and no other \
                      generation is taken until it is"
                 );
                 self.owner().put(command, Some(State::Dropping));
@@ -346,6 +365,19 @@ impl Locked<'_> {
     }
 
     fn try_write_off(&self, command: &CommandId, now: UnixSeconds) -> Result<(), CommandError> {
+        let (zones, own) = self.changes().dropped(command).unzip();
+        for id in zones.iter().flatten() {
+            let gone = end::discard_own(&self.roots.state.path, id, command);
+            let gone = gone.map_err(|error| {
+                CommandError::Storage(StoreError::Failed {
+                    operation: "deleting a prepared signed version",
+                    problem: error.to_string(),
+                })
+            })?;
+            if let Prepared::Stays(why) = gone {
+                tracing::warn!(zone = %id, why, "a prepared signed version stays");
+            }
+        }
         let row = self.control.get(command)?;
         let Some(row) = row else {
             return Ok(());
@@ -355,6 +387,7 @@ impl Locked<'_> {
             CommandState::Staged => NOT_DECIDED,
             _ => return Ok(()),
         };
+        let why = own.as_deref().unwrap_or(why);
         if let Some(revision) = row.revision {
             self.generations.discard(revision)?;
         }

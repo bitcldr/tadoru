@@ -8,8 +8,8 @@
 //!
 //! Every writer meets it where it takes the lock ([`Purpose`](super::Purpose)), and every
 //! generation meets it again right before it starts ([`AfterTry::generation`]
-//! (super::AfterTry::generation)). The recovery of a start fills it (`command/signing/owed.rs`). No
-//! generation of this build does.
+//! (super::AfterTry::generation)). The recovery of a start fills it (`command/signing/owed.rs`), and
+//! so does a save (`command/signing/generation.rs`).
 
 use std::sync::{Mutex, PoisonError};
 
@@ -19,13 +19,6 @@ use tadoru_core::CommandId;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) enum State {
     /// The decision is written, or its write has no known end.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no path of this build writes a decision, so only a test makes one"
-        )
-    )]
     Deciding,
     /// The decision is there, and its steps go on.
     Walking,

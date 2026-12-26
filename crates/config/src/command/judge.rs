@@ -172,11 +172,11 @@ impl crate::command::Locked<'_> {
             }
             None => None,
         };
-        // No generation changes a zone that this server signs. An adoption takes what a start or a
+        // Only a decision changes a zone that this server signs. An adoption takes what a start or a
         // restore finds, because a refusal there ends the start: the stop of the names that the
         // store protects holds such a zone.
         let signed = match command.payload {
-            Payload::Adopt => Vec::new(),
+            Payload::Adopt => signing::guard::Policied::default(),
             _ => {
                 let before = signing::guard::Parent::of(current.is_some(), parent.as_ref());
                 self.guard_signing(before, &checked.zones, files)?
@@ -346,9 +346,10 @@ impl crate::command::Locked<'_> {
         let salted = checked.salted.clone();
         let (mut snapshot, replay) =
             self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone), run)?;
-        if let Some(zones) = self.carry_signed(&snapshot.zones, &signed)? {
+        if let Some(zones) = self.carry_signed(&snapshot.zones, &signed.carried)? {
             snapshot.zones = std::sync::Arc::new(zones);
         }
+        let changing = self.transitions(&mut snapshot, signed.changed)?;
         // The verdict of the clock gate, for a turn on that judges a time against `now`, as the
         // check of the negative trust anchors above reads it.
         let clock = self.clock.as_ref().map(|gate| {
@@ -409,7 +410,8 @@ impl crate::command::Locked<'_> {
         let unmoved: Vec<_> = unmoved
             .into_iter()
             .filter(|(zone, ..)| {
-                !gate.judged.contains(zone)
+                !changing.has(zone)
+                    && !gate.judged.contains(zone)
                     && !gate.waits.iter().any(|(waiting, _)| waiting == zone)
                     && self.witness_wait_of(zone).is_none()
             })
@@ -448,6 +450,7 @@ impl crate::command::Locked<'_> {
             expiring,
             gate,
             salted,
+            changing,
         })
     }
 }

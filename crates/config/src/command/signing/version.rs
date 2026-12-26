@@ -43,8 +43,11 @@ pub enum NotMade {
 /// What a version is made from. Each part is read under the lock that the caller holds until the
 /// version is served, or it is judged again there.
 pub(super) struct Sources<'a> {
-    /// The zone with its records. A version that it serves is what the new one starts from.
+    /// The zone with the records that the version gets.
     pub(super) zone: &'a Arc<Zone>,
+    /// The zone that serves a signed version, which the new one starts from. A renewal has the same
+    /// one in both.
+    pub(super) served: Option<&'a Arc<Zone>>,
     /// The row of its apex.
     pub(super) row: Option<&'a WitnessRow>,
     pub(super) keys: &'a KeyFile,
@@ -65,15 +68,17 @@ pub(super) struct NewVersion {
 
 /// What a run gave.
 pub(super) enum VersionRun {
-    /// Nothing that is served would change.
+    /// Nothing that is served would change, and the source is the one of the file.
     Same,
     New(Box<NewVersion>),
 }
 
 impl Sources<'_> {
-    /// The zone where it serves a signed version. It holds no signed form before the first one.
-    fn served(&self) -> Option<&Arc<Zone>> {
-        self.zone.signed().is_some().then_some(self.zone)
+    /// Whether the version that is served has the source of [`Self::zone`], so its file does too.
+    fn has_source(&self) -> bool {
+        self.served.is_some_and(|served| {
+            Arc::ptr_eq(served, self.zone) || served.source_digest() == self.zone.source_digest()
+        })
     }
 
     /// The size of the version, which costs no signature.
@@ -124,7 +129,7 @@ impl Sources<'_> {
             denial: self.policy.denial(),
         };
         let keys = self.keys.keys();
-        let served = self.served();
+        let served = self.served;
         let reuse = served.map_or(Reuse::Nothing, |zone| Reuse::Signed(zone));
         let draft = Draft::of(Arc::clone(self.zone), reuse, rules, keys, at.wall(), &limit)?;
         let base = sign::Base {
@@ -133,7 +138,9 @@ impl Sources<'_> {
         };
         let changed = match self.is_filed {
             true => match draft.judge(base, keys, &limit)? {
-                Judged::Same(_) => return Ok(VersionRun::Same),
+                Judged::Same(_) if self.has_source() => return Ok(VersionRun::Same),
+                // The records that are served stay with their serial, and the file gets the new source.
+                Judged::Same(version) => return self.new_of(version.into_zone(), at, change),
                 Judged::Changed(changed) => changed,
             },
             false => draft.changed(base, keys)?,
@@ -146,6 +153,11 @@ impl Sources<'_> {
             None => source,
         };
         let zone = changed.finish(serial, keys, &limit)?.into_zone();
+        self.new_of(zone, at, change)
+    }
+
+    /// The version `zone`, encoded, with what it was made from.
+    fn new_of(&self, zone: Zone, at: &SigningTime, change: Change) -> Result<VersionRun, NotMade> {
         let times = zone
             .signature_times(at.wall())
             .filter(|times| times.hold_at(at.wall()))

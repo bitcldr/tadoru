@@ -5,6 +5,7 @@
 mod admission;
 mod decided;
 mod end;
+pub(super) mod generation;
 pub(super) mod guard;
 mod key_look;
 mod key_swap;
@@ -17,6 +18,7 @@ mod retired_keys;
 pub(super) mod show;
 mod source;
 pub(super) mod start;
+mod transition;
 pub(super) mod unsettled;
 pub(super) mod version;
 mod walk;

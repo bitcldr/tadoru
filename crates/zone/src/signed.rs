@@ -777,6 +777,14 @@ impl Zone {
         self.signed.is_some() || after.signed.is_some()
     }
 
+    /// This zone with the signed form of `before`, where both have the same source. The settings
+    /// can differ, so a zone whose policy alone changed serves its signatures on.
+    #[must_use]
+    pub fn with_form_of(mut self, before: &Zone) -> Self {
+        self.carry_signed(before);
+        self
+    }
+
     /// Keep the signed form of `before`, the zone that this one was built from, where the source
     /// serves the same records: a change of times or notes alone. Any other change drops it, and
     /// the zone is not signed until a new one is put on it.

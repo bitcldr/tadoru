@@ -303,6 +303,18 @@ impl ConfigManager {
 }
 
 impl Replayed {
+    /// Take `zones` as the sources that serve now, where the journal of the zone was proven. A zone
+    /// that the start proved nothing of stays so.
+    pub(in crate::command) fn serves_from(&mut self, zones: &[(ZoneId, ContentDigest)]) {
+        for (id, now) in zones {
+            if let Some(Source::Accepted { source, .. } | Source::NoJournal { source }) =
+                self.sources.get_mut(id)
+            {
+                *source = *now;
+            }
+        }
+    }
+
     /// What the end of a command or of a change of records reads of the zones that a start can serve
     /// only signed, or `None` where there is none.
     pub(super) fn of_signed(&self) -> Option<Self> {

@@ -53,10 +53,20 @@ impl Zone {
         self.counts.records
     }
 
+    /// How many records the source of the zone spends of [`crate::MAX_SET_RECORDS`]. Each target of
+    /// an ANAME counts as one, and so does each record turned off: they are read and held.
+    pub(crate) fn own_records(&self) -> usize {
+        self.counts.records + self.counts.targets + self.off.len()
+    }
+
+    /// How many records the signed form adds, or none.
+    pub(crate) fn signed_records(&self) -> usize {
+        self.signed.as_deref().map_or(0, |signed| signed.count)
+    }
+
     /// How many records the zone serves: those of [`Zone::served_records`].
     pub fn served_count(&self) -> usize {
-        let signed = self.signed.as_deref();
-        self.records() + signed.map_or(0, |signed| signed.count)
+        self.records() + self.signed_records()
     }
 
     /// What this version holds. A record that a signer makes has no list of parts.

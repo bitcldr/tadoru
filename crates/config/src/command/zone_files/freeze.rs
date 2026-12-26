@@ -558,6 +558,15 @@ impl ConfigManager {
             Held::Unread(_) => WaitKey::Unread,
             Held::Doubted(_) => WaitKey::Doubted,
         };
+        self.first_logged(zone, key)
+    }
+
+    /// The same for the files of a signed zone that wait for the clock.
+    pub(crate) fn first_clock_wait(&self, zone: &zone::ZoneId) -> bool {
+        self.first_logged(zone, WaitKey::Clock)
+    }
+
+    fn first_logged(&self, zone: &zone::ZoneId, key: WaitKey) -> bool {
         self.logged_waiting
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -844,13 +853,14 @@ fn refused(manager: &ConfigManager, zone: &zone::ZoneId, problem: &str) -> Comma
 }
 
 /// What the files of a zone wait for, by which each wait is logged once in a process: the freeze of
-/// this sequence, a journal that did not say, or a doubt of the freeze state. A wait for the replay
+/// this sequence, a journal that did not say, a doubt of the freeze state, or the clock. A wait for the replay
 /// of the start and a doubt that the replay finds after it are two lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum WaitKey {
     Frozen(u64),
     Unread,
     Doubted,
+    Clock,
 }
 
 /// Whether the files of a zone wait for its thaw ([`ConfigManager::files_held`]).

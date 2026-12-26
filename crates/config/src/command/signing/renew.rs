@@ -34,7 +34,7 @@ use crate::command::copies::served_zone;
 use crate::command::journal::updates::{Frame, Source};
 use crate::command::witness::lists::PublishedAs;
 use crate::command::witness::{apex_key, system_time};
-use crate::command::{KeyFileFault, Locked, ZonesHandle};
+use crate::command::{CommandError, KeyFileFault, Locked, Payload, ZonesHandle, touched_paths_of};
 
 #[cfg(test)]
 mod hooks;
@@ -99,7 +99,7 @@ pub enum NotRenewed {
 }
 
 /// Why a step gave nothing more to do.
-enum End {
+pub(super) enum End {
     Refused(NotRenewed),
     Waits(String),
 }
@@ -111,11 +111,11 @@ impl<T: Into<Waits>> From<T> for End {
     }
 }
 
-fn refused<T>(why: NotRenewed) -> Result<T, End> {
+pub(super) fn refused<T>(why: NotRenewed) -> Result<T, End> {
     Err(End::Refused(why))
 }
 
-fn waits<T>(why: impl Into<String>) -> Result<T, End> {
+pub(super) fn waits<T>(why: impl Into<String>) -> Result<T, End> {
     Err(End::Waits(why.into()))
 }
 
@@ -129,7 +129,7 @@ enum Opened {
 
 /// Where the file of a version stands that its row names.
 #[derive(Debug, PartialEq, Eq)]
-enum Filed {
+pub(super) enum Filed {
     /// It has the name of the committed one.
     Named,
     /// The rename waits, and a later try can do it.
@@ -144,14 +144,15 @@ fn wrote_nothing(error: &StoreError) -> bool {
     is_refusal(error) || matches!(error, StoreError::SigningStale { .. })
 }
 
-/// What the renewal read of its zone.
-struct Read {
-    published: Arc<Snapshot>,
-    zone: Arc<Zone>,
-    policy: SigningPolicy,
-    row: Option<WitnessRow>,
+/// What a run read of its zone.
+pub(super) struct Read {
+    pub(super) published: Arc<Snapshot>,
+    /// The zone with its records. A generation puts the zone here that it brings.
+    pub(super) zone: Arc<Zone>,
+    pub(super) policy: SigningPolicy,
+    pub(super) row: Option<WitnessRow>,
     /// The revision that the pointer names, which is the one that serves.
-    active: Option<Revision>,
+    pub(super) active: Option<Revision>,
 }
 
 impl ZonesHandle<'_> {
@@ -162,7 +163,7 @@ impl ZonesHandle<'_> {
         let applying = match self.manager.hold_for(Purpose::Write) {
             Ok(applying) => applying,
             Err(shut) => {
-                let error = crate::command::CommandError::from(shut);
+                let error = CommandError::from(shut);
                 return Renewed::Waits(error.logged().to_string());
             }
         };
@@ -206,6 +207,10 @@ impl Locked<'_> {
         let Some(live) = &self.live else {
             return refused(NotRenewed::NotSigned);
         };
+        // The result of a change of signed zones can still name a file of the zone.
+        if let Err(open) = self.nothing_open() {
+            return waits(CommandError::from(open).logged().to_string());
+        }
         // A version that is lost is no obstacle: the new one is made on its row.
         self.settle_open(id)?;
         self.end_again();
@@ -219,6 +224,7 @@ impl Locked<'_> {
         let at = self.signing_time(clock, newest_inception, &[], Ok)?;
         let sources = Sources {
             zone,
+            served: zone.signed().is_some().then_some(zone),
             row: read.row.as_ref(),
             keys: &keys,
             policy: &read.policy,
@@ -307,7 +313,7 @@ impl Locked<'_> {
     }
 
     /// The key file of the zone, where it is the one that the zone was last served with.
-    fn keys_of(&self, read: &Read) -> Result<signer::KeyFile, End> {
+    pub(super) fn keys_of(&self, read: &Read) -> Result<signer::KeyFile, End> {
         let Some(open) = &self.key_files else {
             return refused(NotRenewed::NoKeys);
         };
@@ -326,7 +332,7 @@ impl Locked<'_> {
     }
 
     /// Ask `clock` for a time of a signature and run `f` with it under the lock of the clock.
-    fn signing_time<T>(
+    pub(super) fn signing_time<T>(
         &self,
         clock: &SharedClock,
         newest_inception: Option<std::time::SystemTime>,
@@ -346,7 +352,7 @@ impl Locked<'_> {
 
     /// End what stands at `signed.next` before a new version takes the name, and say whether
     /// `signed.zone` is the version of the row.
-    fn settle_next(&self, read: &Read) -> Result<bool, End> {
+    pub(super) fn settle_next(&self, read: &Read) -> Result<bool, End> {
         let root = &self.roots.state.path;
         let (id, apex) = (read.zone.id(), read.zone.apex());
         let next = match header_of(root, &read.zone, Which::Next) {
@@ -429,7 +435,7 @@ impl Locked<'_> {
     }
 
     /// Say what the zone `id` owes now, and leave the room of each version that waits for its row.
-    fn owe(&self, id: &ZoneId, open: Option<Open>) {
+    pub(super) fn owe(&self, id: &ZoneId, open: Option<Open>) {
         self.unsettled().put(id, open);
         self.leave_room_but(None);
     }
@@ -444,7 +450,7 @@ impl Locked<'_> {
 
     /// End each command and each change of records that the version of the zone `id` serves now. Its
     /// source has every frame that the start proved.
-    fn end_what_serves(&self, live: &Live) {
+    pub(super) fn end_what_serves(&self, live: &Live) {
         let Some(start) = self.unsettled().start() else {
             return;
         };
@@ -472,7 +478,7 @@ impl Locked<'_> {
 
     /// Write `version` as `signed.next`, and make the pointer durable that its row will stand
     /// beside. Where a step fails, the file of this call goes, and no other one.
-    fn write_next(&self, version: &NewVersion) -> Result<Header, End> {
+    pub(super) fn write_next(&self, version: &NewVersion) -> Result<Header, End> {
         let root = &self.roots.state.path;
         let id = version.zone.id();
         let own = (version.encoded.version(), &version.made);
@@ -583,7 +589,7 @@ impl Locked<'_> {
     }
 
     /// Give the version of `header` the name of the committed one.
-    fn rename_next(&self, zone: &Zone, header: &Header) -> Result<Filed, End> {
+    pub(super) fn rename_next(&self, zone: &Zone, header: &Header) -> Result<Filed, End> {
         let settled = match hooks::before_settle() {
             Some(error) => Err(error),
             None => settle(&self.roots.state.path, zone.id(), zone.apex(), header),
@@ -661,6 +667,33 @@ impl Locked<'_> {
         );
         self.owe(id, None);
         Ok(None)
+    }
+
+    /// End what each zone owes from an earlier renewal, before `payload` is recorded. A change of
+    /// the files of a zone is made on the row of its version, so that row must be known.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::Storage`] where a zone that `payload` can change still owes it. Nothing is
+    /// recorded for the change then, so the same one goes through later.
+    pub(in crate::command) fn settle_before(&self, payload: &Payload) -> Result<(), CommandError> {
+        for id in self.unsettled().zones() {
+            let Err(End::Waits(why)) = self.settle_open(&id) else {
+                continue;
+            };
+            let mut paths = Vec::new();
+            touched_paths_of(payload, &mut paths);
+            let directory = std::path::Path::new(crate::ZONES_DIR).join(id.as_str());
+            if matches!(payload, Payload::Rollback { .. })
+                || paths.iter().any(|path| path.starts_with(&directory))
+            {
+                return Err(CommandError::Storage(StoreError::Failed {
+                    operation: "ending the last write of a signed zone",
+                    problem: format!("zone {id}: {why}"),
+                }));
+            }
+        }
+        Ok(())
     }
 
     /// End what the zone `id` owes from an earlier call.
@@ -764,12 +797,12 @@ impl Locked<'_> {
 }
 
 /// The zone `id` of an operator in the set of `published`.
-fn shared<'s>(published: &'s Snapshot, id: &ZoneId) -> Option<&'s Arc<Zone>> {
+pub(super) fn shared<'s>(published: &'s Snapshot, id: &ZoneId) -> Option<&'s Arc<Zone>> {
     let zone = served_zone(published, id)?;
     published.zones.at_apex(zone.apex())
 }
 
-fn not_made(why: NotMade) -> End {
+pub(super) fn not_made(why: NotMade) -> End {
     End::Refused(NotRenewed::NotMade(why))
 }
 

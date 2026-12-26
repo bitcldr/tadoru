@@ -93,6 +93,15 @@ impl Unsettled {
         *self.start.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(start));
     }
 
+    /// Say that each zone of `zones` serves a version with this source now, which has every frame
+    /// that the start proved.
+    pub(super) fn serves_from(&self, zones: &[(ZoneId, zone::ContentDigest)]) {
+        let mut start = self.start.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(start) = start.as_mut() {
+            Arc::make_mut(start).serves_from(zones);
+        }
+    }
+
     pub(super) fn start(&self) -> Option<Arc<Replayed>> {
         self.start
             .lock()

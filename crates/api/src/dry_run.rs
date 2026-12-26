@@ -82,6 +82,12 @@ pub struct CheckedChange {
     /// that runs. For an `unchanged` change, and where `command` is present, it is the list of the
     /// revision that runs. Empty where none holds.
     pub warnings: Vec<settings::revision_warnings::RevisionWarning>,
+    /// Each zone that the save signs again, by its id. The check made sure that the key file of the
+    /// zone is there and that the signed zones fit. It made no signature and asked no clock, so the
+    /// save can still be refused for the clock. Absent where the save signs no zone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[schema(required = false)]
+    pub signs: Vec<String>,
 }
 
 /// The places that one check holds until it ends: one of the checks, and one among the changes
@@ -266,6 +272,7 @@ fn answer(
             node,
             server,
             warnings,
+            signs,
             ..
         }) => CheckedChange {
             revision,
@@ -274,6 +281,7 @@ fn answer(
             waits_for_restart: crate::info::waits_for_restart(state, &node, &server),
             results_owed,
             warnings: caller.warned(state, warnings),
+            signs: signs.iter().map(ToString::to_string).collect(),
         },
         // What waits for a restart, of the revision that the check found, and not of one that a
         // save made since.
@@ -291,6 +299,7 @@ fn answer(
             },
             results_owed: false,
             warnings: caller.warned(state, warnings),
+            signs: Vec::new(),
         },
         // The answer of the repeat of a command that the ledger holds, as the save gives it again.
         Err(CommandError::AlreadyApplied(applied)) => CheckedChange {
@@ -300,6 +309,7 @@ fn answer(
             waits_for_restart: running(),
             results_owed: false,
             warnings: caller.warned(state, state.live.warnings()),
+            signs: Vec::new(),
         },
         // A refusal of the checks that the try of the save can change carries the flag. A stale
         // revision, a repeat, a stop and a failure of the ledger do not depend on the try.

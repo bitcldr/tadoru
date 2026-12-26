@@ -3816,6 +3816,8 @@ async fn run(
         clock::active_witness(Arc::clone(live)),
         zone_clock::EVERY,
     );
+    // From here on a save can sign a zone.
+    manager.zones().sign_by(Arc::clone(&zone_clock.shared));
 
     let api = api::ApiState {
         config: Arc::clone(manager),

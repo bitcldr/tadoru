@@ -2,7 +2,7 @@
 
 use dns_proto::{Record, RecordType};
 
-use super::{Covered, nsec, nsec3, source_sets};
+use super::{Covered, KeysProblem, MAX_KEYS, MAX_SIGNERS, ZoneKey, nsec, nsec3, source_sets, uses};
 use crate::Zone;
 use crate::signed_file::Denial;
 
@@ -23,6 +23,43 @@ pub struct KeyShape {
     pub signature: usize,
     /// The octets of the longest public key, over all `keys`.
     pub public_key: usize,
+}
+
+impl KeyShape {
+    /// The shape of `keys`. The octets of a signature are a bound for each algorithm that signs a
+    /// zone here: one is no longer than the public key, or it has 64 octets.
+    ///
+    /// # Errors
+    ///
+    /// [`KeysProblem`] for keys that cannot sign a zone, as [`super::Draft::of`] refuses them.
+    pub fn of<K: ZoneKey>(keys: &[K]) -> Result<Self, KeysProblem> {
+        let uses = uses(keys)?;
+        let signers = |covered| uses.iter().filter(|key| key.signs(covered)).count();
+        let longest = uses
+            .iter()
+            .map(|key| key.dnskey.public_key().len())
+            .max()
+            .unwrap_or_default();
+        Ok(Self {
+            keys: uses.len(),
+            sign_keys: signers(Covered::Keys),
+            sign_rest: signers(Covered::Rest),
+            signature: longest.max(64),
+            public_key: longest,
+        })
+    }
+
+    /// The largest shape of these keys in a rollover: two keys sign each set, and there is one key
+    /// more.
+    #[must_use]
+    pub fn in_a_rollover(self) -> Self {
+        Self {
+            keys: self.keys.saturating_add(1).min(MAX_KEYS),
+            sign_keys: MAX_SIGNERS,
+            sign_rest: MAX_SIGNERS,
+            ..self
+        }
+    }
 }
 
 /// What a signed zone serves.

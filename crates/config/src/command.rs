@@ -221,6 +221,9 @@ pub enum CheckedChange {
         /// judged against `revision` as the revision before, with the key set of the end of the
         /// check, built after the lock of the check drops.
         warnings: Vec<settings::revision_warnings::RevisionWarning>,
+        /// Each zone that the save signs again. Its key file and its size passed, and the check made
+        /// no signature.
+        signs: Vec<zone::ZoneId>,
     },
 }
 
@@ -513,6 +516,7 @@ mod rollback;
 mod row_changes;
 mod seams;
 mod secondaries;
+mod serving;
 mod set_names;
 mod signing;
 #[cfg(test)]
@@ -618,7 +622,7 @@ pub use zone_files::checkpoint::{
     StoppedCheckpoint,
 };
 pub use zone_files::freeze::Freeze;
-pub(crate) use zone_files::freeze::{Held, Waiting};
+pub(crate) use zone_files::freeze::{Held, Waiting, zone_of_path};
 #[cfg(test)]
 pub(crate) use zone_files::hooks::JOURNAL_READS;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -757,6 +761,8 @@ pub struct ConfigManager {
     clock: Option<Arc<tadoru_core::ClockGate>>,
     /// How this process opens the key files of the signed zones ([`with_key_files`]).
     key_files: Option<Box<seams::OpenKeyFiles>>,
+    /// The clock of the zones, by which a save signs ([`ZonesHandle::sign_by`]).
+    signing_clock: std::sync::OnceLock<Arc<zone_store::zone_clock::SharedClock>>,
     /// The frame of the ledger arm of the prunes for this process (`command/prune/ledger_prune.rs`), set
     /// at its first batch, under the lock of the applier.
     ledger_frame: Mutex<Option<state::LedgerFrame>>,
@@ -879,6 +885,7 @@ impl ConfigManager {
             prunes: Mutex::default(),
             clock: None,
             key_files: None,
+            signing_clock: std::sync::OnceLock::new(),
             ledger_frame: Mutex::default(),
             witness: Mutex::default(),
             witness_serials: std::sync::Arc::default(),
@@ -1968,6 +1975,12 @@ impl ConfigManager {
                 .locked()
                 .judge(command, revision, current, &mut next, now, Run::Dry)?;
         self.check_judged(&judged)?;
+        applying
+            .locked()
+            .refuse_kind(&command.payload, &judged.changing)?;
+        let signs = applying
+            .locked()
+            .would_sign(&judged.changing, &judged.snapshot, current)?;
         let grants = self.grants_between(current, &judged.snapshot.blocking, &judged.snapshot.node);
         // The revision that the change was judged against, taken under the lock. The list is
         // built after the lock drops, so the check holds it no longer for the walk of the records.
@@ -1990,6 +2003,7 @@ impl ConfigManager {
             grants,
             convert: next.converted,
             warnings,
+            signs,
         })
     }
 
@@ -2269,6 +2283,8 @@ impl ConfigManager {
         // build, a refusal included, is the one the stage takes.
         let built = self.downgrade_gate(&tried.locked(), &command, again, now, asked)?;
         hooks::after_the_gate(&built);
+        // A renewal can still owe the row of a zone that this change signs again.
+        tried.locked().settle_before(&command.payload)?;
         hooks::crash_before_in_tests(hooks::CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A
         //    repeated identifier stops here with the answer it got before, unless `again` asks
@@ -2305,6 +2321,20 @@ impl ConfigManager {
             .locked()
             .stage_and_flip(&command, revision, now, built)
         {
+            // The change of signed zones wrote its own row, and a row that says `failed` can only be of
+            // a change that never runs.
+            Ok(Flip::Signed(ended)) => {
+                let signing::generation::Ended {
+                    generation,
+                    moved_serials,
+                } = (*ended)?;
+                tried.locked().follow_generation(&generation, carried);
+                Ok(Applied {
+                    id: command.id.clone(),
+                    revision,
+                    moved_serials,
+                })
+            }
             Err(error) => {
                 let written = self.control.set_state(
                     &command.id,
@@ -2347,119 +2377,15 @@ impl ConfigManager {
                 }
                 Err(error)
             }
-            Ok(Flipped {
-                generation,
-                mut snapshot,
-                replay,
-                gate,
-                moved_serials,
-            }) => {
-                // The view before this generation, for the versions that say which zones it kept.
-                // Built only where the times are written.
-                let view_before = tried
-                    .locked()
-                    .times_ready()
-                    .then(|| tried.locked().built_view())
-                    .flatten();
-                // The waits and the stops of the serve gate, before the stops of the process are
-                // kept on the snapshot, which publishes them.
-                tried.locked().hold_generation_gate(gate);
-                // The thaw goes into the journal after the flip and before the publish. A zone
-                // whose thaw could not be appended is stopped, which `keep_stops` below publishes.
-                if let Payload::Thaw { zone, thaw, .. } = &command.payload {
-                    tried.locked().finish_thaw(zone, thaw, &generation);
-                }
-                // A zone that this process stopped stays stopped, though the check of this
-                // generation read its journal.
-                tried.locked().keep_stops(&mut snapshot);
-                // Served before the row is written, and before the config root
-                // is. The pointer has moved, so this generation is what the
-                // server runs, and a failure to write the audit row must not
-                // leave the server answering under the generation before it.
-                // The row stays at `staged`, which recovery finishes.
-                // Found by review.
-                //
-                // The commit runs before the publish, so a reader that sees the
-                // published revision sees one the query path is already using.
-                // The other order let `/health` report a revision the pipeline
-                // had not loaded yet. Both are inside the lock, so no other
-                // command interleaves either way. Found by review.
-                //
-                // And both inside `publish_after`, which holds the publishing
-                // lock over the pair. The query path starts answering under the
-                // new revision inside the commit, so a second writer reading
-                // `Live` between the commit and the swap read a revision that
-                // was already over.
-                // Found by review.
-                // The snapshot that this generation replaces, for the zones whose update policy
-                // it takes away.
-                let before = self.live.as_ref().map(|live| live.snapshot());
-                // The list of each zone, decided against the zones that serve now, after the
-                // stops of the process took the zones that they hold (`command/witness/lists.rs`).
-                let mut emptied = witness::lists::EmptiedLists::default();
-                if let Some(listed) = tried
-                    .locked()
-                    .with_lists(&snapshot.zones, witness::lists::PublishedAs::Generation)
-                {
-                    snapshot.zones = Arc::new(listed.zones);
-                    emptied = listed.emptied;
-                }
-                // A try whose zone this generation asks its primaries another way, or holds no
-                // more, stops at its next send, before the query path takes the generation.
-                let publishing = crate::command::journal::book::Publishing::start(
-                    tried.locked().zone_book(),
-                    self.live.as_deref(),
-                    &snapshot,
-                );
-                match (&self.commit, &self.live) {
-                    (commit, Some(live)) => {
-                        live.publish_after(snapshot.clone(), |snapshot| {
-                            publishing.enter();
-                            if let Some(commit) = commit {
-                                commit.commit(snapshot);
-                            }
-                        });
-                    }
-                    (Some(commit), None) => {
-                        publishing.enter();
-                        commit.commit(&snapshot);
-                    }
-                    (None, None) => {}
-                }
-                // The lists that started empty, now that the generation serves.
-                emptied.log(tried.locked());
-
-                // The head of the journal of a zone that this generation no longer holds goes
-                // with the zone, so a zone made again is another zone (`command/journal/updates.rs`).
-                // After the publish: a commit hook that panics leaves the snapshot before served,
-                // and the heads of its zones must stay. Review found the heads dropped before the
-                // publish, and a missing journal of a zone still served made again at zero. The
-                // stops and the reasons at the files go the same way.
-                tried.locked().forget_gone_zones(&snapshot);
-                publishing.done();
-                self.note_quiet_zones(before.as_deref(), &snapshot);
-                self.heads
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .retain(|id, _| {
-                        snapshot
-                            .zones
-                            .iter()
-                            .any(|zone| zone.origin() == zone::Origin::Operator && zone.id() == id)
-                    });
-                // The zones that the check replayed are served at the head of this generation.
-                tried.locked().settle_generation(&replay);
-                // What the generation did to the times of the records, at `received_at` of its
-                // command, which `record_attempt` wrote from `now`. The pointer moved, so this is
-                // after the commit.
-                if tried.locked().times_ready() {
-                    let view_after = tried.locked().built_view();
-                    tried.locked().times_queue_generation(
-                        (before.as_deref(), &snapshot),
-                        (view_before.as_deref(), view_after.as_deref()),
-                        now,
-                    );
-                }
+            Ok(Flip::Flipped(flipped)) => {
+                let flipped = *flipped;
+                let generation = flipped.generation.clone();
+                let moved_serials = flipped.moved_serials.clone();
+                let thaw = match &command.payload {
+                    Payload::Thaw { zone, thaw, .. } => Some((zone, thaw)),
+                    _ => None,
+                };
+                tried.locked().serve_generation(flipped, thaw, now);
 
                 let finished_at = self.finished_at(now) + hooks::finished_later();
                 self.control.set_state(
@@ -2469,40 +2395,7 @@ impl ConfigManager {
                     UnixSeconds::new(finished_at),
                 )?;
 
-                // A command that is no part of a pass spends the lists that a pass owes, which the
-                // ledger says from its row. Where the record of them cannot be used, its projection
-                // leaves every file that can be such a list.
-                let carried = match carried.files {
-                    None if self.owed_lists_held(generation.revision) => Carried {
-                        held: true,
-                        ..carried
-                    },
-                    _ => carried,
-                };
-
-                // The config root follows the generation. A failure here leaves
-                // the two out of step and does not fail the command: the
-                // generation is what the server runs, and the copy a person
-                // reads is caught up by the next reconcile.
-                hooks::crash_before_in_tests(hooks::CrashBefore::Projection);
-                match self.project_carrying(&generation, Overwrite::Edits, carried) {
-                    Ok(projected) if !projected.is_empty() => tracing::debug!(
-                        written = projected.written.len(),
-                        removed = projected.removed.len(),
-                        rescued = projected.rescued.len(),
-                        left = projected.left.len(),
-                        carried = projected.carried.len(),
-                        "projected the running configuration into the config root"
-                    ),
-                    Ok(_) => {}
-                    Err(error) => tracing::error!(
-                        %error,
-                        "could not write the running configuration into the config \
-                         root; the two are out of step until the next reconcile"
-                    ),
-                }
-
-                tried.locked().prune(generation.revision);
+                tried.locked().follow_generation(&generation, carried);
                 Ok(Applied {
                     id: command.id.clone(),
                     revision,
@@ -2530,7 +2423,7 @@ impl crate::command::Locked<'_> {
         revision: Revision,
         now: i64,
         built: downgrade::Built,
-    ) -> Result<Flipped, CommandError> {
+    ) -> Result<Flip, CommandError> {
         // A sync of a catalog zone is the batch of the files of its members from here on, so each
         // check of a revision reads those files. Its row keeps the summary of the sync.
         let lowered = match &command.payload {
@@ -2538,6 +2431,7 @@ impl crate::command::Locked<'_> {
             _ => None,
         };
         let syncing = lowered.is_some();
+        let asked = &command.payload;
         let command = lowered.as_ref().unwrap_or(command);
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         // The build of the gate of a weaker channel, where it built one: the set that this stages,
@@ -2552,13 +2446,14 @@ impl crate::command::Locked<'_> {
         hooks::crash_before_in_tests(hooks::CrashBefore::Judge);
         let judged = self.judge(command, revision, current, &mut next, now, Run::Save);
         let Judged {
-            snapshot,
+            mut snapshot,
             replay,
             marks,
             unmoved,
             expiring,
             gate,
             salted,
+            changing,
         } = match judged {
             Ok(judged) => judged,
             Err(error) => {
@@ -2594,6 +2489,15 @@ impl crate::command::Locked<'_> {
             ..
         } = next;
 
+        // The versions of the signed zones that the set changes, made before anything is written.
+        self.refuse_kind(asked, &changing)?;
+        let plan = match changing.is_empty() {
+            true => None,
+            false => {
+                let set = (&mut snapshot, &gate);
+                Some(self.plan_versions(&command.id, &changing, set, current)?)
+            }
+        };
         // What cannot be published, checked before anything moves, on the set that the generation
         // serves, as the recovery runs it. A listener that cannot bind is a fact about the
         // machine, and it fails here rather than after a snapshot has promised it.
@@ -2607,6 +2511,26 @@ impl crate::command::Locked<'_> {
             .generations
             .stage_with_marks(revision, current, &files, deletions, marks)?;
         let generation = staged.generation().clone();
+        let lines = UnmovedLines {
+            unmoved,
+            expiring,
+            salted,
+        };
+        let moved_serials = gate.moved_serials(&serial_notes);
+        if let Some(plan) = plan {
+            serial_notes.iter().for_each(rollback::SerialNote::log);
+            gate.lines.iter().for_each(|line| line.log());
+            let flipped = Flipped {
+                generation,
+                snapshot,
+                replay,
+                moved_serials,
+                gate,
+            };
+            let now = UnixSeconds::new(now);
+            let ended = self.decide_change(&command.id, plan, (flipped, lines), now);
+            return Ok(Flip::Signed(Box::new(ended)));
+        }
         hooks::crash_before(hooks::CrashBefore::Mark);
         // The copies at the ids of the fresh members of a sync go before the mark: a start
         // activates a staged row, so no start can serve such a copy for the new member.
@@ -2642,26 +2566,14 @@ impl crate::command::Locked<'_> {
             self.fresh_copies_dropped(revision.value());
         }
         hooks::crash_before_in_tests(hooks::CrashBefore::UnmovedWarning);
-        for (zone, before, after) in unmoved {
-            tracing::warn!(
-                zone = %zone,
-                serial = after.value(),
-                before = before.value(),
-                "the records of the zone changed and its serial did not move forward, so a \
-                 secondary keeps the old records. Raise the serial in the SOA record"
-            );
-        }
-        for zone in &expiring {
-            zone.log();
-        }
-        salted.iter().for_each(settings::zones::SaltedMember::log);
-        Ok(Flipped {
+        lines.log();
+        Ok(Flip::Flipped(Box::new(Flipped {
             generation,
             snapshot,
             replay,
-            moved_serials: gate.moved_serials(&serial_notes),
+            moved_serials,
             gate,
-        })
+        })))
     }
 }
 
@@ -4045,6 +3957,21 @@ struct Flipped {
     moved_serials: Vec<MovedSerial>,
 }
 
+/// How the steps of a save up to its flip ended.
+enum Flip {
+    Flipped(Box<Flipped>),
+    /// It changes signed zones, and its decision took it to its end, or not. The clients have the
+    /// set, and the row of the ledger is written or is owed.
+    Signed(Box<Result<signing::generation::Ended, CommandError>>),
+}
+
+/// What a generation says in the log once it is active.
+struct UnmovedLines {
+    unmoved: Vec<(zone::ZoneId, Serial, Serial)>,
+    expiring: Vec<record_expiry::Expiring>,
+    salted: Vec<settings::zones::SaltedMember>,
+}
+
 /// The set that a command makes, from [`ConfigManager::next_set`]: what a revision would hold,
 /// before anything judges it. [`ConfigManager::judge`] takes it by reference, so the judgment is of
 /// this set.
@@ -4116,6 +4043,8 @@ struct Judged {
     gate: witness::GenerationGate,
     /// Each member that the build of a catalog zone gave a salt, logged once the generation is active.
     salted: Vec<settings::zones::SaltedMember>,
+    /// The signed zones that only a decision changes.
+    changing: signing::generation::Changing,
 }
 
 /// Check that a file set is a configuration this server can run on, and return
@@ -6249,12 +6178,19 @@ impl crate::command::Locked<'_> {
         let named = generation.parent_revision.is_some();
         let before = signing::guard::Parent::of(named, parent.as_ref());
         match self.guard_signing(before, &checked.zones, &files) {
-            Ok(_) => {}
+            Ok(found) if found.changed.is_empty() => {}
+            Ok(_) => {
+                tracing::warn!(
+                    command = %command.id,
+                    "a staged revision changes a signed zone, and no decision followed it"
+                );
+                return Ok(Finished::Undecided);
+            }
             Err(signing::guard::GuardRefused::ServedSigned(error)) => {
                 tracing::warn!(
                     command = %command.id,
                     reason = %error.logged(),
-                    "a staged revision changes a signed zone, and no decision followed it"
+                    "a staged revision ends the signing of a zone, and no decision followed it"
                 );
                 return Ok(Finished::Undecided);
             }

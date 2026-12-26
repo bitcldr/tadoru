@@ -1,0 +1,214 @@
+//! Each row of the table of the transitions, and each pair of sides against the rules that hold for
+//! all of them.
+
+use zone::PolicyAlgorithm;
+use zone::signed_file::Denial;
+
+use super::*;
+
+type Judged = Option<Result<Transition, Refusal>>;
+type Row<'z> = (
+    &'static str,
+    Option<Side<'z>>,
+    Option<Side<'z>>,
+    Option<Cause>,
+    Judged,
+);
+
+fn policy(days: u16) -> SigningPolicy {
+    SigningPolicy::new(PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec, days)
+}
+
+fn id(text: &str) -> ZoneId {
+    ZoneId::new(text).unwrap()
+}
+
+fn side<'z>(id: &'z ZoneId, policy: Option<&'z SigningPolicy>, source: u8) -> Option<Side<'z>> {
+    let source = Some([source; 32]);
+    Some(Side { id, policy, source })
+}
+
+/// The rows of the table, with a name for each. Each value of a side that a rule reads has a row
+/// that changes it alone.
+#[test]
+fn each_row_of_the_table_has_its_answer() {
+    let (a, b) = (id("a"), id("b"));
+    let (thirty, sixty) = (policy(30), policy(60));
+    let nsec3 = SigningPolicy::new(PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec3, 30);
+    let ed25519 = SigningPolicy::new(PolicyAlgorithm::Ed25519, Denial::Nsec, 30);
+    let signed = side(&a, Some(&thirty), 1);
+    let plain = side(&a, None, 1);
+    let unknown = Some(Side {
+        source: None,
+        ..signed.unwrap()
+    });
+    let served = Some(Cause::Served);
+    let ok = |transition| Some(Ok(transition));
+    let no = |refusal| Some(Err(refusal));
+    let rows: Vec<Row<'_>> = vec![
+        ("not signed", plain, side(&b, None, 2), None, None),
+        ("the same", signed, signed, served, ok(Transition::Carried)),
+        (
+            "not served yet",
+            signed,
+            signed,
+            None,
+            ok(Transition::Carried),
+        ),
+        (
+            "a record",
+            signed,
+            side(&a, Some(&thirty), 2),
+            served,
+            ok(Transition::Signs),
+        ),
+        (
+            "no source before",
+            unknown,
+            signed,
+            served,
+            ok(Transition::Signs),
+        ),
+        (
+            "no source at all",
+            unknown,
+            unknown,
+            served,
+            ok(Transition::Signs),
+        ),
+        (
+            "the days",
+            signed,
+            side(&a, Some(&sixty), 1),
+            served,
+            ok(Transition::LaterDays),
+        ),
+        (
+            "the days and a record",
+            signed,
+            side(&a, Some(&sixty), 2),
+            served,
+            ok(Transition::Signs),
+        ),
+        ("a first policy", plain, signed, None, ok(Transition::Signs)),
+        ("a new zone", None, signed, None, ok(Transition::Signs)),
+        (
+            "a new id of an unsigned name",
+            side(&b, None, 1),
+            signed,
+            None,
+            ok(Transition::Signs),
+        ),
+        ("the policy goes", signed, plain, served, no(Refusal::Ends)),
+        ("the zone goes", signed, None, served, no(Refusal::Ends)),
+        (
+            "it goes before it was served",
+            signed,
+            None,
+            None,
+            no(Refusal::Ends),
+        ),
+        (
+            "an unsigned zone at a signed name",
+            None,
+            plain,
+            served,
+            no(Refusal::Ends),
+        ),
+        (
+            "another id",
+            signed,
+            side(&b, Some(&thirty), 1),
+            served,
+            no(Refusal::OtherId),
+        ),
+        (
+            "another id, not served",
+            signed,
+            side(&b, Some(&thirty), 1),
+            None,
+            no(Refusal::OtherId),
+        ),
+        (
+            "another denial",
+            signed,
+            side(&a, Some(&nsec3), 1),
+            served,
+            no(Refusal::OtherForm),
+        ),
+        (
+            "another algorithm",
+            signed,
+            side(&a, Some(&ed25519), 2),
+            served,
+            no(Refusal::OtherForm),
+        ),
+        ("held", signed, signed, Some(Cause::Held), no(Refusal::Held)),
+        (
+            "held with no zone",
+            None,
+            None,
+            Some(Cause::Held),
+            no(Refusal::Held),
+        ),
+        ("owed", signed, signed, Some(Cause::Owed), no(Refusal::Owed)),
+    ];
+    for (what, before, after, cause, expected) in rows {
+        assert_eq!(judge(before, after, cause), expected, "{what}");
+    }
+}
+
+/// Over each pair of sides: a name that is protected or signed is never passed over, a version is
+/// carried only where nothing changed, and a name with no signed zone after the change is refused.
+/// Break: a rule that looks at one side alone.
+#[test]
+fn no_pair_of_sides_loses_a_signed_name() {
+    let ids = [id("a"), id("b")];
+    let policies = [None, Some(policy(30)), Some(policy(60))];
+    let mut sides = vec![None];
+    for id in &ids {
+        for policy in &policies {
+            for source in [None, Some([1; 32]), Some([2; 32])] {
+                sides.push(Some(Side {
+                    id,
+                    policy: policy.as_ref(),
+                    source,
+                }));
+            }
+        }
+    }
+    let causes = [
+        None,
+        Some(Cause::Owed),
+        Some(Cause::Served),
+        Some(Cause::Held),
+    ];
+    for before in &sides {
+        for after in &sides {
+            for cause in causes {
+                let signed =
+                    |side: &Option<Side<'_>>| side.is_some_and(|side| side.policy.is_some());
+                let judged = judge(*before, *after, cause);
+                let what = format!("{before:?} {after:?} {cause:?}");
+                assert_eq!(
+                    judged.is_none(),
+                    !signed(before) && !signed(after) && cause.is_none(),
+                    "{what}"
+                );
+                if judged.is_some_and(|judged| judged.is_ok()) {
+                    assert!(signed(after), "{what}");
+                    assert!(!matches!(cause, Some(Cause::Held | Cause::Owed)), "{what}");
+                }
+                if judged == Some(Ok(Transition::Carried)) {
+                    let (before, after) = (before.unwrap(), after.unwrap());
+                    assert_eq!(before.id, after.id, "{what}");
+                    assert_eq!(before.policy, after.policy, "{what}");
+                    assert!(
+                        before.source.is_some() && before.source == after.source,
+                        "{what}"
+                    );
+                }
+            }
+        }
+    }
+}

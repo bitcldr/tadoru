@@ -23,7 +23,7 @@ use crate::command::signing::key_look::tests::{
 use crate::command::tests::roots_of;
 use crate::command::witness::tests::generation::{crashed_at, records_at, replaced, running};
 use crate::command::witness::tests::{NOW, state_root, wire};
-use crate::command::{ConfigManager, CrashBefore, KeyCommit, KeyFiles};
+use crate::command::{ConfigManager, CrashBefore, KeyCommit, KeyFiles, Payload};
 
 mod faults;
 // The keys come from `key_file_for_tests`, which a release build has not.
@@ -154,6 +154,17 @@ impl Left {
 
     /// The same, with the target of `example.test` as `shape` leaves it.
     fn decide_shaped(&self, from: [u8; 32], to: [u8; 32], shape: impl FnOnce(&mut SigningTarget)) {
+        self.decide_targets(from, to, |_| {}, shape);
+    }
+
+    /// The same, where `other` runs on the target of `lab.test` first.
+    fn decide_targets(
+        &self,
+        from: [u8; 32],
+        to: [u8; 32],
+        other: impl FnOnce(&mut SigningTarget),
+        shape: impl FnOnce(&mut SigningTarget),
+    ) {
         let base = |apex: &str| {
             let row = self.row(apex);
             Some(BaseRow {
@@ -190,11 +201,12 @@ impl Left {
             digest_version: self.row("lab.test").digest_version,
             expire: zone.soa().expire,
         };
-        let unsigned = SigningTarget {
+        let mut unsigned = SigningTarget {
             row: TargetRow::Unsigned(row(lab.soa().serial, lab.digest().octets(), &lab)),
             source: Some(lab.digest().octets()),
             ..stays("lab.test", "lab-test")
         };
+        other(&mut unsigned);
         let digest = version.version().digest.octets();
         let mut signed = SigningTarget {
             row: TargetRow::Signed(row(Serial::new(served), digest, &example)),
@@ -350,6 +362,45 @@ fn a_start_ends_the_change_from_each_step() {
         let second = left.start(there);
         left.is_made(&second, &format!("{case}, again"));
     }
+}
+
+/// A change with only a cleanup left is told in the ledger and holds no other writer, and its record
+/// stays. A start takes it so again after a later generation moved the pointer. The row of the zone
+/// whose signing ends moves after the pointer. Breaks: the walk waits for the cleanup; the record
+/// goes with the ledger; the start asks for the pointer of the change.
+#[test]
+fn a_cleanup_that_is_left_holds_no_writer() {
+    let left = Left::staged(|_| {});
+    let ends = |target: &mut SigningTarget| {
+        target.fact = SignedFact::End;
+        target.key_before = Some(FROM);
+        target.permission = Some(state::Permission::Override([6; 16]));
+        target.retired_name = Some(String::from("keys.retired-3.toml"));
+    };
+    left.decide_targets(FROM, TO, ends, |_| {});
+    let is_left = |manager: &ConfigManager, case: &str| {
+        assert_eq!(ledger(manager), (CommandState::Activated, None), "{case}");
+        assert_eq!(held(manager), [], "{case}");
+        let decision = left.store().decision(&command()).unwrap().unwrap();
+        assert_eq!(decision.head.end, None, "{case}");
+        assert!(is_settled(&decision), "{case}");
+    };
+    let manager = left.start(there);
+    is_left(&manager, "the first start");
+    assert_eq!(manager.generations.current().unwrap(), Some(left.revision));
+    assert_eq!(left.serial("lab.test"), 5);
+    let running = manager.files_of(left.revision).unwrap();
+    let (node, _) = &running[std::path::Path::new("node.toml")];
+    let later = Payload::ReplaceFile {
+        path: PathBuf::from("node.toml"),
+        content: format!("{}\n# later\n", String::from_utf8_lossy(node)),
+    };
+    let other = crate::command::tests::command("other", later);
+    let later = manager.submit(other, at(30)).unwrap().revision;
+    drop(manager);
+    let manager = left.start(there);
+    is_left(&manager, "a start after a later generation");
+    assert_eq!(manager.generations.current().unwrap(), Some(later));
 }
 
 /// An input that did not read moves nothing: the decision, the staged row and the pointer stay, and

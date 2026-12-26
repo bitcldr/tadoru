@@ -1,0 +1,144 @@
+//! What a generation does with each signed name: which one keeps its signed version, which one gets
+//! a new one, and which change this build refuses.
+//!
+//! The judgment is of names and not of ids, because a resolver knows a zone by its name. It reads no
+//! file and asks no clock. So a dry run, a pass over the files and a save get the same answer.
+
+use std::path::Path;
+
+use dns_proto::Name;
+use settings::error::ConfigError;
+use zone::{SigningPolicy, ZoneId};
+
+use super::guard::{Cause, meta_of};
+use crate::command::CommandError;
+
+/// A primary at a name, in the generation of before or in the new one.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Side<'z> {
+    pub(super) id: &'z ZoneId,
+    pub(super) policy: Option<&'z SigningPolicy>,
+    /// The digest of the source with its journal, or `None` where nothing says it.
+    pub(super) source: Option<[u8; 32]>,
+}
+
+/// What a generation does with a name whose zone is signed after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Transition {
+    /// The signed version that is there serves on.
+    Carried,
+    /// The zone gets a new signed version, made with the clock and the key.
+    Signs,
+    /// `signature_days` alone changes. No version is made: the next renewal takes the new value.
+    LaterDays,
+}
+
+/// Why this build leaves a signed name as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Refusal {
+    /// The name is signed, or was, and has no signed zone after the change.
+    Ends,
+    /// Another zone id takes the name.
+    OtherId,
+    /// Another algorithm or another denial in a zone that is signed.
+    OtherForm,
+    /// The name is held.
+    Held,
+    /// A step of its signing did not end.
+    Owed,
+}
+
+impl Refusal {
+    /// The refusal of a change of the zone `id` at `name`, for the configuration root `root`.
+    pub(super) fn error(self, root: &Path, id: &ZoneId, name: &Name<'_>) -> CommandError {
+        CommandError::Invalid(ConfigError::invalid(
+            &root.join(meta_of(id)),
+            "signing",
+            format!("belongs to zone {id} at {name}, which {}", self.says()),
+        ))
+    }
+
+    /// What a refusal says after the name of the zone.
+    fn says(self) -> &'static str {
+        match self {
+            Self::Ends => {
+                "was served signed, and this build cannot end the signing of a zone yet. Leave \
+                 the zone and its [signing] table as they are"
+            }
+            Self::OtherId => {
+                "is signed under another zone id, and this build cannot move a signed zone to \
+                 another id. Keep the id of the zone"
+            }
+            Self::OtherForm => {
+                "is signed, and a signed zone keeps its algorithm and its denial. Put back both \
+                 values"
+            }
+            Self::Held => {
+                "is held, because nothing says which key its parent names, and this build cannot \
+                 change a held zone yet"
+            }
+            Self::Owed => {
+                "has a step of its signing that did not end. Try again once that step is done"
+            }
+        }
+    }
+}
+
+/// What the generation does with a name that has the zone `before` in the generation of before and
+/// `after` in the new one, each `None` for no primary there. `cause` says why the store protects the
+/// name. `None` is for a name that is signed on neither side.
+///
+/// A source that nothing says is another one, because a signed version with a wrong source would
+/// serve what the files do not say.
+pub(super) fn judge(
+    before: Option<Side<'_>>,
+    after: Option<Side<'_>>,
+    cause: Option<Cause>,
+) -> Option<Result<Transition, Refusal>> {
+    let was = before.and_then(|side| side.policy);
+    let policy = after.and_then(|side| side.policy);
+    if was.is_none() && policy.is_none() && cause.is_none() {
+        return None;
+    }
+    Some(match cause {
+        Some(Cause::Held) => Err(Refusal::Held),
+        Some(Cause::Owed) => Err(Refusal::Owed),
+        Some(Cause::Served) | None => match (after, policy) {
+            (Some(after), Some(policy)) => judge_signed(before, was, after, policy, cause),
+            _ => Err(Refusal::Ends),
+        },
+    })
+}
+
+/// [`judge`] for a zone that has `policy` after the change, at a name with no open step.
+fn judge_signed(
+    before: Option<Side<'_>>,
+    was: Option<&SigningPolicy>,
+    after: Side<'_>,
+    policy: &SigningPolicy,
+    cause: Option<Cause>,
+) -> Result<Transition, Refusal> {
+    let protected = was.is_some() || cause.is_some();
+    let Some(before) = before else {
+        return Ok(Transition::Signs);
+    };
+    if protected && before.id != after.id {
+        return Err(Refusal::OtherId);
+    }
+    let Some(was) = was else {
+        return Ok(Transition::Signs);
+    };
+    if (was.algorithm(), was.denial()) != (policy.algorithm(), policy.denial()) {
+        return Err(Refusal::OtherForm);
+    }
+    let same_source = before.source.is_some() && before.source == after.source;
+    Ok(match (same_source, was == policy) {
+        (true, true) => Transition::Carried,
+        (true, false) => Transition::LaterDays,
+        (false, _) => Transition::Signs,
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

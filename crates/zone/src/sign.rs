@@ -25,9 +25,11 @@ use crate::{ContentDigest, RowState, SignedError, Witnessed, Zone, key_of};
 
 mod nsec;
 pub(crate) mod nsec3;
+mod room;
 mod size;
 mod times;
 
+pub use room::SignedForm;
 pub use size::{Holding, KeyShape, RunRoom, SignedSize};
 pub use times::{SignatureDays, SignatureTimes};
 
