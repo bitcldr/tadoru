@@ -775,7 +775,10 @@ mod mounts {
                     );
                 };
                 bind(&other_root.join("zones/lab"), &target);
-                mount(read_at_start(&root, &id, &apex), "a bind mount");
+                mount(
+                    read_at_start(&root, &id, &apex, Signer::Refused),
+                    "a bind mount",
+                );
                 // The copy of a local root at the zone is refused the same way.
                 let root_read = read_root_at_start(&root, &id);
                 assert!(
@@ -797,7 +800,10 @@ mod mounts {
                     Err(PlaceError::MountPoint(_))
                 ));
                 super::no_openat2_at("lab");
-                mount(read_at_start(&root, &id, &apex), "a tmpfs, no openat2");
+                mount(
+                    read_at_start(&root, &id, &apex, Signer::Refused),
+                    "a tmpfs, no openat2",
+                );
                 let status = Command::new("umount").arg(&target).status().unwrap();
                 assert!(status.success());
             },

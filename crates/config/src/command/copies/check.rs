@@ -166,6 +166,13 @@ impl ZonesHandle<'_> {
                 in_force: secondary.zonemd(),
             }));
         }
+        if let Some((ask, _)) = ask {
+            ask.role_refusal(&secondary)
+                .map_err(CheckRefused::Refused)?;
+        }
+        if secondary.is_catalog() && super::holds_signed(Some(&held)) {
+            return Err(CheckRefused::Refused(LoadRefused::SignedCatalog));
+        }
         // A try under another key than the one in force moves no deadline either.
         if let Some((ask, _)) = ask {
             ask.key_refusal(&secondary, locked.zone_book().key_turn_of(&published, id))

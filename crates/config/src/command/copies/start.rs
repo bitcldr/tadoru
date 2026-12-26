@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use dns_proto::Name;
-use zone::copy::{CopyDeadline, CopyMark, CopyStamp};
+use zone::copy::{CopyDeadline, CopyMark, CopyStamp, Signer};
 use zone::zonemd::ZonemdOutcome;
 use zone::{ZoneId, Zones};
 use zone_store::secondary_copies::{CopyUnread, PlaceError, Stored};
@@ -94,12 +94,13 @@ struct Read {
     fate: Fate,
 }
 
-/// The copy of one secondary that the start reads: its zone, its apex, and the value of `zonemd`
-/// in force, `None` where the settings of the zone did not read, so no verification runs and the
-/// copy is stopped.
+/// The copy of one secondary that the start reads: its zone, its apex, whether the copy can hold
+/// the records of a signer, and the value of `zonemd` in force, `None` where the settings of the
+/// zone did not read, so no verification runs and the copy is stopped.
 struct Job {
     id: ZoneId,
     apex: Name<'static>,
+    signer: Signer,
     policy: Option<ZonemdPolicy>,
 }
 
@@ -115,7 +116,8 @@ struct Done {
 /// read.
 fn read_and_verify(state_root: &Path, job: &Job) -> Done {
     hooks::at_read(state_root);
-    let read = zone_store::secondary_copies::read_at_start(state_root, &job.id, &job.apex);
+    let read =
+        zone_store::secondary_copies::read_at_start(state_root, &job.id, &job.apex, job.signer);
     let verification = match (&read, job.policy) {
         (Ok(Some(stored)), Some(policy)) if policy != ZonemdPolicy::Off => {
             Some(Verification::of(stored.copy()))
@@ -222,6 +224,9 @@ impl Locked<'_> {
             jobs.push(Job {
                 id: id.clone(),
                 apex: served.apex().clone(),
+                signer: secondary
+                    .as_ref()
+                    .map_or(Signer::Refused, SecondaryZone::signer),
                 policy: secondary.as_ref().ok().map(SecondaryZone::zonemd),
             });
             settings.push(secondary);

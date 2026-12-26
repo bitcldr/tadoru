@@ -465,16 +465,16 @@ fn listed_copies(
         .ok_or_else(|| format!("the directory of revision {revision} does not read"))?;
     let mut copies = Vec::new();
     for row in &rows.rows {
-        let Some((zone, apex)) = secondaries
+        let Some((zone, apex, signer)) = secondaries
             .iter()
-            .find(|(_, apex)| apex.wire().eq_ignore_ascii_case(&row.apex))
+            .find(|(_, apex, _)| apex.wire().eq_ignore_ascii_case(&row.apex))
         else {
             continue;
         };
         let read = match apex.is_root() {
             true => zone_store::secondary_copies::read_root_at_start(state_root, zone)
                 .map(|stored| stored.map(|stored| stored.copy().serial())),
-            false => zone_store::secondary_copies::read_at_start(state_root, zone, apex)
+            false => zone_store::secondary_copies::read_at_start(state_root, zone, apex, *signer)
                 .map(|stored| stored.map(|stored| stored.copy().zone().soa().serial)),
         };
         let copy = match read {

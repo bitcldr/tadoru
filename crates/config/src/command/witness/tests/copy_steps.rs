@@ -50,9 +50,14 @@ fn a_crash_after_each_step_leaves_a_copy_that_the_next_try_loads() {
             Step::Source | Step::Check => 5,
         };
         assert_eq!(row.serial.value(), expected, "{step:?}");
-        let stored = zone_store::secondary_copies::read(&state_root, &copy_id(), &copy_apex())
-            .unwrap()
-            .unwrap();
+        let stored = zone_store::secondary_copies::read(
+            &state_root,
+            &copy_id(),
+            &copy_apex(),
+            zone::copy::Signer::Refused,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(stored.header().serial().value(), 6, "{step:?}");
         assert_eq!(
             stored.deadline(),

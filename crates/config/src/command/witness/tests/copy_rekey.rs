@@ -45,6 +45,7 @@ fn ask(manager: &ConfigManager, live: &Live, key: Option<&str>) -> CopyAsk {
         key: key.map(name),
         key_turn: book.key_turn,
         channel_turn: book.channel_turn,
+        catalog: false,
     }
 }
 

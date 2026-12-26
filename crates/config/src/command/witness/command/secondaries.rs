@@ -14,7 +14,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 
 use dns_proto::{Name, Serial};
-use zone::copy::{Copy, CopyTimers};
+use zone::copy::{Copy, CopyTimers, Signer};
 use zone::zonemd::ZonemdOutcome;
 use zone::{ContentDigest, ZoneId};
 
@@ -231,8 +231,12 @@ fn copy_at_head(
     served: &zone::Zone,
     now: i64,
 ) -> Result<CopyAtHead, String> {
-    let read =
-        zone_store::secondary_copies::read_at_start(state_root, secondary.id(), served.apex());
+    let read = zone_store::secondary_copies::read_at_start(
+        state_root,
+        secondary.id(),
+        served.apex(),
+        secondary.signer(),
+    );
     let stored = match read {
         Ok(Some(stored)) => stored,
         Ok(None) => return Err(String::from("holds no copy on the disk")),
@@ -370,16 +374,16 @@ pub(in crate::command) fn raise_way(apex: &str, primary: &PrimaryRead) -> String
 
 /// The secondary zones of the generation in `generation`, the directory of a revision, by the
 /// `zone.toml` of each zone that says `kind = "secondary"`, `kind = "secondary_catalog"` or
-/// `kind = "local_root"`, each with its apex. Each zone opens through held directories with no link followed, and a
-/// `zone.toml` that does not read is no secondary. `None` where the directory of the generation
-/// or of its zones does not read.
+/// `kind = "local_root"`, each with its apex and whether its copy can hold the records of a signer.
+/// Each zone opens through held directories with no link followed, and a `zone.toml` that does not
+/// read is no secondary. `None` where the directory of the generation or of its zones does not read.
 pub(in crate::command) fn secondaries_in_generation(
     generation: &Path,
-) -> Option<Vec<(ZoneId, Name<'static>)>> {
+) -> Option<Vec<(ZoneId, Name<'static>, Signer)>> {
     let mut found = Vec::new();
     each_meta(generation, &mut |id, meta| {
-        if let Some(apex) = secondary_apex(meta) {
-            found.push((id, apex));
+        if let Some((apex, signer)) = secondary_apex(meta) {
+            found.push((id, apex, signer));
         }
     })?;
     Some(found)
@@ -426,19 +430,21 @@ pub(in crate::command) fn each_meta(
 
 /// The apex of the `zone.toml` with the bytes `meta`, where it says `kind = "secondary"`,
 /// `kind = "secondary_catalog"` or `kind = "local_root"`, a kind whose copy comes from its
-/// primaries, and names a zone.
-fn secondary_apex(meta: &[u8]) -> Option<Name<'static>> {
+/// primaries, and names a zone. With it, whether that copy can hold the records of a signer.
+fn secondary_apex(meta: &[u8]) -> Option<(Name<'static>, Signer)> {
     let table = std::str::from_utf8(meta)
         .ok()?
         .parse::<toml::Table>()
         .ok()?;
+    let kind = table.get("kind")?.as_str()?;
     if !matches!(
-        table.get("kind")?.as_str()?,
+        kind,
         settings::zones::SECONDARY
             | settings::zones::SECONDARY_CATALOG
             | settings::zones::LOCAL_ROOT
     ) {
         return None;
     }
-    Name::from_text(table.get("name")?.as_str()?)
+    let signer = settings::zones::signer_of(kind == settings::zones::SECONDARY_CATALOG);
+    Some((Name::from_text(table.get("name")?.as_str()?)?, signer))
 }

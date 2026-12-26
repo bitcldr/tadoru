@@ -1,10 +1,11 @@
 //! A catalog zone: a zone that lists other zones, read by the rules of RFC 9432.
 //!
 //! [`Catalog::read`] takes the zone that a copy serves, after the rules of a copy passed. So every
-//! rule of a zone already holds: one SOA, an NS set at the apex, class IN, no signed record, and
+//! rule of a zone already holds: one SOA, an NS set at the apex, class IN, and
 //! the bounds of a zone. The reader adds the rules of a catalog zone, in this order, and gives the
 //! first that breaks as a [`Broken`]:
 //!
+//! 0. A copy whose primary signs it is broken.
 //! 1. The version (section 4.2.1). The TXT set at `version.$CATZ` holds exactly one record, whose
 //!    data is exactly one character string, `2`. Every other value, `1` included, is broken.
 //! 2. The member nodes (section 4.1). A member node is a name exactly one label below
@@ -117,6 +118,10 @@ pub struct GroupValue(String);
 /// Each variant names the place by the apex of the catalog zone and the labels below it.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Broken {
+    /// The copy of a catalog zone that its producer signs, which no transfer and no start takes. A
+    /// secondary with such a copy that turned into a catalog zone has one.
+    #[error("the copy of the catalog zone {apex} has signatures, and a catalog zone takes none")]
+    Signed { apex: Name<'static> },
     #[error(
         "the catalog has no TXT record at {}, and it must have one",
         below(&[VERSION], .apex)
@@ -210,6 +215,9 @@ impl Catalog {
     /// order of the module documentation.
     pub fn read(zone: &Zone) -> Result<Catalog, Broken> {
         let apex = &zone.apex;
+        if zone.is_signed_copy() {
+            return Err(Broken::Signed { apex: apex.clone() });
+        }
         let depth = apex.label_count();
         let mut versions: &[Record<'static>] = &[];
         let mut nodes: BTreeMap<Label, Node<'_>> = BTreeMap::new();

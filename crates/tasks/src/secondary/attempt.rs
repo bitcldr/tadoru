@@ -442,6 +442,8 @@ pub(super) fn load_stop(id: &ZoneId, refused: &LoadRefused) -> Stop {
         | LoadRefused::Changed { .. }
         | LoadRefused::KeyChanged { .. }
         | LoadRefused::ChannelChanged
+        | LoadRefused::Role
+        | LoadRefused::SignedCatalog
         | LoadRefused::Unproven
         | LoadRefused::ParentMoved
         | LoadRefused::ParentUnasked
@@ -482,6 +484,8 @@ pub(super) fn load_class(refused: &LoadRefused) -> Ended {
         | LoadRefused::Changed { .. }
         | LoadRefused::KeyChanged { .. }
         | LoadRefused::ChannelChanged
+        | LoadRefused::Role
+        | LoadRefused::SignedCatalog
         | LoadRefused::Unproven
         | LoadRefused::ParentMoved
         | LoadRefused::ParentUnasked
@@ -909,6 +913,7 @@ impl With<'_> {
             key: self.definition.key.clone(),
             key_turn: self.key_turn,
             channel_turn: self.channel_turn,
+            catalog: self.definition.catalog,
             parent: self.parent.clone().map(|(service, parent)| {
                 let apex = self.definition.apex.clone();
                 let verified = |of: &CopyVerification| {
@@ -943,7 +948,10 @@ impl With<'_> {
         if way == Way::Whole {
             return self.transfer(None, held, true).await;
         }
-        let full = way == Way::Marked;
+        // A catalog zone can hold a signed copy from the time before it was one, and only a whole
+        // transfer with no signature replaces it.
+        let signed = held.is_some_and(|held| held.copy().zone().is_signed_copy());
+        let full = way == Way::Marked || (self.definition.catalog && signed);
         let checked = match self.over {
             // A refused SOA query over a link: the transfer goes next on it, and an answer of the
             // SOA alone to its IXFR is the check.

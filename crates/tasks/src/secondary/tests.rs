@@ -44,6 +44,7 @@ mod notified;
 mod parent;
 mod primary;
 mod retries;
+mod signed;
 mod stop;
 pub(super) mod tsig;
 #[cfg(debug_assertions)]

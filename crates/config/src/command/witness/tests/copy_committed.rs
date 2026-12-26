@@ -41,6 +41,7 @@ fn ask_of(manager: &ConfigManager, live: &Live, expire: Option<u32>) -> CopyAsk 
         key: None,
         key_turn: 0,
         channel_turn: 0,
+        catalog: false,
     }
 }
 

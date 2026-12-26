@@ -58,13 +58,15 @@ fn check(root: &Path, serial: u32, expires: SystemTime) {
 /// The serial and the deadline of the copy that a start reads, and whether a `secondary.checked`
 /// counted for nothing.
 fn started(root: &Path) -> Option<(u32, SystemTime, Option<String>)> {
-    read(root, &id(), &apex()).unwrap().map(|stored| {
-        (
-            stored.copy().zone().soa().serial.value(),
-            stored.deadline(),
-            stored.unchecked().map(ToString::to_string),
-        )
-    })
+    read(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .map(|stored| {
+            (
+                stored.copy().zone().soa().serial.value(),
+                stored.deadline(),
+                stored.unchecked().map(ToString::to_string),
+            )
+        })
 }
 
 /// The names in the directory of the zone.
@@ -237,7 +239,9 @@ fn a_check_that_does_not_read_counts_for_nothing() {
         (String::from("\u{0}\u{ff}"), "secondary.checked"),
     ] {
         std::fs::write(checked_path(root, &id()), &bad).unwrap();
-        let stored = read(root, &id(), &apex()).unwrap().unwrap();
+        let stored = read(root, &id(), &apex(), Signer::Refused)
+            .unwrap()
+            .unwrap();
         assert_eq!(stored.deadline(), at(2_000), "{bad}");
         match stored.unchecked() {
             Some(Unchecked::Invalid(error)) => {
@@ -248,7 +252,9 @@ fn a_check_that_does_not_read_counts_for_nothing() {
         }
     }
     std::fs::write(checked_path(root, &id()), vec![b'#'; 64 * 1024 + 1]).unwrap();
-    let stored = read(root, &id(), &apex()).unwrap().unwrap();
+    let stored = read(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     assert!(matches!(
         stored.unchecked(),
         Some(Unchecked::Place(PlaceError::TooLarge {
@@ -267,7 +273,12 @@ fn the_last_check_follows_the_deadline() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     load(root, 2, at(2_000));
-    let checked = |root: &Path| read(root, &id(), &apex()).unwrap().unwrap().checked();
+    let checked = |root: &Path| {
+        read(root, &id(), &apex(), Signer::Refused)
+            .unwrap()
+            .unwrap()
+            .checked()
+    };
     assert_eq!(checked(root), None, "no secondary.checked");
     check(root, 2, at(3_000));
     assert_eq!(checked(root), Some(at(60)));
@@ -278,7 +289,9 @@ fn the_last_check_follows_the_deadline() {
         .install()
         .unwrap();
     check(root, 2, at(3_000));
-    let stored = read(root, &id(), &apex()).unwrap().unwrap();
+    let stored = read(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.checked(), None, "a check before the transfer");
     assert_eq!(stored.deadline(), at(2_000));
 }
@@ -323,7 +336,7 @@ fn a_copy_that_does_not_read_goes_aside() {
     ];
     for (bytes, words) in cases {
         std::fs::write(path(root, &id()), &bytes).unwrap();
-        let unread = read(root, &id(), &apex()).expect_err(words);
+        let unread = read(root, &id(), &apex(), Signer::Refused).expect_err(words);
         assert!(unread.damaged(), "{unread}");
         assert!(unread.to_string().contains(words), "{unread}");
         assert!(set_aside(root, &id()).unwrap());
@@ -377,7 +390,9 @@ fn a_copy_past_the_text_of_a_zone_file_reads_back() {
         .unwrap();
     let length = std::fs::metadata(path(root, &id())).unwrap().len();
     assert!(length > 32 * 1024 * 1024, "{length}");
-    let stored = read(root, &id(), &apex()).unwrap().unwrap();
+    let stored = read(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     assert!(stored.copy().received().eq(big.received()));
     assert_eq!(stored.deadline(), at(600));
 }
@@ -396,7 +411,7 @@ fn a_file_past_the_bound_of_a_copy_is_damaged() {
     for length in [Copy::MAX_TEXT + 1, Copy::MAX_TEXT * 2] {
         // Sparse: the file holds no octet on the disk past its text.
         file.set_len(length).unwrap();
-        let unread = read(root, &id(), &apex()).expect_err("too large");
+        let unread = read(root, &id(), &apex(), Signer::Refused).expect_err("too large");
         let CopyUnread::Place(PlaceError::TooLarge {
             length: found,
             limit,
@@ -420,7 +435,7 @@ fn a_directory_at_the_copy_goes_aside() {
     std::fs::remove_file(path(root, &id())).unwrap();
     std::fs::create_dir(path(root, &id())).unwrap();
     std::fs::write(path(root, &id()).join("inside"), "x").unwrap();
-    let unread = read(root, &id(), &apex()).expect_err("a directory");
+    let unread = read(root, &id(), &apex(), Signer::Refused).expect_err("a directory");
     assert!(
         matches!(&unread, CopyUnread::Place(PlaceError::Directory(_))),
         "{unread}"
@@ -460,7 +475,7 @@ fn a_place_that_is_not_a_file_of_its_own_is_refused() {
     // A link at the copy, which points at a copy that reads.
     std::fs::remove_file(path(&root, &id())).unwrap();
     std::os::unix::fs::symlink(&target, path(&root, &id())).unwrap();
-    let unread = read(&root, &id(), &apex()).expect_err("a link");
+    let unread = read(&root, &id(), &apex(), Signer::Refused).expect_err("a link");
     assert!(
         matches!(&unread, CopyUnread::Place(PlaceError::Link(at)) if *at == path(&root, &id()))
     );
@@ -475,7 +490,9 @@ fn a_place_that_is_not_a_file_of_its_own_is_refused() {
     std::fs::copy(checked_path(&root, &id()), elsewhere.join("checked")).unwrap();
     std::fs::remove_file(checked_path(&root, &id())).unwrap();
     std::os::unix::fs::symlink(elsewhere.join("checked"), checked_path(&root, &id())).unwrap();
-    let stored = read(&root, &id(), &apex()).unwrap().unwrap();
+    let stored = read(&root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     assert!(matches!(
         stored.unchecked(),
         Some(Unchecked::Place(PlaceError::Link(_)))
@@ -489,7 +506,7 @@ fn a_place_that_is_not_a_file_of_its_own_is_refused() {
     // A named pipe at the copy.
     std::fs::remove_file(path(&root, &id())).unwrap();
     fifo(&path(&root, &id()));
-    let unread = read(&root, &id(), &apex()).expect_err("a pipe");
+    let unread = read(&root, &id(), &apex(), Signer::Refused).expect_err("a pipe");
     assert!(matches!(
         unread,
         CopyUnread::Place(PlaceError::NotRegular(_))
@@ -501,7 +518,7 @@ fn a_place_that_is_not_a_file_of_its_own_is_refused() {
     std::fs::rename(root.join("zones/corp"), &moved).unwrap();
     std::os::unix::fs::symlink(&moved, root.join("zones/corp")).unwrap();
     assert!(matches!(
-        read(&root, &id(), &apex()),
+        read(&root, &id(), &apex(), Signer::Refused),
         Err(CopyUnread::Place(PlaceError::DirectoryLink(_)))
     ));
     assert!(matches!(
@@ -540,7 +557,7 @@ fn a_place_that_is_not_a_file_of_its_own_is_refused() {
     std::fs::create_dir(&other).unwrap();
     std::fs::write(other.join("zones"), "").unwrap();
     assert!(matches!(
-        read(&other, &id(), &apex()),
+        read(&other, &id(), &apex(), Signer::Refused),
         Err(CopyUnread::Place(PlaceError::NotDirectory(_)))
     ));
     // No state root, and no `zones`: no copy.
@@ -563,7 +580,7 @@ fn a_copy_swapped_after_the_look_is_refused() {
             fifo(&swapped);
         }));
     });
-    let unread = read(&root, &id(), &apex()).expect_err("swapped");
+    let unread = read(&root, &id(), &apex(), Signer::Refused).expect_err("swapped");
     assert!(
         matches!(&unread, CopyUnread::Place(PlaceError::NotRegular(_))),
         "{unread}"
@@ -581,7 +598,7 @@ fn a_copy_swapped_after_the_look_is_refused() {
         }));
     });
     assert!(matches!(
-        read(&root, &id(), &apex()),
+        read(&root, &id(), &apex(), Signer::Refused),
         Err(CopyUnread::Place(PlaceError::Changed(_)))
     ));
     assert_eq!(started(&root), Some((1, at(600), None)), "the control");
@@ -982,7 +999,9 @@ fn a_keyed_stage_names_its_key_and_its_deadline_moves() {
         ),
         "{text}"
     );
-    let stored = read(root, &id(), &apex()).unwrap().unwrap();
+    let stored = read(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.header().key(), Some(&key));
     assert_eq!(stored.deadline(), at(900));
 }

@@ -45,10 +45,14 @@ impl Running {
     /// The serial and the mark of the copy of `apex` on the disk.
     fn on_disk(&self, apex: &str) -> (u32, Option<CopyMark>) {
         let apex_name = dns_proto::Name::from_text(apex).unwrap();
-        let stored =
-            zone_store::secondary_copies::read(&self.shared.state_root, &zone_id(apex), &apex_name)
-                .unwrap()
-                .expect("a copy is on the disk");
+        let stored = zone_store::secondary_copies::read(
+            &self.shared.state_root,
+            &zone_id(apex),
+            &apex_name,
+            zone::copy::Signer::Taken,
+        )
+        .unwrap()
+        .expect("a copy is on the disk");
         (stored.header().serial().value(), stored.header().mark())
     }
 

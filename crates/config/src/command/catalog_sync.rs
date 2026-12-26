@@ -125,6 +125,10 @@ mod channel_restart_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
+mod signed_tests;
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod records;
 
 #[cfg(test)]
@@ -898,6 +902,23 @@ impl Locked<'_> {
                     .eq_ignore_ascii_case(zone.apex().wire())
             })
             .ok_or(Unplanned::Unloaded)?;
+        let at = u64::try_from(now)
+            .ok()
+            .and_then(|seconds| {
+                std::time::SystemTime::UNIX_EPOCH
+                    .checked_add(std::time::Duration::from_secs(seconds))
+            })
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let expired = held.deadline().expired(at);
+        // A zone that became a catalog zone can hold a signed copy, and no key, no channel and no
+        // size of it matters then.
+        if held.copy().zone().is_signed_copy() {
+            let apex = zone.apex().clone();
+            return Err(match expired {
+                true => Unplanned::Expired,
+                false => Unplanned::Broken(Broken::Signed { apex }),
+            });
+        }
         // A copy that the key of this revision did not sign proves nothing of the members, also
         // where an older key signed it. A plan before the key changed, a release of its digest and
         // the read of another catalog of a `coo` all come here, under the lock.
@@ -912,14 +933,7 @@ impl Locked<'_> {
         if super::copies::unencrypted(published, id, turn, Some(&held)) {
             return Err(Unplanned::Unencrypted);
         }
-        let at = u64::try_from(now)
-            .ok()
-            .and_then(|seconds| {
-                std::time::SystemTime::UNIX_EPOCH
-                    .checked_add(std::time::Duration::from_secs(seconds))
-            })
-            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-        if held.deadline().expired(at) {
+        if expired {
             return Err(Unplanned::Expired);
         }
         let copy = held.copy().zone();

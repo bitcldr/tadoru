@@ -18,22 +18,22 @@ use super::primary::{Content, Digest, Ixfr, Primary, Served, name, records, soa,
 use super::tsig::ask_now;
 use super::{Hooks, NOW, Running, meta, started_with, until_stopped, zone_id};
 
-const TIMERS: (u32, u32, u32) = (300, 60, 7200);
+pub(super) const TIMERS: (u32, u32, u32) = (300, 60, 7200);
 const GOOD: Digest = Digest::Good(HashAlgorithm::Sha384);
 
 /// What a signed copy holds, and what is wrong with it.
 #[derive(Clone, Copy)]
-struct Shape {
-    zonemd: Digest,
+pub(super) struct Shape {
+    pub(super) zonemd: Digest,
     /// The bitmap of the apex names ZONEMD.
-    named: bool,
+    pub(super) named: bool,
     /// The signature over the ZONEMD record is of another digest.
-    forged: bool,
+    pub(super) forged: bool,
     /// When the signatures end, in seconds from the time of the tests.
-    ends: i64,
+    pub(super) ends: i64,
 }
 
-const WHOLE: Shape = Shape {
+pub(super) const WHOLE: Shape = Shape {
     zonemd: GOOD,
     named: true,
     forged: false,
@@ -42,7 +42,7 @@ const WHOLE: Shape = Shape {
 
 /// The records of the zone of `signer` at `serial` after its SOA, each set signed, with one chain
 /// of NSEC over its three names.
-fn signed(signer: &Signed, serial: u32, shape: Shape) -> Vec<Record<'static>> {
+pub(super) fn signed(signer: &Signed, serial: u32, shape: Shape) -> Vec<Record<'static>> {
     let time = |at: i64| u32::try_from(NOW + at).unwrap();
     let window = (time(-7_200), time(shape.ends));
     let sign = |record: Record<'static>| signer.sign_within(vec![record], window);
@@ -88,7 +88,7 @@ fn signed(signer: &Signed, serial: u32, shape: Shape) -> Vec<Record<'static>> {
 }
 
 /// What a primary serves for the zone of `signer`: the whole zone at `serial`.
-fn serves(signer: &Signed, serial: u32, shape: Shape) -> Served {
+pub(super) fn serves(signer: &Signed, serial: u32, shape: Shape) -> Served {
     let content = Content {
         records: signed(signer, serial, shape),
         per_message: 8,
@@ -109,14 +109,19 @@ fn less(these: &[Record<'static>], those: &[Record<'static>]) -> Vec<Record<'sta
 
 /// A service that holds `test` as primary, with a cut for each name of `cuts` and the DS record of
 /// its key, and with a clock that it trusts or not.
-fn holding(cuts: &[(&str, Option<&Signed>)], trusted: bool) -> DnsService {
+pub(super) fn holding(cuts: &[(&str, Option<&Signed>)], trusted: bool) -> DnsService {
     let service = DnsService::new();
     hold(&service, 1, cuts, trusted);
     service
 }
 
 /// Give `service` another such zone `test`, as a revision does.
-fn hold(service: &DnsService, revision: u64, cuts: &[(&str, Option<&Signed>)], trusted: bool) {
+pub(super) fn hold(
+    service: &DnsService,
+    revision: u64,
+    cuts: &[(&str, Option<&Signed>)],
+    trusted: bool,
+) {
     let settings = pipeline::Settings {
         zones: held_test(cuts),
         dnssec: Some(validating(&Signed::new("."), trusted)),
@@ -211,7 +216,7 @@ pub(super) fn unsigned_parents() -> DnsService {
 }
 
 /// The hooks of a start whose tries take signed copies and ask `parents`.
-fn asking(parents: DnsService) -> impl FnOnce(&Hooks, &std::path::Path) {
+pub(super) fn asking(parents: DnsService) -> impl FnOnce(&Hooks, &std::path::Path) {
     move |hooks, _| {
         hooks.takes_signed.store(true, Ordering::SeqCst);
         *hooks.parents.lock().unwrap() = Some(parents);

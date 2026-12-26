@@ -799,9 +799,14 @@ mod mounts {
 
     /// The serial of the copy of `copy.test` that the plain read finds under `root`.
     fn plain_serial(root: &Path) -> Option<u32> {
-        zone_store::secondary_copies::read(root, &copy_id(), &copy_apex())
-            .unwrap()
-            .map(|stored| stored.copy().zone().soa().serial.value())
+        zone_store::secondary_copies::read(
+            root,
+            &copy_id(),
+            &copy_apex(),
+            zone::copy::Signer::Refused,
+        )
+        .unwrap()
+        .map(|stored| stored.copy().zone().soa().serial.value())
     }
 
     /// The copy of another node, bind-mounted at the directory of the zone, is read as the start
@@ -872,5 +877,89 @@ mod mounts {
                 assert_eq!(plain_serial(&state_root(&other)), Some(9));
             },
         );
+    }
+}
+
+/// A node whose secondary `copy.test` is of the kind `kind` with a signed copy at serial 6 on the
+/// disk, over the row at 5 of an older copy, with no server running since the copy came. The
+/// witness is lost where `lost` says so.
+fn signed_left(kind: &str, lost: bool) -> tempfile::TempDir {
+    let (dir, manager, _live) = secondary();
+    load(&manager, copy_of(5, ""), NOW + 200).unwrap();
+    let names = match kind {
+        "secondary" => "",
+        _ => "member_names = [\"partner.example\"]\n",
+    };
+    let head = "name = \"copy.test\"\nprimaries = [\"192.0.2.53\"]\n";
+    let meta = Payload::ReplaceFile {
+        path: std::path::PathBuf::from("zones/copy-test/zone.toml"),
+        content: format!("kind = \"{kind}\"\n{head}{names}"),
+    };
+    generation(&manager, "kind", meta, NOW + 250);
+    drop(manager);
+    if lost {
+        drop(lose(&dir, NOW + 300));
+    }
+    let plain = copy_of(6, "");
+    let chain = [zone::fixtures::CopyChain::Nsec];
+    let records = zone::fixtures::signed_copy(plain.zone(), &chain, 1);
+    let signed = zone::copy::Copy::whole_signed(copy_id(), copy_apex(), records).unwrap();
+    copy_left(&state_root(&dir), &copy_id(), &signed, (NOW + 350, false));
+    dir
+}
+
+/// A signed copy on the disk that no start touched, as each reader of it says: `list` and `accept`
+/// name it as a copy that does not read, `raise` with no `--max-expire` is refused, and none of them
+/// writes a row or moves the file. A start sets the file aside. Break: any of the readers takes the
+/// records of a signer.
+#[test]
+fn no_command_and_no_start_takes_a_signed_copy() {
+    for kind in ["secondary", "secondary_catalog"] {
+        let unread = "holds a copy that does not read";
+        let stands = |dir: &tempfile::TempDir| {
+            assert!(on_disk(dir).0, "{kind}");
+            assert!(!damaged_path(&state_root(dir), &copy_id()).exists());
+        };
+
+        let dir = signed_left(kind, false);
+        let lines = listed(&dir).unwrap().lines();
+        let line = lines.iter().find(|line| line.starts_with("copy.test.:"));
+        assert!(line.unwrap().contains(unread), "{kind}: {line:?}");
+        stands(&dir);
+
+        let dir = signed_left(kind, true);
+        let accepted = stopped(&dir)
+            .witness()
+            .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 400))
+            .unwrap();
+        let why = left_out_of(&accepted).expect("the signed copy is left out");
+        assert!(why.contains(unread), "{kind}: {why}");
+        assert!(copy_row(&dir).is_none(), "{kind}");
+        stands(&dir);
+
+        let dir = signed_left(kind, true);
+        let raised = stopped(&dir).witness().raise_witness(
+            "copy.test",
+            Serial::new(9),
+            None,
+            None,
+            "uid:1000",
+            UnixSeconds::new(NOW + 400),
+        );
+        assert!(raised.is_err(), "{kind}");
+        assert!(copy_row(&dir).is_none(), "{kind}");
+        stands(&dir);
+
+        let dir = signed_left(kind, false);
+        let (manager, live) = start(&dir, NOW + 400);
+        assert_eq!(
+            stop_in(&live, "copy-test"),
+            Some(Some(String::from(zone::Zone::UNLOADED))),
+            "{kind}"
+        );
+        assert!(manager.zones().held_copy(&copy_id()).is_none(), "{kind}");
+        assert!(!on_disk(&dir).0, "{kind}");
+        assert!(damaged_path(&state_root(&dir), &copy_id()).exists());
+        assert_eq!(held_row(&manager).map(|row| row.serial.value()), Some(5));
     }
 }

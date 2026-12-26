@@ -101,6 +101,11 @@ impl Zone {
         self.copied
     }
 
+    /// Whether this is a copy whose primary signs the zone. A stopped copy counts too.
+    pub fn is_signed_copy(&self) -> bool {
+        self.copied && self.signed.is_some()
+    }
+
     /// The lifetime in an answer of `set`, an NSEC or NSEC3 set of the zone, and of `signatures`, the
     /// signatures over it: the smallest of theirs and of the lifetime of a negative answer (RFC 9077
     /// section 3). A zone that this server signs has them equal.

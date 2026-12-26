@@ -17,7 +17,7 @@ use super::tests::{ONE, TWO, adds, ended, id_of, list, meta_path, ready, rows};
 use super::{PlanRead, SyncEnded, Unplanned};
 use crate::command::Payload;
 use crate::command::copies::{
-    AskHolds, CheckAsk, CheckRefused, CopyAsk, CopyLoaded, CopyTransfer, LoadRefused,
+    AskHolds, CheckAsk, CheckRefused, CopyAsk, CopyLoaded, CopyTransfer, LoadRefused, ParentWord,
 };
 
 /// The primary of the catalog over TLS, on the port of DNS over TLS.
@@ -68,6 +68,19 @@ pub(super) fn ask_now(server: &Server, id: &ZoneId) -> CopyAsk {
         key: None,
         key_turn: book.key_turn,
         channel_turn: book.channel_turn,
+        catalog: server.is_catalog(id),
+    }
+}
+
+/// `ask` with a word of the parent that stands, which the load of a signed copy needs.
+pub(super) fn with_parent(ask: CopyAsk) -> CopyAsk {
+    let word = ParentWord {
+        stands: Box::new(|| true),
+        authenticated: false,
+    };
+    CopyAsk {
+        parent: Some(word),
+        ..ask
     }
 }
 
@@ -112,7 +125,7 @@ pub(super) fn load_over_at(
     .unwrap();
     load.from = from;
     load.transfer = transfer;
-    let ask = ask_now(server, &id);
+    let ask = with_parent(ask_now(server, &id));
     server
         .manager()
         .zones()

@@ -79,9 +79,13 @@ fn a_stage_over_tls_names_its_transport() {
     staged.install().unwrap();
     let text = std::fs::read_to_string(path(root, &id())).unwrap();
     assert_eq!(text.split_inclusive('\n').nth(6), Some(";over=tls\n"));
-    let stored = read(root, &id(), &apex()).unwrap().unwrap();
+    let stored = read(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.header().over(), StoredOver::Known(CopyOver::Tls));
-    let stored = read_at_start(root, &id(), &apex()).unwrap().unwrap();
+    let stored = read_at_start(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.header().over(), StoredOver::Known(CopyOver::Tls));
 }
 
@@ -175,15 +179,19 @@ fn a_copy_of_a_build_before_the_line_reads_and_a_bad_value_is_damage() {
     let root = dir.path();
     place(root, FORM_2_TCP);
     let tcp = StoredOver::Known(CopyOver::Tcp);
-    let stored = read_at_start(root, &id(), &apex()).unwrap().unwrap();
+    let stored = read_at_start(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.header().over(), tcp);
     assert_eq!(stored.copy(), &copy());
-    let stored = read(root, &id(), &apex()).unwrap().unwrap();
+    let stored = read(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.header().over(), tcp);
     place(root, &FORM_2_TLS.replacen(";over=tls\n", ";over=TLS\n", 1));
     for unread in [
-        read(root, &id(), &apex()).unwrap_err(),
-        read_at_start(root, &id(), &apex()).unwrap_err(),
+        read(root, &id(), &apex(), Signer::Refused).unwrap_err(),
+        read_at_start(root, &id(), &apex(), Signer::Refused).unwrap_err(),
     ] {
         assert!(matches!(unread, CopyUnread::Copy { .. }), "{unread:?}");
         assert!(unread.damaged(), "{unread:?}");
@@ -198,7 +206,9 @@ fn a_word_that_this_build_does_not_know_reads_at_a_start() {
     let root = dir.path();
     let text = FORM_2_TLS.replacen(";over=tls\n", ";over=doh9\n", 1);
     place(root, &text);
-    let stored = read_at_start(root, &id(), &apex()).unwrap().unwrap();
+    let stored = read_at_start(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.header().over(), StoredOver::Unknown);
     assert_eq!(stored.copy(), &copy());
     assert_eq!(stored.deadline(), stored.header().expires());

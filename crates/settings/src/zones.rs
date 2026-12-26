@@ -1296,6 +1296,12 @@ pub struct SecondaryZone {
     channel: PrimaryChannel,
 }
 
+/// Whether the copy of a secondary can hold the records of a signer, where `catalog` says that the
+/// secondary is a catalog zone. No secondary takes such a copy yet.
+pub fn signer_of(_catalog: bool) -> zone::copy::Signer {
+    zone::copy::Signer::Refused
+}
+
 impl SecondaryZone {
     pub fn id(&self) -> &ZoneId {
         &self.id
@@ -1330,6 +1336,11 @@ impl SecondaryZone {
     /// makes.
     pub fn is_catalog(&self) -> bool {
         self.catalog
+    }
+
+    /// Whether the copy of the zone can hold the records of a signer.
+    pub fn signer(&self) -> zone::copy::Signer {
+        signer_of(self.catalog)
     }
 
     /// The TSIG key that signs each check and each transfer of the zone, in lower case: its own

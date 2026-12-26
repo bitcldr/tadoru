@@ -150,10 +150,13 @@ pub struct Copy {
     received: Arc<Records>,
 }
 
-/// What a copy does with the records that a signer makes.
+/// Whether the copy of a zone can hold the records that a signer makes. The zone decides it, so a
+/// reader of a copy has no default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Signer {
+pub enum Signer {
+    /// The rules of [`Copy::whole`] and of [`Copy::apply`].
     Refused,
+    /// The rules of [`Copy::whole_signed`] and of [`Copy::apply_signed`].
     Taken,
 }
 

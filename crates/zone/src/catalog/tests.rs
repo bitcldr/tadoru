@@ -23,6 +23,41 @@ fn label(text: &str) -> Label {
     Label::of(text.as_bytes())
 }
 
+/// A copy whose primary signs it is broken before each other rule, also with no version, and a
+/// stopped one too. The same catalog in a copy with no signature reads, and so does one that this
+/// server signs.
+#[test]
+fn a_signed_copy_is_no_catalog() {
+    for body in [format!("{VERSION_2}{ONE}"), String::new()] {
+        let id = ZoneId::new("catalog").unwrap();
+        let zone = Zone::read(id.clone(), apex(), &format!("{HEAD}{body}")).unwrap();
+        let records = crate::fixtures::signed_copy(&zone, &[crate::fixtures::CopyChain::Nsec], 1);
+        let copy = Copy::whole_signed(id, apex(), records).unwrap();
+        let refused = Err(Broken::Signed { apex: apex() });
+        assert_eq!(Catalog::read(copy.zone()), refused, "{body}");
+        let stopped = copy.zone().stopped_from(std::sync::Arc::from("expired"));
+        assert_eq!(Catalog::read(&stopped), refused, "{body}");
+
+        let plain = Catalog::read(&zone);
+        let is_soa = |record: &&Record<'static>| record.record_type() == RecordType::SOA;
+        let soa = zone.holds().find(is_soa).unwrap().clone();
+        let mut overlay = crate::fixtures::signed_chain(&zone, 1, 2);
+        overlay.extend(
+            copy.received()
+                .filter(|record| record.record_type() == RecordType::DNSKEY)
+                .cloned(),
+        );
+        let own = zone.with_signed(soa, overlay).unwrap();
+        assert!(own.signed().is_some());
+        assert_eq!(Catalog::read(&own), plain, "{body}");
+    }
+    let shown = Broken::Signed { apex: apex() }.to_string();
+    assert_eq!(
+        shown,
+        "the copy of the catalog zone catalog.invalid. has signatures, and a catalog zone takes none"
+    );
+}
+
 /// The catalog that `body` holds below [`HEAD`]. It reads from the zone of a zone file, and from
 /// the copy of the records of that zone in reverse order, and the two agree octet for octet, the
 /// case of each name included: a zone file holds each record in one form.

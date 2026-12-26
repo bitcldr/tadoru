@@ -74,7 +74,9 @@ fn each_mark_writes_and_reads_back() {
             text.starts_with(";tadoru secondary copy, form 2\n"),
             "{text}"
         );
-        let stored = read(root, &id(), &apex()).unwrap().unwrap();
+        let stored = read(root, &id(), &apex(), Signer::Refused)
+            .unwrap()
+            .unwrap();
         assert_eq!(stored.header().mark(), Some(mark), "{line}");
         assert_eq!(stored.copy().zone().soa().serial.value(), serial);
         assert_eq!(stored.deadline(), at(600));
@@ -96,7 +98,9 @@ fn a_copy_of_form_1_reads_with_no_mark() {
             algorithm: HashAlgorithm::Sha384,
         },
     );
-    let marked = read(root, &id(), &apex()).unwrap().unwrap();
+    let marked = read(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     let text = std::fs::read_to_string(path(root, &id())).unwrap();
     let older = text
         .replacen(
@@ -107,7 +111,9 @@ fn a_copy_of_form_1_reads_with_no_mark() {
         .replacen(";zonemd=verified 1 1\n", "", 1);
     assert_eq!(older.lines().count() + 1, text.lines().count());
     std::fs::write(path(root, &id()), &older).unwrap();
-    let stored = read(root, &id(), &apex()).unwrap().unwrap();
+    let stored = read(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     assert_eq!(stored.header().mark(), None);
     assert_eq!(stored.copy(), marked.copy());
     assert_eq!(stored.deadline(), at(600));
@@ -120,6 +126,8 @@ fn a_copy_of_form_1_reads_with_no_mark() {
         &Checked::new(Serial::new(7), at(60), at(900), from()),
     )
     .unwrap();
-    let stored = read(root, &id(), &apex()).unwrap().unwrap();
+    let stored = read(root, &id(), &apex(), Signer::Refused)
+        .unwrap()
+        .unwrap();
     assert_eq!((stored.header().mark(), stored.deadline()), (None, at(900)));
 }

@@ -295,6 +295,21 @@ pub enum LoadRefused {
          the try changes nothing: no copy loads and no deadline moves"
     )]
     ChannelChanged,
+    /// A revision made the zone a secondary catalog zone, or made a catalog zone an ordinary
+    /// secondary, after the start of the try. The two take other copies.
+    #[error(
+        "a revision changed the kind of the zone after the try started, so the try changes \
+         nothing: no copy loads and no deadline moves"
+    )]
+    Role,
+    /// A copy with the records of a signer for a secondary catalog zone, or a check or a load of
+    /// differences on such a copy, which the zone held before it became a catalog zone. Only a whole
+    /// transfer with no signature replaces it.
+    #[error(
+        "a catalog zone takes no signed copy, so no copy loads and no deadline moves. Turn signing \
+         off for the catalog zone at its producer"
+    )]
+    SignedCatalog,
     /// A check, or a load of differences, of a copy that the key in force did not sign: the copy
     /// came unsigned or under another key, or no copy stands. Only a whole transfer signed under
     /// the key replaces such a copy, so the check moves no deadline and the differences do not
@@ -398,6 +413,11 @@ pub struct HeldCopy {
     /// server, or that a load found it current with. `None` for a copy that needed no such word,
     /// and for one that the start read from the disk.
     parent: Option<ZonemdPolicy>,
+}
+
+/// Whether `held` is a copy whose primary signs the zone.
+fn holds_signed(held: Option<&HeldCopy>) -> bool {
+    held.is_some_and(|held| held.copy.zone().is_signed_copy())
 }
 
 impl HeldCopy {
@@ -634,6 +654,18 @@ impl ConfigManager {
             .into());
         }
         if let Some(ask) = ask {
+            ask.role_refusal(&secondary)?;
+        }
+        let held_before = locked.held_copy(id);
+        // The differences of a signed copy rest on it, also where their end has no signature.
+        let mut signed = load.copy.zone().is_signed_copy();
+        if load.transfer != CopyTransfer::Whole {
+            signed |= holds_signed(held_before.as_ref());
+        }
+        if secondary.is_catalog() && signed {
+            return Err(LoadRefused::SignedCatalog.into());
+        }
+        if let Some(ask) = ask {
             ask.key_refusal(&secondary, locked.zone_book().key_turn_of(&published, id))?;
             ask.channel_refusal(locked.zone_book().channel_turn_of(&published, id).0)?;
             let signed = load.copy.zone().signed().is_some();
@@ -642,8 +674,7 @@ impl ConfigManager {
         // A copy that the key in force did not sign takes only a whole transfer under the key, and
         // the first one that loads may move the serial witness back once: the copy before came
         // unsigned or under another key, so its history proves nothing.
-        let unproven =
-            ask.is_some() && unproven(secondary.primary_key(), locked.held_copy(id).as_ref());
+        let unproven = ask.is_some() && unproven(secondary.primary_key(), held_before.as_ref());
         if unproven && load.transfer != CopyTransfer::Whole {
             return Err(LoadRefused::Unproven.into());
         }
@@ -651,7 +682,6 @@ impl ConfigManager {
         // channel in force proved takes only a whole transfer too. It moves no serial witness back:
         // a channel is no key, and the witness keeps the history of the zone.
         let turn = locked.zone_book().channel_turn_of(&published, id).0;
-        let held_before = locked.held_copy(id);
         if ask.is_some()
             && unencrypted(&published, id, turn, held_before.as_ref())
             && load.transfer != CopyTransfer::Whole

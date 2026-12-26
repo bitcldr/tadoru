@@ -36,7 +36,7 @@ use dns_proto::{Name, Serial};
 use file_io::file_error::FileError;
 use rustix::fs::FileType;
 use zone::ZoneId;
-use zone::copy::{Copy, CopyHeader, CopyMark, CopyOver, CopyReadError, RootRecords};
+use zone::copy::{Copy, CopyHeader, CopyMark, CopyOver, CopyReadError, RootRecords, Signer};
 
 use crate::place;
 use crate::signed_zones::{self, COMMITTED, NEXT};
@@ -251,11 +251,13 @@ pub trait CopyText: Sized {
         mark: CopyMark,
     ) -> String;
 
-    /// The copy of the zone `id` at `apex` that `text` holds, with its header.
+    /// The copy of the zone `id` at `apex` that `text` holds, with its header. `signer` says whether
+    /// the copy of a secondary can have the records of a signer.
     fn read_text(
         id: ZoneId,
         apex: &Name<'static>,
         text: &str,
+        signer: Signer,
     ) -> Result<(CopyHeader, Self), CopyReadError>;
 }
 
@@ -274,12 +276,17 @@ impl CopyText for Copy {
         id: ZoneId,
         apex: &Name<'static>,
         text: &str,
+        signer: Signer,
     ) -> Result<(CopyHeader, Self), CopyReadError> {
-        Copy::read(id, apex.clone(), text)
+        match signer {
+            Signer::Refused => Copy::read(id, apex.clone(), text),
+            Signer::Taken => Copy::read_signed(id, apex.clone(), text),
+        }
     }
 }
 
-/// The copy of a local root is always at the root, so it reads no apex.
+/// The copy of a local root is always at the root and holds the records of its signer, so it reads
+/// no apex and no [`Signer`].
 impl CopyText for RootRecords {
     fn text(
         &self,
@@ -295,6 +302,7 @@ impl CopyText for RootRecords {
         id: ZoneId,
         _apex: &Name<'static>,
         text: &str,
+        _signer: Signer,
     ) -> Result<(CopyHeader, Self), CopyReadError> {
         RootRecords::read(id, text)
     }
@@ -317,8 +325,10 @@ impl<C: CopyText> CopyText for std::sync::Arc<C> {
         id: ZoneId,
         apex: &Name<'static>,
         text: &str,
+        signer: Signer,
     ) -> Result<(CopyHeader, Self), CopyReadError> {
-        C::read_text(id, apex, text).map(|(header, copy)| (header, std::sync::Arc::new(copy)))
+        C::read_text(id, apex, text, signer)
+            .map(|(header, copy)| (header, std::sync::Arc::new(copy)))
     }
 }
 
@@ -622,11 +632,12 @@ pub fn read_at_start(
     state_root: &Path,
     id: &ZoneId,
     apex: &Name<'static>,
+    signer: Signer,
 ) -> Result<Option<Stored>, CopyUnread> {
     if let Some(mount) = place::mount_at(state_root, id)? {
         return Err(CopyUnread::Place(PlaceError::MountPoint(mount)));
     }
-    read(state_root, id, apex)
+    read(state_root, id, apex, signer)
 }
 
 /// The copy of the local root `id` as a start reads it: as [`read_root`], and refused at a mount
@@ -656,13 +667,14 @@ pub fn read_root(
     state_root: &Path,
     id: &ZoneId,
 ) -> Result<Option<Stored<RootRecords>>, CopyUnread> {
-    read_as(state_root, id, &Name::root())
+    read_as(state_root, id, &Name::root(), Signer::Taken)
 }
 
 /// The copy of the zone `id` at `apex` under `state_root`, with its header and its deadline, or
 /// `None` where there is no copy. The copy builds by the rules of a copy, so a copy that loaded
 /// with warnings loads again with them. A `secondary.checked` of another serial, or one that does
-/// not read, counts for nothing, and [`Stored::unchecked`] says why.
+/// not read, counts for nothing, and [`Stored::unchecked`] says why. A copy with the records of a
+/// signer reads where `signer` takes them.
 ///
 /// # Errors
 ///
@@ -672,8 +684,9 @@ pub fn read(
     state_root: &Path,
     id: &ZoneId,
     apex: &Name<'static>,
+    signer: Signer,
 ) -> Result<Option<Stored>, CopyUnread> {
-    read_as(state_root, id, apex)
+    read_as(state_root, id, apex, signer)
 }
 
 /// [`read`] for a copy of either type.
@@ -681,6 +694,7 @@ fn read_as<C: CopyText>(
     state_root: &Path,
     id: &ZoneId,
     apex: &Name<'static>,
+    signer: Signer,
 ) -> Result<Option<Stored<C>>, CopyUnread> {
     let Some(directory) = place::zone(state_root, id)? else {
         return Ok(None);
@@ -691,7 +705,7 @@ fn read_as<C: CopyText>(
     let path = directory.path_of(COPY);
     let text = std::str::from_utf8(&bytes).map_err(|_| CopyUnread::NotText(path.clone()))?;
     let (header, copy) =
-        C::read_text(id.clone(), apex, text).map_err(|source| CopyUnread::Copy {
+        C::read_text(id.clone(), apex, text, signer).map_err(|source| CopyUnread::Copy {
             path,
             source: Box::new(source),
         })?;

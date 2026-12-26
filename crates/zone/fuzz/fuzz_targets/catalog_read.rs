@@ -86,6 +86,7 @@ fn outcome(read: &Result<Catalog, Broken>) -> Outcome {
         },
         // The reader of a catalog counts no records: the plan of a secondary holds that bound.
         Err(Broken::Records { .. }) => unreachable!("the reader of a catalog counts no records"),
+        Err(Broken::Signed { .. }) => unreachable!("no zone here is a signed copy"),
     }
 }
 

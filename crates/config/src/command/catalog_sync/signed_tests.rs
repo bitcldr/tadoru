@@ -1,0 +1,361 @@
+//! A signed copy and a secondary catalog zone, through a started server: a zone that turned into a
+//! catalog with such a copy plans nothing, and no load and no check keeps it alive. Then the role
+//! that a try had, against the role in force. Each test names its planted break.
+
+use dns_proto::Serial;
+use tadoru_core::UnixSeconds;
+use zone::ZoneId;
+use zone::catalog::{Broken, CATALOG_RECORDS, Reason};
+use zone::copy::{Copy, CopyOver};
+use zone::fixtures::{CopyChain, signed_copy};
+
+use super::channel_tests::{ask_now, load_over_at, pin, with_parent};
+use super::fixture::{CATALOG_META, Server, WEEK, at, catalog_copy, catalog_id, copy_of, name};
+use super::tests::{
+    ONE, TWO, adds, ended, id_of, list, meta_path, other_copy, other_id, other_synced, ready,
+    refusal, rows,
+};
+use super::{PlanRead, SyncEnded, Unplanned};
+use crate::command::Payload;
+use crate::command::copies::{
+    CheckAsk, CheckRefused, CopyLoaded, CopyTransfer, LoadRefused, served_zone,
+};
+
+/// The copy of the zone of `plain` that its primary signs, with one chain of NSEC.
+fn signed(plain: &Copy) -> Copy {
+    let zone = plain.zone();
+    let records = signed_copy(zone, &[CopyChain::Nsec], 1);
+    Copy::whole_signed(zone.id().clone(), zone.apex().clone(), records).unwrap()
+}
+
+/// The revision that makes zone `id`, `catalog.test` or `x.test`, of the kind `kind` with the
+/// primary `primary` and `lines`.
+fn turned(server: &Server, id: &ZoneId, kind: &str, primary: &str, lines: &str) {
+    let content = CATALOG_META
+        .replace("secondary_catalog", kind)
+        .replace("192.0.2.53", primary)
+        .replace(
+            "catalog.test",
+            if *id == other_id() {
+                "x.test"
+            } else {
+                "catalog.test"
+            },
+        );
+    // An ordinary secondary has no names of members.
+    let content: String = content
+        .lines()
+        .filter(|line| kind == "secondary_catalog" || !line.starts_with("member_names"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    server
+        .revise(Payload::ReplaceFile {
+            path: meta_path(id),
+            content: format!("{content}{lines}"),
+        })
+        .unwrap();
+}
+
+/// The catalog made of a secondary with the signed copy of `plain`, over `over`.
+fn turned_with(server: &Server, plain: &Copy, over: CopyOver) {
+    let (primary, lines) = match over {
+        CopyOver::Tcp => ("192.0.2.53", String::new()),
+        _ => (
+            "tls://192.0.2.53",
+            format!("primary_pins = [\"{}\"]\n", pin(1)),
+        ),
+    };
+    turned(server, &catalog_id(), "secondary", primary, &lines);
+    let loaded = load_over_at(
+        server,
+        &catalog_id(),
+        signed(plain),
+        over,
+        CopyTransfer::Whole,
+    );
+    assert!(
+        matches!(loaded, Ok(CopyLoaded::Served { .. })),
+        "{loaded:?}"
+    );
+    turned(server, &catalog_id(), "secondary_catalog", primary, &lines);
+}
+
+/// What a refusal has to leave: the file of the copy and of its check, the row of the witness, the
+/// deadline, and the serial, the content and the stop of the zone.
+#[derive(Debug, PartialEq)]
+struct Facts {
+    files: [Option<Vec<u8>>; 2],
+    row: Option<state::WitnessRow>,
+    deadline: std::time::SystemTime,
+    zone: (u32, zone::ContentDigest, Option<String>),
+}
+
+fn facts(server: &Server) -> Facts {
+    let (id, root) = (catalog_id(), &server.manager().roots.state.path);
+    let snapshot = server.live.snapshot();
+    let zone = served_zone(&snapshot, &id).unwrap();
+    let key = zone.apex().wire().to_ascii_lowercase();
+    let held = server.manager().zones().held_copy(&id).unwrap();
+    let rows = state::testing::witness(root)
+        .unwrap()
+        .read_all()
+        .unwrap()
+        .rows;
+    Facts {
+        files: [
+            zone_store::secondary_copies::path(root, &id),
+            zone_store::secondary_copies::checked_path(root, &id),
+        ]
+        .map(|path| std::fs::read(path).ok()),
+        row: rows.into_iter().find(|row| row.apex == key),
+        deadline: held.deadline().at(),
+        zone: (
+            zone.soa().serial.value(),
+            zone.digest(),
+            zone.stopped().map(String::from),
+        ),
+    }
+}
+
+/// A check of the copy of the catalog at `serial`, by a try whose zone is a catalog where `catalog`
+/// says so.
+fn check(server: &Server, serial: u32, catalog: bool) -> Result<(), LoadRefused> {
+    let now = server.now();
+    let ask = CheckAsk {
+        serial: Serial::new(serial),
+        from: super::fixture::primary(),
+        at: at(now),
+        ask: crate::command::copies::CopyAsk {
+            catalog,
+            ..ask_now(server, &catalog_id())
+        },
+        zonemd: settings::zones::ZonemdPolicy::Verify,
+    };
+    let checked = server
+        .manager()
+        .zones()
+        .checked_asked(&catalog_id(), &ask, || UnixSeconds::new(now));
+    match checked {
+        Ok(_) => Ok(()),
+        Err(CheckRefused::Refused(refused)) => Err(refused),
+        Err(other) => panic!("{other:?}"),
+    }
+}
+
+/// A load of `copy` by `transfer`, by a try whose zone is a catalog where `catalog` says so.
+fn load(
+    server: &Server,
+    copy: Copy,
+    transfer: CopyTransfer,
+    catalog: bool,
+) -> Result<CopyLoaded, LoadRefused> {
+    let now = server.now();
+    let mut load = server.copy_load(&catalog_id(), copy, now);
+    load.transfer = transfer;
+    let ask = crate::command::copies::CopyAsk {
+        catalog,
+        ..with_parent(ask_now(server, &catalog_id()))
+    };
+    server
+        .manager()
+        .zones()
+        .load_copy_asked(load, &ask, UnixSeconds::new(now))
+        .map(|committed| committed.done().clone())
+}
+
+fn differences() -> CopyTransfer {
+    CopyTransfer::Incremental {
+        owners: vec![name("catalog.test")],
+    }
+}
+
+/// The plan says that the copy is signed, and a sync writes no row.
+fn broken(server: &Server) {
+    let said = Unplanned::Broken(Broken::Signed {
+        apex: name("catalog.test"),
+    });
+    assert_eq!(server.plan(), PlanRead::Unplanned(said.clone()));
+    let count = rows(server);
+    assert_eq!(ended(server.sync_try(None, 1)), SyncEnded::Unplanned(said));
+    assert_eq!(rows(server), count);
+}
+
+/// A secondary with a signed copy turns into a catalog zone: the state is `broken` with that reason
+/// and no other, also over TLS where the copy has no proof of its channel, and with more records
+/// than a catalog can have. No serial check and no load of a signed copy or of differences moves
+/// anything, and each says why. A whole transfer with no signature at a later serial ends the
+/// state. Breaks: `read_catalog` with no question, or behind the key, the channel or the bound, and
+/// a commit that does not ask for the signed form.
+#[test]
+fn a_zone_that_turns_into_a_catalog_with_a_signed_copy_is_broken() {
+    let mut large =
+        String::from("$TTL 0\n@ IN SOA invalid. invalid. 1 3600 600 604800 0\n@ IN NS invalid.\n");
+    for at in 0..=CATALOG_RECORDS {
+        large.push_str(&format!(
+            "e{} IN A 10.0.{}.{}\n",
+            at / 1_000,
+            at / 256,
+            at % 256
+        ));
+    }
+    let large = copy_of(catalog_id(), name("catalog.test"), &large);
+    let cases = [
+        (catalog_copy(1, &[ONE]), CopyOver::Tcp),
+        (catalog_copy(1, &[ONE]), CopyOver::Tls),
+        (large, CopyOver::Tcp),
+    ];
+    for (plain, over) in cases {
+        let server = Server::new("");
+        turned_with(&server, &plain, over);
+        if over == CopyOver::Tls {
+            // Another pin, so the copy has no proof of the channel in force.
+            let lines = format!("primary_pins = [\"{}\"]\n", pin(2));
+            let tls = "tls://192.0.2.53";
+            turned(&server, &catalog_id(), "secondary_catalog", tls, &lines);
+        }
+        broken(&server);
+        if over == CopyOver::Tls {
+            continue;
+        }
+        let before = facts(&server);
+        let refused = |refused: Result<(), LoadRefused>, what: &str| {
+            assert!(
+                matches!(refused, Err(LoadRefused::SignedCatalog)),
+                "{what}: {refused:?}"
+            );
+            assert_eq!(facts(&server), before, "{what}");
+        };
+        let (next, plain) = (signed(&catalog_copy(2, &[ONE])), catalog_copy(2, &[ONE]));
+        let load = |copy: &Copy, transfer| load(&server, copy.clone(), transfer, true).map(|_| ());
+        refused(load(&next, CopyTransfer::Whole), "a signed copy");
+        refused(
+            load(&next, differences()),
+            "the differences of a signed copy",
+        );
+        refused(
+            load(&plain, differences()),
+            "the differences to no signature",
+        );
+        refused(check(&server, 1, true), "a check");
+        broken(&server);
+        load(&plain, CopyTransfer::Whole).unwrap();
+        assert_eq!(adds(&ready(server.plan())), [id_of(ONE)]);
+        assert!(check(&server, 2, true).is_ok());
+    }
+}
+
+/// The signed copy of a catalog that ran out is expired, and not broken, as each copy that ran out.
+/// The control reads before the deadline.
+#[test]
+fn a_signed_copy_that_ran_out_is_expired() {
+    let server = Server::new("");
+    turned_with(&server, &catalog_copy(1, &[ONE]), CopyOver::Tcp);
+    broken(&server);
+    let late = server.now() + 2 * WEEK;
+    let plan = server
+        .manager()
+        .zones()
+        .catalog_plan(&catalog_id(), 0, UnixSeconds::new(late))
+        .unwrap();
+    assert_eq!(plan, PlanRead::Unplanned(Unplanned::Expired));
+}
+
+/// A try that started before the kind of its zone changed loads nothing and moves no deadline, in
+/// both directions. The refusal names the kind also where the copy is a signed one. The control is
+/// the same call by a try of the role in force. Breaks: a commit of a load, or of a check, that
+/// does not compare the role.
+#[test]
+fn a_try_of_the_other_kind_changes_nothing() {
+    for catalog in [false, true] {
+        let server = Server::new("");
+        if !catalog {
+            turned(&server, &catalog_id(), "secondary", "192.0.2.53", "");
+        }
+        load(
+            &server,
+            catalog_copy(1, &[ONE]),
+            CopyTransfer::Whole,
+            catalog,
+        )
+        .unwrap();
+        let before = facts(&server);
+        for copy in [catalog_copy(2, &[ONE]), signed(&catalog_copy(2, &[ONE]))] {
+            for transfer in [CopyTransfer::Whole, differences()] {
+                let refused = load(&server, copy.clone(), transfer, !catalog);
+                assert!(matches!(refused, Err(LoadRefused::Role)), "{refused:?}");
+            }
+        }
+        let refused = check(&server, 1, !catalog);
+        assert!(matches!(refused, Err(LoadRefused::Role)), "{refused:?}");
+        assert_eq!(facts(&server), before, "{catalog}");
+        assert!(check(&server, 1, catalog).is_ok());
+        assert_ne!(facts(&server).deadline, before.deadline);
+        let next = catalog_copy(2, &[ONE]);
+        assert!(load(&server, next, CopyTransfer::Whole, catalog).is_ok());
+    }
+}
+
+/// The records of the zone with no signature, at the serial of the signed copy, are other records at
+/// one serial: a load is refused, as for each zone. The first copy under a new `primary_key` is the
+/// one exception, and the serial that was served goes into the quarantine.
+#[test]
+fn an_unsigned_copy_at_the_serial_of_the_signed_one_needs_a_new_key() {
+    let server = Server::new("");
+    turned_with(&server, &catalog_copy(5, &[ONE]), CopyOver::Tcp);
+    let same = catalog_copy(5, &[ONE]);
+    let refused = load(&server, same.clone(), CopyTransfer::Whole, true);
+    assert!(
+        matches!(refused, Err(LoadRefused::SameSerial { serial }) if serial.value() == 5),
+        "{refused:?}"
+    );
+    let key = "primary_key = \"k.test\"\n";
+    turned(
+        &server,
+        &catalog_id(),
+        "secondary_catalog",
+        "192.0.2.53",
+        key,
+    );
+    server.load_keyed(&catalog_id(), same, "k.test").unwrap();
+    assert_eq!(adds(&ready(server.plan())), [id_of(ONE)]);
+    let apex = name("catalog.test").wire().to_ascii_lowercase();
+    let store = state::testing::witness(&server.manager().roots.state.path).unwrap();
+    let rows = store.read_all().unwrap();
+    let old = rows.quarantine.iter().find(|row| row.apex == apex).unwrap();
+    assert!(format!("{:?}", old.old).contains('5'), "{:?}", old.old);
+}
+
+/// A `coo` from a catalog with a signed copy is unchecked, so the member stays where it is. The
+/// control is the same `coo` in a copy with no signature. Break: `read_catalog` with no question.
+#[test]
+fn a_coo_of_a_signed_catalog_moves_nothing() {
+    // The file of the member as a sync of `x.test` writes it.
+    let member = {
+        let server = Server::new("");
+        other_synced(&server);
+        server.meta(&id_of(ONE)).unwrap()
+    };
+    let server = Server::new("");
+    let file = |id: &ZoneId, content: String| Payload::CreateFile {
+        path: meta_path(id),
+        content,
+    };
+    let x = CATALOG_META.replace("catalog.test", "x.test");
+    server.revise(file(&other_id(), x)).unwrap();
+    turned(&server, &other_id(), "secondary", "192.0.2.53", "");
+    let over = CopyOver::Tcp;
+    let copy = signed(&other_copy(6, true));
+    load_over_at(&server, &other_id(), copy, over, CopyTransfer::Whole).unwrap();
+    turned(&server, &other_id(), "secondary_catalog", "192.0.2.53", "");
+    server.revise(file(&id_of(ONE), member)).unwrap();
+
+    list(&server, 1, &[ONE, TWO]);
+    let planned = ready(server.plan());
+    assert!(
+        matches!(refusal(&planned, ONE.1), Some(Reason::Clash { .. })),
+        "{planned:?}"
+    );
+    assert!(planned.change().is_empty(), "{planned:?}");
+    server.load(&other_id(), other_copy(7, true)).unwrap();
+    assert_eq!(ready(server.plan()).change().len(), 1);
+}

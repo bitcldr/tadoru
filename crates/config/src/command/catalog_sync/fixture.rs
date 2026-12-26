@@ -381,6 +381,7 @@ impl Server {
             key: None,
             key_turn: 0,
             channel_turn: 0,
+            catalog: self.is_catalog(id),
         };
         self.manager()
             .zones()
@@ -424,11 +425,19 @@ impl Server {
             key: Some(name(key)),
             key_turn: book.key_turn,
             channel_turn: book.channel_turn,
+            catalog: self.is_catalog(id),
         };
         self.manager()
             .zones()
             .load_copy_asked(load, &ask, UnixSeconds::new(now))
             .map(|committed| committed.done().clone())
+    }
+
+    /// Whether the revision in force makes the secondary `id` a catalog zone.
+    pub(super) fn is_catalog(&self, id: &ZoneId) -> bool {
+        let snapshot = self.live.snapshot();
+        let secondary = self.manager().secondary_of(&snapshot, id).unwrap();
+        secondary.unwrap().is_catalog()
     }
 
     /// The key turn of the secondary `id` in the applier.

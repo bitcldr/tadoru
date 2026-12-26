@@ -60,6 +60,9 @@ pub struct CopyAsk {
     /// [`LoadRefused::ChannelChanged`]: a revision changed how the zone asks its primaries, also to
     /// TLS and back.
     pub channel_turn: u64,
+    /// Whether the zone of the try is a secondary catalog zone. Another role in force refuses the
+    /// load and the check as [`LoadRefused::Role`]: a change of the kind moves no other turn.
+    pub catalog: bool,
     /// Whether what the parent of the zone proved about the copy still stands, where the try asked
     /// it. The lock asks it, so it reads no network. `None` where the copy needs no such word.
     pub parent: Option<ParentWord>,
@@ -108,6 +111,18 @@ impl CopyAsk {
         match turn == self.channel_turn {
             true => Ok(()),
             false => Err(LoadRefused::ChannelChanged),
+        }
+    }
+
+    /// The refusal where the role of `secondary`, the zone of the revision in force, is not the one
+    /// that the try had.
+    pub(super) fn role_refusal(
+        &self,
+        secondary: &settings::zones::SecondaryZone,
+    ) -> Result<(), LoadRefused> {
+        match secondary.is_catalog() == self.catalog {
+            true => Ok(()),
+            false => Err(LoadRefused::Role),
         }
     }
 
