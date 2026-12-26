@@ -8,6 +8,9 @@ use super::*;
 use crate::NoLook;
 use crate::look::{NameRule, name_rule};
 
+/// The looks at the servers of a zone.
+mod servers;
+
 /// The settings of a server that forwards to `forwarder`, with a walk for its stubs whose root
 /// hints all reach `server`, so no test asks a root server of the Internet.
 fn forwarding(world: &World, forwarder: SocketAddr, server: SocketAddr) -> Settings {

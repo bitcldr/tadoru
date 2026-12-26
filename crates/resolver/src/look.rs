@@ -68,6 +68,9 @@ pub enum Unasked {
     OverBound,
     /// The addresses of the name could not be looked up.
     Lookup,
+    /// Another route of the server knows the name, or no public parent does, so a rule of the caller
+    /// kept it from the lookup.
+    Elsewhere,
     /// The look has no send left, or its time ended.
     Spent,
     /// The address did not give the NS set at the apex of its zone: the parent, or the zone above

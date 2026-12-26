@@ -14,6 +14,8 @@ use crate::DnsService;
 use crate::policy::Policy;
 use crate::route::Route;
 
+mod server;
+
 /// The names of local use: no parent of the public tree delegates one with a DS set. They are the
 /// names for private use and tests, and the reverse zones of private and link-local addresses.
 const LOCAL_USE: [&str; 28] = [
@@ -122,15 +124,20 @@ impl DnsService {
     }
 }
 
-/// The walk of a look at the parent of `apex`: the walk that the stubs are made from, with the
-/// ordinary validator and no cache. Where the server forwards, that walk has no root hints, and
-/// the look gives it those of the settings.
+/// The walk of a look at the parent of `apex`, where the rule of its name lets one go out.
 fn look_walk(policy: &Policy, apex: &Name<'_>) -> Result<Iteration, NoLook> {
     match name_rule(policy, apex) {
         NameRule::Walk => {}
         NameRule::Routed => return Err(NoLook::Routed),
         NameRule::LocalUse => return Err(NoLook::LocalUse),
     }
+    base_walk(policy)
+}
+
+/// The walk of each look: the walk that the stubs are made from, with the ordinary validator and no
+/// cache. Where the server forwards, that walk has no root hints, and the look gives it those of the
+/// settings.
+fn base_walk(policy: &Policy) -> Result<Iteration, NoLook> {
     let settings = &policy.settings;
     let validator = settings.dnssec.clone().ok_or(NoLook::NoValidator)?;
     let walk = settings.stub_base().ok_or(NoLook::NoWalk)?.clone();
