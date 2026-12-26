@@ -411,6 +411,7 @@ pub(in crate::command) mod hooks {
     }
 
     /// How many such digests this thread made since the last call.
+    #[cfg(debug_assertions)]
     pub(in crate::command::signing) fn take_digests() -> usize {
         DIGESTS.take()
     }
