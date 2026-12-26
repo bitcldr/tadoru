@@ -429,20 +429,35 @@ impl Witnessed {
             .ok_or(ThawStop::OutOfReach)
     }
 
-    /// The move past W: `scheme.next(W, now)` where it lies inside the bound, else W plus 1 where
-    /// that does, else `Stop(Bound)`. A clock of `unixtime` or `date` can jump past the bound, and
+    /// The move past W: [`Self::next`], else `Stop(Bound)`. A clock of `unixtime` or `date` can jump past the bound, and
     /// W plus 1 is then the step with the most room left.
     fn move_past(&self, reason: MoveReason, scheme: SerialScheme, now: SystemTime) -> Judgment {
-        let next = scheme.next(self.serial, now);
-        let to = if is_inside_bound(next, self.first) {
-            next
-        } else {
-            self.serial.plus(1)
-        };
-        if is_inside_bound(to, self.first) {
-            Judgment::MovePast { to, reason }
-        } else {
-            Judgment::Stop(WitnessStop::Bound)
+        match self.next(scheme, now) {
+            Some(to) => Judgment::MovePast { to, reason },
+            None => Judgment::Stop(WitnessStop::Bound),
+        }
+    }
+
+    /// The serial of a new version of the zone, past this row: `scheme.next(W, now)` where it lies
+    /// inside the bound, else W plus 1. `None` where that one does not either.
+    pub fn next(&self, scheme: SerialScheme, now: SystemTime) -> Option<Serial> {
+        [scheme.next(self.serial, now), self.serial.plus(1)]
+            .into_iter()
+            .find(|next| is_inside_bound(*next, self.first))
+    }
+
+    /// The serial with which a source of the serial `source` is signed on this row. The first
+    /// version of a source keeps its serial, where that is ahead of the row and inside the bound.
+    /// Any other version takes [`Self::next`].
+    pub fn signed_as(
+        &self,
+        source: Serial,
+        scheme: SerialScheme,
+        now: SystemTime,
+    ) -> Option<Serial> {
+        match source.is_ahead_of(self.serial) && is_inside_bound(source, self.first) {
+            true => Some(source),
+            false => self.next(scheme, now),
         }
     }
 }
@@ -472,6 +487,31 @@ mod tests {
             RowState::Served,
         )
         .unwrap()
+    }
+
+    /// The serial of a new version, by hand. A source ahead of the row keeps its serial, and one
+    /// at or behind it does not. The scheme gives the next one, and W + 1 does where that passes the
+    /// bound from F. A row at the end of the bound has none.
+    /// Breaks: a source at the serial of the row keeps it. The bound is not asked.
+    #[test]
+    fn a_new_version_moves_past_its_row_or_has_no_serial() {
+        let signed = |first: u32, serial: u32, source: u32, scheme, now| {
+            served(first, serial)
+                .signed_as(Serial::new(source), scheme, at(now))
+                .map(Serial::value)
+        };
+        let step = SerialScheme::Increment;
+        assert_eq!(signed(10, 20, 25, step, 0), Some(25));
+        for source in [20, 19, 20 + HALF] {
+            assert_eq!(signed(10, 20, source, step, 0), Some(21), "{source}");
+        }
+        let time = SerialScheme::UnixTime;
+        assert_eq!(signed(10, 20, 20, time, 1_800_000_000), Some(1_800_000_000));
+        assert_eq!(signed(10, 20, 20, time, 2_200_000_000), Some(21));
+        let last = 10 + HALF - 1;
+        assert_eq!(signed(10, last - 1, 1, step, 0), Some(last));
+        assert_eq!(signed(10, last, 1, step, 0), None);
+        assert_eq!(signed(10, 20, 10 + HALF, step, 0), Some(21));
     }
 
     /// The serial of a thaw past a row, written by hand. With F = H = 1000: a wanted serial ahead

@@ -33,12 +33,12 @@ const KEY: [u8; 32] = [7; 32];
 
 /// A server whose zone `example.test` has one update in its journal, and then a signing policy.
 /// Its row names the records with no signature.
-struct Fixture {
-    dir: tempfile::TempDir,
+pub(in crate::command::signing) struct Fixture {
+    pub(in crate::command::signing) dir: tempfile::TempDir,
     /// The zone as the journal leaves it.
-    zone: Zone,
+    pub(in crate::command::signing) zone: Zone,
     /// The header of the frame of the update, as a version made for it names it.
-    frame: Change,
+    pub(in crate::command::signing) frame: Change,
     _open: settings::SigningOpen,
 }
 
@@ -67,12 +67,14 @@ fn serve_in(root: &Path, write: &SignedServe) {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(in crate::command::signing) fn new() -> Self {
         Self::left_by(|_| {}).0
     }
 
     /// [`Fixture::new`], where `leave` runs on the server after its update and right before it stops.
-    fn left_by<T>(leave: impl FnOnce(&ConfigManager) -> T) -> (Self, T) {
+    pub(in crate::command::signing) fn left_by<T>(
+        leave: impl FnOnce(&ConfigManager) -> T,
+    ) -> (Self, T) {
         Self::left_and(leave, |_| {})
     }
 
@@ -135,16 +137,16 @@ impl Fixture {
     }
 
     /// Put `command` back at `received`, as a crash between the frame and the ledger leaves it.
-    fn leave_received(&self, command: &CommandId) {
+    pub(in crate::command::signing) fn leave_received(&self, command: &CommandId) {
         let roots = crate::command::tests::roots_of(&self.dir);
         left_received(&ConfigManager::open(&roots).unwrap(), command);
     }
 
-    fn root(&self) -> PathBuf {
+    pub(in crate::command::signing) fn root(&self) -> PathBuf {
         state_root(&self.dir)
     }
 
-    fn path(&self, which: Which) -> PathBuf {
+    pub(in crate::command::signing) fn path(&self, which: Which) -> PathBuf {
         self.root().join("zones/example-test").join(which.name())
     }
 
@@ -152,12 +154,12 @@ impl Fixture {
         state::testing::witness(&self.root()).unwrap()
     }
 
-    fn row(&self) -> WitnessRow {
+    pub(in crate::command::signing) fn row(&self) -> WitnessRow {
         let rows = self.store().read_all().unwrap().rows;
         rows.into_iter().find(|row| row.apex == wire(APEX)).unwrap()
     }
 
-    fn serial(&self) -> u32 {
+    pub(in crate::command::signing) fn serial(&self) -> u32 {
         self.row().serial.value()
     }
 
@@ -171,7 +173,7 @@ impl Fixture {
     }
 
     /// Prepare a version `ahead` serials after the row, made by `change` on the row that stands.
-    fn prepare(&self, ahead: u32, change: Change) -> Header {
+    pub(in crate::command::signing) fn prepare(&self, ahead: u32, change: Change) -> Header {
         self.prepare_on(ahead, self.base(), change)
     }
 
@@ -204,7 +206,7 @@ impl Fixture {
 
     /// Prepare a version of a zone that had the id of this one and the apex `old.test`, as after a
     /// change of the name.
-    fn prepare_of_another(&self, change: Change) -> Header {
+    pub(in crate::command::signing) fn prepare_of_another(&self, change: Change) -> Header {
         let text =
             "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n";
         let apex = Name::from_text("old.test").unwrap();
@@ -213,7 +215,7 @@ impl Fixture {
     }
 
     /// The octets of the two files.
-    fn octets(&self) -> [Option<Vec<u8>>; 2] {
+    pub(in crate::command::signing) fn octets(&self) -> [Option<Vec<u8>>; 2] {
         [Which::Committed, Which::Next].map(|which| std::fs::read(self.path(which)).ok())
     }
 
@@ -221,12 +223,15 @@ impl Fixture {
         settle(&self.root(), &id(), self.zone.apex(), header).unwrap();
     }
 
-    fn start(&self) -> Result<(ConfigManager, Arc<Live>), CommandError> {
+    pub(in crate::command::signing) fn start(
+        &self,
+    ) -> Result<(ConfigManager, Arc<Live>), CommandError> {
         let (manager, live, _witness, replayed) = started(&self.dir, NOW + 10, |_| {});
         replayed.map(|_| (manager, live))
     }
 
-    /// Start once, and give how the zone answers, by the first word of a stop.
+    /// Start once, and give how the zone answers, by the first word of a stop. The reason of a stop
+    /// for the signed files says how the zone comes back.
     fn answers(&self) -> String {
         let (_manager, live) = self.start().unwrap();
         let says = answers(&live, APEX);
@@ -236,17 +241,22 @@ impl Fixture {
             assert_eq!(zone.served_soa().serial, self.row().serial);
             assert_eq!(zone.source_digest(), self.zone.source_digest());
         }
+        if says.starts_with(STOP_FILES) {
+            let says_how =
+                says.contains("restart the server") || says.contains("then start the server");
+            assert!(says_how, "{says}");
+        }
         word(&says).to_owned()
     }
 
     /// Which of the two files stand: `signed.zone` and `signed.next`.
-    fn files(&self) -> (bool, bool) {
+    pub(in crate::command::signing) fn files(&self) -> (bool, bool) {
         let is_there = |which| self.path(which).symlink_metadata().is_ok();
         (is_there(Which::Committed), is_there(Which::Next))
     }
 
     /// The names that went aside.
-    fn aside(&self) -> usize {
+    pub(in crate::command::signing) fn aside(&self) -> usize {
         let dir = std::fs::read_dir(self.root().join("zones/example-test")).unwrap();
         let names = dir.map(|entry| entry.unwrap().file_name().into_string().unwrap());
         names
@@ -255,7 +265,10 @@ impl Fixture {
     }
 }
 
-fn state_of(manager: &ConfigManager, command: &CommandId) -> CommandState {
+pub(in crate::command::signing) fn state_of(
+    manager: &ConfigManager,
+    command: &CommandId,
+) -> CommandState {
     manager.control.get(command).unwrap().unwrap().state
 }
 

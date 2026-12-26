@@ -164,6 +164,47 @@ fn room_for_counts_the_records_in_place_of_the_reserve() {
     );
 }
 
+/// The room for a new version of a zone counts it in place of what the zone serves, beside the other
+/// zones and what the cell leaves free.
+/// Breaks: the zone counts twice. The cell counts nothing.
+#[test]
+fn room_for_a_version_counts_it_in_place_of_its_zone() {
+    let reserve = RecordReserve::new();
+    let base = set().with_reserve(&reserve);
+    let one = SET_RECORDS / 2;
+    for left in [0, 10] {
+        reserve.set(left);
+        let most = MAX_SET_RECORDS - left - one;
+        assert_eq!(base.room_for_version(&id("one"), most), Ok(()), "{left}");
+        assert!(base.room_for_version(&id("one"), most + 1).is_err());
+        assert!(base.room_for_version(&id("one"), 1).is_ok());
+    }
+}
+
+/// What the pending versions add counts beside the copy of the root in each check, and the refusal
+/// says that a signed zone waits.
+/// Breaks: one count takes the place of the other. The room of a copy leaves out the versions.
+#[test]
+fn a_pending_version_counts_beside_the_root() {
+    let reserve = RecordReserve::new();
+    let base = set().with_reserve(&reserve);
+    reserve.set(10);
+    reserve.set_pending(MAX_SET_RECORDS - SET_RECORDS - 10);
+    assert!(base.with_zone(zone("one", 9)).is_ok());
+    assert_eq!(base.room_for(10), Ok(()));
+    assert!(base.room_for(11).is_err());
+    assert_eq!(base.room_for_version(&id("one"), SET_RECORDS / 2), Ok(()));
+    reserve.set_pending(reserve.pending() + 1);
+    let refused = ZoneError::TooManySetRecordsWithPending {
+        records: MAX_SET_RECORDS + 1,
+        pending: MAX_SET_RECORDS - SET_RECORDS - 9,
+        limit: MAX_SET_RECORDS,
+    };
+    assert_eq!(base.with_zone(zone("one", 9)).err(), Some(refused));
+    reserve.set_pending(0);
+    assert!(base.with_zone(zone("one", 9)).is_ok());
+}
+
 /// Two sets that serve the same compare equal whatever cell they share, and the debug form names
 /// the count. Break: an equality of the cell by its count.
 #[test]

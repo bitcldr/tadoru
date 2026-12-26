@@ -1,0 +1,109 @@
+//! The signed versions whose last write has no known end, behind the gate of the applier.
+//!
+//! The disk is the truth. A stop of the server loses only what is here, and the next start judges
+//! the same files and rows again.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use crate::command::journal::updates::Replayed;
+use state::WitnessRow;
+use zone::signed_file::Header;
+use zone::{Zone, ZoneId};
+
+/// The most zones whose row can wait. Each one keeps a whole version in memory.
+pub(super) const MOST_ROWS: usize = 8;
+
+/// What a zone still owes.
+#[derive(Debug, Clone)]
+pub(super) enum Open {
+    /// The write that moves the row to a version failed with no known end. The zone serves what it
+    /// served before.
+    Row(Arc<RowWork>),
+    /// The version serves, and its file still has the name `signed.next`.
+    Rename(Arc<Header>),
+}
+
+/// A version whose row can name it or not.
+#[derive(Debug)]
+pub(super) struct RowWork {
+    /// The version on its source.
+    pub(super) version: Arc<Zone>,
+    pub(super) header: Header,
+    /// The row that it was made on.
+    pub(super) base: Option<WitnessRow>,
+    /// The zone that it was made from, as the set of the clients held it.
+    pub(super) source: Arc<Zone>,
+}
+
+impl RowWork {
+    /// How many records more than the zone that serves the version has.
+    fn adds(&self) -> usize {
+        let served = self.source.served_count();
+        self.version.served_count().saturating_sub(served)
+    }
+}
+
+/// Each zone with a write that did not end, by its id. Only a turn of the held gate reaches it.
+#[derive(Debug, Default)]
+pub(in crate::command) struct Unsettled {
+    open: Mutex<BTreeMap<ZoneId, Open>>,
+    /// What the replay of the start proved of the journal of each zone with a signing policy. No
+    /// writer of this build changes such a journal, so it stands until the process ends.
+    start: Mutex<Option<Arc<Replayed>>>,
+}
+
+impl Unsettled {
+    /// What the zone `id` owes.
+    pub(super) fn of(&self, id: &ZoneId) -> Option<Open> {
+        self.held().get(id).cloned()
+    }
+
+    /// Say what the zone `id` owes now, or that it owes nothing.
+    pub(super) fn put(&self, id: &ZoneId, open: Option<Open>) {
+        let mut held = self.held();
+        match open {
+            Some(open) => held.insert(id.clone(), open),
+            None => held.remove(id),
+        };
+    }
+
+    /// Each zone that owes something.
+    pub(super) fn zones(&self) -> Vec<ZoneId> {
+        self.held().keys().cloned().collect()
+    }
+
+    /// What the versions that wait for their row add to the records of the zones that serve, but for
+    /// the one of the zone `but`.
+    pub(super) fn records_but(&self, but: Option<&ZoneId>) -> usize {
+        let held = self.held();
+        let adds = held.iter().filter(|(id, _)| Some(*id) != but);
+        adds.map(|(_, open)| match open {
+            Open::Row(work) => work.adds(),
+            Open::Rename(_) => 0,
+        })
+        .fold(0, usize::saturating_add)
+    }
+
+    /// Keep what the start proved, for the ends of the commands that a later version has.
+    pub(in crate::command) fn keep_start(&self, start: Replayed) {
+        *self.start.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(start));
+    }
+
+    pub(super) fn start(&self) -> Option<Arc<Replayed>> {
+        self.start
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Whether one more zone can wait for its row.
+    pub(super) fn takes_a_row(&self) -> bool {
+        let is_row = |open: &&Open| matches!(open, Open::Row(_));
+        self.held().values().filter(is_row).count() < MOST_ROWS
+    }
+
+    fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<ZoneId, Open>> {
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}

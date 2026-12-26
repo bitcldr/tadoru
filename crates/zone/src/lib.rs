@@ -118,7 +118,7 @@ pub use record_times::{
 };
 pub use refreshed::Refreshed;
 pub use replay::ReplayError;
-pub use reserve::RecordReserve;
+pub use reserve::{Budget, RecordReserve};
 pub use serial::SerialScheme;
 pub use signed::{DenialProof, ProofError, Proven, Signed, SignedError};
 pub use signing_policy::{PolicyAlgorithm, SigningPolicy};
@@ -258,46 +258,6 @@ impl AnameOwner {
 
     pub fn targets(&self) -> &[Name<'static>] {
         &self.targets
-    }
-}
-
-/// What the zones of an operator spend of [`MAX_SET_RECORDS`] and [`MAX_SET_NAMES`] together.
-///
-/// A caller that compiles zones one at a time adds each one as it goes. A set past the budget then
-/// stops at the zone that passes it, rather than after every zone is in memory. [`Zones::new`]
-/// adds every zone again, so a set whose caller skipped this is still refused.
-#[derive(Debug, Default, Clone, Copy)]
-pub struct Budget {
-    records: usize,
-    names: usize,
-    /// The records of the copy of a local root among `records`, which a refusal names.
-    root: usize,
-}
-
-impl Budget {
-    /// Spend what `zone` holds, or refuse the set where that passes the budget. Each target of an
-    /// ANAME counts as a record, as each ANAME line counts toward [`MAX_RECORDS`] in the reader.
-    pub fn add(&mut self, zone: &Zone) -> Result<(), ZoneError> {
-        debug_assert!(zone.is_counted());
-        // The records turned off count too: they are read and held.
-        let records = zone.served_count() + zone.counts.targets + zone.off.len();
-        self.spend(records, zone.names())
-    }
-
-    /// The counts alone, so a test holds the boundary without reading a million records.
-    fn spend(&mut self, records: usize, names: usize) -> Result<(), ZoneError> {
-        self.records = self.records.saturating_add(records);
-        self.names = self.names.saturating_add(names);
-        if self.records > MAX_SET_RECORDS {
-            return Err(self.past_records());
-        }
-        if self.names > MAX_SET_NAMES {
-            return Err(ZoneError::TooManySetNames {
-                names: self.names,
-                limit: MAX_SET_NAMES,
-            });
-        }
-        Ok(())
     }
 }
 
@@ -705,6 +665,19 @@ pub enum ZoneError {
     TooManySetRecordsWithRoot {
         records: usize,
         root: usize,
+        limit: usize,
+    },
+
+    /// More records than this build holds, with those of a signed version whose commit has no known
+    /// end.
+    #[error(
+        "the zones hold {records} records together, with {pending} records for a signed zone that \
+         waits for the write of its serial witness, and this build holds {limit} in all. Try again \
+         once that zone serves its new version"
+    )]
+    TooManySetRecordsWithPending {
+        records: usize,
+        pending: usize,
         limit: usize,
     },
 

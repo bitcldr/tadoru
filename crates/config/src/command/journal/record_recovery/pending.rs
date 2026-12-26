@@ -100,7 +100,7 @@ impl ConfigManager {
             zone = id.as_str(),
             "a pending change of records of a signed zone waits for the replay of the start"
         );
-        self.wait_for_the_replay(row, id, waits, recovered);
+        self.wait_for_the_replay(waiting(row, id, waits), recovered);
         true
     }
 
@@ -165,16 +165,12 @@ impl crate::command::Locked<'_> {
             }
             Decision::Candidate { current, checksum } => {
                 tracing::warn!(%command, zone = %id, journal = hex(&current), "the journal holds the frame of a pending change of records, which the start settles after its replay");
-                return self.wait_for_the_replay(
-                    row,
-                    id,
-                    Waits::Candidate { current, checksum },
-                    recovered,
-                );
+                let waits = Waits::Candidate { current, checksum };
+                return self.wait_for_the_replay(waiting(row, id, waits), recovered);
             }
             Decision::Torn => {
                 tracing::warn!(%command, zone = %id, "a torn frame is at the place of a pending change of records, which the start settles after its replay");
-                return self.wait_for_the_replay(row, id, Waits::Torn, recovered);
+                return self.wait_for_the_replay(waiting(row, id, Waits::Torn), recovered);
             }
             Decision::Stop(reason) => {
                 self.stop_at_start(id, &reason);
@@ -205,29 +201,38 @@ impl crate::command::Locked<'_> {
 }
 
 impl ConfigManager {
-    /// Hold zone `id` as owing the pending row `row`, which waits for the replay of the start, as
-    /// `waits` says. A zone that owes a result already keeps it.
-    fn wait_for_the_replay(
-        &self,
-        row: &PlacedRecordChange,
-        id: &zone::ZoneId,
-        waits: Waits,
-        recovered: &mut RecordsRecovered,
-    ) {
-        let waiting = Recovering::new(
-            row.key(),
-            row.command().clone(),
-            id.clone(),
-            (row.revision().value(), row.place()),
-            waits,
-        );
-        self.owed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .entry(Some(id.clone()))
-            .or_insert_with(|| Owed::Recovering(Box::new(waiting)));
+    /// Hold the zone of `row` as owing it: it waits for the replay of the start. A zone that owes a
+    /// result already keeps it, and a row that waits there keeps the command of this one beside it.
+    pub(super) fn wait_for_the_replay(&self, row: Recovering, recovered: &mut RecordsRecovered) {
+        use std::collections::btree_map::Entry;
+
         recovered.held.push(row.command().clone());
+        let mut owed = self
+            .owed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match owed.entry(Some(row.zone().clone())) {
+            Entry::Vacant(vacant) => {
+                vacant.insert(Owed::Recovering(Box::new(row)));
+            }
+            Entry::Occupied(mut occupied) => {
+                if let Owed::Recovering(held) = occupied.get_mut() {
+                    held.hold_too(row.command().clone());
+                }
+            }
+        }
     }
+}
+
+/// The pending row `row` of the zone `id`, which waits for the replay of the start as `waits` says.
+fn waiting(row: &PlacedRecordChange, id: &zone::ZoneId, waits: Waits) -> Recovering {
+    Recovering::new(
+        row.key(),
+        row.command().clone(),
+        id.clone(),
+        (row.revision().value(), row.place()),
+        waits,
+    )
 }
 
 /// Why two or more pending rows `rows` of zone `id` stop it: a zone owes one result at most, so

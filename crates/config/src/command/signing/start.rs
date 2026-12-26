@@ -33,7 +33,7 @@ use crate::command::witness::{Held, apex_key, witnessed_of};
 use crate::command::{CommandError, Locked};
 
 #[cfg(test)]
-mod hooks;
+pub(super) mod hooks;
 /// The body of the hook in a build that is no test.
 #[cfg(not(test))]
 mod hooks {
@@ -159,12 +159,16 @@ enum Read {
 }
 
 /// Why a zone stops whose version has no room in memory.
-const NO_ROOM: &str =
-    "the signed versions of this start have more records than a set of zones holds";
+const NO_ROOM: &str = "the signed versions of this start have more records than a set of zones holds. Remove records \
+     or zones that you do not need, then restart the server";
 
 /// The header of the version `which` of `zone`. A file of another apex is a foreign one, whatever its
 /// change says.
-fn header_of(root: &Path, zone: &Zone, which: Which) -> Result<Option<Header>, SignedUnread> {
+pub(super) fn header_of(
+    root: &Path,
+    zone: &Zone,
+    which: Which,
+) -> Result<Option<Header>, SignedUnread> {
     if let Some(error) = hooks::unread(which) {
         return Err(error);
     }
@@ -212,7 +216,7 @@ fn read_onto(root: &Path, source: &Zone, header: &Header, which: Which, room: &m
 }
 
 /// Whether `row` names the version of `header`.
-fn names(row: Option<&WitnessRow>, header: &Header) -> bool {
+pub(super) fn names(row: Option<&WitnessRow>, header: &Header) -> bool {
     let version = header.version();
     row.is_some_and(|row| {
         row.serial == version.serial
@@ -222,7 +226,7 @@ fn names(row: Option<&WitnessRow>, header: &Header) -> bool {
 }
 
 /// Whether the version of `header` was made on the row that stands.
-fn is_on(row: Option<&WitnessRow>, header: &Header) -> bool {
+pub(super) fn is_on(row: Option<&WitnessRow>, header: &Header) -> bool {
     match (&header.made().base, row) {
         (Base::NoRow, None) => true,
         (
@@ -307,7 +311,7 @@ fn unread(error: &dyn std::fmt::Display) -> String {
 
 /// Whether `error` says that the store does not take a version, for what it holds of the zone or for
 /// one of its limits. It wrote nothing.
-fn is_refusal(error: &StoreError) -> bool {
+pub(super) fn is_refusal(error: &StoreError) -> bool {
     matches!(
         error,
         StoreError::SignedServeRefused { .. }
@@ -465,7 +469,10 @@ impl Locked<'_> {
         // The witness stops the zone until its history is repaired, and only then a row says which
         // file counts.
         if is_past {
-            judged.stopped("its serials are past the bound, so each of its files stays");
+            judged.stopped(&format!(
+                "its serials are past the bound, so each of its files stays. Stop the server, run \
+                 `tadoru zone witness reset {apex}`, then start the server"
+            ));
             return judged;
         }
         let row = row.as_ref();
@@ -493,7 +500,8 @@ impl Locked<'_> {
             Source::NoJournal { source } => (None, *source),
             Source::Unknown => {
                 judged.stopped(
-                    "nothing proves what the journal of the zone holds, so each of its files stays",
+                    "nothing proves what the journal of the zone holds, so each of its files stays. \
+                     The log says why. Correct that cause, then restart the server",
                 );
                 return judged;
             }
@@ -608,14 +616,14 @@ impl Locked<'_> {
     }
 
     /// `zones` with `versions` in it, where the set then keeps each rule, or the rule that it breaks.
-    fn checked(
+    pub(super) fn checked(
         &self,
         snapshot: &Snapshot,
         zones: &Zones,
-        versions: Vec<Zone>,
+        versions: Vec<Arc<Zone>>,
     ) -> Result<Zones, String> {
         let set = zones
-            .with_zones(versions)
+            .with_shared_zones(versions)
             .map_err(|error| error.to_string())?;
         settings::cross_file::check_zones(
             &self.roots.config.path,
@@ -677,7 +685,10 @@ impl Locked<'_> {
         if self.refusal_of(&moves, active, now)?.is_some() {
             return Ok(None);
         }
-        let zones = versions.iter().map(|one| one.zone.clone()).collect();
+        let zones = versions
+            .iter()
+            .map(|one| Arc::new(one.zone.clone()))
+            .collect();
         Ok(self.checked(snapshot, &base, zones).ok())
     }
 
@@ -725,15 +736,19 @@ impl Locked<'_> {
             *one = judge(source, &mut room);
             let Some(version) = &one.version else {
                 if one.stop.is_none() {
-                    one.stopped("its files changed while the start read them");
+                    one.stopped(
+                        "its files changed while the start read them. Make sure that no other \
+                         program writes the state root, then restart the server",
+                    );
                 }
                 continue;
             };
-            let with = match self.checked(snapshot, &set, vec![version.zone.clone()]) {
+            let with = match self.checked(snapshot, &set, vec![Arc::new(version.zone.clone())]) {
                 Ok(with) => with,
                 Err(reason) => {
                     one.stopped(&format!(
-                        "its signed version does not fit into the set of zones: {reason}"
+                        "its signed version does not fit into the set of zones: {reason}. Correct \
+                         that cause, then restart the server"
                     ));
                     continue;
                 }
@@ -742,7 +757,10 @@ impl Locked<'_> {
                 moves.push(write);
                 if let Some(error) = self.refusal_of(&moves, active, now)? {
                     moves.pop();
-                    one.stopped(&format!("its signed version cannot be served: {error}"));
+                    one.stopped(&format!(
+                        "its signed version cannot be served: {error}. Correct that cause, then \
+                         restart the server"
+                    ));
                     continue;
                 }
             }
@@ -841,4 +859,4 @@ impl Locked<'_> {
 
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used)]
-mod tests;
+pub(super) mod tests;

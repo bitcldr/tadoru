@@ -363,18 +363,30 @@ const WRITES: &[Write] = &[
     (
         "signed_zones",
         "prepare",
-        &[(
-            "crates/config/src/command/signing/end/tests.rs",
-            "a fixture: the prepared version of a change that a start ends",
-        )],
+        &[
+            (
+                "crates/config/src/command/signing/end/tests.rs",
+                "a fixture: the prepared version of a change that a start ends",
+            ),
+            (
+                "crates/config/src/command/signing/renew.rs",
+                "a renewal prepares its version before the row names it",
+            ),
+        ],
     ),
     (
         "signed_zones",
         "settle",
-        &[(
-            "crates/config/src/command/signing/start.rs",
-            "the start gives a version its name after its row is proven",
-        )],
+        &[
+            (
+                "crates/config/src/command/signing/renew.rs",
+                "a renewal gives its version its name after the row names it",
+            ),
+            (
+                "crates/config/src/command/signing/start.rs",
+                "the start gives a version its name after its row is proven",
+            ),
+        ],
     ),
     (
         "signed_zones",
@@ -385,6 +397,10 @@ const WRITES: &[Write] = &[
                 "the end of a change of signed zones deletes the version that it prepared",
             ),
             (
+                "crates/config/src/command/signing/renew.rs",
+                "a renewal deletes a prepared version that the proven row does not name",
+            ),
+            (
                 "crates/config/src/command/signing/start.rs",
                 "the start deletes a prepared version that is of no more use",
             ),
@@ -393,10 +409,16 @@ const WRITES: &[Write] = &[
     (
         "signed_zones",
         "set_aside",
-        &[(
-            "crates/config/src/command/signing/start.rs",
-            "the start moves a damaged signed version aside",
-        )],
+        &[
+            (
+                "crates/config/src/command/signing/renew.rs",
+                "a renewal moves a damaged prepared version aside",
+            ),
+            (
+                "crates/config/src/command/signing/start.rs",
+                "the start moves a damaged signed version aside",
+            ),
+        ],
     ),
     (
         "signed_zones",

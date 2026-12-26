@@ -22,6 +22,8 @@ pub(in crate::command) struct Keys {
     /// The octets of each prepared file, or why it does not read.
     prepared: BTreeMap<ZoneId, Result<Vec<u8>, KeyFileFault>>,
     list: Option<KeyFileFault>,
+    /// The octets of each `keys.toml` that a renewal loads.
+    loads: BTreeMap<ZoneId, Vec<u8>>,
     /// How often a start opened the files.
     opened: Arc<AtomicUsize>,
 }
@@ -55,6 +57,13 @@ impl Keys {
         self.head(zone, Err(DAMAGED))
     }
 
+    /// The `keys.toml` of the directory `zone` with these octets.
+    #[cfg(debug_assertions)]
+    pub(in crate::command) fn loading(mut self, zone: &ZoneId, octets: Vec<u8>) -> Self {
+        self.loads.insert(zone.clone(), octets);
+        self
+    }
+
     fn unlisted() -> Self {
         Self {
             list: Some(FAILED),
@@ -75,10 +84,13 @@ impl Keys {
     }
 }
 
-/// The start asks for the list and the heads alone.
+/// The start asks for the list and the heads alone, and a renewal for the keys alone.
 impl KeyFiles for Keys {
-    fn read(&self, _: &ZoneId, _: &Name<'_>) -> Result<Option<KeyFile>, KeyFileFault> {
-        panic!("the rule of the lost facts loads no key")
+    fn read(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<Option<KeyFile>, KeyFileFault> {
+        let Some(octets) = self.loads.get(zone) else {
+            return Ok(None);
+        };
+        Ok(Some(KeyFile::read_from(apex, &mut octets.as_slice())?))
     }
     fn current(&self, _: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
         panic!("the rule of the lost facts asks no identity")
@@ -679,4 +691,21 @@ fn the_log_of_a_lost_witness_knows_the_new_holds() {
             "{logs}"
         );
     }
+}
+
+/// While no store is open, lost facts do not say that no protected name ties a zone, so such a zone
+/// counts as one that can come back.
+/// Break: the mark of the lost facts is not looked at.
+#[test]
+fn lost_facts_let_no_zone_go() {
+    let (dir, manager, _live) = crate::command::journal::updates::tests::serving();
+    drop(manager);
+    let gone = ZoneId::new("gone").unwrap();
+    let asks = || {
+        let manager = ConfigManager::open(&crate::command::tests::roots_of(&dir)).unwrap();
+        manager.can_come_back(&gone)
+    };
+    assert_eq!(asks(), Ok(false));
+    lose(&dir);
+    assert!(asks().is_err());
 }

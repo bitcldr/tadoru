@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use dns_proto::{Dnskey, Name, RData, Record, RecordType, Rrsig, Serial};
-use signer::{KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm, StoredKey};
+use signer::{
+    KeyFile, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm, StoredKey,
+};
 use support::{ed25519, holds, p256, rsa_key, stored};
 use zone::sign::{
     Base, Covered, Draft, Judged, KeyShape, Limit, Reuse, SignatureDays, SigningRules, Version,
@@ -303,6 +305,62 @@ fn the_size_of_a_zone_with_two_rsa_sizes_is_an_upper_bound() {
     let over = SETS * 256 + public[1] - public[0];
     assert_eq!(largest.octets - served, over);
     assert!(size(256, public[0]).octets < served, "the control");
+}
+
+/// The shape of a key file: each count is that of the keys which sign, and each size is that of the
+/// longest key.
+/// Breaks: each key signs each set. The size of the first key counts.
+#[test]
+fn a_key_file_gives_the_shape_of_its_keys() {
+    let generated = |role| {
+        StoredKey::generate(
+            NewKeyAlgorithm::EcdsaP256Sha256,
+            role,
+            RolloverState::Active,
+        )
+        .unwrap()
+    };
+    let rsa = |name: &str, state| {
+        let algorithm = SigningAlgorithm::RsaSha256;
+        stored(algorithm, KeyRole::Csk, state, &rsa_key(name).pkcs8)
+    };
+    let long = rsa("rsa-4096", RolloverState::Incoming);
+    let longest = long.dnskey().public_key().len();
+    let p256 = SigningAlgorithm::EcdsaP256Sha256;
+    for (algorithm, mode, keys, expected) in [
+        (
+            p256,
+            KeyMode::Csk,
+            vec![generated(KeyRole::Csk)],
+            (1, 1, 1, 64, 64),
+        ),
+        (
+            p256,
+            KeyMode::KskZsk,
+            vec![generated(KeyRole::Ksk), generated(KeyRole::Zsk)],
+            (2, 1, 1, 64, 64),
+        ),
+        (
+            SigningAlgorithm::RsaSha256,
+            KeyMode::Csk,
+            vec![rsa("rsa-2048", RolloverState::Active), long],
+            (2, 2, 2, 512, longest),
+        ),
+    ] {
+        let apex = Name::from_text("example.test").unwrap();
+        let shape = KeyFile::new(1, &apex, algorithm, mode, keys)
+            .unwrap()
+            .shape();
+        let (keys, sign_keys, sign_rest, signature, public_key) = expected;
+        let expected = KeyShape {
+            keys,
+            sign_keys,
+            sign_rest,
+            signature,
+            public_key,
+        };
+        assert_eq!(shape, expected, "{algorithm:?}, {mode:?}");
+    }
 }
 
 /// ECDSA gives another signature each time, so a second one of the SOA is another digest.

@@ -6,6 +6,7 @@ use zone::ZoneId;
 
 use crate::command::applying::owner::Owner;
 use crate::command::journal::book::ZoneBook;
+use crate::command::signing::unsettled::Unsettled;
 use crate::command::touched::in_time;
 use crate::command::witness::book::WitnessBook;
 use crate::command::{CommandError, ConfigManager, Shut, repeat_answer};
@@ -20,6 +21,7 @@ pub(in crate::command) struct Books {
     pub(in crate::command) zones: ZoneBook,
     pub(in crate::command) witness: WitnessBook,
     pub(in crate::command) owner: Owner,
+    pub(in crate::command) unsettled: Unsettled,
 }
 
 /// What a writer takes the lock of the applier for, which says whether it goes on while a
@@ -83,6 +85,11 @@ impl<'a> Locked<'a> {
     /// The owner of a generation of this manager that changes signed zones.
     pub(in crate::command) fn owner(&self) -> &'a Owner {
         &self.turn.state().owner
+    }
+
+    /// The signed versions of this manager whose last write has no known end.
+    pub(in crate::command) fn unsettled(&self) -> &'a Unsettled {
+        &self.turn.state().unsettled
     }
 
     /// Refuse a new command or generation while one that changes signed zones is not at its end.

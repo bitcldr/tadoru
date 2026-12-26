@@ -39,6 +39,11 @@ impl Published {
         Self(ends.collect())
     }
 
+    /// Whether the zone `id` serves a version of the whole journal that the start proved.
+    pub(in crate::command) fn serves(&self, id: &ZoneId) -> bool {
+        self.0.contains_key(id)
+    }
+
     /// Whether the version that the zone `id` serves has the frame at `place`.
     pub(in crate::command) fn has(&self, id: &ZoneId, place: JournalPlace) -> bool {
         self.0

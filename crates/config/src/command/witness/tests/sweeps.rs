@@ -75,19 +75,32 @@ fn timed_with(records: &str, server: &str) -> (tempfile::TempDir, ConfigManager,
 }
 
 /// A zone clock that reads `wall`, in a directory of its own.
-pub(super) fn clock_at(wall: u64) -> (tempfile::TempDir, SharedClock) {
+pub(in crate::command) fn clock_at(wall: u64) -> (tempfile::TempDir, SharedClock) {
     clock_with(wall, tadoru_core::Clock::Synchronized)
 }
 
 /// [`clock_at`] with the verdict `gate`.
-fn clock_with(wall: u64, gate: tadoru_core::Clock) -> (tempfile::TempDir, SharedClock) {
+pub(in crate::command) fn clock_with(
+    wall: u64,
+    gate: tadoru_core::Clock,
+) -> (tempfile::TempDir, SharedClock) {
+    clock_that(gate, wall, |wall| wall)
+}
+
+/// [`clock_with`], where each sample reads what `reads` gives for `wall`.
+pub(in crate::command) fn clock_that(
+    gate: tadoru_core::Clock,
+    wall: u64,
+    reads: impl Fn(u64) -> u64 + Send + Sync + 'static,
+) -> (tempfile::TempDir, SharedClock) {
     let dir = tempfile::tempdir().unwrap();
-    let reading = Reading::new(
-        SystemTime::UNIX_EPOCH + Duration::from_secs(wall),
-        Duration::from_secs(1_000),
-    );
-    let (clock, _) = ZoneClock::start(dir.path(), reading, Reliance::Nothing);
-    let shared = SharedClock::new(clock, move || Sample::Coherent(reading), move |_| gate);
+    let reading = |wall| {
+        let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(wall);
+        Reading::new(wall, Duration::from_secs(1_000))
+    };
+    let (clock, _) = ZoneClock::start(dir.path(), reading(wall), Reliance::Nothing);
+    let sample = move || Sample::Coherent(reading(reads(wall)));
+    let shared = SharedClock::new(clock, sample, move |_| gate);
     (dir, shared)
 }
 

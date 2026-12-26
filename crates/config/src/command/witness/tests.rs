@@ -1245,7 +1245,7 @@ mod statement_places;
 mod statement_records;
 mod statement_steps;
 mod statements;
-mod sweeps;
+pub(in crate::command) mod sweeps;
 #[cfg(debug_assertions)]
 mod thaw_way_out;
 mod thaws;

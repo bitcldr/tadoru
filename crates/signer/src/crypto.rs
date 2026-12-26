@@ -80,6 +80,14 @@ impl Pair {
         }
     }
 
+    /// The octets of each signature of this key.
+    pub(crate) fn signature_len(&self) -> usize {
+        match self {
+            Self::Rsa(pair) => pair.public().modulus_len(),
+            Self::EcdsaP256(_) | Self::Ed25519(_) => 64,
+        }
+    }
+
     /// Whether `signature` is one of this key over `octets`.
     pub(crate) fn verifies(&self, octets: &[u8], signature: &[u8]) -> bool {
         let by = |algorithm: &'static dyn VerificationAlgorithm, key: &[u8]| {

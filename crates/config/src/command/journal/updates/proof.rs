@@ -301,3 +301,35 @@ impl ConfigManager {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A proven journal says that no frame is at a place only where it ends right before that place.
+    /// Breaks: a place further on, or one that the journal has, counts too. The journal is not
+    /// compared.
+    #[test]
+    fn a_journal_ends_right_before_one_place() {
+        let source = ContentDigest::new([3; 32]);
+        let end = End {
+            sequence: 4,
+            last: None,
+        };
+        let journal = [1; 16];
+        let accepted = Source::Accepted {
+            journal,
+            end,
+            source,
+        };
+        let at = |journal, sequence| JournalPlace { journal, sequence };
+        for sequence in 3..=6 {
+            let is_next = sequence == 5;
+            assert_eq!(accepted.ends_before(at(journal, sequence)), is_next);
+        }
+        assert!(!accepted.ends_before(at([2; 16], 5)));
+        for unproven in [Source::NoJournal { source }, Source::Unknown] {
+            assert!(!unproven.ends_before(at(journal, 5)));
+        }
+    }
+}

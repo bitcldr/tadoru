@@ -8,7 +8,7 @@ use zone_store::signed_zones::{SignedUnread, Which};
 
 thread_local! {
     /// The version whose header does not read on this thread.
-    pub(super) static UNREAD: Cell<Option<Which>> = const { Cell::new(None) };
+    pub(in crate::command::signing) static UNREAD: Cell<Option<Which>> = const { Cell::new(None) };
 }
 
 /// The error of the read of `which`, where a test asked for one.

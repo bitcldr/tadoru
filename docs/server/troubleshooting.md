@@ -1793,7 +1793,19 @@ the signed version stays as it is. The reason names the cause:
   again. Read the cause in the log, correct it, and restart the server. If the log says that this
   build does not know the change, start the build that made it.
 - The server state does not let the signed version take the place of the one before it, or it is at a
-  limit of its rows. The reason says why. A restart alone does not change that.
+  limit of its rows. The reason says why. A restart alone does not change that. Correct the cause,
+  then restart the server.
+- The serials of the zone are past the bound of its row. Stop the server, run
+  `tadoru zone witness reset <apex>`, then start the server.
+- Nothing proves what the journal of the zone holds. Read the cause in the log, correct it, and
+  restart the server.
+- A file of the zone changed while the server read it. Make sure that no other program writes the
+  state root, then restart the server.
+- While the server ran, a write of the row had no known end, and the row then named another version.
+  Make sure that no other program writes the state root, then restart the server.
+
+The running server does not judge the files of a stopped zone again. So the zone comes back with a
+restart, also where the cause is gone.
 
 If the server cannot prove or write the row of a signed zone in the server state, it does not start,
 and its last error names that step. No zone answers then. Make sure that the disk is healthy, then

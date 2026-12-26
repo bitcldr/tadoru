@@ -343,6 +343,17 @@ pub(in crate::command) fn crashed_after_its_frame(
     (sent.key(), row.command().clone())
 }
 
+/// The command of a change of records of example-test under `key` that is applied.
+#[cfg(debug_assertions)]
+pub(in crate::command) fn applied_change(manager: &ConfigManager, key: &str) -> CommandId {
+    let sent = submission("example-test", key, None, "op");
+    answer(manager, &sent, 200);
+    let row = manager.control.record_change_of(&sent.key()).unwrap();
+    let command = row.unwrap().command().clone();
+    assert_eq!(state_of(manager, &command), CommandState::Activated);
+    command
+}
+
 /// Settle the row of `key` and `command` as `settlement`, as another build or a hand would.
 pub(super) fn settled_by_another(
     manager: &ConfigManager,

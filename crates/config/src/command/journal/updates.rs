@@ -2867,6 +2867,9 @@ impl ZonesHandle<'_> {
         applying
             .locked()
             .end_commands(&published, UnixSeconds::new(self.manager.wall_now()));
+        if let Some(signed) = replayed.of_signed() {
+            applying.locked().unsettled().keep_start(signed);
+        }
         self.manager.record_raised(&replayed);
         self.manager.note_due_at_start(revision.value(), &operators);
         Ok(replayed)
@@ -4207,6 +4210,27 @@ impl Replayed {
     /// The source that the replay of the start proved for the barred zone `id`.
     pub(in crate::command) fn source_of(&self, id: &ZoneId) -> &Source {
         self.sources.get(id).unwrap_or(&Source::Unknown)
+    }
+
+    /// What the end of a command or of a change of records reads of the zones that a start can serve
+    /// only signed, or `None` where there is none.
+    fn of_signed(&self) -> Option<Self> {
+        if self.sources.is_empty() {
+            return None;
+        }
+        let is = |id: &ZoneId| self.sources.contains_key(id);
+        let named = |zones: &[(ZoneId, String)]| {
+            let zones = zones.iter().filter(|(id, _)| is(id));
+            zones.cloned().collect()
+        };
+        Some(Self {
+            torn: (self.torn.iter().filter(|(id, ..)| is(id)).cloned()).collect(),
+            stopped: named(&self.stopped),
+            at_files: named(&self.at_files),
+            heads: (self.heads.iter().filter(|(id, _)| is(id)).cloned()).collect(),
+            sources: self.sources.clone(),
+            ..Self::default()
+        })
     }
 
     /// The head that the replay of the start gives zone `id`, where it replayed the zone.

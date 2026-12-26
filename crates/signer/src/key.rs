@@ -129,6 +129,11 @@ impl SigningKey {
         self.pair.verifies(octets, signature)
     }
 
+    /// The octets of each signature of this key.
+    pub(crate) fn signature_len(&self) -> usize {
+        self.pair.signature_len()
+    }
+
     pub fn algorithm(&self) -> SigningAlgorithm {
         self.algorithm
     }

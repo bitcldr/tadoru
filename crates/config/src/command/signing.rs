@@ -12,5 +12,8 @@ pub(super) mod lost;
 pub(in crate::command) mod next_keys;
 mod owed;
 pub(super) mod published;
+pub(super) mod renew;
 pub(super) mod start;
+pub(super) mod unsettled;
+pub(super) mod version;
 mod walk;

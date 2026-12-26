@@ -9,6 +9,7 @@ use state::PlacedRecordChange;
 use tadoru_core::CommandId;
 
 use super::super::hooks;
+use super::after::{Recovering, Waits};
 use super::check::{Check, Settled, check};
 use crate::command::signing::guard::StartBars;
 use crate::command::{ConfigManager, Owed, Until};
@@ -42,6 +43,8 @@ struct Repair {
     zone: zone::ZoneId,
     key: state::RecordKey,
     command: CommandId,
+    /// The revision of its request, and its place.
+    at: (u64, state::JournalPlace),
 }
 
 impl crate::command::Locked<'_> {
@@ -61,8 +64,8 @@ impl crate::command::Locked<'_> {
     ///
     /// `decides` is false where the start could not tell which commands rows name: every command at
     /// `received` then waits, so the start decides and repairs nothing. The rows of a zone of `bars`
-    /// wait for the next start too: a change of a signed zone is served only with its signature, so
-    /// its answer and its command say so only after the publication.
+    /// wait for the replay: a change of a signed zone is served only with its signature, so its
+    /// answer and its command say so only after the publication.
     pub(super) fn recover_records(
         &self,
         now: i64,
@@ -119,9 +122,21 @@ impl crate::command::Locked<'_> {
         let every = self.every_zone_stopped().is_some();
         let mut held = Vec::new();
         let mut repaired = Vec::new();
-        for Repair { zone, key, command } in repair {
-            if !decides || every || stopped(&zone) || bars.of(&zone).is_some() {
+        let mut waiting = Vec::new();
+        for Repair {
+            zone,
+            key,
+            command,
+            at,
+        } in repair
+        {
+            if !decides || every || stopped(&zone) {
                 held.push((Some(zone), command));
+                continue;
+            }
+            if bars.of(&zone).is_some() {
+                // The command ends once the zone serves the journal that the check agreed with.
+                waiting.push(Recovering::new(key, command, zone, at, Waits::Repair));
                 continue;
             }
             match self
@@ -139,6 +154,9 @@ impl crate::command::Locked<'_> {
             }
         }
         recovered.repaired = repaired;
+        for row in waiting {
+            self.wait_for_the_replay(row, &mut recovered);
+        }
         for (zone, command) in held {
             self.hold_at_start(zone, &command, Until::NextStart);
             recovered.held.push(command);
@@ -228,6 +246,7 @@ impl crate::command::Locked<'_> {
                     zone: id.clone(),
                     key: row.key(),
                     command: row.command().clone(),
+                    at: (row.revision().value(), row.place()),
                 }),
                 Check::Agrees => {}
                 Check::Unread(why) => {

@@ -2,12 +2,11 @@
 //! settlement after the replay publishes the zones.
 
 use state::JournalPlace;
-use tadoru_core::CommandId;
-use tadoru_core::Revision;
+use tadoru_core::{CommandId, Revision, UnixSeconds};
 
 use super::super::hooks;
 use super::super::record_answer;
-use super::super::updates::{Head, Replayed};
+use super::super::updates::{Head, Replayed, Source};
 use super::decide::{NO_FRAME, TORN_CUT, not_in_journal};
 use super::reading::{FileOf, Reading};
 use super::settle::StartSettled;
@@ -45,6 +44,9 @@ pub(in crate::command) enum Waits {
     /// The intended journal is current, and it ends right before the place. Only a zone that the
     /// start can serve only signed waits so: a read alone does not say what the disk holds.
     NoFrame,
+    /// The row is settled and agrees with the journal, and its command stayed at `received`. Only a
+    /// zone that the start can serve only signed waits so.
+    Repair,
 }
 
 impl Recovering {
@@ -79,6 +81,10 @@ impl Recovering {
     pub(in crate::command) fn command(&self) -> &CommandId {
         &self.command
     }
+
+    pub(super) fn zone(&self) -> &zone::ZoneId {
+        &self.zone
+    }
 }
 
 impl crate::command::Locked<'_> {
@@ -90,7 +96,8 @@ impl crate::command::Locked<'_> {
     /// only where the replay cut and synced its short frame, right after the transaction before its
     /// place ([`cut_its_frame`]). The row of a zone that the start serves only signed settles
     /// `applied` where the published version has its frame, and `failed` where the replay proved
-    /// that the journal ends right before its place. Where a row settles, the replayed head of its zone goes back,
+    /// that the journal ends right before its place. A settled row of such a zone moves its command on
+    /// where the zone is published. Where a row settles, the replayed head of its zone goes back,
     /// where the replay serves the zone and no entry holds every zone, and only then its entry
     /// goes. A row that does not settle waits for the next start ([`Owed::Started`]). Gives the
     /// zones that it stops, each with the reason, which the start adds to the zones that its replay
@@ -133,10 +140,22 @@ impl crate::command::Locked<'_> {
                 Waits::Torn | Waits::NoFrame => {
                     replayed.source_of(&row.zone).ends_before(row.place)
                 }
+                Waits::Repair => published.serves(&row.zone),
             };
             if let Some(reason) = self.signing_bar(&row.zone)
                 && !is_proven()
             {
+                // The zone waits for a signature, and the version that has it ends this row.
+                if matches!(replayed.source_of(&row.zone), Source::Accepted { .. })
+                    && !replayed.stopped.iter().any(|(id, _)| *id == row.zone)
+                {
+                    tracing::warn!(
+                        command = row.command.as_str(),
+                        zone = row.zone.as_str(),
+                        "a change of records waits for the signed version that has it"
+                    );
+                    continue;
+                }
                 self.wait_again(&row, &reason);
                 continue;
             }
@@ -146,6 +165,11 @@ impl crate::command::Locked<'_> {
                 (Waits::Candidate { checksum, .. }, Some(running)) => {
                     self.settle_candidate(&row, checksum, replayed, running, now)
                 }
+                (Waits::Repair, _) => self
+                    .control
+                    .repair_record_change(&row.key, &row.command, UnixSeconds::new(now))
+                    .map(|()| StartSettled::Done)
+                    .map_err(|error| error.to_string()),
                 (Waits::Candidate { .. }, None) => Err(format!(
                     "the record of revision {revision}, which the start published, does not read"
                 )),
