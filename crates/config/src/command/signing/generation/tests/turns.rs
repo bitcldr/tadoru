@@ -115,36 +115,38 @@ fn a_save_whose_zone_moves_each_time_is_busy() {
     assert_eq!(server.state("edit"), CommandState::Activated);
 }
 
-/// Where the versions are gone after the row, against the look before it, the save ends with a refusal
-/// that its row holds. A repeat gets that refusal. The look and the row have one revision and one
-/// hold of the lock.
+/// Where the versions or the digests of the sources are gone after the row, against the look before it,
+/// the save ends with a refusal that its row holds. A repeat gets that refusal. The look and the row
+/// have one revision and one hold of the lock.
 /// Breaks: the save asks for a run with a row in the ledger. The lock goes between the two.
 #[test]
 fn a_look_that_was_wrong_ends_in_the_row() {
-    let (disk, serial) = Disk::signed();
-    let server = disk.start(T0);
-    let _hooked = Hooked;
-    let looked = Rc::new(Cell::new(0));
-    let own = Rc::clone(&looked);
-    hooks::after_each_look(move |manager, turn| {
-        assert!(manager.applier.held_for_tests());
-        let next = manager.control.next_revision().unwrap().value();
-        own.set(next);
-        turn.forgets();
-    });
-    let refused = server.edit("edit", 2, 9).unwrap_err().to_string();
-    assert!(refused.contains("were judged twice"), "{refused}");
-    let row = server.row("edit");
-    assert_eq!(row.state, CommandState::Failed);
-    assert_eq!(row.revision.unwrap().value(), looked.get());
-    assert_eq!(server.serves(), Ok(serial));
-    assert_eq!(disk.files(), (true, false));
-    hooks::clear();
-    let again = server.edit("edit", 2, 9).unwrap_err();
-    assert!(
-        matches!(again, CommandError::AlreadyFailed { .. }),
-        "{again}"
-    );
+    for walked in [usize::MAX, 0] {
+        let (disk, serial) = Disk::signed();
+        let server = disk.start(T0);
+        let _hooked = Hooked;
+        let looked = Rc::new(Cell::new(0));
+        let own = Rc::clone(&looked);
+        hooks::after_each_look(move |manager, turn| {
+            assert!(manager.applier.held_for_tests());
+            let next = manager.control.next_revision().unwrap().value();
+            own.set(next);
+            turn.forgets(walked);
+        });
+        let refused = server.edit("edit", 2, 9).unwrap_err().to_string();
+        assert!(refused.contains("were judged twice"), "{refused}");
+        let row = server.row("edit");
+        assert_eq!(row.state, CommandState::Failed);
+        assert_eq!(row.revision.unwrap().value(), looked.get());
+        assert_eq!(server.serves(), Ok(serial));
+        assert_eq!(disk.files(), (true, false));
+        hooks::clear();
+        let again = server.edit("edit", 2, 9).unwrap_err();
+        assert!(
+            matches!(again, CommandError::AlreadyFailed { .. }),
+            "{again}"
+        );
+    }
 }
 
 /// The same command comes twice, and the second one lands during the run of the first one. The first

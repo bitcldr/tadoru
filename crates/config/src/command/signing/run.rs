@@ -892,10 +892,12 @@ pub(super) mod hooks {
     }
 
     impl Hands {
-        /// For a turn that has nothing and can make nothing under the lock.
-        pub(in crate::command::signing) fn nothing_left() -> Self {
+        /// For a turn that has nothing, can make nothing under the lock, and takes the digest of a source
+        /// with at most `walked` records there.
+        pub(in crate::command::signing) fn nothing_left(walked: usize) -> Self {
             Self::with(TurnBudget {
                 records: 0,
+                walked,
                 ..TurnBudget::FULL
             })
         }

@@ -442,9 +442,10 @@ pub(in crate::command) mod hooks {
     }
 
     impl Turn<'_> {
-        /// Lose each version that the turn found, as a fault of its look does.
-        pub(in crate::command::signing) fn forgets(&self) {
-            **self.hands.borrow_mut() = Hands::nothing_left();
+        /// Lose each version that the turn found, as a fault of its look does, and the digest of each
+        /// source with more than `walked` records.
+        pub(in crate::command::signing) fn forgets(&self, walked: usize) {
+            **self.hands.borrow_mut() = Hands::nothing_left(walked);
         }
     }
 }

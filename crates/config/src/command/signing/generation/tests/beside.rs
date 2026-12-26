@@ -452,7 +452,7 @@ fn an_edit_that_asks_after_its_row_is_refused() {
     std::fs::write(root.join(RECORDS), records_at(APEX, 5, 9)).unwrap();
     std::fs::write(root.join("zz/b.txt"), "c.example\n").unwrap();
     let _hooked = Hooked;
-    hooks::after_each_look(|_, turn| turn.forgets());
+    hooks::after_each_look(|_, turn| turn.forgets(usize::MAX));
     let pass = watcher.reconcile(at(40)).unwrap();
     assert_eq!(pass.applied.len(), 1, "{pass:?}");
     let [(_, reason)] = &pass.refused[..] else {
