@@ -181,7 +181,7 @@ mod tests {
     #[test]
     fn a_change_of_keys_lands_with_what_it_changes() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         let id = |name: &str| CommandId::new(name).unwrap();
         let api = ChangeOrigin::Api {
             user: String::from("a"),
@@ -239,14 +239,15 @@ mod tests {
     #[test]
     fn a_fault_leaves_no_row_without_its_text() {
         let dir = tempfile::tempdir().unwrap();
-        let store = ControlStore::open(dir.path()).unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
         let faults = [
             ("text", "UPDATE OF changes ON commands", true),
             ("zone", "INSERT ON command_zones", false),
         ];
         for (name, write, lands) in faults {
-            store
-                .lock()
+            // The connection of the store takes no trigger.
+            rusqlite::Connection::open(dir.path().join(crate::STATE_FILE))
+                .unwrap()
                 .execute_batch(&format!(
                     "CREATE TRIGGER fault_{name} BEFORE {write}
                      BEGIN SELECT RAISE(ABORT, 'a fault, for a test'); END"
