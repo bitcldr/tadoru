@@ -1478,6 +1478,9 @@ where the ledger did not. A run again that finds it recorded is refused, because
 replays. A new cut is also refused where the zones that the next start serves after it break a rule.
 The rule can be one of a set of zones, or a check across the files, as for a remake.
 
+`zone journal remake` and `zone journal cut` refuse a zone where the serial witness does not say
+whether this server signs it. Start the server once, stop it, and run the command again.
+
 ```bash
 # Keep up to the last good frame
 tadoru zone journal cut home-arpa

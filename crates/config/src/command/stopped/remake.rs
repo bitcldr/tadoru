@@ -300,7 +300,7 @@ impl ConfigManager {
         let bar = match work {
             Work::Statement => self.statement_bar(id, served.apex()),
             Work::Remake | Work::Cut => {
-                self.bar_at(id, served.apex(), served.overrides().signing().is_some())
+                self.journal_command_bar(id, served.apex(), served.overrides().signing().is_some())
             }
         };
         if let Some(reason) = bar {

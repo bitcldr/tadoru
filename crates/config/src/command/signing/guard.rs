@@ -754,19 +754,58 @@ impl ConfigManager {
     }
 
     /// [`ConfigManager::signing_bar`] for the zone `id` at `name`, where `signed` says whether it
-    /// has a policy.
+    /// has a policy. Rows of the signing that do not read bar the zone, because nothing says then
+    /// that it is not signed.
     pub(in crate::command) fn bar_at(
         &self,
         id: &ZoneId,
         name: &Name<'_>,
         signed: bool,
     ) -> Option<String> {
+        self.known_bar(id, name, signed).unwrap_or_else(Some)
+    }
+
+    /// [`ConfigManager::bar_at`] for a cut or a remake, with the server stopped: a start is the way
+    /// out where the rows do not read.
+    pub(in crate::command) fn journal_command_bar(
+        &self,
+        id: &ZoneId,
+        name: &Name<'_>,
+        signed: bool,
+    ) -> Option<String> {
+        self.known_bar(id, name, signed).unwrap_or_else(|unread| {
+            Some(format!(
+                "{unread}. Start the server once, stop it, and run this again"
+            ))
+        })
+    }
+
+    /// The bar of the zone `id` at `name`.
+    ///
+    /// # Errors
+    ///
+    /// The reason of the bar where the rows of the signing do not read.
+    fn known_bar(
+        &self,
+        id: &ZoneId,
+        name: &Name<'_>,
+        signed: bool,
+    ) -> Result<Option<String>, String> {
         // A zone with a policy asks nothing of the store.
         let says = match signed {
             true => says_of(true, None),
-            false => self.protected().bars(name, false),
+            false => self
+                .protected_or_why()
+                .map_err(|error| {
+                    format!(
+                        "the serial witness does not say whether zone {id} at {name} is signed \
+                         ({error})"
+                    )
+                })?
+                .unwrap_or_default()
+                .bars(name, false),
         };
-        says.map(|says| barred(id, Some(name), says))
+        Ok(says.map(|says| barred(id, Some(name), says)))
     }
 
     /// Why a statement of the freeze state of the zone `id` at `name` is refused for its signing, or

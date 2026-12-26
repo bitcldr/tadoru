@@ -107,9 +107,8 @@ fn stop_at_start(dir: &tempfile::TempDir) -> Option<String> {
 
 /// `--frozen-at` at the head is taken for a signed zone whose row lies half the serial space past
 /// it, and so is a second statement over the freeze that then stands. Its thaw runs beside the
-/// server, whatever the row holds, and the report judges no serial of the source against the row. The
-/// control: an unsigned zone is refused, as before. Breaks: the bound from the head for each zone,
-/// and a report that judges the serial of the source.
+/// server, whatever the row holds, and the report says that it serves. The control: an unsigned
+/// zone is refused, as before. Break: the bound from the head for each zone.
 #[test]
 fn a_statement_of_a_signed_zone_has_no_bound_from_its_head() {
     let _open = settings::open_signing_for_tests();
@@ -130,10 +129,9 @@ fn a_statement_of_a_signed_zone_has_no_bound_from_its_head() {
 }
 
 /// The report of a statement on a signed zone gives the stop that the next start gives, word for
-/// word: a fenced row with its raise, a hold, and an unsigned zone at a name that was served signed.
-/// With a policy and a row that stops nothing, it says that the signed version serves, and no
-/// serial of the source is judged against the row. Break: a report that
-/// knows no hold.
+/// word: a fenced row with its raise, a hold, and an unsigned zone at a name that was served
+/// signed. With a policy and a row that stops nothing, it says that the signed version serves, and
+/// no serial of the source is judged against the row. Break: a report that knows no hold.
 #[test]
 fn a_statement_reports_the_next_start_of_a_signed_zone() {
     let _open = settings::open_signing_for_tests();
@@ -166,6 +164,35 @@ fn a_statement_reports_the_next_start_of_a_signed_zone() {
             }
             assert_eq!(Some(stops[0].clone()), stop_at_start(&dir), "{case}");
         }
+    }
+}
+
+/// The serial of the source of a signed zone can lie past the bound of its row, ahead of the last
+/// serial. The report judges no serial of the source, so it gives no stop. The control: an unsigned
+/// zone with that row stops for the bound. Break: a report that judges the serial of the source.
+#[test]
+fn a_statement_judges_no_serial_of_a_signed_source() {
+    let _open = settings::open_signing_for_tests();
+    let first = HEAD.wrapping_sub((1 << 31) + 10);
+    for signs in [Signs::Policy, Signs::Not] {
+        let dir = doubted(signs, first, WitnessState::Served);
+        let mut past = row(&rows_of(&dir), "example.test").unwrap().clone();
+        past.serial = Serial::new(first.wrapping_add(100));
+        let store = state::testing::witness(&state_root(&dir)).unwrap();
+        store.write_row_as_is(&past).unwrap();
+        drop(store);
+        let next = make(&dir, Stated::NotFrozen, "stated").unwrap().next;
+        if signs == Signs::Policy {
+            assert_eq!(next, NextStart::ServesSigned { frozen: false });
+            continue;
+        }
+        let NextStart::Stopped(stops) = next else {
+            panic!("{next:?}");
+        };
+        assert!(
+            stops[0].starts_with(crate::command::STOP_BOUND),
+            "{stops:?}"
+        );
     }
 }
 
@@ -246,8 +273,8 @@ fn serves_frozen(manager: ConfigManager, live: &Live) -> ConfigManager {
 }
 
 /// A start ends the statement of a signed zone or of a held one that a crash left: `failed` with no
-/// frame, and `activated` with one. It adds no frame, and it changes neither the row of the zone nor
-/// the journal. The zone is frozen then, and serves with its signature where it has a policy. A
+/// frame, and `activated` with one. It adds no frame, and it changes neither the row of the zone
+/// nor the journal. The zone is frozen then, and serves with its signature where it has a policy. A
 /// raise of another zone waits for the start, names the zone and its command, and passes after it.
 /// Break: a start that leaves each command of a signed zone.
 #[test]
@@ -294,11 +321,11 @@ fn a_start_ends_a_crashed_statement_of_a_signed_zone() {
     }
 }
 
-/// Where the sync of the journal or the write of the ledger fails at a start, the server starts, the
-/// command stays, and the zone keeps its stop. So does the statement of a zone with an open step of
-/// its signing. The refusal of a raise of another zone names the zone and its command, and the next
-/// start ends the statement. Breaks: a start that syncs nothing, one that looks at no open step, and
-/// a refusal that names the start alone.
+/// Where the sync of the journal or the write of the ledger fails at a start, the server starts,
+/// the command stays, and the zone keeps its stop. So does the statement of a zone with an open
+/// step of its signing. The refusal of a raise of another zone names the zone and its command, and
+/// the next start ends the statement. Breaks: a start that syncs nothing, one that looks at no open
+/// step, and a refusal that names the start alone.
 #[test]
 fn a_statement_that_a_start_cannot_settle_waits() {
     let _open = settings::open_signing_for_tests();
@@ -336,9 +363,9 @@ fn a_statement_that_a_start_cannot_settle_waits() {
 }
 
 /// A start counts only the frame of the statement: at its sequence, in its journal, and with the
-/// digest of its command. With another sequence or another journal in the ledger, the command waits,
-/// as each command of a signed zone. With another command, no frame is there, so it fails. Breaks: a
-/// match without each of the three.
+/// digest of its command. With another sequence or another journal in the ledger, the command
+/// waits, as each command of a signed zone. With another command, no frame is there, so it fails.
+/// Breaks: a match without each of the three.
 #[test]
 fn a_start_counts_no_other_frame_for_a_statement() {
     let _open = settings::open_signing_for_tests();
@@ -390,12 +417,13 @@ fn a_run_again_syncs_the_journal_before_it_settles() {
     }
 }
 
-/// Where the rows of the signing do not read, nothing says that no step is open. So a statement
-/// writes nothing then: the new journal of a remake that stopped stays beside the old one, and the
-/// ledger stays. The control: with rows that read and no open step, the new journal goes into place.
-/// Break: a read that failed taken for a store that protects no name.
+/// Where the rows of the signing do not read, nothing says that no step is open or that the zone is
+/// not signed. So a statement, a cut and a remake write nothing then: the new journal of a remake
+/// that stopped stays beside the old one, and the ledger stays. The control: with rows that read
+/// and no open step, the new journal goes into place. Break: a read that failed taken for a store
+/// that protects no name.
 #[test]
-fn a_statement_writes_nothing_where_the_signing_does_not_read() {
+fn a_journal_command_writes_nothing_where_the_signing_does_not_read() {
     let _open = settings::open_signing_for_tests();
     let dir = seeded_pair();
     let path = example_journal(&dir);
@@ -442,6 +470,30 @@ fn a_statement_writes_nothing_where_the_signing_does_not_read() {
     assert!(refused(decide(&dir, FROZEN)).contains("did not end"));
     assert_eq!(stands(), before);
 
+    // A cut and a remake would write the journal of a zone that can be signed.
+    let id = super::waits::example();
+    for is_cut in [true, false] {
+        let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+        FAIL_NEXT_LOOK.set(true);
+        let unread = match is_cut {
+            true => refused(manager.stopped().decide_cut(&id, None)),
+            false => refused(manager.stopped().decide_remake(&id)),
+        };
+        assert!(
+            unread.contains("does not say whether zone example-test at example.test. is signed"),
+            "{unread}"
+        );
+        assert!(unread.ends_with("Start the server once, stop it, and run this again"));
+        let apex = crate::command::signing::guard::tests::name("example.test");
+        FAIL_NEXT_LOOK.set(true);
+        let reason = manager.bar_at(&id, &apex, false).unwrap();
+        assert!(
+            reason.ends_with("(a look that fails, for a test)"),
+            "{reason}"
+        );
+        assert_eq!(stands(), before, "a cut: {is_cut}");
+    }
+
     let sql = rusqlite::Connection::open(state_root(&dir).join(state::STATE_FILE)).unwrap();
     sql.execute_batch("DELETE FROM signing_targets; DELETE FROM signing_decisions")
         .unwrap();
@@ -450,10 +502,10 @@ fn a_statement_writes_nothing_where_the_signing_does_not_read() {
     assert!(!new.exists());
 }
 
-/// After a loss of the facts of the signing, the next start holds a zone with a policy and each zone
-/// that a key file names, and it stops each primary where a key file does not say its zone. The
-/// report of a statement gives that stop, word for word, also for two such files. Breaks: a report from
-/// the rows alone, and one that lists each file.
+/// After a loss of the facts of the signing, the next start holds a zone with a policy and each
+/// zone that a key file names, and it stops each primary where a key file does not say its zone.
+/// The report of a statement gives that stop, word for word, also for two such files. Breaks: a
+/// report from the rows alone, and one that lists each file.
 #[test]
 fn a_statement_reports_the_hold_of_lost_facts() {
     let _open = settings::open_signing_for_tests();
