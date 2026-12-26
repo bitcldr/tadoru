@@ -815,6 +815,7 @@ fn a_restore_keeps_what_either_side_saw_of_the_parents() {
                 ds_ttl: Some(ttl),
                 named: &at,
                 begun: begun(boot),
+                cut: false,
             };
             store.saw_parent(&basis(store, AFTER), &look).unwrap();
         }
@@ -918,6 +919,7 @@ fn a_restore_past_the_servers_of_an_apex_marks_the_list() {
             ds_ttl: None,
             named: &named,
             begun,
+            cut: false,
         };
         store.saw_parent(&basis(store, AFTER), &look).unwrap();
     }

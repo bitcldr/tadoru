@@ -41,6 +41,7 @@ fn look<'a>(apex: &'a [u8], ds_ttl: Option<u32>, named: &'a [SocketAddr]) -> Par
         ds_ttl,
         named,
         begun: begun(None),
+        cut: false,
     }
 }
 
@@ -318,6 +319,81 @@ fn a_server_past_the_limit_marks_the_list_as_not_whole() {
     store.keep_lost(&now, &name, begun(None), None).unwrap();
     assert_eq!(rows(&store).parents[0].lost, None);
     assert!(is_stale(store.keep_lost(&now, &name, begun(None), None)));
+}
+
+/// Break: keep a list whole that a bound cut.
+#[test]
+fn a_look_that_a_bound_cut_marks_the_list_as_not_whole() {
+    let (_dir, store) = store();
+    sign(&store, "a.test");
+    let now = basis(&store, AFTER);
+    let name = apex("a.test");
+    let cut = ParentLook {
+        cut: true,
+        ..look(&name, None, &[])
+    };
+    store.saw_parent(&now, &cut).unwrap();
+    assert_eq!(rows(&store).parents[0].lost, Some(begun(None)));
+}
+
+/// Break: clear the end of the first DS wait in one write and begin the new wait in another, take
+/// back the end that another key has, or write for a zone that is not served signed.
+#[test]
+fn an_ended_first_ds_wait_is_taken_back_with_its_new_wait() {
+    let (dir, store) = store();
+    sign(&store, "a.test");
+    let now = basis(&store, AFTER);
+    let wait = SigningWait {
+        kind: WaitKind::Dnskey,
+        ..a_wait("a.test")
+    };
+    store.put_wait(&now, &wait, None, None).unwrap();
+    store
+        .end_wait(&now, &held_wait(&store), Some([1; 32]), AT)
+        .unwrap();
+    let ended = dump(&store.lock());
+
+    let other = store.withdraw_ready(&now, [2; 32], &wait, None).unwrap();
+    assert_eq!(other, None);
+    let unsigned = SigningWait {
+        kind: WaitKind::Ds,
+        ..a_wait("a.test")
+    };
+    assert!(is_stale(
+        store.withdraw_ready(&now, [1; 32], &unsigned, None)
+    ));
+    store.fail_next_write();
+    store
+        .withdraw_ready(&now, [1; 32], &wait, None)
+        .unwrap_err();
+    assert_eq!(dump(&store.lock()), ended);
+
+    // A stop between the two parts: the new wait does not land, so the end stays too. The
+    // trigger goes into the file, past the guard of the store's own connection.
+    let file = rusqlite::Connection::open(dir.path().join(sqlite_base::part::FILE)).unwrap();
+    file.execute_batch(
+        "CREATE TRIGGER no_wait BEFORE INSERT ON signing_waits
+         BEGIN SELECT RAISE(ABORT, 'a stop'); END",
+    )
+    .unwrap();
+    store
+        .withdraw_ready(&now, [1; 32], &wait, None)
+        .unwrap_err();
+    file.execute_batch("DROP TRIGGER no_wait").unwrap();
+    assert_eq!(dump(&store.lock()), ended);
+
+    let revision = store.withdraw_ready(&now, [1; 32], &wait, None).unwrap();
+    assert_eq!(rows(&store).served_signed[0].ds_ready, None);
+    let begun_again = held_wait(&store);
+    assert_eq!(Some(begun_again.revision), revision);
+    assert_eq!(begun_again.kind, WaitKind::Dnskey);
+    assert_eq!(begun_again.proved_ms, wait.proved_ms);
+    let again = store.withdraw_ready(&now, [1; 32], &wait, None).unwrap();
+    assert_eq!(again, None);
+
+    leave(&store, "a.test");
+    let now = basis(&store, AFTER);
+    assert!(is_stale(store.withdraw_ready(&now, [1; 32], &wait, None)));
 }
 
 /// Break: make a row of a parent for a mark that is not there.

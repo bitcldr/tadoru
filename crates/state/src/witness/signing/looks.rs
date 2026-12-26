@@ -107,6 +107,8 @@ pub struct ParentLook<'a> {
     pub named: &'a [SocketAddr],
     /// The wait that each sighting starts, with no time proved.
     pub begun: RunningWait,
+    /// A bound cut an address that the parent named, so `named` lacks it.
+    pub cut: bool,
 }
 
 pub(super) fn octets_of(address: IpAddr) -> Vec<u8> {
@@ -138,37 +140,52 @@ impl SerialWitness {
             decide::stands(transaction, basis)?;
             served(transaction, &wait.apex)?;
             standing(transaction, &wait.apex, wait.kind, expect)?;
-            let revision = next_revision(transaction)?;
-            transaction
-                .prepare_cached(
-                    "INSERT OR REPLACE INTO signing_waits (apex, name, kind, restore_id,
-                         key_identity, serial, needed_ms, proved_ms, boot_id, boot_ms, goal,
-                         revision)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-                )
-                .and_then(|mut statement| {
-                    statement.execute(params![
-                        wait.apex,
-                        apex_text(&wait.apex).unwrap_or_default(),
-                        wait.kind.word(),
-                        wait.restore.map(RestoreId::octets),
-                        wait.key_identity,
-                        wait.serial,
-                        column(wait.needed_ms),
-                        column(wait.proved_ms),
-                        wait.boot_id,
-                        column(wait.boot_ms),
-                        column(wait.goal),
-                        column(revision),
-                    ])
-                })
-                .map_err(|error| StoreError::failed("writing a wait", &error))?;
-            counted(transaction, "signing_waits", "waits", super::MAX_WAITS)?;
+            let revision = write_wait(transaction, wait)?;
             if let Some(ttl) = ds_ttl {
                 larger_ttl(transaction, &wait.apex, Some(ttl))?;
                 counted_parents(transaction)?;
             }
             Ok(revision)
+        })
+    }
+
+    /// Take back that the first DS wait of the apex of `wait` ended with `key`, and write `wait`,
+    /// the first DS wait that begins again, in one transaction. `expect` is as in
+    /// [`Self::put_wait`]. It gives the revision of the new row, or `None` where no first DS wait
+    /// of the apex ended with `key`, and then it writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningStale`] where the basis or the row is another one, where the apex is
+    /// not served signed, or where `wait` has another kind than [`WaitKind::Dnskey`], and
+    /// [`StoreError::SigningFull`] past [`super::MAX_WAITS`]. Each writes nothing.
+    pub fn withdraw_ready(
+        &self,
+        basis: &SigningBasis,
+        key: [u8; 32],
+        wait: &SigningWait,
+        expect: Option<&SigningWait>,
+    ) -> Result<Option<u64>, StoreError> {
+        self.signing_write(Length::Short, |transaction| {
+            decide::stands(transaction, basis)?;
+            served(transaction, &wait.apex)?;
+            if wait.kind != WaitKind::Dnskey {
+                return Err(StoreError::SigningStale {
+                    what: "kind of the wait",
+                });
+            }
+            let cleared = transaction
+                .execute(
+                    "UPDATE served_signed SET ds_ready = NULL, ds_ready_at = NULL
+                     WHERE apex = ?1 AND ds_ready = ?2",
+                    params![wait.apex, key],
+                )
+                .map_err(|error| StoreError::failed("taking back a wait that ended", &error))?;
+            if cleared == 0 {
+                return Ok(None);
+            }
+            standing(transaction, &wait.apex, wait.kind, expect)?;
+            write_wait(transaction, wait).map(Some)
         })
     }
 
@@ -216,7 +233,8 @@ impl SerialWitness {
         })
     }
 
-    /// Keep what `look` saw: the larger TTL, and each address with a wait that begins again. An
+    /// Keep what `look` saw: the larger TTL, and each address with a wait that begins again. Where
+    /// the look says that a bound cut an address, the list of the apex is marked as not whole. An
     /// address past [`MAX_SERVERS_OF_APEX`], or past [`MAX_SERVER_ROWS`] for all, is not written,
     /// and the same transaction marks the list of the apex as not whole, with the wait of `look`.
     /// Nothing ever takes a row away here.
@@ -235,7 +253,7 @@ impl SerialWitness {
             served(transaction, look.apex)?;
             larger_ttl(transaction, look.apex, look.ds_ttl)?;
             let mut total = server_rows(transaction)?;
-            let mut lost = false;
+            let mut lost = look.cut;
             for server in look.named {
                 lost |= !sighted(transaction, look.apex, *server, look.begun, &mut total)?;
             }
@@ -355,6 +373,37 @@ impl SerialWitness {
             }
         })
     }
+}
+
+/// Write the row of `wait` under a new revision, and give that number.
+fn write_wait(transaction: &Transaction<'_>, wait: &SigningWait) -> Result<u64, StoreError> {
+    let revision = next_revision(transaction)?;
+    transaction
+        .prepare_cached(
+            "INSERT OR REPLACE INTO signing_waits (apex, name, kind, restore_id,
+                 key_identity, serial, needed_ms, proved_ms, boot_id, boot_ms, goal,
+                 revision)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        )
+        .and_then(|mut statement| {
+            statement.execute(params![
+                wait.apex,
+                apex_text(&wait.apex).unwrap_or_default(),
+                wait.kind.word(),
+                wait.restore.map(RestoreId::octets),
+                wait.key_identity,
+                wait.serial,
+                column(wait.needed_ms),
+                column(wait.proved_ms),
+                wait.boot_id,
+                column(wait.boot_ms),
+                column(wait.goal),
+                column(revision),
+            ])
+        })
+        .map_err(|error| StoreError::failed("writing a wait", &error))?;
+    counted(transaction, "signing_waits", "waits", super::MAX_WAITS)?;
+    Ok(revision)
 }
 
 /// A number of a wait for its column: a number that does not fit is the largest one.
