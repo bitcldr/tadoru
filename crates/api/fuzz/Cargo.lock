@@ -656,6 +656,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 name = "file-io"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "rustix",
  "thiserror",
  "toml",
  "tracing",
@@ -1348,6 +1349,7 @@ name = "query-log"
 version = "0.1.0-alpha.6"
 dependencies = [
  "dns-proto",
+ "file-io",
  "metrics",
  "rand 0.9.5",
  "rusqlite",
@@ -1912,6 +1914,7 @@ dependencies = [
  "chacha20poly1305",
  "dns-proto",
  "exacl",
+ "file-io",
  "flate2",
  "kqueue",
  "metrics",

@@ -797,7 +797,7 @@ impl Directory {
             path: self.path.clone(),
             source,
         })?;
-        rustix::fs::fsync(&self.held).map_err(|errno| io(self.path.clone(), errno))?;
+        file_io::sync::full(&self.held).map_err(|errno| io(self.path.clone(), errno))?;
         hooks::synced(&self.path);
         Ok(())
     }

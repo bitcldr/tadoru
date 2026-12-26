@@ -37,7 +37,7 @@ pub enum Kind {
 /// and nested `/* */` comments, strings with `\"` escapes, raw strings (`r"..."`, `r#"..."#`, and
 /// the `b` and `c` forms), and char literals (`'"'`, `'\''`), and tells a char literal from a
 /// lifetime. A comment goes, and its newlines stay, so a line number is still the line of the
-/// source.
+/// source. A block comment between two words leaves a space, so they stay two words.
 pub fn lex(source: &str) -> (String, Vec<Kind>) {
     let bytes = source.as_bytes();
     let (mut flat, mut kinds) = (
@@ -75,6 +75,11 @@ pub fn lex(source: &str) -> (String, Vec<Kind>) {
                         }
                         at += 1;
                     }
+                }
+                let word = |byte: Option<&u8>| byte.is_some_and(|byte| identifier(*byte));
+                if word(flat.last()) && word(bytes.get(at)) {
+                    flat.push(b' ');
+                    kinds.push(Kind::Code);
                 }
                 continue;
             }

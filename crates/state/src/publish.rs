@@ -539,7 +539,7 @@ fn sync(path: &Path, event: Event, directory: bool) -> Result<(), PublishError> 
         false => OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
     };
     rustix::fs::open(path, flags, Mode::empty())
-        .and_then(|opened| rustix::fs::fsync(&opened))
+        .and_then(|opened| file_io::sync::full(&opened))
         .map_err(|error| disk("syncing", path, error.into()))?;
     reached(event)
 }

@@ -1497,7 +1497,7 @@ fn put_file(staged: &Staged, root: &PinnedRoot, entry: &Entry) -> Result<(), Sto
     hooks::stops::renaming(&entry.path);
     rustix::fs::renameat(&directory, temporary.as_os_str(), &directory, name)
         .map_err(|error| failed_at("putting a restored file in place", &shown, error))?;
-    rustix::fs::fsync(&directory)
+    file_io::sync::full(&directory)
         .map_err(|error| failed_at("flushing a restored file", &shown, error))
 }
 
@@ -1568,7 +1568,7 @@ fn restored_directory(root: &PinnedRoot, relative: &Path) -> Result<OwnedFd, Sto
                 AtFlags::empty(),
             )
             .map_err(|error| failed_at("setting the mode of a restored directory", &at, error))?;
-            rustix::fs::fsync(&opened).map_err(|error| {
+            file_io::sync::full(&opened).map_err(|error| {
                 failed_at("flushing a directory for a restored file", &at, error)
             })?;
         }
@@ -1580,7 +1580,7 @@ fn restored_directory(root: &PinnedRoot, relative: &Path) -> Result<OwnedFd, Sto
                 }
             })?;
         if changed {
-            rustix::fs::fsync(&next).map_err(|error| {
+            file_io::sync::full(&next).map_err(|error| {
                 failed_at("flushing a directory for a restored file", &at, error)
             })?;
         }
@@ -1785,7 +1785,7 @@ pub fn remove_pending_lists(root: &PinnedRoot) -> Result<(), StoreError> {
             }
         }
     }
-    rustix::fs::fsync(root.handle())
+    file_io::sync::full(root.handle())
         .map_err(|error| failed_at("deleting the record of owed lists", root.path(), error))
 }
 
@@ -2098,7 +2098,7 @@ fn open_directory(
 
 /// Flush the directory `directory`, which `relative` names in a refusal.
 fn flush_directory(directory: impl std::os::fd::AsFd, relative: &Path) -> Result<(), StoreError> {
-    rustix::fs::fsync(&directory)
+    file_io::sync::full(&directory)
         .map_err(|error| failed_at("flushing a directory a restore swept", relative, error))?;
     hooks::flushed(relative);
     Ok(())

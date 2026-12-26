@@ -322,7 +322,7 @@ impl Files {
         }
         if !opened.removed.is_empty() {
             // Best effort: a removal that a crash undoes leaves a file that the next start removes.
-            let _ = rustix::fs::fsync(&walk.leaf);
+            let _ = state::sync::full(&walk.leaf);
         }
         opened.held = NodeSecret::ALL.map(|secret| read(&walk, secret));
         opened
@@ -642,7 +642,7 @@ impl Files {
 
     pub(super) fn sync(&self, directory: &OwnedFd, step: Step) -> Result<(), Failed> {
         self.before(step)?;
-        rustix::fs::fsync(directory).map_err(|errno| Failed::system(step, errno))
+        state::sync::full(directory).map_err(|errno| Failed::system(step, errno))
     }
 
     #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

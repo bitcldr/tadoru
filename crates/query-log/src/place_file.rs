@@ -666,7 +666,7 @@ pub fn write_through(
         return Err(error);
     }
     hook::step(shown, Step::SyncDirectory)
-        .and_then(|()| rustix::fs::fsync(directory).map_err(std::io::Error::from))
+        .and_then(|()| file_io::sync::full(directory).map_err(std::io::Error::from))
         .map_err(|error| PlaceUnwritten {
             renamed: true,
             problem: format!(

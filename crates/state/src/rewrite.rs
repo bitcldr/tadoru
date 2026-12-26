@@ -353,7 +353,7 @@ impl Root {
         };
         step(name);
         fault(at)
-            .and_then(|()| rustix::fs::fsync(&self.handle))
+            .and_then(|()| file_io::sync::full(&self.handle))
             .map_err(|error| {
                 format!(
                     "flushing the state root after {words}: {}",

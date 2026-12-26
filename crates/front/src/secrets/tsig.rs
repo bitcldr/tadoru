@@ -350,7 +350,7 @@ impl TsigFile {
         };
         if removed {
             // Best effort: a removal that a crash undoes leaves a file that the next start removes.
-            let _ = rustix::fs::fsync(&walk.leaf);
+            let _ = state::sync::full(&walk.leaf);
         }
         Opened {
             held: self.read_in(&walk),

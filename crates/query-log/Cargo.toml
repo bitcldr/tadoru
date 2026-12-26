@@ -12,6 +12,8 @@ description = "The query log and its statistics: the log of segments in the tree
 [dependencies]
 dns-proto.workspace = true
 tadoru-core.workspace = true
+# The sync of a file or a folder that reaches the storage.
+file-io.workspace = true
 # The open of the part `query_log` of the state file, its write queue, and `StoreError`, which the
 # query log shares with the other stores.
 sqlite-base.workspace = true

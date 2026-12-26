@@ -153,7 +153,7 @@ fn write_with(
     }
     // The archive is whole on the disk. Where the flush of the folder fails, a power failure in the
     // next moment can lose its name, and the person makes the report again.
-    let _ = rustix::fs::fsync(&folder);
+    let _ = file_io::sync::full(&folder);
     Ok(())
 }
 

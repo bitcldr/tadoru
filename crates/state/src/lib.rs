@@ -45,6 +45,8 @@ pub mod rewrite;
 /// The watch of the state root for a move, for one run of a command.
 pub mod root_watch;
 mod short_read;
+/// The sync of a descriptor that reaches the storage, for a crate that does not name `file-io`.
+pub use file_io::sync;
 pub use state_file::STATE_FILE;
 /// The open of the state file at a start, before any part has a connection.
 pub mod state_file;

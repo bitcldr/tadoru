@@ -2694,7 +2694,8 @@ aging.clock is written, and the directory of the state root could not be synced,
 ```
 
 Put the state root on a file system that syncs a directory, such as ext4, XFS or Btrfs on a local
-disk, then resume.
+disk, then resume. On macOS, use a local APFS or HFS+ volume
+([Where every file lands](install.md#where-every-file-lands)).
 
 ## A record past its expiry time is still there
 

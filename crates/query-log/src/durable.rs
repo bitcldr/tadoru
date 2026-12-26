@@ -300,8 +300,8 @@ fn perform(op: Op<'_>) -> io::Result<Done> {
             fs::openat(folder, name, flags | OFlags::NONBLOCK, Mode::empty()).map(Done::File)
         }
         Op::Write(file, at, bytes) => rustix::io::pwrite(file, bytes, at).map(Done::Wrote),
-        Op::SyncData(file) => sync_data(file).map(nothing),
-        Op::Sync(file) => fs::fsync(file).map(nothing),
+        Op::SyncData(file) => file_io::sync::full_data(file).map(nothing),
+        Op::Sync(file) => file_io::sync::full(file).map(nothing),
         Op::SyncAll(folder) => sync_all(folder).map(nothing),
         Op::Cut(file, len) => fs::ftruncate(file, len).map(nothing),
         Op::Allocate(file, at, len) => allocate(file, at, len).map(nothing),
@@ -320,16 +320,6 @@ fn perform(op: Op<'_>) -> io::Result<Done> {
         }
     };
     done.map_err(io::Error::from)
-}
-
-#[cfg(any(target_os = "linux", target_os = "android"))]
-fn sync_data(file: BorrowedFd<'_>) -> rustix::io::Result<()> {
-    rustix::fs::fdatasync(file)
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "android")))]
-fn sync_data(file: BorrowedFd<'_>) -> rustix::io::Result<()> {
-    rustix::fs::fsync(file)
 }
 
 /// Sync the file system of `folder` with `syncfs`. Only Linux has it, and only Linux 5.17 and

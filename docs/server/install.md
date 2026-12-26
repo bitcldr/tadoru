@@ -1187,6 +1187,11 @@ A root must be a directory and not a symbolic link. The server refuses to start 
 with the flag of that root or in `bootstrap.toml`. A link higher up in the path is allowed, so
 the directory of `--data-dir` can be one.
 
+On macOS, put the config root and the state root on a local APFS or HFS+ volume. The server syncs its
+files with a call that empties the cache of the disk. A volume that refuses that call, as many network
+shares do, makes the write fail with an error such as `Operation not supported (os error 45)`. The
+query log is in the state root too, because `telemetry_storage = "memory"` works on Linux alone.
+
 With no flag at all, the three roots on Linux are `/etc/tadoru`, `/var/lib/tadoru` and
 `/run/tadoru`. On macOS they are `/usr/local/etc/tadoru`, `/usr/local/var/lib/tadoru` and
 `/usr/local/var/run/tadoru`. On any other system they are `./data/config`, `./data/state` and

@@ -375,7 +375,7 @@ mod os {
         if let Some(why) = hooks::flush_fails() {
             return Err(why);
         }
-        rustix::fs::fsync(root).map_err(|error| {
+        file_io::sync::full(root).map_err(|error| {
             format!(
                 "the state root was not flushed ({error}), so whether the change lasts is not known"
             )

@@ -228,7 +228,7 @@ pub fn removed(root: &PinnedRoot) -> Result<bool, StoreError> {
     // A sync where nothing went would only add a way to fail.
     if removed_any {
         let shown = path(root.path());
-        rustix::fs::fsync(root.handle()).map_err(|error| {
+        file_io::sync::full(root.handle()).map_err(|error| {
             failed_at("removing the kept list of the redactions", &shown, error)
         })?;
         reached("the list removal synced");
@@ -251,7 +251,7 @@ pub fn removed_with_no_mark(root: &PinnedRoot) -> Result<bool, StoreError> {
         Err(error) => return Err(failed(error)),
     }
     before_the_sync(root)
-        .and_then(|()| rustix::fs::fsync(root.handle()))
+        .and_then(|()| file_io::sync::full(root.handle()))
         .map_err(failed)?;
     removed(root)
 }
@@ -273,7 +273,7 @@ pub(super) fn finished(root: &PinnedRoot) -> Result<Option<String>, StoreError> 
     }
     super::hooks::stops::abort_at("finished:unlinked");
     before_the_sync(root)
-        .and_then(|()| rustix::fs::fsync(root.handle()))
+        .and_then(|()| file_io::sync::full(root.handle()))
         .map_err(failed)?;
     reached("the mark removal synced");
     hooks::stops::reached(hooks::stops::MARK_GONE)?;

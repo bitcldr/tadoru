@@ -499,7 +499,7 @@ pub fn restore_built(build: Build, ledger: &Path) -> Result<Built, StateFileErro
         rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::CLOEXEC,
         rustix::fs::Mode::empty(),
     )
-    .and_then(|directory| rustix::fs::fsync(&directory))
+    .and_then(|directory| file_io::sync::full(&directory))
     .map_err(|error| {
         StoreError::failed(
             "syncing the target of a build",

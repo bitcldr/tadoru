@@ -884,7 +884,7 @@ impl Partial {
         .map_err(|error| failed_at("publishing the archive", &self.archive, error))?;
         self.published = true;
         let synced = rustix::fs::openat(&self.archive_folder, ".", FOLDER, Mode::empty())
-            .and_then(rustix::fs::fsync);
+            .and_then(file_io::sync::full);
         synced
             .map_err(|error| failed_at("flushing the folder of the archive", &self.archive, error))
     }

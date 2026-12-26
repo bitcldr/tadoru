@@ -981,7 +981,7 @@ impl Locked {
                         let _ =
                             rustix::fs::unlinkat(&walk.store, serial.as_str(), AtFlags::REMOVEDIR);
                     }
-                    let _ = rustix::fs::fsync(&walk.store);
+                    let _ = state::sync::full(&walk.store);
                 }
                 return Err(written
                     .err()
@@ -2525,7 +2525,7 @@ impl Shared {
 
     fn sync(&self, directory: &OwnedFd, path: &Path, step: Step) -> Result<(), StoreError> {
         self.before(step)?;
-        rustix::fs::fsync(directory).map_err(|errno| StoreError::system(step, path, errno))
+        state::sync::full(directory).map_err(|errno| StoreError::system(step, path, errno))
     }
 
     #[cfg(test)]

@@ -561,7 +561,7 @@ fn written(root: &PinnedRoot, text: &str) -> Result<(), StoreError> {
     .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
     super::hooks::stops::abort_at("mark:renamed");
     super::kept_list::before_the_sync(root)
-        .and_then(|()| rustix::fs::fsync(root.handle()))
+        .and_then(|()| file_io::sync::full(root.handle()))
         .map_err(|error| failed_at("marking a restore as started", &shown, error))?;
     super::kept_list::reached("the mark synced");
     super::hooks::stops::abort_at("mark:synced");
@@ -589,7 +589,7 @@ pub fn partial_removed(root: &PinnedRoot) -> Result<bool, StoreError> {
         Err(rustix::io::Errno::NOENT) => return Ok(false),
         Err(error) => return Err(failed_at("removing a leftover mark", &shown, error)),
     }
-    rustix::fs::fsync(root.handle())
+    file_io::sync::full(root.handle())
         .map_err(|error| failed_at("removing a leftover mark", &shown, error))?;
     Ok(true)
 }

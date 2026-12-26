@@ -1046,6 +1046,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 name = "file-io"
 version = "0.1.0-alpha.6"
 dependencies = [
+ "rustix",
  "tempfile",
  "thiserror",
  "toml",
@@ -2193,6 +2194,7 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "bytes",
  "dns-proto",
+ "file-io",
  "metrics",
  "metrics-exporter-prometheus",
  "rand 0.9.5",
@@ -2934,6 +2936,7 @@ dependencies = [
  "dhat",
  "dns-proto",
  "exacl",
+ "file-io",
  "flate2",
  "kqueue",
  "metrics",

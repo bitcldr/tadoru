@@ -35,6 +35,8 @@ serde_json.workspace = true
 # a failure leaves the state root untouched.
 tempfile.workspace = true
 tadoru-core.workspace = true
+# The sync of a file or a directory that reaches the storage, which `front` takes through here.
+file-io.workspace = true
 # The open and the migration of a database file, and `StoreError`, which `state` shares with the
 # query log.
 sqlite-base.workspace = true

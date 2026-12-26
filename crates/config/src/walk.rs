@@ -549,7 +549,7 @@ mod os {
     /// Flush the entries of a directory, and warn where that fails: the change is made, and the
     /// flush decides only whether a power failure in the next moment loses it.
     fn flush(directory: &OwnedFd, shown: &Path) {
-        if let Err(errno) = rustix::fs::fsync(directory) {
+        if let Err(errno) = file_io::sync::full(directory) {
             tracing::warn!(
                 directory = %shown.display(),
                 error = %std::io::Error::from(errno),
@@ -1166,7 +1166,7 @@ mod os {
         pub(crate) fn sync(&self) -> Result<(), Refused> {
             let synced = match hooks::sync_fails() {
                 true => Err(Errno::IO),
-                false => rustix::fs::fsync(&self.held),
+                false => file_io::sync::full(&self.held),
             };
             synced.map_err(|errno| io(&self.shown, errno))
         }

@@ -237,7 +237,7 @@ pub(crate) fn rewrite_spec(root: &Root, spec: &Spec, look: &Look) -> Result<Rewr
     fault(Fault::SyncOutput)
         .and_then(|()| {
             step("sync-output");
-            rustix::fs::fsync(&copy.handle)
+            file_io::sync::full(&copy.handle)
         })
         .map_err(|error| {
             same(format!(
