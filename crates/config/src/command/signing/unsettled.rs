@@ -8,11 +8,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::keys::{KeyWork, Stage};
-use crate::command::journal::updates::{JournalEnd, Replayed};
+use crate::command::journal::updates::{Append, Frame, JournalEnd, OpenJournal, Replayed};
 use crate::command::seams::DoubtShare;
-use state::WitnessRow;
+use crate::command::zone_files::room::Carried;
+use state::{JournalPlace, SignedServe, WitnessRow};
 use tadoru_core::CommandId;
+use zone::journal::Transaction;
 use zone::{Zone, ZoneId};
+use zone_store::journal::{Before, Encoded};
 
 use super::admission::Room;
 use super::version::NamedFile;
@@ -31,8 +34,7 @@ pub(super) enum Open {
     /// A change of its keys is not at its end.
     Keys(Arc<KeyWork>),
     /// An update of the zone wrote its frame or can have written it, and its version is not served.
-    /// The frame decides, so the row alone says nothing. Only a start ends it, which reads the
-    /// journal again.
+    /// The frame decides, so the row says nothing before the frame is on the disk.
     Journal(Arc<JournalWork>),
 }
 
@@ -41,7 +43,58 @@ pub(super) struct JournalWork {
     pub(super) version: Arc<Zone>,
     /// The zone that serves.
     pub(super) source: Arc<Zone>,
+    pub(super) command: CommandId,
+    pub(super) file: Arc<NamedFile>,
+    /// The row that it was made on.
+    pub(super) base: Option<WitnessRow>,
+    pub(super) serve: SignedServe,
+    pub(super) place: JournalPlace,
+    pub(super) frame: Frame,
+    pub(super) carried: Carried,
+    /// The revision that serves. No other one comes beside this work.
+    pub(super) revision: u64,
+    pub(super) now: i64,
+    pub(super) journal: Mutex<Written>,
     pub(super) _room: Option<Room>,
+}
+
+/// The journal that an update appends its frame to.
+pub(super) struct Written {
+    pub(super) journal: OpenJournal,
+    /// Where it stood before the append.
+    pub(super) before: Before,
+    /// The digest of the journal with the frame. `None` until the append and its sync passed.
+    pub(super) history: Option<[u8; 32]>,
+}
+
+impl Written {
+    pub(super) fn of(journal: OpenJournal) -> Self {
+        Self {
+            before: journal.end(),
+            journal,
+            history: None,
+        }
+    }
+}
+
+impl JournalWork {
+    /// Append the frame. An error, or no return, leaves it not known whether the disk has it.
+    pub(super) fn append(
+        &self,
+        transactions: &[Transaction],
+        encoded: Encoded,
+    ) -> Result<(), Append> {
+        let mut written = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+        let (_, history) = written.journal.append_signed(transactions, encoded)?;
+        written.history = Some(history);
+        Ok(())
+    }
+
+    /// Whether the frame is on the disk for sure.
+    pub(super) fn has_frame(&self) -> bool {
+        let written = self.journal.lock().unwrap_or_else(PoisonError::into_inner);
+        written.history.is_some()
+    }
 }
 
 impl std::fmt::Debug for JournalWork {

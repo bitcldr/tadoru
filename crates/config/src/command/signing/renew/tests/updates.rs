@@ -180,6 +180,30 @@ fn stops(change: &str, when: &str) -> String {
     )
 }
 
+/// A trigger that makes the store refuse each move of a row.
+const NO_ROW: &str = "CREATE TRIGGER no_row BEFORE UPDATE ON witness \
+     BEGIN SELECT RAISE(ABORT, 'a store that fails for a test'); END;";
+
+/// Run `sql` on the state file, as another program does.
+fn state(fixture: &Fixture, sql: &str) {
+    let state = rusqlite::Connection::open(fixture.root().join(state::STATE_FILE)).unwrap();
+    state.execute_batch(sql).unwrap();
+}
+
+/// Send the update `b`, whose row the store refuses from the look before the append on.
+fn send_with_no_row(server: &Updated, fixture: &Fixture) -> Done {
+    server.send_by("b", 9, &|| {
+        state(fixture, NO_ROW);
+        Some(server.shares.one())
+    })
+}
+
+/// How many transactions the journal of the zone has.
+fn frames(fixture: &Fixture) -> usize {
+    let journal = std::fs::read(fixture.root().join("zones/example-test/updates.jnl")).unwrap();
+    zone::journal::outline(&journal).unwrap().frames.len()
+}
+
 fn is_not_known(done: &Done) -> bool {
     matches!(done, Err(UpdateFailed::NotKnown { .. }))
 }
@@ -254,15 +278,17 @@ fn an_update_serves_signed_when_its_client_hears_it() {
 }
 
 /// A stop at each step. Up to the frame, a restart gives the zone without the update. From the frame
-/// on it gives the zone with it, once it is signed. In the process that goes on, no later update hears
-/// SERVFAIL while the result is not known.
-/// Breaks: the entry comes after the frame. An update after it goes on. The doubt ends with the panic.
+/// on it gives the zone with it, once it is signed. In the process that goes on, the next update ends
+/// it first, so each of them has one frame.
+/// Breaks: the entry comes after the frame. The doubt ends with the panic. A frame whose append
+/// returned is taken back. A later turn appends again.
 #[test]
-fn a_stop_at_each_step_of_an_update_is_settled_by_the_next_start() {
+fn a_stop_at_each_step_of_an_update_is_settled_by_the_next_turn_or_start() {
     for step in [Step::Version, Step::Frame, Step::Row, Step::Served] {
         for goes_on in [true, false] {
             let (fixture, keys, serial) = signed();
             let server = Updated::of(&fixture, &keys);
+            let earlier = frames(&fixture);
             STOP_AFTER.set(Some(step));
             let stopped = catch_unwind(AssertUnwindSafe(|| server.send("b", 9)));
             assert!(stopped.is_err(), "{step:?}");
@@ -270,11 +296,18 @@ fn a_stop_at_each_step_of_an_update_is_settled_by_the_next_start() {
             if goes_on {
                 assert_eq!(server.shares.is_in_doubt(), has_frame, "{step:?}");
                 let next = server.send("c", 9);
-                match has_frame {
-                    true => assert!(is_not_known(&next), "{step:?}: {next:?}"),
-                    false => assert!(matches!(next, Ok(UpdateDone::Applied)), "{next:?}"),
+                assert!(
+                    matches!(next, Ok(UpdateDone::Applied)),
+                    "{step:?}: {next:?}"
+                );
+                assert_eq!(server.has("b"), has_frame, "{step:?}");
+                if has_frame {
+                    assert_eq!(server.state("b"), CommandState::Activated, "{step:?}");
                 }
-                assert_eq!(server.is_unsettled().is_some(), has_frame, "{step:?}");
+                assert!(!server.shares.is_in_doubt(), "{step:?}");
+                assert_eq!(server.is_unsettled(), None, "{step:?}");
+                let new = usize::from(has_frame) + 1;
+                assert_eq!(frames(&fixture), earlier + new, "{step:?}");
             }
             drop(server);
 
@@ -285,7 +318,7 @@ fn a_stop_at_each_step_of_an_update_is_settled_by_the_next_start() {
                 "{step:?}: {renewed:?}"
             );
             assert_eq!(server.has("b"), has_frame, "{step:?}");
-            assert_eq!(server.has("c"), !has_frame && goes_on, "{step:?}");
+            assert_eq!(server.has("c"), goes_on, "{step:?}");
             let state = match has_frame {
                 true => CommandState::Activated,
                 false => CommandState::Failed,
@@ -304,90 +337,232 @@ fn a_stop_at_each_step_of_an_update_is_settled_by_the_next_start() {
     }
 }
 
-/// An append that failed says nothing of the disk: the client gets no answer, the zone serves what it
-/// served, and no update and no renewal goes on until a restart. The restart asks the journal.
-/// Breaks: a failed append hears SERVFAIL. A cut hides the frame. A renewal or a save goes on. The
-/// zone is not named as unsettled, or the view of the zones is not built again.
+/// An append that failed says nothing of the disk, so the server takes the frame back. Where that
+/// works at once, the client hears SERVFAIL. Else it hears nothing, and no update, no renewal and no
+/// save goes on until a later turn takes the frame back. A start asks the journal.
+/// Breaks: a failed append hears SERVFAIL before the proof. A take-back that failed counts as done.
+/// The doubt ends before the proof. A renewal or a save goes on. The zone is not named as unsettled,
+/// or the view of the zones is not built again. A frame stays.
 #[test]
-fn an_append_that_failed_is_settled_by_the_next_start() {
+fn an_append_that_failed_is_taken_back() {
+    let note = |name| crate::command::tests::command(name, replace("server.toml", "# a note\n"));
     for (case, is_there) in [("write", false), ("torn", false), ("sync", true)] {
-        let (fixture, keys, serial) = signed();
-        let server = Updated::of(&fixture, &keys);
-        match case {
-            "write" => FAIL_NEXT_APPEND.set(true),
-            "torn" => {
-                TEAR_NEXT_APPEND.set(true);
-                KEEP_NEXT_TAIL.set(true);
+        for fails in [0, 1, 2, 3] {
+            let says = (case, fails);
+            let (fixture, keys, serial) = signed();
+            let server = Updated::of(&fixture, &keys);
+            let earlier = frames(&fixture);
+            match case {
+                "write" => FAIL_NEXT_APPEND.set(true),
+                "torn" => {
+                    TEAR_NEXT_APPEND.set(true);
+                    KEEP_NEXT_TAIL.set(true);
+                }
+                _ => FAIL_NEXT_SYNC.set(true),
             }
-            _ => FAIL_NEXT_SYNC.set(true),
-        }
-        let done = server.send("b", 9);
-        KEEP_NEXT_TAIL.set(false);
-        assert!(is_not_known(&done), "{case}: {done:?}");
-        assert_eq!(server.run.serves(), Ok(serial), "{case}");
-        let reason = server.is_unsettled().unwrap();
-        assert!(
-            reason.contains("then restart the server"),
-            "{case}: {reason}"
-        );
-        assert!(is_not_known(&server.send("c", 9)), "{case}");
-        let renewed = server.run.renew(T0 + 20 * DAY);
-        assert!(matches!(renewed, Renewed::Waits(_)), "{case}: {renewed:?}");
-        assert_eq!(server.state("b"), CommandState::Received, "{case}");
-        // A generation would read the journal of the zone.
-        let note = crate::command::tests::command("note", replace("server.toml", "# a note\n"));
-        let saved = (server.run.manager).submit(note, UnixSeconds::new(NOW + 80));
-        assert!(saved.is_err(), "{case}: {saved:?}");
-        drop(server);
+            // One of the three calls of the take-back fails. The first one leaves the frame for a start.
+            let fail = |at: usize| {
+                let at = if fails == 3 { 0 } else { at };
+                RETRACT_FAILS_AT.set((fails > 0).then_some(at));
+            };
+            fail(0);
+            let done = server.send("b", 9);
+            KEEP_NEXT_TAIL.set(false);
+            assert_eq!(server.run.serves(), Ok(serial), "{says:?}");
+            if fails == 0 {
+                assert!(!is_not_known(&done), "{says:?}: {done:?}");
+                let code = done.unwrap_err().rcode();
+                assert_eq!(code, dns_proto::Rcode::SERVFAIL, "{says:?}");
+            } else {
+                assert!(is_not_known(&done), "{says:?}: {done:?}");
+                let reason = server.is_unsettled().unwrap();
+                assert!(reason.contains("tries again"), "{says:?}: {reason}");
+                fail(1);
+                assert!(is_not_known(&server.send("c", 9)), "{says:?}");
+                fail(2);
+                let renewed = server.run.renew(T0 + 20 * DAY);
+                assert!(
+                    matches!(renewed, Renewed::Waits(_)),
+                    "{says:?}: {renewed:?}"
+                );
+                assert_eq!(server.state("b"), CommandState::Received, "{says:?}");
+                assert!(server.shares.is_in_doubt(), "{says:?}");
+                // A generation would read the journal of the zone.
+                fail(0);
+                let saved = (server.run.manager).submit(note("n1"), UnixSeconds::new(NOW + 80));
+                assert!(saved.is_err(), "{says:?}: {saved:?}");
+            }
+            // The timer, the next save, or no turn ends it.
+            match fails {
+                1 => server
+                    .run
+                    .manager
+                    .zones()
+                    .signing()
+                    .settle_open(UnixSeconds::new(NOW + 81)),
+                2 => {
+                    let saved = (server.run.manager).submit(note("n2"), UnixSeconds::new(NOW + 81));
+                    assert!(saved.is_ok(), "{says:?}: {saved:?}");
+                }
+                _ => {}
+            }
+            if fails < 3 {
+                assert_eq!(server.state("b"), CommandState::Failed, "{says:?}");
+                assert!(!server.shares.is_in_doubt(), "{says:?}");
+                assert_eq!(server.is_unsettled(), None, "{says:?}");
+                assert_eq!(frames(&fixture), earlier, "{says:?}");
+                assert_eq!(fixture.files(), (true, false), "{says:?}");
+                let done = server.send("e", 9);
+                assert!(
+                    matches!(done, Ok(UpdateDone::Applied)),
+                    "{says:?}: {done:?}"
+                );
+                assert_eq!(frames(&fixture), earlier + 1, "{says:?}");
+                assert_eq!(server.run.serves(), Ok(serial + 1), "{says:?}");
+            }
+            drop(server);
 
-        let server = Updated::of(&fixture, &keys);
-        server.run.renew(T0);
-        assert_eq!(server.has("b"), is_there, "{case}");
-        assert_eq!(server.is_unsettled(), None, "{case}");
-        assert!(!server.shares.is_in_doubt(), "{case}");
-        let done = server.send("d", 9);
-        assert!(matches!(done, Ok(UpdateDone::Applied)), "{case}: {done:?}");
-        assert!(server.run.serves().unwrap() > serial, "{case}");
+            let server = Updated::of(&fixture, &keys);
+            server.run.renew(T0);
+            assert_eq!(server.has("b"), is_there && fails == 3, "{says:?}");
+            assert_eq!(server.has("e"), fails < 3, "{says:?}");
+            assert_eq!(server.is_unsettled(), None, "{says:?}");
+            assert!(!server.shares.is_in_doubt(), "{says:?}");
+            let done = server.send("d", 9);
+            assert!(
+                matches!(done, Ok(UpdateDone::Applied)),
+                "{says:?}: {done:?}"
+            );
+        }
     }
 }
 
-/// A row that failed after the frame leaves the update with no known end, whether it landed or not.
-/// Breaks: the zone serves the version. The update hears SERVFAIL. The open work prints its records.
+/// A row whose write gave an error is proven in the same turn: one that is there serves, and one that
+/// is not is written again. The client hears NOERROR, and the journal has one frame.
+/// Breaks: the error alone decides. The frame is written again.
 #[test]
-fn a_row_that_failed_after_the_frame_waits_for_a_start() {
+fn a_row_that_failed_once_is_settled_in_its_turn() {
     for landed in [true, false] {
         let (fixture, keys, serial) = signed();
         let server = Updated::of(&fixture, &keys);
+        let earlier = frames(&fixture);
         server.run.store(|store| match landed {
             true => store.fail_next_write_after_commit(),
             false => store.fail_next_write(),
         });
         let done = server.send("b", 9);
-        assert!(is_not_known(&done), "{landed}: {done:?}");
-        assert_eq!(server.run.serves(), Ok(serial), "{landed}");
-        assert!(server.is_unsettled().is_some(), "{landed}");
-        assert!(is_not_known(&server.send("c", 9)), "{landed}");
-        let open = format!(
-            "{:?}",
-            server
-                .run
-                .manager
-                .hold_for(Purpose::Read)
-                .unwrap()
-                .locked()
-                .unsettled()
-                .of(&id())
+        assert!(
+            matches!(done, Ok(UpdateDone::Applied)),
+            "{landed}: {done:?}"
         );
-        assert!(open.contains("JournalWork") && open.len() < 200, "{open}");
-        drop(server);
-
-        let server = Updated::of(&fixture, &keys);
-        server.run.renew(T0);
-        assert!(server.has("b"), "{landed}");
         assert_eq!(server.run.serves(), Ok(serial + 1), "{landed}");
+        assert_eq!(fixture.serial(), serial + 1, "{landed}");
         assert_eq!(server.state("b"), CommandState::Activated, "{landed}");
         assert_eq!(server.is_unsettled(), None, "{landed}");
+        assert!(!server.shares.is_in_doubt(), "{landed}");
+        assert_eq!(frames(&fixture), earlier + 1, "{landed}");
     }
+}
+
+/// A row that the store refuses after the frame leaves the update with no known end. Once the store
+/// takes it, a later turn serves the version, also where the ledger refuses the end at first. A
+/// restart in place of that turn serves it too.
+/// Breaks: the update hears SERVFAIL. The frame is taken back. The zone serves the version with no
+/// row. The version counts twice in the room of the set. The open work prints its records.
+#[test]
+fn a_row_that_is_refused_after_the_frame_is_written_by_a_later_turn() {
+    for case in ["turn", "ledger", "start"] {
+        let (fixture, keys, serial) = signed();
+        let server = Updated::of(&fixture, &keys);
+        let earlier = frames(&fixture);
+        let done = send_with_no_row(&server, &fixture);
+        assert!(is_not_known(&done), "{case}: {done:?}");
+        assert!(is_not_known(&server.send("c", 9)), "{case}");
+        assert_eq!(server.run.serves(), Ok(serial), "{case}");
+        assert_eq!(fixture.serial(), serial, "{case}");
+        assert!(server.is_unsettled().is_some(), "{case}");
+        assert!(server.shares.is_in_doubt(), "{case}");
+        let open = {
+            let held = server.run.manager.hold_for(Purpose::Read).unwrap();
+            format!("{:?}", held.locked().unsettled().of(&id()))
+        };
+        assert!(open.contains("JournalWork") && open.len() < 200, "{open}");
+        state(&fixture, "DROP TRIGGER no_row");
+        let settle = |at| {
+            let signing = server.run.manager.zones().signing();
+            signing.settle_open(UnixSeconds::new(NOW + at));
+        };
+        match case {
+            "turn" => {
+                // The set has room for the version once.
+                let reserve = server.run.live.record_reserve();
+                let served = server.run.zone().served_count();
+                assert!(reserve.pending() > 0);
+                reserve.set(zone::MAX_SET_RECORDS - served - reserve.pending());
+                settle(80);
+                assert_eq!(reserve.pending(), 0);
+                reserve.set(0);
+            }
+            "ledger" => {
+                server.ledger(&stops("UPDATE OF state", "TRUE"));
+                settle(80);
+                assert!(server.has("b") && server.shares.is_in_doubt());
+                assert_eq!(server.is_unsettled(), None);
+                server.ledger("DROP TRIGGER stops_b");
+                settle(90);
+            }
+            _ => {}
+        }
+        let server = match case {
+            "start" => {
+                drop(server);
+                let server = Updated::of(&fixture, &keys);
+                server.run.renew(T0);
+                server
+            }
+            _ => server,
+        };
+        assert!(server.has("b") && !server.has("c"), "{case}");
+        assert_eq!(server.run.serves(), Ok(serial + 1), "{case}");
+        assert_eq!(fixture.serial(), serial + 1, "{case}");
+        assert_eq!(server.state("b"), CommandState::Activated, "{case}");
+        assert_eq!(server.is_unsettled(), None, "{case}");
+        assert!(!server.shares.is_in_doubt(), "{case}");
+        assert_eq!(frames(&fixture), earlier + 1, "{case}");
+        let done = server.send("d", 9);
+        assert!(matches!(done, Ok(UpdateDone::Applied)), "{case}: {done:?}");
+    }
+}
+
+/// A row that this server did not write stops the zone. The update keeps no known end, so no client
+/// hears SERVFAIL for one and no save goes on. The start says what the zone has then.
+/// Breaks: the row is written over. The doubt or the work ends with the stop. A later turn takes the
+/// stopped zone for its own.
+#[test]
+fn another_row_after_the_frame_stops_the_zone() {
+    let (fixture, keys, serial) = signed();
+    let server = Updated::of(&fixture, &keys);
+    let done = send_with_no_row(&server, &fixture);
+    assert!(is_not_known(&done), "{done:?}");
+    let other = "DROP TRIGGER no_row; UPDATE witness SET serial = serial + 7";
+    state(&fixture, other);
+    for name in ["c", "d"] {
+        assert!(is_not_known(&server.send(name, 9)), "{name}");
+        let zone = server.run.zone();
+        let reason = zone.explicit_stop().unwrap();
+        assert!(reason.contains("restart the server"), "{reason}");
+        assert_eq!(fixture.serial(), serial + 7, "{name}");
+        assert!(server.shares.is_in_doubt(), "{name}");
+        assert_eq!(server.state("b"), CommandState::Received, "{name}");
+    }
+    // The stop stands also where the row is the old one again.
+    state(&fixture, "UPDATE witness SET serial = serial - 7");
+    assert!(is_not_known(&server.send("e", 9)));
+    assert!(server.run.zone().explicit_stop().is_some());
+    assert_eq!(fixture.serial(), serial);
+    let note = crate::command::tests::command("note", replace("server.toml", "# a note\n"));
+    let saved = (server.run.manager).submit(note, UnixSeconds::new(NOW + 80));
+    assert!(saved.is_err(), "{saved:?}");
 }
 
 /// A ledger that does not take the end of a served update leaves it with no answer. The next update

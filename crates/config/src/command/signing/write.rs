@@ -6,11 +6,12 @@
 //! start deletes. After it, the next start goes on with the same version or signs the source again.
 //!
 //! A client hears NOERROR only after the ledger has the end of the command, and SERVFAIL only where a
-//! restart gives the zone without the update. In between it hears nothing.
+//! restart gives the zone without the update. In between it hears nothing, and the server tries the
+//! end again at each next write of the zone and each minute.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use dns_proto::Rcode;
 use settings::live::{Live, Snapshot};
@@ -21,10 +22,10 @@ use zone::signed_file::Change;
 use zone::{MoveStep, SerialScheme, Zone, ZoneId};
 
 use super::guard::{Candidate, StartBars};
-use super::renew::{End, Filed, NotRenewed, not_made, refused, waits};
+use super::renew::{End, NotRenewed, not_made, refused, waits};
 use super::run::{Hands, Outcome, RunInput, SizeKey, SourceKey};
 use super::turn::Turn;
-use super::unsettled::{JournalWork, Open};
+use super::unsettled::{JournalWork, Open, Written};
 use super::version::{NewVersion, Sources};
 use crate::command::journal::updates::{
     Append, Bound, Frame, Held, JournalEnd, UpdateDone, UpdateFailed, journal_digest,
@@ -34,6 +35,10 @@ use crate::command::witness::lists::PublishedAs;
 use crate::command::witness::system_time;
 use crate::command::zone_files::room::Carried;
 use crate::command::{Command, CommandError, ConfigManager, Locked};
+
+mod again;
+
+use again::not_known;
 
 #[cfg(test)]
 pub(super) mod hooks;
@@ -89,12 +94,9 @@ const TOO_LARGE: &str = "its signatures need more work than an update can do at 
 impl From<End> for UpdateFailed {
     /// Nothing of the update is written.
     fn from(end: End) -> Self {
-        let why = match end {
-            End::Refused(why) => why.to_string(),
-            End::Waits(why) => why,
-        };
         Self::failed(format!(
-            "the zone has no new signed version, so the update is not in the zone: {why}"
+            "the zone has no new signed version, so the update is not in the zone: {}",
+            end.why()
         ))
     }
 }
@@ -142,7 +144,7 @@ impl Locked<'_> {
         let Some(clock) = self.signing_clock.get() else {
             return Err(End::Refused(NotRenewed::ClockStopped).into());
         };
-        let mut journal = match write.journal {
+        let journal = match write.journal {
             Bound::Journal(journal) => journal,
             Bound::None => self.made_journal(id, write.published.revision.value())?,
         };
@@ -262,20 +264,30 @@ impl Locked<'_> {
             ));
         };
         self.unsettled().doubt(&write.command.id, doubt);
-        let work = JournalWork {
+        let work = Arc::new(JournalWork {
             version: Arc::clone(&version.zone),
             source: Arc::clone(&read.zone),
+            command: write.command.id.clone(),
+            file,
+            base: read.row,
+            serve,
+            place,
+            frame,
+            carried: write.carried,
+            revision: write.published.revision.value(),
+            now: write.now,
+            journal: Mutex::new(Written::of(journal)),
             _room: version.room.take(),
-        };
+        });
         // It stands before the write, so no way out of the write loses it, a panic neither.
-        self.owe(id, Some(Open::Journal(Arc::new(work))));
+        self.owe(id, Some(Open::Journal(Arc::clone(&work))));
         let mut wrote = false;
         let appended = self.signing_time(clock, newest_inception, &[version.at], |last| {
             if !version.times.hold_at(last.wall()) {
                 return refused(NotRenewed::NotMade(super::version::NotMade::Times));
             }
-            match journal.append_signed(&transactions, encoded) {
-                Ok(appended) => Ok(appended),
+            match work.append(&transactions, encoded) {
+                Ok(()) => Ok(()),
                 Err(Append::Refused(reason)) => waits(reason),
                 Err(Append::Io { reason, .. }) => {
                     wrote = true;
@@ -283,49 +295,24 @@ impl Locked<'_> {
                 }
             }
         });
-        let (place, history) = match appended {
-            Ok(appended) => appended,
-            Err(end) if !wrote => {
+        if let Err(end) = appended {
+            if !wrote {
                 self.owe(id, None);
                 self.unsettled().end_doubt(&write.command.id);
                 self.discard_prepared(id, (version.id, &version.made));
                 return Err(end.into());
             }
-            Err(end) => return Err(not_known(id, "its frame", end)),
-        };
+            let why = end.why();
+            return Err(match self.take_back(id, &work) {
+                Ok(()) => End::Waits(why).into(),
+                Err(later) => not_known(id, &format!("{why}. {}", later.why())),
+            });
+        }
         hooks::after(hooks::Step::Frame);
-        let served = self.on_store(read.active, |store, basis| {
-            store.serve_signed(std::slice::from_ref(&serve), basis, now)
-        });
-        if let Err(error) = served {
-            return Err(not_known(id, "its row", error.into()));
+        if let Err(end) = self.serve_work(live, id, &work, Some((zones, emptied))) {
+            return Err(not_known(id, &end.why()));
         }
-        hooks::after(hooks::Step::Row);
-        // The version serves in each case, because its row names it. A file that is lost or waits for
-        // its name is open work, which the next renewal ends.
-        let filed = self.rename_next(&version.zone, &file);
-        if matches!(filed, Ok(Filed::Named | Filed::Waits)) {
-            self.renewal_marks.found(id);
-        }
-        let is_named = matches!(filed, Ok(Filed::Named));
-        self.serve_append(
-            live,
-            id,
-            zones,
-            (&journal, write.published.revision.value()),
-            (place, history),
-            write.carried,
-            None,
-        );
-        emptied.log(*self);
-        hooks::after(hooks::Step::Served);
-        let end = JournalEnd {
-            sequence,
-            last: Some(frame),
-        };
-        self.unsettled().ends_at(id, journal.id(), end, digest);
-        self.owe(id, (!is_named).then(|| Open::Rename(Arc::clone(&file))));
-        self.end_update(write.command, place, write.now)?;
+        self.end_update(&write.command.id, place, write.now)?;
         tracing::debug!(
             zone = id.as_str(),
             serial = version.id.serial.value(),
@@ -338,11 +325,11 @@ impl Locked<'_> {
     /// it, the next turn ends the command by its frame, which the version has.
     fn end_update(
         &self,
-        command: &Command,
+        id: &CommandId,
         place: JournalPlace,
         now: i64,
     ) -> Result<(), UpdateFailed> {
-        let (id, now) = (&command.id, UnixSeconds::new(now));
+        let now = UnixSeconds::new(now);
         let activated = CommandState::Activated;
         let finished = || (self.control).finish_in_journals(id, activated, None, now, &[place]);
         let Err(error) = finished().or_else(|_| finished()) else {
@@ -359,21 +346,6 @@ impl Locked<'_> {
                  frame: {highest}"
             ),
         })
-    }
-}
-
-/// A write of the update has no known end, so its client gets no answer.
-fn not_known(id: &ZoneId, what: &str, end: End) -> UpdateFailed {
-    let why = match end {
-        End::Refused(why) => why.to_string(),
-        End::Waits(why) => why,
-    };
-    UpdateFailed::NotKnown {
-        reason: format!(
-            "the server does not know whether the disk has {what}, so no update of zone {id} gets an \
-             answer until a restart: {why}. Make sure that the disk is healthy, then restart the \
-             server"
-        ),
     }
 }
 

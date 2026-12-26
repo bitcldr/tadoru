@@ -119,6 +119,15 @@ pub(super) enum End {
     Waits(String),
 }
 
+impl End {
+    pub(super) fn why(self) -> String {
+        match self {
+            Self::Refused(why) => why.to_string(),
+            Self::Waits(why) => why,
+        }
+    }
+}
+
 impl<T: Into<Waits>> From<T> for End {
     fn from(error: T) -> Self {
         let Waits(why) = error.into();
@@ -837,9 +846,16 @@ impl Locked<'_> {
                 if let Some(command) = self.unsettled().keys_of(&id) {
                     return Err(CommandError::NotSettled { command });
                 }
+                let again = match is_journal {
+                    true => {
+                        "the result of its last update is not known, and the server tries again \
+                             each minute: "
+                    }
+                    false => "",
+                };
                 return Err(CommandError::Storage(StoreError::Failed {
                     operation: "ending the last write of a signed zone",
-                    problem: format!("zone {id}: {why}"),
+                    problem: format!("zone {id}: {again}{why}"),
                 }));
             }
         }
@@ -885,12 +901,7 @@ impl Locked<'_> {
             Some(Open::Row(work)) => return self.settle_row(live, id, &work),
             Some(Open::Keys(_)) => return self.settle_keys(id),
             Some(Open::Rename(file)) => file,
-            Some(Open::Journal(_)) => {
-                return waits(
-                    "the end of an update of the zone is not known. Make sure that the disk is \
-                     healthy, then restart the server",
-                );
-            }
+            Some(Open::Journal(work)) => return self.settle_journal(live, id, &work),
         };
         let Some(zone) = self.may_act(&live.snapshot(), id)? else {
             return Ok(());
@@ -943,17 +954,7 @@ impl Locked<'_> {
             self.discard_prepared(id, (header.version(), header.made()));
             return Ok(());
         }
-        let shown = |row: Option<&WitnessRow>| {
-            row.map_or_else(|| String::from("none"), |row| row.serial.to_string())
-        };
-        let reason = format!(
-            "{}: its row in the serial witness has the serial {}, and this server wrote {} over {}. \
-             Make sure that no other program writes the state root, then restart the server",
-            super::start::STOP_FILES,
-            shown(row.as_ref()),
-            header.version().serial,
-            shown(work.base.as_ref()),
-        );
+        let reason = other_row(row.as_ref(), work.base.as_ref(), header);
         self.stop_zone(id, &reason);
         refused(NotRenewed::Stopped(Arc::from(reason)))
     }
@@ -995,9 +996,29 @@ pub(super) fn not_made(why: NotMade) -> End {
 }
 
 /// Whether two reads gave the same row, but for its time.
-fn same_row(one: Option<&WitnessRow>, other: Option<&WitnessRow>) -> bool {
+pub(super) fn same_row(one: Option<&WitnessRow>, other: Option<&WitnessRow>) -> bool {
     let value = |row: &WitnessRow| (row.serial, row.digest, row.digest_version);
     one.map(value) == other.map(value)
+}
+
+/// Why a zone stops whose row is `row`, and neither the one of the version `header` nor `base`, the
+/// one that it was made on.
+pub(super) fn other_row(
+    row: Option<&WitnessRow>,
+    base: Option<&WitnessRow>,
+    header: &Header,
+) -> String {
+    let shown = |row: Option<&WitnessRow>| {
+        row.map_or_else(|| String::from("none"), |row| row.serial.to_string())
+    };
+    format!(
+        "{}: its row in the serial witness has the serial {}, and this server wrote {} over {}. \
+         Make sure that no other program writes the state root, then restart the server",
+        super::start::STOP_FILES,
+        shown(row),
+        header.version().serial,
+        shown(base),
+    )
 }
 
 #[cfg(all(test, debug_assertions))]

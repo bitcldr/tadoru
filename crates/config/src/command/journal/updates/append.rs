@@ -138,6 +138,20 @@ impl OpenJournal {
         Ok((last, history))
     }
 
+    /// Where the file ends, for a later [`OpenJournal::retract`].
+    pub(in crate::command) fn end(&self) -> zone_store::journal::Before {
+        self.journal.before()
+    }
+
+    /// [`zone_store::journal::Journal::retract`]. It is the last use of this journal: the digest and
+    /// the size that it holds are not taken back.
+    pub(in crate::command) fn retract(
+        &mut self,
+        before: &zone_store::journal::Before,
+    ) -> Result<(), zone_store::journal::JournalFileError> {
+        self.journal.retract(before)
+    }
+
     /// Keep that the journal has `transactions` now, with their `checksums`.
     fn took(
         &mut self,

@@ -1051,9 +1051,9 @@ impl ZonesHandle<'_> {
 }
 
 /// Why a signed zone is unsettled while the result of an update is not known.
-const UNCERTAIN: &str = "the server does not know whether the disk has the last update of the zone. \
-    Until a restart, the zone takes no update and gets no new signature, and the server takes no \
-    change of the configuration. Make sure that the disk is healthy, then restart the server";
+const UNCERTAIN: &str = "the server does not know the result of the last update of the zone. It \
+    tries again each minute. Until a try works, the zone takes no update and gets no new signature, \
+    and the server takes no change of the configuration. Make sure that the disk is healthy";
 
 impl ConfigManager {
     /// The journal change of an update or of the record of a challenge, which

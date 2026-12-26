@@ -4538,12 +4538,17 @@ new record without its signature. The update fails with SERVFAIL, and changes no
 - The zone is too large for the signatures of one update.
 - A signed zone does not take the record, for example one with a TTL above 345600 seconds.
 
-If the disk fails in the middle of an update, the server does not know whether the disk has it. Its
+If the disk fails in the middle of an update, the server tries at once to end it: it takes the update out
+of the journal, or it serves the update. If that fails too, the server does not know the result. The
 client then gets no answer, because SERVFAIL says that nothing changed. The zone serves the version from
-before. Until a restart, each other update of the zone gets no answer, and the server refuses each save.
-`tadoru health` counts the zone as `unsettled`, with the reason.
-Make sure that the disk is healthy, then restart the server. The start reads the journal of the zone, and
-the zone then has the update whole or not at all.
+before, each other update of the zone gets no answer, and the server refuses each save. `tadoru health`
+counts the zone as `unsettled`, with the reason. Make sure that the disk is healthy. The server tries
+again at each update of the zone and each minute, and needs no restart. The zone then has the update
+whole or not at all.
+
+If the [serial witness](glossary.md#serial-witness) then has a serial of the zone that this server did not
+write, the zone stops and answers SERVFAIL. Make sure that no other program writes the state root, then
+restart the server.
 
 If `updates.jnl` of a signed zone is gone, the zone stops as any other zone does, because nothing says
 whether it was frozen. State that with the server stopped, as
