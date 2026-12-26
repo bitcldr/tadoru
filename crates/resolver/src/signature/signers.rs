@@ -231,8 +231,8 @@ mod tests {
         assert!(has(&seen, &[&own]), "{seen:?}");
     }
 
-    /// Two keys with one tag: a signature by either one names that one.
-    /// Break: only the first key of a tag is tried.
+    /// Two keys with one tag: a signature by either one names that one, and both keys are tried.
+    /// Breaks: only the first key of a tag is tried. The next signature follows a key that verified.
     #[test]
     fn two_keys_with_one_tag_are_told_apart() {
         let mut by_tag: HashMap<u16, Key> = HashMap::new();
@@ -245,8 +245,11 @@ mod tests {
         };
         let candidates = candidates(&[&one, &two]);
         for signer in [&one, &two] {
-            let seen = signers_of(&candidates, &signed(address(), &[(signer, GOOD)]));
+            let mut budget = CryptoBudget::default();
+            let set = signed(address(), &[(signer, GOOD)]);
+            let seen = candidates.signers(&set, SerialTime::new(NOW), &mut budget);
             assert!(has(&seen, &[signer]), "{seen:?}");
+            assert_eq!(budget.calls(), 2);
         }
         let both = signers_of(
             &candidates,
