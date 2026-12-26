@@ -340,6 +340,17 @@ fn a_version_that_waits_for_its_row_is_counted() {
         moved(&run.renew(T0));
         // The zone with no signature counts while it is kept, and nobody reads it after that.
         let kept = run.manager.admission.used();
+        let zone = run.zone();
+        let denial = zone.overrides().signing().unwrap().denial();
+        let shape = KeyFile::read_from(zone.apex(), &mut &keys[..])
+            .unwrap()
+            .shape();
+        let nothing = zone::sign::Holding {
+            records: 0,
+            parts: 0,
+        };
+        let charge = zone.signed_size(&shape, denial).room(nothing).keeps as u128;
+        assert!(charge > 0);
         run.store(|store| match landed {
             true => store.fail_next_write_after_commit(),
             false => store.fail_next_write(),
@@ -351,8 +362,8 @@ fn a_version_that_waits_for_its_row_is_counted() {
         assert!(run.settle().is_empty());
         let after = run.manager.admission.used();
         match landed {
-            // A signed zone before a signed one with the same records takes the same.
-            true => assert_eq!(after, waits),
+            // The room of the version was for more: its signatures, and what it adds to the memory.
+            true => assert_eq!(after - kept, charge),
             false => assert_eq!(after, kept),
         }
     }

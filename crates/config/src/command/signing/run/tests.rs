@@ -778,7 +778,13 @@ fn a_file_that_waits_for_room_asks_for_a_whole_run() {
         // It frees the memory once for each wait.
         let frees = threads.spawn(|| {
             let mut waits = 0;
+            let end = Instant::now() + Duration::from_secs(20);
             while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                if Instant::now() > end {
+                    // The caller ends with it, so the test fails and does not hang.
+                    lab.admission.stop();
+                    panic!("the caller did not end");
+                }
                 if lab.admission.waits_for_room() > 0 && filled.lock().unwrap().take().is_some() {
                     waits += 1;
                 }
@@ -846,7 +852,11 @@ fn a_size_waits_for_room_with_no_source() {
     let (ended, held) = std::thread::scope(|threads| {
         let frees = threads.spawn(|| {
             let end = Instant::now() + Duration::from_secs(10);
-            while lab.admission.waits_for_room() == 0 && Instant::now() < end {
+            while lab.admission.waits_for_room() == 0 {
+                if Instant::now() > end {
+                    lab.admission.stop();
+                    panic!("the caller does not wait");
+                }
                 std::thread::sleep(Duration::from_millis(5));
             }
             let held = given.lock().unwrap().strong_count();

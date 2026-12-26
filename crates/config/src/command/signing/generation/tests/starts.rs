@@ -175,17 +175,36 @@ fn a_file_that_does_not_read_after_a_start_keeps_the_bar() {
         }
         UNREAD.set(None);
         if is_damaged {
-            std::fs::write(disk.path(Which::Committed), b"no version").unwrap();
+            // The row names the version that still waits at the other name.
+            assert_eq!(disk.files(), (true, true), "{case}");
+            std::fs::write(disk.path(Which::Next), b"no version").unwrap();
         }
         pass(&server, 70);
         assert!(held(&server).is_empty(), "{case}");
         assert_eq!(kept_stop(&server), None, "{case}");
+        // The state, its reason and the serial.
+        let says = |server: &Server| {
+            let zone = server.zone();
+            let is_signed = zone.signed().is_some();
+            (
+                answers(&server.live, APEX),
+                zone.served_soa().serial.value(),
+                is_signed,
+            )
+        };
+        let said = says(&server);
         match is_damaged {
-            false => assert!(server.serves().unwrap() > serial, "{case}"),
-            true => assert_ne!(server.serves(), Err(String::from(STOP_FILES)), "{case}"),
+            false => assert_eq!((said.0.as_str(), said.2), ("serves", true), "{case}"),
+            true => assert_eq!(
+                (said.0.as_str(), said.2),
+                (Zone::WAITS_FOR_SIGNATURE, false),
+                "{case}"
+            ),
         }
-        assert_eq!(server.serves().is_ok(), !is_damaged, "{case}");
+        assert_eq!(said.1 > serial, !is_damaged, "{case}: {said:?}");
         server.update("u2", 5).unwrap();
+        drop(server);
+        assert_eq!(says(&disk.start(T0)), said, "{case}");
     }
 }
 

@@ -291,13 +291,16 @@ fn an_edit_that_got_no_run_waits_in_its_file() {
     let root = disk.dir.path().join("config");
     let text = records_at(APEX, 50, 9);
     std::fs::write(root.join(RECORDS), &text).unwrap();
-    let (hooked, runs) = outside(|manager, run| {
+    let (path, own) = (root.join(RECORDS), text.clone());
+    let (hooked, runs) = outside(move |manager, run| {
         let set = format!("max_retries = {run}\n");
         let zone = format!("{PLAIN}# {run}\n[signing]\nenabled = true\nsignature_days = 14\n");
         let both = Payload::Batch(vec![replace("server.toml", &set), replace(META, &zone)]);
         manager
             .submit(command(&format!("o{run}"), both), at(25))
             .unwrap();
+        // A command of the API wins over an edit that waits, so the editor saves it again.
+        std::fs::write(&path, &own).unwrap();
     });
     let watcher = Reconciler::new(Arc::clone(&server.manager));
     let pass = watcher.reconcile(at(40)).unwrap();

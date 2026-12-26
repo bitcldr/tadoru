@@ -48,9 +48,13 @@ impl<'h> Turn<'h> {
         self.ended.set(true);
     }
 
+    pub(in crate::command) fn has_ended(&self) -> bool {
+        self.ended.get()
+    }
+
     /// Whether each later command of a pass waits for another pass.
     pub(in crate::command) fn holds_the_rest(&self) -> bool {
-        self.ended.get() || self.asks()
+        self.has_ended() || self.asks()
     }
 
     pub(in crate::command) fn asks(&self) -> bool {
@@ -58,7 +62,7 @@ impl<'h> Turn<'h> {
     }
 
     /// Take each question back.
-    fn asks_no_more(&self) {
+    pub(in crate::command) fn asks_no_more(&self) {
         self.sizes.borrow_mut().clear();
         self.works.borrow_mut().clear();
     }

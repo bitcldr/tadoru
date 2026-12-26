@@ -1606,14 +1606,17 @@ impl ConfigManager {
                 }
                 (false, Err(shut)) => Err(shut.into()),
             };
-            if matches!(applied, Err(CommandError::Stopping)) {
+            // A stop can also end the judgment after the row, where the clock stepped since the look
+            // and a version is made again. That row holds the refusal.
+            if matches!(applied, Err(CommandError::Stopping)) && named.is_none() {
                 turn.ends();
             }
-            // A stop and a clock that allows no signature say nothing of the edit.
+            // A stop and a clock that allows no signature say nothing of the edit. A refusal does, also
+            // where the turn asks for work of the same command.
             let deferred = match &applied {
                 Ok(_) => false,
                 Err(CommandError::NotSettled { .. } | CommandError::Busy) => true,
-                Err(_) => turn.holds_the_rest(),
+                Err(_) => turn.has_ended(),
             };
             outcomes.push(match applied {
                 Ok(applied) => CommandOutcome::Applied(applied),
@@ -2446,6 +2449,8 @@ impl ConfigManager {
                 })
             }
             Err(error) => {
+                // What it asked for before the refusal is for nothing too.
+                turn.asks_no_more();
                 let written = self.control.set_state(
                     &command.id,
                     CommandState::Failed,
@@ -2784,6 +2789,8 @@ impl crate::command::Locked<'_> {
                 }
             }
         }
+        // The command gets its row now, and what was asked for one that is refused is for nothing.
+        turn.asks_no_more();
         Ok(Some(Ok(next)))
     }
 }

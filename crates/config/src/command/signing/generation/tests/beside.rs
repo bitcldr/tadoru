@@ -4,7 +4,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use super::turns::outside;
+use super::turns::{Hooked, outside};
 use super::*;
 use crate::command::hooks::TURN_BEFORE;
 use crate::command::signing::admission::{Asker, Until};
@@ -85,8 +85,9 @@ fn an_update_is_answered_while_two_signers_run() {
     }
 }
 
-/// A save whose source is too large for the look of a turn asks for it once, over all its turns.
-/// Another source is looked at again.
+/// A save whose sources are too large for a turn asks once for the size of each one, over all its
+/// turns: the source of the zone that is served, to know what changes, and the new source. Where
+/// another save lands in between, the served one is another, and only that one is asked again.
 /// Breaks: each turn asks. A look is found by its zone alone.
 #[test]
 fn a_save_looks_at_its_source_once() {
@@ -105,8 +106,8 @@ fn a_save_looks_at_its_source_once() {
         let (_parted, sizes) = count_part("size");
         server.edit("edit", 9, 9).unwrap();
         let expected = match moves {
-            false => (1, 1),
-            true => (2, 1),
+            false => (1, 2),
+            true => (2, 3),
         };
         assert_eq!((runs.get(), sizes.get()), expected, "{moves}");
     }
@@ -296,8 +297,9 @@ fn a_deletion_and_a_list_wait_with_the_zone() {
     }
 }
 
-/// A pass has an edit of a small signed zone, a deleted zone and an owed list after them. The server
-/// begins to stop before the look of the first command, or the clock allows no signature from then on.
+/// A pass has a change of `blocking.toml`, an edit of a small signed zone, a deleted zone and an owed
+/// list, in this order. The server begins to stop before the look of the edit, or the clock allows no
+/// signature from then on.
 /// The edit has no row and is no refusal, so no deleted file comes back and the list stays owed. A
 /// later pass, or the next start, takes all of it.
 /// Breaks: such an end counts as a refusal. The next command of the pass is taken.
@@ -315,23 +317,25 @@ fn an_edit_that_ended_before_its_row_waits_with_the_rest() {
         let pass = watcher.reconcile(at(35)).unwrap();
         assert!(pass.refused.is_empty(), "{pass:?}");
 
+        // Each list after such a change is owed.
+        std::fs::write(root.join("blocking.toml"), format!("{source}# a note\n")).unwrap();
         std::fs::write(root.join(RECORDS), records_at(APEX, 5, 9)).unwrap();
         std::fs::remove_dir_all(root.join("zones/lab-test")).unwrap();
         let latin: &[u8] = b"b.example\n# caf\xe9\n";
         std::fs::write(root.join("zz/b.txt"), latin).unwrap();
-        let revision = server.live.revision();
         let hands = Arc::clone(&server.hands);
         let begins = Box::new(move |locked: crate::command::Locked<'_>| match is_stop {
             true => locked.admission.stop(),
             false => hands.wall.store(T0 - 30 * DAY, Ordering::SeqCst),
         });
-        TURN_BEFORE.with(|hook| *hook.borrow_mut() = Some((0, begins)));
+        TURN_BEFORE.with(|hook| *hook.borrow_mut() = Some((1, begins)));
         let pass = watcher.reconcile(at(40)).unwrap();
         assert!(
-            pass.refused.is_empty() && pass.restored.is_empty() && pass.applied.is_empty(),
+            pass.refused.is_empty() && pass.restored.is_empty() && pass.applied.len() == 1,
             "{is_stop}: {pass:?}"
         );
-        assert_eq!(server.live.revision(), revision, "{is_stop}");
+        assert!(server.has_lab(), "{is_stop}");
+        assert_ne!(server.zone().soa().serial.value(), 5, "{is_stop}");
         assert!(!root.join("zones/lab-test").exists(), "{is_stop}");
         assert_eq!(std::fs::read(root.join("zz/b.txt")).unwrap(), latin);
         let state = state_root(&disk.dir);
@@ -364,6 +368,106 @@ fn an_edit_that_ended_before_its_row_waits_with_the_rest() {
     }
 }
 
+/// One command of a pass adds two signed zones and deletes a third zone. The first zone needs a look
+/// with no lock, and the second one has no key file. The command is refused with that reason, and the
+/// deleted files come back in the same pass. Nothing is made for it.
+/// Break: the question of the first zone stays with the turn.
+#[test]
+fn a_refusal_beside_a_question_is_a_refusal() {
+    let (disk, serial) = Disk::signed();
+    disk.keys
+        .put(&ZoneId::new("new-test").unwrap(), &key("new.test").0);
+    let server = disk.start(T0);
+    let root = disk.dir.path().join("config");
+    for (id, apex) in [("new-test", "new.test"), ("other-test", "other.test")] {
+        let zone = root.join("zones").join(id);
+        std::fs::create_dir_all(&zone).unwrap();
+        let meta = format!("name = \"{apex}\"\nkind = \"primary\"\n[signing]\nenabled = true\n");
+        std::fs::write(zone.join("zone.toml"), meta).unwrap();
+        std::fs::write(zone.join("records.zone"), records_at(apex, 1, 5)).unwrap();
+    }
+    let lab = root.join("zones/lab-test");
+    std::fs::remove_dir_all(&lab).unwrap();
+    hooks::set_budget(Some(TurnBudget::of_records(0)));
+    let _hooked = Hooked;
+    let (_parted, sizes) = count_part("size");
+    let watcher = Reconciler::new(Arc::clone(&server.manager));
+    let pass = watcher.reconcile(at(40)).unwrap();
+    let [(_, reason)] = &pass.refused[..] else {
+        panic!("{pass:?}");
+    };
+    assert!(
+        reason.contains("other-test") && reason.contains("no key file"),
+        "{reason}"
+    );
+    assert!(lab.join("zone.toml").exists() && lab.join("records.zone").exists());
+    assert_eq!(pass.restored.len(), 2, "{pass:?}");
+    assert_eq!(sizes.get(), 0);
+    assert_eq!(server.serves(), Ok(serial));
+}
+
+/// A pass whose edit lost its version after it has a row refuses that edit with the reason of the row,
+/// and takes the command after it.
+/// Break: such an edit waits as one with no row does.
+#[test]
+fn an_edit_that_asks_after_its_row_is_refused() {
+    let (disk, serial) = Disk::signed();
+    let server = disk.start(T0);
+    let root = disk.dir.path().join("config");
+    std::fs::create_dir_all(root.join("zz")).unwrap();
+    std::fs::write(root.join("zz/b.txt"), "b.example\n").unwrap();
+    let source = "[[source]]\nid = \"b\"\npath = \"zz/b.txt\"\n";
+    std::fs::write(root.join("blocking.toml"), source).unwrap();
+    let watcher = Reconciler::new(Arc::clone(&server.manager));
+    let pass = watcher.reconcile(at(35)).unwrap();
+    assert!(pass.refused.is_empty(), "{pass:?}");
+
+    std::fs::write(root.join(RECORDS), records_at(APEX, 5, 9)).unwrap();
+    std::fs::write(root.join("zz/b.txt"), "c.example\n").unwrap();
+    let _hooked = Hooked;
+    hooks::after_each_look(|_, turn| turn.forgets());
+    let pass = watcher.reconcile(at(40)).unwrap();
+    assert_eq!(pass.applied.len(), 1, "{pass:?}");
+    let [(_, reason)] = &pass.refused[..] else {
+        panic!("{pass:?}");
+    };
+    assert!(reason.contains("were judged twice"), "{reason}");
+    assert_eq!(server.serves(), Ok(serial));
+}
+
+/// The server begins to stop after a save has its row, and the clock moved by then, so its version is
+/// made again. The row says that the save failed, so a pass says it too. The first pass after a start
+/// that can sign takes the edit.
+/// Break: the stop counts as one before the row.
+#[test]
+fn a_stop_after_the_row_is_a_refusal() {
+    let (disk, serial) = Disk::signed();
+    let server = disk.start(T0);
+    let root = disk.dir.path().join("config");
+    std::fs::write(root.join(RECORDS), records_at(APEX, 5, 9)).unwrap();
+    let _hooked = Hooked;
+    let hands = Arc::clone(&server.hands);
+    hooks::after_each_look(move |manager, _| {
+        hands.wall.store(T0 + 20 * DAY, Ordering::SeqCst);
+        manager.admission.stop();
+    });
+    let watcher = Reconciler::new(Arc::clone(&server.manager));
+    let pass = watcher.reconcile(at(40)).unwrap();
+    assert_eq!(pass.refused.len(), 1, "{pass:?}");
+    let failed = server.manager.last_failure().unwrap().unwrap();
+    assert_eq!(failed.state, CommandState::Failed);
+    assert_eq!(failed.id, pass.refused[0].0);
+    assert_eq!(server.serves(), Ok(serial));
+    hooks::clear();
+    drop((watcher, server));
+
+    let server = disk.start(T0 + 20 * DAY);
+    let watcher = Reconciler::new(Arc::clone(&server.manager));
+    watcher.reconcile_at_start(at(50)).unwrap();
+    watcher.reconcile_on_timer(at(60)).unwrap();
+    assert_eq!(server.zone().soa().serial.value(), 5);
+}
+
 /// Each ticket is taken. A save whose source is too large for a look under the lock asks for no size
 /// then: it is busy, with no row.
 /// Break: the size needs no ticket.
@@ -387,6 +491,7 @@ fn a_size_takes_a_ticket() {
     assert_eq!(server.serves(), Ok(serial));
     drop(tickets);
     server.edit("edit", 2, 9).unwrap();
-    assert_eq!(sizes.get(), 1);
+    // The source that is served and the new one.
+    assert_eq!(sizes.get(), 2);
     hooks::clear();
 }
