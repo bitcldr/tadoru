@@ -1615,6 +1615,7 @@ fn the_size_worked_out_before_a_run_is_the_size_of_the_signed_zone() {
                 signatures: rrsigs(&zone).count(),
                 records: zone.served_records().count(),
                 octets: zone.transferable().iter().map(Vec::len).sum(),
+                parts: zone.holding().parts,
             };
             assert_eq!(size, expected, "{denial:?}");
             assert_eq!(zone.served_count(), expected.records);

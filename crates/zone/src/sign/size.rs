@@ -34,6 +34,17 @@ pub struct SignedSize {
     /// The octets of those records on the wire, with every name in full. Where the keys have more
     /// than one size, this is an upper bound.
     pub octets: usize,
+    /// [`Holding::parts`], all of the source.
+    pub parts: usize,
+}
+
+/// What a version of a zone holds, for the memory of a comparison with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holding {
+    /// The records that it serves.
+    pub records: usize,
+    /// The heap of the parts of those with a list of them ([`RData::parts_bound`](dns_proto::RData::parts_bound)).
+    pub parts: usize,
 }
 
 /// The memory of a run that signs a zone, in octets, as an estimate that does not undercount.
@@ -63,21 +74,41 @@ impl SignedSize {
     /// longest data and with the room that its growth leaves.
     const BUFFERS: usize = 4 << 16;
 
-    /// The memory of a run that makes a version of this size, where one of `before` records is
-    /// served. The three parts of `works` come one after the other. The records of a difference
-    /// have at most the octets of a whole answer, and so have their identities, which stand beside
-    /// them.
-    pub fn room(&self, before: usize) -> RunRoom {
+    /// What a version of this size holds.
+    pub fn holding(&self) -> Holding {
+        Holding {
+            records: self.records,
+            parts: self.parts,
+        }
+    }
+
+    /// The memory of a run that makes a version of this size, where one of `before` is served. The
+    /// three parts of `works` come one after the other. The records of a difference have at most the
+    /// octets of a whole answer, and so have their identities, which stand beside them. The parts of
+    /// a list take far more than their octets, so they count apart, those of both versions in a
+    /// difference. The lists of the source can have as much spare room again.
+    pub fn room(&self, before: Holding) -> RunRoom {
         let records = |count: usize, each: usize| count.saturating_mul(each);
-        let sum = |parts: [usize; 3]| parts.into_iter().fold(0, usize::saturating_add);
-        let worked = sum([self.octets, records(self.records, Self::WORKED), 0]);
+        let sum = |parts: [usize; 4]| parts.into_iter().fold(0, usize::saturating_add);
+        let worked = sum([
+            self.octets,
+            records(self.records, Self::WORKED),
+            self.parts,
+            0,
+        ]);
         let compared = sum([
             self.octets.saturating_mul(2),
-            records(self.records.saturating_add(before), Self::COMPARED),
+            records(self.records.saturating_add(before.records), Self::COMPARED),
+            self.parts.saturating_add(before.parts),
             Self::BUFFERS,
         ]);
         RunRoom {
-            keeps: sum([self.octets, records(self.records, Self::KEPT), 0]),
+            keeps: sum([
+                self.octets,
+                records(self.records, Self::KEPT),
+                self.parts.saturating_mul(2),
+                0,
+            ]),
             works: worked.max(compared),
         }
     }
@@ -95,6 +126,7 @@ impl Zone {
             signatures: 0,
             records: keys.keys,
             octets: keys.keys * (apex + HEAD + 4 + keys.public_key),
+            parts: self.holding().parts,
         };
         let mut sign = |owner: usize, signers: usize| {
             size.signatures += signers;

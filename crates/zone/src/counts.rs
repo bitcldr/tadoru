@@ -4,11 +4,14 @@
 //! changes its records, so one walk at its build is enough.
 
 use crate::Zone;
+use crate::sign::Holding;
 
 /// The counts of the source of a zone. The signed form keeps its own.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct Counts {
     records: usize,
+    /// The heap of the parts of the records with a list of them ([`Holding::parts`]).
+    parts: usize,
     /// The targets of the ANAME records.
     pub(crate) targets: usize,
 }
@@ -18,6 +21,9 @@ impl Counts {
     pub(crate) fn of(zone: &Zone) -> Self {
         Self {
             records: zone.holds().count(),
+            parts: zone.holds().fold(0, |sum, record| {
+                sum.saturating_add(record.rdata.parts_bound())
+            }),
             targets: zone.anames.values().map(|owner| owner.targets.len()).sum(),
         }
     }
@@ -51,6 +57,14 @@ impl Zone {
     pub fn served_count(&self) -> usize {
         let signed = self.signed.as_deref();
         self.records() + signed.map_or(0, |signed| signed.count)
+    }
+
+    /// What this version holds. A record that a signer makes has no list of parts.
+    pub fn holding(&self) -> Holding {
+        Holding {
+            records: self.served_count(),
+            parts: self.counts.parts,
+        }
     }
 }
 

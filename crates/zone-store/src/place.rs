@@ -681,7 +681,8 @@ impl Directory {
             .map(|(_, _, written)| written)
     }
 
-    /// [`Directory::write_temporary_by`], and the file, open for writing, with what names it.
+    /// [`Directory::write_temporary_by`], and the file, open for writing, with what names it. A
+    /// file whose identity does not read stays, empty, until the next start.
     pub(crate) fn temporary_by<T>(
         &self,
         temporary: &str,
@@ -691,7 +692,10 @@ impl Directory {
         let held = rustix::fs::openat(&self.held, temporary, TEMPORARY, FILE_MODE)
             .map_err(|errno| io(path.clone(), errno))?;
         let mut file = File::from(held);
-        let written = file_id(&file).and_then(|named| {
+        // Without its identity, a delete could take the file of another process. The name begins as
+        // each temporary file of its store does, so the next start deletes it with the strays.
+        let named = hooks::named().and_then(|()| file_id(&file));
+        let written = named.and_then(|named| {
             let written = self.synced_by(temporary, &mut file, write);
             // The file is held here, so no other one has its identity.
             written
@@ -985,6 +989,11 @@ mod hooks {
     pub(super) fn synced(_: &Path) {}
 
     #[inline(always)]
+    pub(super) fn named() -> std::io::Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
     pub(super) fn file_sync(_: &Path) -> std::io::Result<()> {
         Ok(())
     }
@@ -1116,6 +1125,11 @@ pub(super) mod hooks {
         BODIES.with(|count| count.set(count.get() + 1));
     }
 
+    /// The look at the identity of a new temporary file comes next.
+    pub(super) fn named() -> std::io::Result<()> {
+        failing(Fail::Named)
+    }
+
     /// The sync of a temporary file comes next.
     pub(super) fn file_sync(_: &Path) -> std::io::Result<()> {
         failing(Fail::FileSync)
@@ -1143,6 +1157,7 @@ pub(super) mod hooks {
         Rename,
         Sync,
         FileSync,
+        Named,
     }
 
     fn failing(step: Fail) -> std::io::Result<()> {

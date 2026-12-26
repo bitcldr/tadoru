@@ -881,6 +881,26 @@ impl fmt::Display for SvcParam<'_> {
 }
 
 impl ServiceBinding<'_> {
+    /// The blocks of the keys and of what each one holds, each at its length.
+    pub(crate) fn parts_bound(&self) -> usize {
+        use crate::heap::{heap_block, items_bound, sum};
+        let param = |param: &SvcParam<'_>| match param {
+            SvcParam::Alpn(ids) => sum([
+                items_bound::<Cow<'_, [u8]>>(ids.len()),
+                sum(ids.iter().map(|id| heap_block(id.len()))),
+            ]),
+            SvcParam::Port(_) => 0,
+            SvcParam::Ipv4Hint(addresses) => items_bound::<Ipv4Addr>(addresses.len()),
+            SvcParam::Ipv6Hint(addresses) => items_bound::<Ipv6Addr>(addresses.len()),
+            SvcParam::DohPath(path) => heap_block(path.len()),
+            SvcParam::Unknown { value, .. } => heap_block(value.len()),
+        };
+        sum([
+            items_bound::<SvcParam<'_>>(self.params.len()),
+            sum(self.params.iter().map(param)),
+        ])
+    }
+
     /// An upper bound on the heap that the data holds: the target, the vector of keys at its
     /// capacity, and what each key holds, each id of `alpn` its own block.
     pub(crate) fn heap_bound(&self) -> usize {

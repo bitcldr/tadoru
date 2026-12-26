@@ -1041,6 +1041,23 @@ impl<'a> RData<'a> {
         }
     }
 
+    /// The heap of the parts of this payload, for one that owns a list of them: the slots and the
+    /// blocks of the items of an APL record, and of the keys of an SVCB or HTTPS record. An item can
+    /// have two octets on the wire and take over 50 in memory, so a bound from the octets of a
+    /// record alone undercounts these types.
+    ///
+    /// 0 for each other type: it owns a fixed number of blocks, which hold the octets of its fields.
+    /// Each block counts at its length, as a copy of the payload has it, and rounded as in
+    /// [`RData::heap_bound`]. So a payload and its copy have the same number. The spare room of a
+    /// list that grew item by item is not in it, and is at most as much again.
+    pub fn parts_bound(&self) -> usize {
+        match self {
+            Self::Apl(apl) => apl.parts_bound(),
+            Self::Svcb(binding) | Self::Https(binding) => binding.parts_bound(),
+            _ => 0,
+        }
+    }
+
     /// Take ownership, so the payload can outlive the packet it was read from.
     ///
     /// This walks the whole payload. A record owns its names and its bytes

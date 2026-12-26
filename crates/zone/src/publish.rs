@@ -94,6 +94,11 @@ impl Compared {
         self.digest
     }
 
+    /// Why the list starts empty where a difference is asked for, or `None` where it is here.
+    pub fn empties(&self) -> Option<Emptied> {
+        self.difference.as_ref().err().copied()
+    }
+
     fn is_of(&self, before: &Arc<Zone>, after: &Arc<Zone>) -> bool {
         Arc::ptr_eq(&self.before, before) && Arc::ptr_eq(&self.after, after)
     }

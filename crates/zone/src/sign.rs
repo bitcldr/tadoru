@@ -28,7 +28,7 @@ pub(crate) mod nsec3;
 mod size;
 mod times;
 
-pub use size::{KeyShape, RunRoom, SignedSize};
+pub use size::{Holding, KeyShape, RunRoom, SignedSize};
 pub use times::{SignatureDays, SignatureTimes};
 
 /// The lifetime of the DNSKEY set.

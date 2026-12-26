@@ -996,6 +996,12 @@ mod heap_bounds {
     }
 
     impl Apl {
+        /// The blocks of the items and of their addresses, each at its length.
+        pub(crate) fn parts_bound(&self) -> usize {
+            let addresses = self.items.iter().map(|item| heap_block(item.address.len()));
+            sum([items_bound::<AplItem>(self.items.len()), sum(addresses)])
+        }
+
         /// The vector of items at its capacity, and the address of each item.
         pub(crate) fn heap_bound(&self) -> usize {
             let addresses = self

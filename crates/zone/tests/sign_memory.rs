@@ -290,7 +290,7 @@ fn the_room_of_a_run_holds_what_it_takes() {
                 println!("ROOM {count} {kind} {signature}: no file holds it");
                 continue;
             }
-            let room = size.room(size.records);
+            let room = size.room(size.holding());
             for run in ["run", "replace", "all"] {
                 let step = format!("89990:10000:{count}:{kind}:{run}:{signature}");
                 let Some(peak) = in_a_child(TEST, &step, &std::env::temp_dir()) else {

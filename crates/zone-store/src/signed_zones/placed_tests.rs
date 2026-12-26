@@ -266,6 +266,28 @@ fn temporary(root: &Path) -> PathBuf {
     one
 }
 
+/// A new temporary file whose identity does not read is not deleted, because the name can stand for
+/// another file by then. The write is refused, and the sweep of a start deletes the file. Break:
+/// delete it by the name alone.
+#[test]
+fn a_temporary_file_with_no_identity_waits_for_the_next_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::create_dir_all(root.join("zones/corp")).unwrap();
+    FAIL.with(|fail| *fail.borrow_mut() = Some(Fail::Named));
+    let refused = stage(root, &id(), &encoded(5, 100), &made(), &|| false);
+    assert!(
+        matches!(refused, Err(PrepareError::Place(_))),
+        "{refused:?}"
+    );
+    assert_eq!(FAIL.with(|fail| fail.borrow_mut().take()), None);
+    let left = temporary(root);
+    assert_eq!(left.metadata().unwrap().len(), 0);
+    let name = left.file_name().unwrap().to_str().unwrap();
+    assert_eq!(remove_strays(root, &id()).unwrap(), [name]);
+    assert!(!left.exists());
+}
+
 /// One end of a write in a state root. It gives the path of the file of another process.
 type End<'e> = &'e dyn Fn(&Path) -> PathBuf;
 

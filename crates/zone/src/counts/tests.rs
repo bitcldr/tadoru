@@ -21,7 +21,12 @@ fn a_zone_keeps_the_counts_of_its_records() {
     let zone = read(body);
     assert_eq!((zone.records(), zone.counts.targets), (5, 2));
     assert_eq!(zone.served_count(), 5);
+    assert_eq!(zone.holding().parts, 0);
     assert!(zone.is_counted());
+    let with_a_list = self::read("ns IN A 192.0.2.1\nx IN APL 1:10.0.0.0/8 1:192.0.2.0/24\n");
+    let parts = with_a_list.holds().map(|record| record.rdata.parts_bound());
+    assert_eq!(with_a_list.holding().parts, parts.sum::<usize>());
+    assert!(with_a_list.holding().parts > 0 && with_a_list.is_counted());
     let stopped = zone.stopped_from(Arc::from("a test"));
     assert_eq!((stopped.records(), stopped.served_count()), (0, 0));
     for zone in [zone, stopped] {

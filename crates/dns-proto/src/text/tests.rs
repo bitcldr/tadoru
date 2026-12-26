@@ -1,7 +1,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use super::*;
-use crate::{Algorithm, Class, Dhcid, Dnskey, DnskeyFlags, Record, Ttl};
+use crate::{Algorithm, Class, Dhcid, Dnskey, DnskeyFlags, Record, SvcParam, Ttl, heap_block};
 
 mod dnssec;
 
@@ -618,6 +618,16 @@ fn the_heap_bound_counts_the_nested_parts_and_the_capacity() {
     let items: Vec<String> = (0..100).map(|item| format!("1:10.{item}.0.0/16")).collect();
     let apl = read(RecordType::APL, &items.join(" "));
     assert!(apl.heap_bound() >= 100 * (32 + 32), "{}", apl.heap_bound());
+    // The parts at their length: the slots in one block and a block of 32 for each of 2 octets, and
+    // for the SVCB record the slot of its one key too. A copy has the same number.
+    assert_eq!(apl.parts_bound(), heap_block(100 * 32) + 100 * 32);
+    let key = heap_block(size_of::<SvcParam<'_>>());
+    assert_eq!(svcb.parts_bound(), key + heap_block(100 * 24) + 100 * 32);
+    for data in [&apl, &svcb] {
+        assert_eq!(data.clone().parts_bound(), data.parts_bound());
+        assert!(data.parts_bound() <= data.heap_bound());
+    }
+    assert_eq!(read(RecordType::TXT, "\"one\" \"two\"").parts_bound(), 0);
     let mut spare = Vec::with_capacity(1000);
     spare.extend_from_slice(b"12345");
     let dhcid = RData::Dhcid(Dhcid::new(spare));
