@@ -1373,6 +1373,7 @@ call	crates/config/src/command/signing/source.rs	gives	command::signing::run::ho
 call	crates/config/src/command/signing/start.rs	admit_each	command::signing::start::hooks::read_room	not(test)
 call	crates/config/src/command/signing/start.rs	header_of	command::signing::start::hooks::unread	not(test)
 call	crates/config/src/command/signing/start.rs	signing_start	command::signing::start::hooks::read_room	not(test)
+call	crates/config/src/command/signing/turn.rs	judges	command::signing::run::hooks::part	not(test)
 call	crates/config/src/command/signing/turn.rs	time	command::signing::turn::hooks::run_begins	not(test)
 call	crates/config/src/command/signing/version.rs	most_records	command::signing::version::hooks::most_records	not(test)
 call	crates/config/src/command/signing/walk/keys.rs	inputs_of_keys	command::signing::turn::hooks::digested	not(test)

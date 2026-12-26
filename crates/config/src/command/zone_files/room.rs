@@ -160,6 +160,8 @@ pub(in crate::command) enum Check<'a> {
     /// it notes no zone due for room and keeps no bound of a text, so the next save finds the
     /// state that it would have found with no dry run.
     Dry(&'a crate::command::Payload),
+    /// The look of a save before its row: as `Dry`, and it keeps the bounds of the texts for the save.
+    Look(&'a crate::command::Payload),
 }
 
 /// The room of the set of a generation, as [`ConfigManager::generation_set`] counts it.
@@ -826,6 +828,8 @@ impl crate::command::Locked<'_> {
     /// counted at all. It never leaves the count past the whole configuration: it keeps a text
     /// only where it fits what the others leave, and otherwise writes the export, which its bound
     /// holds.
+    ///
+    /// It says whether the set has its room: `false` is a set that only a warning lets through.
     pub(in crate::command) fn check_generation_room(
         &self,
         check: Check<'_>,
@@ -835,37 +839,42 @@ impl crate::command::Locked<'_> {
             &crate::command::journal::updates::GenerationReplay,
         ),
         running: Running<'_>,
-    ) -> Result<(), crate::command::CommandError> {
+    ) -> Result<bool, crate::command::CommandError> {
         let warn_only = match check {
             Check::Write(crate::command::Payload::Checkpoint { .. })
-            | Check::Dry(crate::command::Payload::Checkpoint { .. }) => return Ok(()),
+            | Check::Look(crate::command::Payload::Checkpoint { .. })
+            | Check::Dry(crate::command::Payload::Checkpoint { .. }) => return Ok(true),
             Check::Write(
+                crate::command::Payload::Rollback { .. } | crate::command::Payload::Adopt,
+            )
+            | Check::Look(
                 crate::command::Payload::Rollback { .. } | crate::command::Payload::Adopt,
             )
             | Check::Dry(
                 crate::command::Payload::Rollback { .. } | crate::command::Payload::Adopt,
             )
             | Check::Recovery => true,
-            Check::Write(_) | Check::Dry(_) => false,
+            Check::Write(_) | Check::Look(_) | Check::Dry(_) => false,
         };
-        let dry = matches!(check, Check::Dry(_));
+        let dry = matches!(check, Check::Look(_) | Check::Dry(_));
+        let keep = !matches!(check, Check::Dry(_));
         let caps = self.room_caps();
-        let count = self.generation_set(!dry, set, served, running);
+        let count = self.generation_set(keep, set, served, running);
         let total = count.total;
         if total <= caps.set {
-            return Ok(());
+            return Ok(true);
         }
         // The count of the running revision: from the live snapshot where it serves that revision,
         // and else, as in the command line or at the reconcile of a start, the lower bound of the
         // count. The larger of the two is still no more than the true count.
         let before = running
             .0
-            .and_then(|parent| self.running_set(parent, !dry))
+            .and_then(|parent| self.running_set(parent, keep))
             .max(count.parent_floor);
         // The escape keeps an operator able to make the configuration smaller. A way out of a bad
         // revision is never refused, so it warns whenever the count passes the whole.
         if !warn_only && before.is_some_and(|before| total <= before) {
-            return Ok(());
+            return Ok(true);
         }
         let now = std::time::Instant::now();
         for (zone, place) in count.due.iter().filter(|_| !dry) {
@@ -873,7 +882,7 @@ impl crate::command::Locked<'_> {
         }
         // A dry run activates nothing, so it has nothing to warn of.
         if warn_only && dry {
-            return Ok(());
+            return Ok(false);
         }
         if warn_only {
             let problem = room_problem(
@@ -884,7 +893,7 @@ impl crate::command::Locked<'_> {
             );
             tracing::warn!(needs = total, holds = caps.set, "{problem}");
             hooks::room_warned();
-            return Ok(());
+            return Ok(false);
         }
         Err(crate::command::CommandError::Invalid(
             settings::ConfigError::invalid(

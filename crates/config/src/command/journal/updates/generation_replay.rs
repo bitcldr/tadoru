@@ -74,6 +74,11 @@ impl GenerationReplay {
         }
     }
 
+    /// Whether the reading stopped a zone for its journal that this process did not hold stopped.
+    pub(in crate::command) fn stops_a_zone(&self) -> bool {
+        !self.stopped.is_empty()
+    }
+
     /// Whether the generation serves zone `id` at its files: the reading replayed no journal of
     /// it, and this process holds it not stopped.
     pub(in crate::command) fn serves_files_of(&self, id: &ZoneId) -> bool {

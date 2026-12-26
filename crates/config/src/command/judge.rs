@@ -64,7 +64,8 @@ impl crate::command::Locked<'_> {
     /// It writes nothing, and reads the journals as the next start does.
     ///
     /// For a save it keeps what the save keeps in memory: the room check notes each zone due for
-    /// room where it refuses or warns, and keeps the bound of each text that it counts. A dry run
+    /// room where it refuses or warns, and keeps the bound of each text that it counts. The look of a
+    /// save keeps the bounds alone, and says where the save has more to do. A dry run
     /// keeps neither. The preflight is the save's, after this. A dry run runs
     /// [`ConfigManager::check_judged`](crate::command::ConfigManager::check_judged) in its place.
     pub(in crate::command) fn judge(
@@ -85,6 +86,7 @@ impl crate::command::Locked<'_> {
             ..
         } = next;
         super::hooks::dry_judge_refuses(&self.hooks, run)?;
+        turn.judges();
         // Validating **is** building what the server will run. A generation that
         // validated can therefore always be published, because the value was
         // already made here. Building it after activation instead left the
@@ -459,15 +461,17 @@ impl crate::command::Locked<'_> {
         // zones that this generation serves.
         let room = match run {
             Run::Save => zone_files::room::Check::Write(&command.payload),
+            Run::Look => zone_files::room::Check::Look(&command.payload),
             Run::Dry => zone_files::room::Check::Dry(&command.payload),
         };
-        self.check_generation_room(
+        let is_quiet = self.check_generation_room(
             room,
             (files, &marks),
             (&snapshot, &replay),
             (parent.as_ref(), &unchanged),
         )?;
 
+        let says_less = run != Run::Save && (!is_quiet || replay.stops_a_zone());
         Ok(Judged {
             snapshot,
             replay,
@@ -477,6 +481,7 @@ impl crate::command::Locked<'_> {
             gate,
             salted,
             changing,
+            says_less,
         })
     }
 }

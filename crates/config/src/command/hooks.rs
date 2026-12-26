@@ -98,7 +98,7 @@ pub fn refuse_dry_judge_for_tests(manager: &ConfigManager) {
 /// The refusal that [`refuse_dry_judge_for_tests`] asks for, once, of a `run` that saves nothing.
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub(super) fn dry_judge_refuses(held: &Held, run: super::Run) -> Result<(), CommandError> {
-    let refuses = run == super::Run::Dry
+    let refuses = run != super::Run::Save
         && held
             .dry_refuses
             .swap(false, std::sync::atomic::Ordering::SeqCst);

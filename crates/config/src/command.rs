@@ -2428,7 +2428,7 @@ impl ConfigManager {
         // A renewal can still owe the row of a zone that this change signs again.
         tried.locked().settle_before(&command.payload)?;
         // Each signed version is there before the command has a row.
-        let built = tried.locked().look(&command, again, now, built, turn)?;
+        let looked = tried.locked().look(&command, again, now, built, turn)?;
         signing::turn::hooks::looked(self, turn);
         hooks::crash_before_in_tests(hooks::CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A
@@ -2465,7 +2465,7 @@ impl ConfigManager {
         // already holds. Found by review.
         match tried
             .locked()
-            .stage_and_flip(&command, revision, now, built, turn)
+            .stage_and_flip(&command, revision, now, looked, turn)
         {
             // The change of signed zones wrote its own row, and a row that says `failed` can only be of
             // a change that never runs.
@@ -2607,9 +2607,10 @@ impl crate::command::Locked<'_> {
         command: &Command,
         revision: Revision,
         now: i64,
-        built: downgrade::Built,
+        looked: Looked,
         turn: &signing::turn::Turn<'_>,
     ) -> Result<Flip, CommandError> {
+        let Looked { built, judged } = looked;
         // A sync of a catalog zone is the batch of the files of its members from here on, so each
         // check of a revision reads those files. Its row keeps the summary of the sync.
         let lowered = match &command.payload {
@@ -2630,15 +2631,20 @@ impl crate::command::Locked<'_> {
         hooks::crash_before_in_tests(hooks::CrashBefore::Changes);
         let requested = self.changes_for(command, current, &next.files, &[]);
         hooks::crash_before_in_tests(hooks::CrashBefore::Judge);
-        let judged = self
-            .judge(
-                command,
-                revision,
-                current,
-                &mut next,
-                now,
-                (Run::Save, turn),
-            )
+        // The lock is the same one since the look, so its judgment holds. The repairs of the look move
+        // files of an earlier version alone, which no judgment reads.
+        let judged = match judged.filter(|one| one.1.snapshot.revision == revision) {
+            Some(one) => {
+                let judged;
+                (next, judged) = *one;
+                Ok(judged)
+            }
+            None => {
+                let run = (Run::Save, turn);
+                self.judge(command, revision, current, &mut next, now, run)
+            }
+        };
+        let judged = judged
             .map_err(|error| match error {
                 CommandError::Busy => self.asked_with_a_row(),
                 error => error,
@@ -2653,6 +2659,7 @@ impl crate::command::Locked<'_> {
             gate,
             salted,
             changing,
+            says_less: _,
         } = match judged {
             Ok(judged) => judged,
             Err(error) => {
@@ -2787,7 +2794,8 @@ impl crate::command::Locked<'_> {
 
     /// The look before `command` has its row: whether this turn has the version of each signed zone
     /// that the command changes. It judges the command as its dry run does, under the lock that the
-    /// save then goes on with, so both judge one state. It gives the set that it built, for the save.
+    /// save then goes on with, so both judge one state. It gives the set that it built and its
+    /// judgment, for the save.
     ///
     /// A command with a stored answer gets that answer from the save, and a command that is refused
     /// gets its refusal there, with its row.
@@ -2803,30 +2811,35 @@ impl crate::command::Locked<'_> {
         now: i64,
         built: downgrade::Built,
         turn: &signing::turn::Turn<'_>,
-    ) -> Result<downgrade::Built, CommandError> {
+    ) -> Result<Looked, CommandError> {
+        let alone = |built| Looked {
+            built,
+            judged: None,
+        };
         // No sync changes a signed zone, and its set is the batch that its own entry prepared.
         if matches!(command.payload, Payload::CatalogSync { .. })
             || self.control.answer_of(&command.id, again)?.is_some()
         {
-            return Ok(built);
+            return Ok(alone(built));
         }
         let current = self.generations.current().map_err(CommandError::Invalid)?;
         let next = match self.next_set(command, current, now, built) {
             Ok(next) => next,
-            Err(refused) => return Ok(Some(Err(refused))),
+            Err(refused) => return Ok(alone(Some(Err(refused)))),
         };
         let thawed = match &command.payload {
             Payload::Thaw { zone, .. } => Some(zone),
             _ => None,
         };
         if !self.touches_a_signed_zone(&next.files, current, thawed) {
-            return Ok(Some(Ok(next)));
+            return Ok(alone(Some(Ok(next))));
         }
         let attempt = self.control.next_attempt(&command.id)?;
-        // The judgment can move a serial in the files, and the save has to move it again.
+        // The judgment can move a serial in the files, and a save that judges again moves it again.
         let mut judged_set = next.clone();
+        let mut holds = None;
         let (revision, set) = (attempt.revision, &mut judged_set);
-        match self.judge(command, revision, current, set, now, (Run::Dry, turn)) {
+        match self.judge(command, revision, current, set, now, (Run::Look, turn)) {
             Err(CommandError::Busy) if turn.asks() => return Err(CommandError::Busy),
             Err(_) => {}
             Ok(judged) => {
@@ -2840,11 +2853,18 @@ impl crate::command::Locked<'_> {
                         return Err(error);
                     }
                 }
+                // A new attempt of a refused command has another name.
+                if !judged.says_less && attempt.id == command.id {
+                    holds = Some(Box::new((judged_set, judged)));
+                }
             }
         }
         // The command gets its row now, and what was asked for one that is refused is for nothing.
         turn.asks_no_more();
-        Ok(Some(Ok(next)))
+        Ok(Looked {
+            built: Some(Ok(next)),
+            judged: holds,
+        })
     }
 }
 
@@ -4293,12 +4313,20 @@ type NextFiles = (
     BaseNode,
 );
 
-/// Whether [`ConfigManager::judge`] judges for a save or for a dry run, which keeps nothing in
-/// memory.
+/// Whether [`ConfigManager::judge`] judges for a save, for the look of a save before its row, or for a
+/// dry run, which keeps nothing in memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Run {
     Save,
+    Look,
     Dry,
+}
+
+/// What the look before the row of a save leaves for that save, which goes on under the same lock.
+struct Looked {
+    built: downgrade::Built,
+    /// The set as it was judged and its judgment, where they are the ones of the save too.
+    judged: Option<Box<(NextSet, Judged)>>,
 }
 
 /// A set that [`ConfigManager::judge`] passed, and what the server would run on it.
@@ -4321,6 +4349,8 @@ struct Judged {
     salted: Vec<settings::zones::SaltedMember>,
     /// The signed zones that only a decision changes.
     changing: signing::generation::Changing,
+    /// Whether the judgment of a save says or notes something that this one does not.
+    says_less: bool,
 }
 
 /// Check that a file set is a configuration this server can run on, and return

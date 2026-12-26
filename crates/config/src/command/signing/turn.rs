@@ -57,6 +57,11 @@ impl<'h> Turn<'h> {
         self.has_ended() || self.asks()
     }
 
+    /// One judgment of a set begins, for the tests.
+    pub(in crate::command) fn judges(&self) {
+        super::run::hooks::part("judgment");
+    }
+
     pub(in crate::command) fn asks(&self) -> bool {
         !self.sizes.borrow().is_empty() || !self.works.borrow().is_empty()
     }

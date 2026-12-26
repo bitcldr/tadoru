@@ -2302,7 +2302,7 @@ impl crate::command::Locked<'_> {
                             Run::Save => {
                                 tracing::error!(zone = %id, %reason, "the zone is stopped");
                             }
-                            Run::Dry => tracing::info!(
+                            Run::Look | Run::Dry => tracing::info!(
                                 zone = %id,
                                 %reason,
                                 "the next start would stop the zone for its journal"

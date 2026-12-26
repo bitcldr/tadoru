@@ -105,9 +105,10 @@ fn holds(name: &str, server: &Server, step: impl FnOnce()) {
 }
 
 /// The longest hold of the lock: a zone at the most records, with its first signature, an edit of one
-/// address, a dry run of that edit and a renewal. The same edit with no signature is beside it. Then the largest versions that a turn makes itself: one with 1,000 new
-/// signatures, and one with 10,000 records whose signatures stay. Last a small signed zone beside an
-/// unsigned one of 10,000 and of 100,000 names, whose set is checked whole.
+/// address, a dry run of that edit and a renewal. The same edit with no signature is beside it. Then
+/// the largest versions that a turn makes itself: one with 1,000 new signatures, and one with 10,000
+/// records whose signatures stay. Last a small signed zone beside an unsigned one of 10,000 and of
+/// 100,000 names, whose set is checked whole.
 #[test]
 #[ignore = "a measure for the benchmark page, run by hand"]
 fn measure_the_holds_of_the_lock() {
@@ -172,6 +173,41 @@ fn measure_the_holds_of_the_lock() {
             let note = replace("zones/lab-test/zone.toml", &format!("{LAB}# a note\n"));
             server.save("note", note).unwrap();
         });
+    }
+}
+
+/// The longest hold of a save of a zone at the most records, signed on one server and with no signature
+/// on another one. Both get the same edits of one address in turn, so a busy host slows both.
+#[test]
+#[ignore = "a measure for the benchmark page, run by hand"]
+fn measure_a_signed_save_against_an_unsigned_one() {
+    let text = |serial, host| format!("{}{}", records_at(APEX, serial, host), hosts(99_990, true));
+    let (plain_disk, signed_disk) = (Disk::new(), Disk::new());
+    let servers = [&plain_disk, &signed_disk].map(|disk| disk.start(T0));
+    for server in &servers {
+        server.save("text", replace(RECORDS, &text(2, 8))).unwrap();
+    }
+    servers[1]
+        .save("policy", replace(META, &with_nsec3()))
+        .unwrap();
+    let mut longest = [Vec::new(), Vec::new()];
+    for round in 0..7_u8 {
+        for (server, longest) in servers.iter().zip(&mut longest) {
+            crate::gate::hooks::take_holds();
+            let save = replace(RECORDS, &text(3 + u32::from(round), 9 + round));
+            server.save(&format!("edit{round}"), save).unwrap();
+            let holds = crate::gate::hooks::take_holds();
+            // The first save of each server warms it.
+            if round > 0 {
+                longest.push(holds.into_iter().max().unwrap().as_millis());
+            }
+        }
+    }
+    for (name, mut longest) in ["unsigned", "signed"].into_iter().zip(longest) {
+        let each = longest.clone();
+        longest.sort_unstable();
+        let median = (longest[2] + longest[3]) / 2;
+        println!("MEASURE {name} save: longest hold {median} ms at the median of {each:?}");
     }
 }
 
