@@ -7,9 +7,12 @@ use tadoru_core::Clock;
 use zone::copy::Copy;
 
 use super::copies::{copy_apex, copy_id, copy_of, load, secondary, standing};
+use super::restore_frozen::{checked, preflight_of};
 use super::signed::{accept, left_out, put_row, raise};
 use super::sweeps::clock_with;
+use super::thaws::{freeze, thaw};
 use super::*;
+use crate::command::signing::guard::hooks::with_later_build;
 use crate::command::signing::guard::tests::{adopted, signed_meta};
 use crate::command::signing::lost::tests::Keys;
 use crate::command::signing::renew::Renewed;
@@ -39,9 +42,19 @@ fn restored(source: u32, row: u32) -> (tempfile::TempDir, Vec<u8>) {
     (dir, key)
 }
 
-/// Start the node of `dir` and give `copy.test` its signatures, as the server does. It gives the
-/// serial that the zone serves then, and its transfer.
+/// [`signs_in`] with the server stopped again.
 fn signs(dir: &tempfile::TempDir, key: &[u8], now: i64) -> (u32, Copy) {
+    let (_manager, _live, signed) = signs_in(dir, key, now);
+    signed
+}
+
+/// Start the node of `dir` and give `copy.test` its signatures, as the server does. It gives the
+/// server, the serial that the zone serves then, and its transfer.
+fn signs_in(
+    dir: &tempfile::TempDir,
+    key: &[u8],
+    now: i64,
+) -> (ConfigManager, Arc<Live>, (u32, Copy)) {
     let (manager, live, _witness, replayed) = started(dir, now, |_| {});
     replayed.unwrap();
     let stop = stop_in(&live, "copy-test").unwrap();
@@ -61,7 +74,7 @@ fn signs(dir: &tempfile::TempDir, key: &[u8], now: i64) -> (u32, Copy) {
     // The second SOA record ends a transfer, and no copy has it.
     records.pop();
     let copy = Copy::whole_signed(copy_id(), copy_apex(), records).unwrap();
-    (serial.value(), copy)
+    (manager, live, (serial.value(), copy))
 }
 
 /// The serial of the source says nothing of the one that was served, so `accept` writes no row and
@@ -113,4 +126,61 @@ fn a_raised_signed_zone_reaches_each_secondary() {
             assert_eq!(stands(), (past, None));
         }
     }
+}
+
+/// A frozen signed zone whose row lies half the serial space past the head of its journal comes back
+/// after a restore: the restore takes its journal, the printed raise runs, the start signs one past
+/// it with the zone still frozen, and the thaw ends the freeze. The thaw has no edit, so it moves no
+/// row, and a restart serves the same version. Breaks: a restore, a raise or a thaw that counts from
+/// the head of the journal.
+#[test]
+fn a_frozen_signed_zone_far_past_its_head_comes_back() {
+    const HEAD: u32 = 7;
+    const FAR: u32 = HEAD + (1 << 31) - 1;
+    let _open = settings::open_signing_for_tests();
+    let (dir, key) = restored(HEAD, HEAD);
+    raise(&dir, "copy.test", Serial::new(HEAD + 1), None).unwrap();
+    let (manager, live, _) = signs_in(&dir, &key, NOW + 50);
+    // No freeze of a signed zone is taken yet. A restore can bring one.
+    with_later_build(|| freeze(&manager, "copy-test", NOW + 60));
+    drop((manager, live));
+
+    assert!(checked(&dir, &preflight_of(&[("copy.test", FAR)]), false).is_empty());
+    let mut fenced = row(&rows_of(&dir), "copy.test").unwrap().clone();
+    (fenced.first, fenced.serial) = (Serial::new(FAR), Serial::new(FAR));
+    fenced.state = WitnessState::Fenced;
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
+    store.write_row_as_is(&fenced).unwrap();
+    drop(store);
+    // No archive holds the signed version.
+    let zone = state_root(&dir).join(crate::ZONES_DIR).join("copy-test");
+    std::fs::remove_file(zone.join("signed.zone")).unwrap();
+
+    let raised = FAR + 10_000;
+    let why = left_out(&accept(&dir), "copy-test").unwrap().to_owned();
+    assert!(
+        why.contains(&format!("raise copy.test. {raised}`")),
+        "{why}"
+    );
+    raise(&dir, "copy.test", Serial::new(raised), None).unwrap();
+
+    let frozen = |live: &Live| {
+        let zones = live.snapshot().zones.clone();
+        let zone = zones.iter().find(|zone| *zone.id() == copy_id()).unwrap();
+        (zone.frozen().is_some(), zone.served_soa().serial.value())
+    };
+    let (manager, live, (served, _)) = signs_in(&dir, &key, NOW + 100);
+    assert_eq!(served, raised + 1);
+    assert_eq!(frozen(&live), (true, served));
+    let thawed = thaw(&manager, "copy-test", NOW + 200, false).unwrap();
+    assert!(
+        matches!(thawed, crate::command::Thaw::Made(_)),
+        "{thawed:?}"
+    );
+    assert_eq!(frozen(&live), (false, served));
+    drop((manager, live));
+    let (_manager, live, _witness, replayed) = started(&dir, NOW + 300, |_| {});
+    replayed.unwrap();
+    assert_eq!(stop_in(&live, "copy-test"), Some(None));
+    assert_eq!(frozen(&live), (false, served));
 }

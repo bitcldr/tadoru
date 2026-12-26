@@ -2413,7 +2413,8 @@ frozen zone refuses, such as `tadoru zone checkpoint`, refuses such a zone too.
 either flag, `--not-frozen` on a journal that ends in a freeze that stands, and `--frozen-at` at a
 serial other than the head of the journal, on a gone journal, on a zone that serves its files, on
 a journal with updates past its files, and where no thaw from that serial can pass the serial
-witness. Each refusal names its way out.
+witness. The last one is no refusal for a zone that this server signs. A step of the signing that
+did not end refuses both flags, until a start ends it. Each refusal names its way out.
 
 ### A frozen zone whose journal has a damaged end
 

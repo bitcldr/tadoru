@@ -20,7 +20,7 @@ use super::remake::{JournalCommandError, Prepared, Work, hex};
 use crate::command::ConfigManager;
 use crate::command::StoppedHandle;
 use crate::command::journal::updates::{Append, Bound, ReadFor, Stop, command_digest};
-use crate::command::signing::guard::Protected;
+use crate::command::signing::guard::{Candidate, Protected};
 
 pub use state::Stated;
 
@@ -118,7 +118,8 @@ impl StoppedHandle<'_> {
     /// - `--frozen-at` on a journal that is gone, on a zone that serves its files, on a journal
     ///   that holds updates past the files, at a serial that is not the serial at its head, and at
     ///   a head from which no thaw frame passes the serial that the zone served
-    ///   (`zone::thaw_reaches`)
+    ///   (`zone::thaw_reaches`), where the zone is not signed. The thaw of a signed zone moves the
+    ///   serial of its source alone
     pub fn decide_statement(
         self,
         id: &zone::ZoneId,
@@ -205,7 +206,7 @@ impl StoppedHandle<'_> {
                     // --frozen-at at that serial is always taken, so the way out never points back
                     // here. Where no thaw frame from the freeze passes the serial that the zone
                     // served, the thaw runs with the server stopped.
-                    let thaw = match self.manager.served_serial(&read.served) {
+                    let thaw = match self.manager.bounding_serial(&read.served) {
                         Some(witness) if !zone::thaw_reaches(frozen.serial, witness) => format!(
                             "then thaw it with the server stopped, `tadoru zone thaw {id} \
                              --serial-bump`, and start the server"
@@ -415,7 +416,8 @@ impl ConfigManager {
     }
 
     /// Refuse a freeze of zone `served` at `head` from which no thaw frame passes the serial that
-    /// its apex served, where the serial witness reads now and holds a row of the apex. The check
+    /// its apex served, where the serial witness reads now and holds a row of the apex, and the zone
+    /// is not signed. The check
     /// reads the store as immutable and writes nothing. Where the witness does not read, the next
     /// start judges the zone, as it judges every command with the server stopped.
     fn bound_from_head(
@@ -424,7 +426,7 @@ impl ConfigManager {
         served: &zone::Zone,
         head: Serial,
     ) -> Result<(), JournalCommandError> {
-        let Some(witness) = self.served_serial(served) else {
+        let Some(witness) = self.bounding_serial(served) else {
             return Ok(());
         };
         if zone::thaw_reaches(head, witness) {
@@ -434,6 +436,15 @@ impl ConfigManager {
             "zone {id} served serial {witness}, too far past the head {head} to freeze there: \
              state --not-frozen, or restore a backup"
         )))
+    }
+
+    /// The serial that a thaw of `served` has to pass in one frame, or `None`. A signed zone has
+    /// none, because its row holds the serial of a signed version and no serial of its journal.
+    fn bounding_serial(&self, served: &zone::Zone) -> Option<Serial> {
+        let signs = self
+            .protected()
+            .signs(served.apex(), Candidate::Zone(served));
+        self.served_serial(served).filter(|_| !signs)
     }
 
     /// The serial that the row of the apex of `served` holds, good or past the bound, where the
@@ -511,6 +522,14 @@ impl StatementMade {
             NextStart::ServesFrozen => {
                 lines.push(format!("zone {id} serves again at the next start, frozen"));
             }
+            NextStart::ServesSigned { frozen } => lines.push(format!(
+                "the next start serves the signed version of zone {id}{}, and the zone stays \
+                 stopped where it has no such version",
+                match frozen {
+                    true => ", frozen",
+                    false => "",
+                }
+            )),
             NextStart::Stopped(reasons) => lines.extend(
                 reasons
                     .iter()
@@ -590,6 +609,8 @@ pub enum NextStart {
     ServesPast { served: Serial },
     /// The zone serves, frozen.
     ServesFrozen,
+    /// The zone is signed, and no row stops it. It serves its signed version, where it has one.
+    ServesSigned { frozen: bool },
     /// The zone stays stopped, for each reason, with its way out.
     Stopped(Vec<String>),
     /// The serial witness does not read now, so the next start says which stops remain.
@@ -889,14 +910,41 @@ impl ConfigManager {
             .serial()
             .unwrap_or_else(|| unserved.server.zone_defaults().serial());
         let candidate = zone.soa().serial;
+        let signs = protected.signs(zone.apex(), Candidate::Zone(&zone));
+        // The row of a signed zone holds the serial of its signed version, so the serial of the
+        // source says nothing against it. The row alone can stop the zone.
+        let version = match (signs, row) {
+            (true, Some(row)) => (
+                row.serial,
+                row.digest
+                    .map_or_else(|| zone.digest(), zone::ContentDigest::new),
+            ),
+            _ => (candidate, zone.digest()),
+        };
         let judged = zone::Witnessed::judge(
             witnessed.as_ref(),
             file.history_lost.is_some(),
-            (candidate, zone.digest()),
+            version,
             scheme,
             crate::command::witness::system_time(now),
         );
         match (judged, row) {
+            (zone::Judgment::Stop(stop), row) => {
+                NextStart::Stopped(vec![crate::command::witness::judged_stop_reason(
+                    &zone,
+                    row,
+                    stop,
+                    frozen && !signs,
+                    candidate,
+                    &protected,
+                )])
+            }
+            // A stop of the row comes before the one of a name that this server signed, as at the
+            // start.
+            _ if signs => match protected.stop(zone.apex(), Candidate::Zone(&zone)) {
+                Some(reason) => NextStart::Stopped(vec![reason]),
+                None => NextStart::ServesSigned { frozen },
+            },
             (zone::Judgment::Same | zone::Judgment::Ahead, _) => serves,
             (zone::Judgment::MovePast { .. }, Some(row)) if frozen => NextStart::Stopped(vec![
                 crate::command::witness::move_reason(&zone, row.serial, true).to_string(),
@@ -905,11 +953,6 @@ impl ConfigManager {
                 NextStart::ServesPast { served: row.serial }
             }
             (zone::Judgment::MovePast { .. }, None) => NextStart::Unknown,
-            (zone::Judgment::Stop(stop), row) => {
-                NextStart::Stopped(vec![crate::command::witness::judged_stop_reason(
-                    &zone, row, stop, frozen, candidate, &protected,
-                )])
-            }
         }
     }
 }

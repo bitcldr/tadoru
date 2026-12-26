@@ -297,8 +297,13 @@ impl ConfigManager {
         if let Some(kind) = Journalless::in_unserved(&unserved, id) {
             return refused(kind.reason(id));
         }
-        let signed = served.overrides().signing().is_some();
-        if let Some(reason) = self.bar_at(id, served.apex(), signed) {
+        let bar = match work {
+            Work::Statement => self.statement_bar(id, served.apex()),
+            Work::Remake | Work::Cut => {
+                self.bar_at(id, served.apex(), served.overrides().signing().is_some())
+            }
+        };
+        if let Some(reason) = bar {
             return refused(reason);
         }
         // The work of this command that the finish put in place or recorded in place, which

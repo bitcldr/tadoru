@@ -88,7 +88,7 @@ fn lost_node() -> tempfile::TempDir {
 }
 
 /// Write that a change of the signing of `apex` did not end.
-fn open_step(dir: &tempfile::TempDir, apex: &str) {
+pub(super) fn open_step(dir: &tempfile::TempDir, apex: &str) {
     let file = state_root(dir).join(state::STATE_FILE);
     let connection = rusqlite::Connection::open(file).unwrap();
     connection

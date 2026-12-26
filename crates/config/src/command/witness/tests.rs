@@ -1237,6 +1237,8 @@ mod root_starts;
 #[cfg(debug_assertions)]
 mod signed;
 #[cfg(debug_assertions)]
+mod signed_statements;
+#[cfg(debug_assertions)]
 mod spent;
 mod start;
 mod stated;

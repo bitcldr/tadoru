@@ -1523,6 +1523,11 @@ move past the serial witness. It refuses while an update, another command or a t
 waits for the next start. A run that finds the statement of an earlier run that did not finish
 settles it, and says so.
 
+A zone that this server signs with DNSSEC takes both flags, whatever serial the serial witness has
+for it, because its thaw moves the serial of its files alone. The command refuses while a step of
+the signing did not end. If a crash stops the command on such a zone, run the same command again. A
+start does not finish it.
+
 ```bash
 tadoru zone journal settle-freeze home-arpa --not-frozen
 # stated that zone home-arpa is not frozen as command zone-journal-settle-freeze:home-arpa:1761480000.123456789

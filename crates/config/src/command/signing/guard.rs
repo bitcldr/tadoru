@@ -549,7 +549,7 @@ impl ConfigManager {
     /// The names that the store protects now: those that the open witness holds, and else those of
     /// its file, for a command that runs with the server stopped. A file that does not read
     /// protects none here, because the stop at the next start is the one that holds.
-    pub(super) fn protected(&self) -> Arc<Protected> {
+    pub(in crate::command) fn protected(&self) -> Arc<Protected> {
         self.protected_if_known().unwrap_or_default()
     }
 
@@ -751,6 +751,19 @@ impl ConfigManager {
             false => self.protected().bars(name, false),
         };
         says.map(|says| barred(id, Some(name), says))
+    }
+
+    /// Why a statement of the freeze state of the zone `id` at `name` is refused for its signing, or
+    /// `None`. A freeze frame changes no record, so the zone can be a signed one or a held one. A
+    /// step of the signing that did not end reads the journal again, so no frame comes before its
+    /// end.
+    pub(in crate::command) fn statement_bar(&self, id: &ZoneId, name: &Name<'_>) -> Option<String> {
+        self.protected().is_changing(name).then(|| {
+            format!(
+                "a step of the signing of zone {id} at {name} did not end. Start the server once, \
+                 which ends it, stop it, and run this again"
+            )
+        })
     }
 
     /// Each zone of `zones` whose journal the replay of a start at most proves, with why: the bar of
