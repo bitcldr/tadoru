@@ -28,7 +28,7 @@ pub struct NamedServer {
 pub struct ZoneAddresses {
     /// The addresses to ask, for each name in the order of the names.
     pub servers: Vec<BTreeSet<IpAddr>>,
-    /// Whether a bound left an address or a name out.
+    /// Whether a bound left an address or a name out, or can have.
     pub cut: bool,
     /// What is not asked, with one entry for all that a bound left out of a name or of the names. The
     /// list is whole only where this is empty.
@@ -80,9 +80,15 @@ impl Iteration {
                 continue;
             }
             let mut given: BTreeSet<IpAddr> = server.glue.iter().copied().collect();
+            // The reader of a reply stops at one address above the bound, so there can be more. The
+            // rules below can leave some out, and then the count of the rest does not show it.
+            let mut over = given.len() > MOST_OF_ONE_NAME;
             let own = server.own.as_deref().unwrap_or_default();
             if server.own.is_none() {
                 let found = descent.lookup(&server.name, 0).await;
+                let of_four = found.addresses.iter().filter(|at| at.is_ipv4()).count();
+                let of_six = found.addresses.len() - of_four;
+                over |= of_four.max(of_six) > MOST_OF_ONE_NAME;
                 given.extend(found.addresses);
                 if let Some(why) = found.lacking {
                     all.lacks(&server.name, None, why);
@@ -106,12 +112,15 @@ impl Iteration {
                 } else if kept.len() >= MOST_OF_ONE_NAME
                     || !known.contains(&address) && known.len() >= MOST_ADDRESSES
                 {
-                    all.lacks(&server.name, None, Unasked::OverBound);
+                    over = true;
                     break;
                 } else {
                     known.insert(address);
                     kept.insert(address);
                 }
+            }
+            if over {
+                all.lacks(&server.name, None, Unasked::OverBound);
             }
             all.servers.push(kept);
         }

@@ -166,3 +166,35 @@ async fn the_end_of_the_budget_is_said() {
     assert_eq!(found.servers, [set(&[v4(9)])]);
     assert_eq!(whys(&found), [(None, Unasked::Spent)]);
 }
+
+/// A reply with twelve addresses is read up to the ninth. Where two of the nine are not asked, seven
+/// are left, and the list still says that a bound cut it.
+/// Breaks: only the addresses that are asked count for the bound, of a lookup or of the glue.
+#[tokio::test]
+async fn a_bound_that_a_reader_met_is_said_after_the_filter() {
+    let loopback = |last: u8| IpAddr::from(Ipv4Addr::new(127, 0, 0, last));
+    let mut twelve = vec![loopback(1), loopback(2)];
+    twelve.extend(many(10));
+    let mut crowd = parent();
+    let records = twelve.iter().map(|ip| address("ns9.parent.test", *ip));
+    crowd.records.extend(records);
+    let namespace = usual(crowd).await;
+    let glue = inside("ns.child.parent.test", &twelve[..9], &[]);
+    for server in [outside("ns9.parent.test", &[]), glue] {
+        let found = found(&namespace, &[server]).await;
+        assert_eq!(found.servers[0].len(), 7);
+        let unsendable = |last| (Some(loopback(last)), Unasked::Unsendable);
+        let expected = [unsendable(1), unsendable(2), (None, Unasked::OverBound)];
+        assert_eq!((found.cut, whys(&found)), (true, expected.to_vec()));
+    }
+
+    // Five of each family are no more than the bound of one family, and the setting leaves five out.
+    let mut both = parent();
+    let four = many(5).into_iter().chain((1..=5).map(v6));
+    both.records
+        .extend(four.map(|ip| address("ns8.parent.test", ip)));
+    let mut namespace = usual(both).await;
+    namespace.walk = namespace.walk.clone().with_family(Family::Disabled);
+    let found = found(&namespace, &[outside("ns8.parent.test", &[])]).await;
+    assert_eq!((found.servers[0].len(), found.cut), (5, false));
+}
