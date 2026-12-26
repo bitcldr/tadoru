@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use zone::ZoneId;
 use zone_store::zone_clock::{Ask, SharedClock};
 
-use schedule::{HOUR, MINUTE, Outcome, Schedule};
+use schedule::{HOUR, LongExpires, MINUTE, Outcome, Schedule};
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::resign";
@@ -255,6 +255,7 @@ fn look<S: Signer>(
 /// The loop of the task, until `stop` says so or its sender goes.
 async fn run<S: Signer>(signer: Arc<S>, mut wakes: Wakes, mut stop: watch::Receiver<bool>) {
     let mut schedule = Schedule::default();
+    let mut long_expires = LongExpires::default();
     let mut seen = SeenVersions::default();
     let mut settle_at = None;
     let mut frees = Frees {
@@ -292,6 +293,16 @@ async fn run<S: Signer>(signer: Arc<S>, mut wakes: Wakes, mut stop: watch::Recei
             }
         };
         (seen, settle_at, frees.at) = (looked.seen, looked.settle_at, looked.free_at);
+        for (zone, long) in long_expires.found_new(&looked.renewals) {
+            tracing::warn!(
+                target: TARGET,
+                zone = zone.as_str(),
+                expire = long.expire,
+                at_most = long.at_most,
+                "the EXPIRE of a signed zone is too long for its signature_days, so a secondary can \
+                 serve signatures that ended"
+            );
+        }
         let at = looked.at;
         schedule.refresh(looked.renewals, looked.allows, (looked.now, at));
         let Some(zone) = schedule.first_due(at) else {

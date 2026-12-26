@@ -426,6 +426,23 @@ fn a_signed_zone_shows_both_serials_and_nothing_is_written() {
     assert!(octets(&state_root(&fixture.dir)) == before);
 }
 
+/// The longest EXPIRE is half of the days of a signature less one day, worked out in seconds.
+/// Breaks: the limit of 30 days for each. The half in whole days, which gives 6 days for 15.
+#[test]
+fn an_expire_is_too_long_one_second_past_its_limit() {
+    for (days, at_most) in [
+        (14, 518_400),
+        (15, 561_600),
+        (30, 1_209_600),
+        (90, 3_801_600),
+    ] {
+        assert_eq!(LongExpire::of(at_most, days), None, "{days}");
+        let expire = at_most + 1;
+        let long = LongExpire { expire, at_most };
+        assert_eq!(LongExpire::of(expire, days), Some(long), "{days}");
+    }
+}
+
 /// Each warning is there only where it is true, at its bound and past it: signatures of 16 days allow
 /// the EXPIRE of 7 days that the zone has, and those of 15 days do not. Breaks: `>=` for the EXPIRE;
 /// the gate is not asked; the count of the retired files is that of the shown ones.
@@ -436,8 +453,14 @@ fn each_warning_stands_at_its_bound() {
     let files = Files::new();
     files.put(&zone(), &key(APEX).0);
     let (manager, live) = running(&dir, &files);
+    let long_expire = || {
+        let signing = manager.zones().signing();
+        let looked = signing.renewals(&mut Default::default(), std::time::SystemTime::now());
+        looked[0].long_expire
+    };
     sign_live_for(&live, &zone(), 16);
     assert_eq!(shown(&manager).warnings, []);
+    assert_eq!(long_expire(), None);
     sign_live_for(&live, &zone(), 15);
     let at_most = WEEK - 43_200;
     let too_long = SignWarning::ExpireTooLong {
@@ -445,6 +468,8 @@ fn each_warning_stands_at_its_bound() {
         at_most,
     };
     assert_eq!(shown(&manager).warnings, [too_long]);
+    let expire = WEEK;
+    assert_eq!(long_expire(), Some(LongExpire { expire, at_most }));
 
     let place = files.next_of(&zone());
     for revision in 1..=25 {

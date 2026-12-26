@@ -16,6 +16,7 @@ use super::guard::{Candidate, Protected};
 use super::next_keys::is_temporary;
 use super::renew::NotRenewed;
 use super::run::{Same, TurnBudget};
+use super::show::LongExpire;
 use super::version::NotMade;
 use crate::command::ConfigManager;
 use crate::command::applying::{Applying, Purpose};
@@ -70,6 +71,8 @@ pub struct Renewal<S = RenewalState> {
     pub due: RenewalDue,
     /// When the first signature of the version that serves ends. `None` where no version serves.
     pub ends: Option<SystemTime>,
+    /// The EXPIRE of the zone, where it is too long for the days of its signatures.
+    pub long_expire: Option<LongExpire>,
 }
 
 /// What a renewal of a zone rests on. Where two looks find the same, a try that gave nothing gives
@@ -171,6 +174,9 @@ impl SigningHandle<'_> {
                     zone: id.clone(),
                     due: due(zone, &state, times, now),
                     ends: times.map(|times| times.earliest_end),
+                    long_expire: (zone.overrides().signing()).and_then(|policy| {
+                        LongExpire::of(zone.soa().expire, policy.signature_days())
+                    }),
                     state,
                 }
             })

@@ -4514,6 +4514,11 @@ a day, it waits at most 5 minutes. A cause that a time cannot end, such as a bad
 of the zone, or for an hour. The log then has the line `a zone has no new signatures yet, and a later try
 follows`, with the cause in `why`. It says each cause once a day.
 
+A secondary that does not reach the server keeps its copy for the EXPIRE of the SOA record. So that EXPIRE is
+at most half of `signature_days` less one day: 14 days for the default of 30, and 6 days for 14. A longer one
+is not refused. The log then warns that `the EXPIRE of a signed zone is too long for its signature_days`, with
+the two values in seconds.
+
 The server does not sign with a clock that it cannot trust, for example right after a start. A save is
 then refused. An edit by hand of a signed zone waits, and the watcher takes it once the clock is good.
 The edit also waits where it needs no new signature. If you delete the directory of another zone at the

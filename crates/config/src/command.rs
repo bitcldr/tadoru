@@ -617,7 +617,7 @@ use settings::live::ZonesCommitted;
 pub use signing::renew::{NotRenewed, Renewed};
 pub use signing::renewals::{Renewal, RenewalDue, RenewalState, SeenVersions, TryAgain};
 pub use signing::show::{
-    DsState, KeyFaultKind, PublicKey, ShowError, ShownState, SignWarning, SigningShown,
+    DsState, KeyFaultKind, LongExpire, PublicKey, ShowError, ShownState, SignWarning, SigningShown,
     SigningStop, shown_with_no_server,
 };
 pub use signing::version::NotMade;

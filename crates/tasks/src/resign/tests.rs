@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 
-use config::{NotRenewed, RenewalDue};
+use config::{LongExpire, NotRenewed, RenewalDue};
 use tadoru_core::Clock;
 use zone_store::zone_clock::NoSigning;
 
@@ -110,6 +110,7 @@ impl Signer for FakeServer {
                     (Some(due), Some(_)) => RenewalDue::At(wall(due)),
                 },
                 ends: fake.ends.map(wall),
+                long_expire: None,
             })
             .collect()
     }
@@ -564,6 +565,7 @@ fn a_reason_is_said_once_a_day() {
         state: 1,
         due: RenewalDue::Now,
         ends: None,
+        long_expire: None,
     };
     schedule.refresh(vec![renewal], false, (SystemTime::UNIX_EPOCH + T0, start));
     let later = Outcome::Later;
@@ -579,6 +581,37 @@ fn a_reason_is_said_once_a_day() {
     }
     assert!(!schedule.record(&zone, Outcome::Done, None, start + 2 * DAY));
     assert!(schedule.record(&zone, later, Some("two"), start + 2 * DAY));
+}
+
+/// The log names a long EXPIRE once, again after a change of it or of its limit, and again where it
+/// comes back.
+/// Break: each look names it.
+#[test]
+fn a_long_expire_is_said_at_each_change() {
+    let renewal = |zone: &str, long: Option<(u32, u32)>| Renewal {
+        zone: id(zone),
+        state: 1,
+        due: RenewalDue::Never,
+        ends: None,
+        long_expire: long.map(|(expire, at_most)| LongExpire { expire, at_most }),
+    };
+    let mut said = LongExpires::default();
+    for (case, own, is_said) in [
+        ("first", Some((9, 8)), true),
+        ("the same", Some((9, 8)), false),
+        ("another EXPIRE", Some((10, 8)), true),
+        ("another limit", Some((10, 7)), true),
+        ("short", None, false),
+        ("back", Some((10, 7)), true),
+    ] {
+        let found = said.found_new(&[renewal("other", None), renewal("own", own)]);
+        let zones: Vec<ZoneId> = found.into_iter().map(|(zone, _)| zone).collect();
+        assert_eq!(
+            zones,
+            if is_said { vec![id("own")] } else { vec![] },
+            "{case}"
+        );
+    }
 }
 
 /// Publications that come faster than one a second put no look off: a zone that one of them makes due

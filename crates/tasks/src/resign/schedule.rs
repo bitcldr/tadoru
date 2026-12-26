@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
-use config::{Renewal, RenewalDue};
+use config::{LongExpire, Renewal, RenewalDue};
 use tokio::time::Instant;
 use zone::ZoneId;
 
@@ -112,6 +112,7 @@ impl<S: PartialEq> Schedule<S> {
             state,
             due,
             ends,
+            long_expire: _,
         } in renewals
         {
             let mut slot = match before.remove(&zone) {
@@ -191,5 +192,24 @@ impl<S: PartialEq> Schedule<S> {
             self.said.insert(zone.clone(), (why.to_owned(), at));
         }
         !is_said
+    }
+}
+
+/// Each EXPIRE that is too long for the signatures of its zone, as the log said it last.
+#[derive(Default)]
+pub(super) struct LongExpires(BTreeMap<ZoneId, LongExpire>);
+
+impl LongExpires {
+    /// Take what a look found, and give each zone whose EXPIRE is newly too long, or too long in
+    /// another way.
+    pub(super) fn found_new<S>(&mut self, renewals: &[Renewal<S>]) -> Vec<(ZoneId, LongExpire)> {
+        let now: BTreeMap<ZoneId, LongExpire> = (renewals.iter())
+            .filter_map(|renewal| Some((renewal.zone.clone(), renewal.long_expire?)))
+            .collect();
+        let before = std::mem::replace(&mut self.0, now);
+        (self.0.iter())
+            .filter(|&(zone, long)| before.get(zone) != Some(long))
+            .map(|(zone, long)| (zone.clone(), *long))
+            .collect()
     }
 }

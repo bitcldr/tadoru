@@ -414,11 +414,11 @@ fn warnings(
     if gate == Clock::Assumed {
         warnings.push(SignWarning::NoProofOfTime);
     }
-    if let (Some(policy), Some(served)) = (&facts.policy, &facts.served) {
-        let (expire, at_most) = (served.expire, longest_expire(policy.signature_days()));
-        if expire > at_most {
-            warnings.push(SignWarning::ExpireTooLong { expire, at_most });
-        }
+    if let (Some(policy), Some(served)) = (&facts.policy, &facts.served)
+        && let Some(LongExpire { expire, at_most }) =
+            LongExpire::of(served.expire, policy.signature_days())
+    {
+        warnings.push(SignWarning::ExpireTooLong { expire, at_most });
     }
     if retired.as_ref().is_ok_and(|retired| retired.total > 0) {
         warnings.push(SignWarning::RetiredKeys);
@@ -426,12 +426,23 @@ fn warnings(
     warnings
 }
 
-/// The longest EXPIRE, in seconds, with which a secondary drops its copy before a signature of it
-/// ends. A renewal comes at half the life of a signature, and one day is for its retries and the lag
-/// of the secondary.
-fn longest_expire(signature_days: u16) -> u32 {
-    const DAY: u32 = 86_400;
-    (u32::from(signature_days) * DAY / 2).saturating_sub(DAY)
+/// An EXPIRE with which a secondary can keep its copy after a signature of it ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LongExpire {
+    pub expire: u32,
+    /// The longest EXPIRE, in seconds, with which a secondary drops its copy before a signature of it
+    /// ends. A renewal comes at half the life of a signature, and one day is for its retries and the
+    /// lag of the secondary.
+    pub at_most: u32,
+}
+
+impl LongExpire {
+    /// `None` where `expire` is short enough for a policy of `signature_days`.
+    pub(super) fn of(expire: u32, signature_days: u16) -> Option<Self> {
+        const DAY: u32 = 86_400;
+        let at_most = (u32::from(signature_days) * DAY / 2).saturating_sub(DAY);
+        (expire > at_most).then_some(Self { expire, at_most })
+    }
 }
 
 impl ConfigManager {
