@@ -96,6 +96,11 @@ impl<'a> Locked<'a> {
         &self.turn.state().unsettled
     }
 
+    /// The number of the hold that gave this turn, which no other hold has.
+    pub(in crate::command) fn hold_number(&self) -> u64 {
+        self.turn.hold()
+    }
+
     /// The change of signed zones of this process that is not at its end.
     pub(in crate::command) fn changes(&self) -> &'a ChangeBook {
         &self.turn.state().changes

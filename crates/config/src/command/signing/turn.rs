@@ -59,7 +59,7 @@ impl<'h> Turn<'h> {
 
     /// One judgment of a set begins, for the tests.
     pub(in crate::command) fn judges(&self) {
-        super::run::hooks::part("judgment");
+        super::run::hooks::read("judgment");
     }
 
     pub(in crate::command) fn asks(&self) -> bool {

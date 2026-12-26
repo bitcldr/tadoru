@@ -49,7 +49,7 @@
 //! use config::gate::Turn;
 //!
 //! let state = Mutex::new(0_u32);
-//! let turn = Turn { state: &state };
+//! let turn = Turn { state: &state, hold: 1 };
 //! ```
 //!
 //! Nor does it read the state of a gate as a field, with no turn:
@@ -149,6 +149,8 @@ struct Line {
     waits: VecDeque<(u64, Thread)>,
     /// The number of the next one that waits.
     next: u64,
+    /// How many holds began, which is the number of the one that runs.
+    holds: u64,
 }
 
 impl Line {
@@ -178,6 +180,7 @@ impl<W> Gate<W> {
                 is_held: false,
                 waits: VecDeque::new(),
                 next: 0,
+                holds: 0,
             }),
             state,
         }
@@ -215,8 +218,10 @@ impl<W> Gate<W> {
             if !line.is_held && line.waits.front().map(|(number, _)| *number) == own {
                 line.waits.pop_front();
                 line.is_held = true;
+                line.holds += 1;
+                let hold = line.holds;
                 drop(line);
-                return Some(self.taken());
+                return Some(self.taken(hold));
             }
             if place.is_none() {
                 let number = line.next;
@@ -243,13 +248,14 @@ impl<W> Gate<W> {
         line.waits.iter().for_each(|(_, thread)| thread.unpark());
     }
 
-    fn taken(&self) -> GateGuard<'_, W> {
+    fn taken(&self, hold: u64) -> GateGuard<'_, W> {
         #[cfg(debug_assertions)]
         HELD.with(|held| held.set(held.get() + 1));
         hooks::began();
         GateGuard {
             line: &self.line,
             state: &self.state,
+            hold,
             of_thread: PhantomData,
         }
     }
@@ -278,6 +284,7 @@ impl Drop for Place<'_> {
 pub struct GateGuard<'g, W> {
     line: &'g Mutex<Line>,
     state: &'g W,
+    hold: u64,
     /// The guard stays on the thread that took the gate, as the count of that thread does.
     of_thread: PhantomData<MutexGuard<'g, ()>>,
 }
@@ -285,7 +292,10 @@ pub struct GateGuard<'g, W> {
 impl<W> GateGuard<'_, W> {
     /// The turn of this hold. It borrows the guard, so it ends before the guard goes.
     pub fn turn(&self) -> Turn<'_, W> {
-        Turn { state: self.state }
+        Turn {
+            state: self.state,
+            hold: self.hold,
+        }
     }
 
     /// Whether the gate still takes writers: nothing closed it.
@@ -316,12 +326,19 @@ impl<W> Drop for GateGuard<'_, W> {
 /// it, and it reaches the state of that gate alone.
 pub struct Turn<'t, W> {
     state: &'t W,
+    hold: u64,
 }
 
 impl<'t, W> Turn<'t, W> {
     /// The state of the gate, for as long as the guard of this turn holds it.
     pub fn state(self) -> &'t W {
         self.state
+    }
+
+    /// The number of the hold that gave this turn. No other hold of the gate has it, so what is
+    /// proven under it can be told from what an earlier hold proved.
+    pub(crate) fn hold(self) -> u64 {
+        self.hold
     }
 }
 
@@ -431,6 +448,25 @@ mod tests {
             drop(held);
         });
         assert_eq!(*gate.lock().turn().state().lock().unwrap(), [1, 2, 4, 5]);
+    }
+
+    /// Each turn of one hold has its number, and no later hold has it, also after a panic.
+    /// Break: a new hold keeps the number of the last one.
+    #[test]
+    fn each_hold_has_a_number_of_its_own() {
+        let gate = Gate::new(());
+        let guard = gate.lock();
+        let first = guard.turn().hold();
+        assert_eq!(guard.turn().hold(), first);
+        drop(guard);
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let guard = gate.lock();
+            assert_ne!(guard.turn().hold(), first);
+            std::panic::panic_any(guard.turn().hold());
+        }));
+        let second = *panicked.unwrap_err().downcast::<u64>().unwrap();
+        let third = gate.lock().turn().hold();
+        assert!(third != first && third != second);
     }
 
     /// A stop that comes after the first question and before the caller stands in the line wakes nobody.

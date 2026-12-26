@@ -4,8 +4,11 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use super::faults::{held, let_proofs, stop_proofs};
+use super::thaws::with_another_first_frame;
 use super::turns::outside;
 use super::*;
+use crate::command::applying::owner::State;
 use crate::command::signing::run::hooks as parts;
 
 type Counts = Rc<RefCell<BTreeMap<&'static str, usize>>>;
@@ -16,9 +19,18 @@ pub(super) struct Reads(Counts);
 
 impl Reads {
     pub(super) fn count() -> Self {
+        Self::count_with(|_| {})
+    }
+
+    /// As [`Self::count`], with a call of `f` as each part begins. The part "proof" comes before each
+    /// proof of the targets, light or whole.
+    fn count_with(mut f: impl FnMut(&'static str) + 'static) -> Self {
         let own = Counts::default();
         let counts = Rc::clone(&own);
-        parts::at_each_part(move |part| *counts.borrow_mut().entry(part).or_default() += 1);
+        parts::at_each_read(move |part| {
+            *counts.borrow_mut().entry(part).or_default() += 1;
+            f(part);
+        });
         Self(own)
     }
 
@@ -30,7 +42,7 @@ impl Reads {
 
 impl Drop for Reads {
     fn drop(&mut self) {
-        parts::at_each_part(|_| {});
+        parts::at_each_read(|_| {});
     }
 }
 
@@ -124,7 +136,7 @@ fn the_last_turn_of_a_save_judges_once() {
     let judged = Rc::new(Cell::new(0));
     let own = Rc::clone(&judged);
     let _reads = Reads::count();
-    parts::at_each_part(move |part| own.set(own.get() + usize::from(part == "judgment")));
+    parts::at_each_read(move |part| own.set(own.get() + usize::from(part == "judgment")));
     let own = Rc::clone(&judged);
     let (_hooked, runs) = outside(move |_, _| own.set(0));
     server.edit("edit", 2, 9).unwrap();
@@ -181,7 +193,7 @@ fn a_rollback_past_the_room_still_warns() {
         let judged = Rc::new(Cell::new(0));
         let _reads = Reads::count();
         let own = Rc::clone(&judged);
-        parts::at_each_part(move |part| own.set(own.get() + usize::from(part == "judgment")));
+        parts::at_each_read(move |part| own.set(own.get() + usize::from(part == "judgment")));
         let own = Rc::clone(&judged);
         let (_hooked, runs) = outside(move |_, _| own.set(0));
         let before = warnings();
@@ -210,4 +222,162 @@ fn a_journal_with_no_mark_is_read_whole() {
     // The same save with no such journal in its decision reads nothing.
     server.edit("edit2", 9, 11).unwrap();
     assert_eq!(reads.take(), [0, 0, 0]);
+}
+
+/// The witness takes no write before the pointer moves, so the save ends its hold of the lock with its
+/// change open. Then one octet in the body of the prepared version changes in the same file. The next
+/// hold reads the version whole and finds it, so the zone serves the last good one. With no such
+/// change that hold reads it whole too, and the version serves.
+/// Break: a later hold takes the word of the save.
+#[test]
+fn a_later_hold_reads_the_version_whole() {
+    for is_changed in [false, true] {
+        for by in ["writer", "pass"] {
+            let case = format!("{is_changed}, {by}");
+            let (disk, serial) = Disk::signed();
+            let server = disk.start(T0);
+            let committed = std::fs::read(disk.path(Which::Committed)).unwrap();
+            let reads = Reads::count();
+            let (_hooked, runs) = outside(|_, _| {});
+            stop_proofs(&disk, None);
+            let refused = server.edit("edit", 2, 9).unwrap_err();
+            assert!(matches!(refused, CommandError::NotSettled { .. }), "{case}");
+            assert_eq!((runs.get(), reads.take()), (1, [0, 0, 0]), "{case}");
+            assert_eq!(held(&server), [State::Walking], "{case}");
+
+            let next = disk.path(Which::Next);
+            if is_changed {
+                let before = std::fs::metadata(&next).unwrap();
+                let mut octets = std::fs::read(&next).unwrap();
+                let at = octets.len() - 40;
+                octets[at] = !octets[at];
+                let file = std::fs::OpenOptions::new().write(true).open(&next);
+                std::os::unix::fs::FileExt::write_all_at(&file.unwrap(), &octets, 0).unwrap();
+                let after = std::fs::metadata(&next).unwrap();
+                assert_eq!(after.len(), before.len());
+                let inode = std::os::unix::fs::MetadataExt::ino;
+                assert_eq!(inode(&after), inode(&before));
+            }
+            let_proofs(&disk);
+            match by {
+                "writer" => server.update("u1", 7).unwrap(),
+                _ => server.manager.settle_signing(at(40)),
+            }
+            let [sets, sources, bodies] = reads.take();
+            assert!(sets > 0 && sources > 0 && bodies > 0, "{case}");
+            assert!(held(&server).is_empty(), "{case}");
+            assert!(!disk.is_open(), "{case}");
+            match is_changed {
+                true => {
+                    assert_eq!(server.serves(), Ok(serial), "{case}");
+                    assert_eq!(disk.row(APEX).serial.value(), serial, "{case}");
+                    assert_eq!(server.state("edit"), CommandState::Failed, "{case}");
+                    let now = std::fs::read(disk.path(Which::Committed)).unwrap();
+                    assert_eq!(now, committed, "{case}");
+                }
+                false => {
+                    assert!(server.serves().unwrap() > serial, "{case}");
+                    assert_eq!(server.state("edit"), CommandState::Activated, "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// A server whose unsigned zone has two updates, is off and lost its row, and the save that turns it on
+/// beside a change of the signed one. The save writes the row, so its target has a journal that the save
+/// replayed.
+fn with_a_lost_row(server: &Server, disk: &Disk) -> Payload {
+    server.update("u1", 7).unwrap();
+    server.update("u2", 8).unwrap();
+    let toml = "zones/lab-test/zone.toml";
+    let off = replace(toml, &format!("enabled = false\n{LAB}"));
+    server.save("off", off).unwrap();
+    disk.outside("DELETE FROM witness WHERE zone_id = 'lab-test'");
+    let lab = apex_key(&dns_proto::Name::from_text("lab.test").unwrap());
+    let mut held_rows = server.manager.witness_lock();
+    crate::command::witness::hooks::forget_row(held_rows.as_mut().unwrap(), &lab);
+    Payload::Batch(vec![
+        replace(RECORDS, &records_at(APEX, 3, 10)),
+        replace(toml, LAB),
+    ])
+}
+
+/// Count the reads, and give the first frame of the journal of `lab-test` another time right before the
+/// proof with the number `at`, from one.
+fn changed_before(disk: &Disk, at: Option<usize>) -> Reads {
+    let path = state_root(&disk.dir).join("zones/lab-test");
+    let path = path.join(zone_store::journal::FILE);
+    let octets = with_another_first_frame(&std::fs::read(&path).unwrap());
+    let mut proofs = 0;
+    Reads::count_with(move |part| {
+        proofs += usize::from(part == "proof");
+        if part == "proof" && Some(proofs) == at {
+            std::fs::write(&path, &octets).unwrap();
+        }
+    })
+}
+
+/// The save reads nothing again of a target whose journal it replayed. Where the first frame of that
+/// journal is another one before the first proof, with the same end, the change waits, and the next hold
+/// reads all of it.
+/// Break: the end of the journal is enough.
+#[test]
+fn a_journal_with_another_history_is_read_whole() {
+    for is_changed in [false, true] {
+        let (disk, serial) = Disk::signed();
+        let server = disk.start(T0);
+        let both = with_a_lost_row(&server, &disk);
+        let reads = changed_before(&disk, is_changed.then_some(1));
+        let (_hooked, _) = outside(|_, _| {});
+        let saved = server.save("both", both);
+        assert_eq!(reads.take(), [0, 0, 0], "{is_changed}");
+        if is_changed {
+            let refused = saved.unwrap_err();
+            assert!(
+                matches!(refused, CommandError::NotSettled { .. }),
+                "{refused:?}"
+            );
+            assert_eq!(server.serves(), Ok(serial));
+            server.manager.settle_signing(at(40));
+            let [sets, sources, _] = reads.take();
+            assert!(sets > 0 && sources > 0, "{sets}, {sources}");
+        } else {
+            saved.unwrap();
+        }
+        assert!(held(&server).is_empty(), "{is_changed}");
+        assert!(!disk.is_open(), "{is_changed}");
+        assert_eq!(server.state("both"), CommandState::Activated);
+        assert!(server.serves().unwrap() > serial, "{is_changed}");
+        assert_eq!(answers(&server.live, "lab.test"), "serves", "{is_changed}");
+        assert_eq!(disk.row("lab.test").serial.value(), 3, "{is_changed}");
+    }
+}
+
+/// The first frame of that journal changes after the walk, right before the look of the publication. The
+/// row has moved, so the save lands with the records that it judged, and one line of the log names the
+/// zone. With no change there is no such line.
+/// Break: the look says nothing.
+#[test]
+fn a_history_that_changed_after_the_walk_is_in_the_log() {
+    let mut last = None;
+    for is_changed in [false, true] {
+        let (disk, serial) = Disk::signed();
+        let server = disk.start(T0);
+        let both = with_a_lost_row(&server, &disk);
+        let at = last.filter(|_| is_changed);
+        let reads = changed_before(&disk, at);
+        let (_hooked, _) = outside(|_, _| {});
+        let text = crate::testing::informed(|| drop(server.save("both", both).unwrap()));
+        last = reads.0.borrow().get("proof").copied();
+        assert_eq!(reads.take(), [0, 0, 0], "{is_changed}");
+        let own = |line: &&str| line.contains("its journal changed after the save judged it");
+        let lines: Vec<&str> = text.lines().filter(own).collect();
+        assert_eq!(lines.len(), usize::from(is_changed), "{text}");
+        let whole = |line: &&str| line.contains("ERROR") && line.contains("lab-test");
+        assert!(lines.iter().all(whole), "{lines:?}");
+        assert!(held(&server).is_empty(), "{is_changed}");
+        assert!(server.serves().unwrap() > serial, "{is_changed}");
+        assert_eq!(answers(&server.live, "lab.test"), "serves", "{is_changed}");
+    }
 }

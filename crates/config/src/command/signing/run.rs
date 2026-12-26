@@ -871,6 +871,7 @@ pub(super) mod hooks {
 
     thread_local! {
         static PART: RefCell<Option<Part>> = const { RefCell::new(None) };
+        static READ: RefCell<Option<Part>> = const { RefCell::new(None) };
     }
 
     /// Call `f` with the name of each part of a run as it begins.
@@ -881,6 +882,21 @@ pub(super) mod hooks {
 
     pub(in crate::command::signing) fn part(name: &'static str) {
         PART.with_borrow_mut(|f| {
+            if let Some(f) = f {
+                f(name);
+            }
+        });
+    }
+
+    /// Call `f` with the name of each part of the last turn of a change as it begins: the judgment of
+    /// its set, and what the walk reads again.
+    #[cfg(debug_assertions)]
+    pub(in crate::command::signing) fn at_each_read(f: impl FnMut(&'static str) + 'static) {
+        READ.set(Some(Box::new(f)));
+    }
+
+    pub(in crate::command::signing) fn read(name: &'static str) {
+        READ.with_borrow_mut(|f| {
             if let Some(f) = f {
                 f(name);
             }
@@ -917,6 +933,9 @@ pub(super) mod hooks {
 pub(super) mod hooks {
     #[inline(always)]
     pub(in crate::command::signing) fn part(_name: &'static str) {}
+
+    #[inline(always)]
+    pub(in crate::command::signing) fn read(_name: &'static str) {}
 }
 
 #[cfg(all(test, debug_assertions))]

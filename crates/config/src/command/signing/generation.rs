@@ -169,6 +169,8 @@ struct Filled {
 /// end.
 struct Pending {
     command: CommandId,
+    /// The hold of the lock that judged the set and put its files in place.
+    hold: u64,
     /// The apex of one target, for the proof of the decision.
     apex: Vec<u8>,
     flipped: Flipped,
@@ -1110,6 +1112,7 @@ impl Locked<'_> {
         };
         *book.pending() = Some(Pending {
             command: command.clone(),
+            hold: self.hold_number(),
             apex,
             flipped,
             lines,
@@ -1543,8 +1546,10 @@ impl Locked<'_> {
         true
     }
 
-    /// The set of the change `command` with what this process proved of it, where it made exactly
-    /// `generation` for it. `None` for a change that a start found.
+    /// The set of the change `command` with what this process proved of it, where this same hold of
+    /// the lock made exactly `generation` for it. `None` in each later hold and for a change that a
+    /// start found: between two holds a file can change, also one that keeps its identity and its
+    /// length, and nothing here looks at its octets.
     pub(super) fn own_proof(
         &self,
         command: &CommandId,
@@ -1552,12 +1557,21 @@ impl Locked<'_> {
     ) -> Option<(Snapshot, OwnProof)> {
         let pending = self.change_book().pending();
         let own = pending.as_ref()?;
-        if own.command != *command || own.flipped.generation != *generation {
+        if own.hold != self.hold_number()
+            || own.command != *command
+            || own.flipped.generation != *generation
+        {
             return None;
         }
         let file = |one: &Arc<Filled>| (one.source.id().clone(), Arc::clone(&one.file));
+        let end = |target: &SigningTarget| {
+            let id = ZoneId::new(&target.zone_id).ok()?;
+            let (place, history) = own.flipped.replay.replayed_to(&id)??;
+            Some((id, place, history))
+        };
         let proof = OwnProof {
             targets: own.targets.clone(),
+            ends: own.targets.iter().filter_map(end).collect(),
             files: own.filled.iter().map(file).collect(),
         };
         Some((own.flipped.snapshot.clone(), proof))

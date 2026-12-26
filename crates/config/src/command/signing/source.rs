@@ -235,6 +235,19 @@ impl<'a> Bound<'a> {
     }
 }
 
+/// How the records that a target makes its zone from are proven.
+#[derive(Clone, Copy)]
+pub(super) enum Records<'a> {
+    /// From the zone at its files, with the journal replayed over it.
+    Read(&'a zone::Zone),
+    /// The save made the target in this hold of the lock from the same files and the same journal, so
+    /// no record is read. The journal is compared by its frames, and by its history up to the end that
+    /// the save replayed. Where the save replayed no transaction, it has no history at hand, and none
+    /// is compared: each frame is at the base that the revision marks or before it, so it gives the
+    /// zone no record, and the whole reading takes such a journal too.
+    Judged(Option<(JournalPlace, [u8; 32])>),
+}
+
 impl ConfigManager {
     /// Whether the zone of `target` has a journal only where `generation` marks one. Without a mark
     /// nothing but the whole reading says what a journal there means.
@@ -251,11 +264,8 @@ impl ConfigManager {
             || matches!(Journal::open_octets(&zones, &id), Ok(None))
     }
 
-    /// Whether the records of the zone `id` of `target` are there, where `files` is that zone at the
-    /// files of `revision` and `recorded` is what that revision records of its journal.
-    ///
-    /// With no `files`, the save of this process made the target from the same files and the same
-    /// journal. Then the journal is only compared by its frames, and no record of the zone is read.
+    /// Whether the records of the zone `id` of `target` are there, where `recorded` is what `revision`
+    /// records of its journal, and `records` says how much of the zone is read for it.
     ///
     /// [`How::Append`] first takes back what an earlier try wrote, because the cache can hold a
     /// frame that the disk does not. Nobody saw it: the row of the target moves after this. It opens
@@ -263,13 +273,13 @@ impl ConfigManager {
     pub(super) fn target_source(
         &self,
         target: &SigningTarget,
-        (id, files): (&ZoneId, Option<&zone::Zone>),
+        (id, records): (&ZoneId, Records<'_>),
         (recorded, revision): (ZoneRecord<'_>, Revision),
         how: How,
     ) -> Result<(), NoSource> {
-        let gives = |octets| match files {
-            Some(files) => self.gives(target, files, (recorded, revision), octets),
-            None => Ok(()),
+        let gives = |octets| match records {
+            Records::Read(files) => self.gives(target, files, (recorded, revision), octets),
+            Records::Judged(_) => Ok(()),
         };
         let Some(bound) = Bound::of(target.frames.as_ref(), recorded)? else {
             return gives(None);
@@ -280,6 +290,20 @@ impl ConfigManager {
         };
         let whole = bound.whole(recorded, (&octets, reading), how)?;
         drop(octets);
+        // Another journal with the same end is no proof, and it stops nothing by itself. So the walk
+        // waits, and the next one reads all of it. At the look of the publication the row has moved, and
+        // the clients get the records that the save judged, so a wait gives nothing. The log says it,
+        // because the next update or the next revision refuses that journal.
+        if let Records::Judged(Some((judged, history))) = records
+            && (judged.journal, judged.sequence) == (bound.journal, bound.end.0)
+            && history != whole.history
+        {
+            let changed = "its journal changed after the save judged it";
+            if how != How::OnDisk {
+                return Err(NoSource::Unknown(String::from(changed)));
+            }
+            tracing::error!(zone = %id, "{changed}");
+        }
         let octets = Some((bound.journal, whole.octets.as_slice()));
         gives(octets)?;
         if how != How::Append {
@@ -325,7 +349,7 @@ impl ConfigManager {
         (recorded, revision): (ZoneRecord<'_>, Revision),
         octets: Option<([u8; 16], &[u8])>,
     ) -> Result<(), NoSource> {
-        super::run::hooks::part("source");
+        super::run::hooks::read("source");
         let read = self.read_source(files, recorded, revision, octets.map(|(_, octets)| octets))?;
         let is_bound = match octets {
             Some((journal, _)) => !read.is_at_files() && read.read_journal() == Some(journal),

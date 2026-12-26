@@ -1181,3 +1181,67 @@ fn no_thaw_turns_a_signed_zone_off() {
         assert!(!frozen.disk.is_open(), "{is:?}");
     }
 }
+
+/// The marks of a thawed zone have their base at the thaw, so no record of the zone comes from an
+/// earlier frame. Where such a frame changes in the last turn of a save, the change lands with nothing
+/// read again. Where it changes after that turn, the whole reading of the next hold takes the same
+/// journal, and so does a start.
+/// Break: a later hold takes the word of the save.
+#[test]
+fn a_frame_below_the_base_changes_no_proof() {
+    for is_later in [false, true] {
+        let frozen = Frozen::new(Is::Edited);
+        let server = frozen.start();
+        let made = thaw(&server, "thaw", ThawSerial::AsWritten);
+        assert!(matches!(made, Ok(Thaw::Made(_))), "{made:?}");
+        let source = server.zone().source_digest();
+        let path = frozen.journal();
+        let octets = with_another_first_frame(&std::fs::read(&path).unwrap());
+        let change = move || std::fs::write(&path, &octets).unwrap();
+
+        let reads = Reads::count();
+        let policy = replace(META, &signed_for(20));
+        if is_later {
+            stop_proofs(&frozen.disk, None);
+            let refused = server.save("days", policy).unwrap_err();
+            assert!(matches!(refused, CommandError::NotSettled { .. }));
+            assert_eq!(reads.take(), [0, 0, 0]);
+            change();
+            let_proofs(&frozen.disk);
+            server.manager.settle_signing(at(40));
+            // The change signs nothing, so it has no version to read.
+            let [sets, sources, _] = reads.take();
+            assert!(sets > 0 && sources > 0);
+        } else {
+            BEFORE_POINTER.with(|hook| *hook.borrow_mut() = Some(Box::new(move |_| change())));
+            server.save("days", policy).unwrap();
+            BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+            assert_eq!(reads.take(), [0, 0, 0]);
+        }
+        assert!(held(&server).is_empty(), "{is_later}");
+        assert_eq!(server.state("days"), CommandState::Activated, "{is_later}");
+        let serial = server.serves().unwrap();
+        assert_eq!(serial, frozen.disk.row(APEX).serial.value(), "{is_later}");
+        assert_eq!(server.zone().source_digest(), source, "{is_later}");
+        drop(server);
+        let server = frozen.start();
+        assert_eq!(server.serves(), Ok(serial), "{is_later}");
+        assert_eq!(server.zone().source_digest(), source, "{is_later}");
+    }
+}
+
+/// The journal `octets` with another time in its first frame, whole and with its own checksum.
+pub(super) fn with_another_first_frame(octets: &[u8]) -> Vec<u8> {
+    let reading = zone::journal::read(octets).unwrap();
+    let (first, _) = &reading.transactions[0];
+    let mut other = first.clone();
+    other.time += 1;
+    let (mut old, mut new) = (Vec::new(), Vec::new());
+    first.write(&mut old).unwrap();
+    other.write(&mut new).unwrap();
+    assert_ne!(old, new);
+    let from = octets.windows(old.len()).position(|part| part == old);
+    let mut changed = octets.to_vec();
+    changed[from.unwrap()..][..old.len()].copy_from_slice(&new);
+    changed
+}

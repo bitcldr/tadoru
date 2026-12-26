@@ -18,8 +18,9 @@ use dns_proto::Name;
 use settings::error::ConfigError;
 use settings::live::Snapshot;
 use state::{
-    BaseRow, DecisionKind, HoldCause, HoldWord, KeyStood, NewHold, SerialWitness, SignedFact,
-    SigningBasis, SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState,
+    BaseRow, DecisionKind, HoldCause, HoldWord, JournalPlace, KeyStood, NewHold, SerialWitness,
+    SignedFact, SigningBasis, SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow,
+    TargetState,
 };
 use tadoru_core::{CommandId, Revision, UnixSeconds};
 use zone::ZoneId;
@@ -29,7 +30,7 @@ use zone_store::signed_zones::{SignedUnread, Which, is_there, read as read_versi
 use super::end;
 use super::key_look::{self, KeyConflict, KeyLook};
 use super::key_swap::{self, KeyChange};
-use super::source::{How, NoSource};
+use super::source::{How, NoSource, Records};
 use super::version::NamedFile;
 use crate::command::journal::updates::{Unreplayed, ZoneRecord};
 use crate::command::witness::apex_key;
@@ -134,17 +135,22 @@ struct Side {
     served: Snapshot,
     /// Each zone of a target with a source, at the files of the generation.
     at_files: Vec<zone::Zone>,
-    /// What this process proved of its own change before the decision. Empty for each other one.
+    /// What this hold of the lock proved of its own change before the decision. Empty for each other
+    /// change.
     own: OwnProof,
 }
 
-/// What the save of a change proved right before its decision, in the same process: its targets and
-/// the files of its new versions. It saves the whole reading of the sources and the bodies. What
-/// differs from it is no proof of anything, and gets the whole reading.
+/// What the save of a change proved right before its decision, in the same hold of the lock: its
+/// targets and the files of its new versions. It saves the whole reading of the sources and the
+/// bodies. What differs from it is no proof of anything, and gets the whole reading. So does each walk
+/// in a later hold.
 #[derive(Default)]
 pub(super) struct OwnProof {
     /// The targets as they were made from the set that the save judged.
     pub(super) targets: Vec<SigningTarget>,
+    /// The end of the journal of each target that the save replayed a transaction for, with its history
+    /// up to there.
+    pub(super) ends: Vec<(ZoneId, JournalPlace, [u8; 32])>,
     pub(super) files: Vec<(ZoneId, Arc<NamedFile>)>,
 }
 
@@ -153,6 +159,12 @@ impl OwnProof {
     /// The frame of a thaw is in no journal at that time, so its target always gets the whole reading.
     fn has(&self, target: &SigningTarget) -> bool {
         target.frames.is_none() && self.targets.contains(target)
+    }
+
+    /// The end of the journal of the zone `id` that the save judged, where it has one at hand.
+    fn end_of(&self, id: &ZoneId) -> Option<(JournalPlace, [u8; 32])> {
+        let own = self.ends.iter().find(|(zone, ..)| zone == id);
+        own.map(|(_, place, history)| (*place, *history))
     }
 
     /// Whether the file of the version of `target` is the one that this process put there.
@@ -613,6 +625,7 @@ impl Locked<'_> {
     /// The generation `revision` of `decision`, as the ledger recorded it and as the disk holds it,
     /// with the set that it serves.
     fn side(&self, decision: &SigningDecision, revision: Revision) -> Result<Side, Unserved> {
+        super::run::hooks::read("proof");
         let unknown = |Waits(problem)| Unserved::Unknown(problem);
         let row = self.control.get(&decision.head.command);
         let row = row.map_err(|error| unknown(error.into()))?;
@@ -644,7 +657,7 @@ impl Locked<'_> {
                 own,
             });
         }
-        super::run::hooks::part("set");
+        super::run::hooks::read("set");
         let files = self
             .generations
             .files(revision)
@@ -798,7 +811,7 @@ impl Locked<'_> {
         if side.own.has_file(command, target, id) {
             return Ok(());
         }
-        super::run::hooks::part("body");
+        super::run::hooks::read("body");
         match self.version_there(command, target, (id, apex)) {
             Ok(true) => Ok(()),
             Ok(false) => Err(wrong("its signed version is not there")),
@@ -820,12 +833,14 @@ impl Locked<'_> {
         };
         let zone = ZoneId::new(id).map_err(|_| gone())?;
         let files = side.at_files.iter().find(|one| *one.id() == zone);
-        if files.is_none() && !side.own.has(target) {
-            return Err(gone());
-        }
+        let records = match files {
+            Some(files) => Records::Read(files),
+            None if side.own.has(target) => Records::Judged(side.own.end_of(&zone)),
+            None => return Err(gone()),
+        };
         let recorded = ZoneRecord::in_generation(&side.generation, &zone);
         let revision = side.generation.revision;
-        self.target_source(target, (&zone, files), (recorded, revision), how)
+        self.target_source(target, (&zone, records), (recorded, revision), how)
             .map_err(|why| match why {
                 NoSource::Wrong { problem, journal } => NoSource::Wrong {
                     problem: named(problem),

@@ -42,6 +42,12 @@ pub(super) fn seed() -> Seed {
     Seed::default()
 }
 
+/// Lose the row at `apex` from what `held` holds, as after a reset of it in the store.
+#[cfg(all(test, debug_assertions))]
+pub(in crate::command) fn forget_row(held: &mut super::Held, apex: &[u8]) {
+    held.rows.remove(apex);
+}
+
 /// Make the write of the batch of the seed that a test named fail before its commit, through
 /// `store`, and count the batches before it.
 #[cfg(all(test, debug_assertions))]
