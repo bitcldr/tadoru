@@ -25,6 +25,7 @@ use crate::generation::{BEFORE_POINTER, FAIL_DISCARD};
 mod beside;
 mod dry;
 mod faults;
+mod keys;
 mod leftovers;
 #[cfg(target_os = "linux")]
 mod measure;
@@ -55,6 +56,22 @@ fn at(offset: i64) -> UnixSeconds {
     UnixSeconds::new(NOW + offset)
 }
 
+thread_local! {
+    /// The manager of a start that runs on this thread, for a hook that acts in the middle of it.
+    static STARTING: std::cell::RefCell<std::sync::Weak<ConfigManager>> =
+        const { std::cell::RefCell::new(std::sync::Weak::new()) };
+}
+
+/// Run `call` on the store of `manager`.
+fn on_store_of(manager: &ConfigManager, call: impl FnOnce(&state::SerialWitness)) {
+    let held = manager.witness_lock();
+    let done = held.as_ref().unwrap().on_signing(None, |store, _| {
+        call(store);
+        Ok(())
+    });
+    done.unwrap();
+}
+
 /// The clock of a server, which a test moves.
 struct Hands {
     wall: AtomicU64,
@@ -65,6 +82,8 @@ struct Hands {
     looks: AtomicUsize,
     /// How many of the next publications panic before the clients have the set.
     panics: AtomicUsize,
+    /// What runs once at the next publication of zones alone, right before the clients have the set.
+    publishes: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// A server of `example.test`, whose files take an edit, and of `lab.test`, which takes updates.
@@ -119,8 +138,17 @@ impl Disk {
     }
 
     fn start_by(&self, gate: Clock, wall: u64) -> Server {
+        self.start_with(gate, wall, self.keys.clone())
+    }
+
+    /// The same, with the key files of `files`.
+    fn start_with(
+        &self,
+        gate: Clock,
+        wall: u64,
+        files: impl crate::command::KeyFiles + Clone + 'static,
+    ) -> Server {
         let live = Arc::new(Live::starting());
-        let files = self.keys.clone();
         let manager = ConfigManager::open(&roots_of(&self.dir)).unwrap();
         let manager = crate::command::with_key_files(manager, move || Ok(Box::new(files.clone())));
         let hands = Arc::new(Hands {
@@ -128,6 +156,7 @@ impl Disk {
             steps: AtomicU64::new(0),
             looks: AtomicUsize::new(0),
             panics: AtomicUsize::new(0),
+            publishes: Mutex::new(None),
         });
         let own = Arc::clone(&hands);
         let reads = move |_| {
@@ -147,16 +176,26 @@ impl Disk {
                 panic!("the publication of the test");
             }
         };
+        let own = Arc::clone(&hands);
+        let commit_zones = move |_: &Arc<zone::Zones>| {
+            let first = own.publishes.lock().unwrap().take();
+            if let Some(first) = first {
+                first();
+            }
+        };
         let manager = manager
             .with_live(Arc::clone(&live))
             .with_difference_lists(DifferenceLists::Kept)
-            .with_commit(Box::new(commit));
+            .with_commit(Box::new(commit))
+            .with_zones_commit(Box::new(commit_zones));
+        let manager = Arc::new(manager);
+        STARTING.with(|starting| *starting.borrow_mut() = Arc::downgrade(&manager));
         manager.witness().open_witness(at(10)).unwrap();
         manager.recover(at(10)).unwrap();
         replay(&manager, &live, true).unwrap();
         manager.zones().sign_by(Arc::new(clock));
         Server {
-            manager: Arc::new(manager),
+            manager,
             live,
             hands,
             _clock: dir,
@@ -274,12 +313,7 @@ impl Server {
     }
 
     fn store(&self, call: impl FnOnce(&state::SerialWitness)) {
-        let held = self.manager.witness_lock();
-        let done = held.as_ref().unwrap().on_signing(None, |store, _| {
-            call(store);
-            Ok(())
-        });
-        done.unwrap();
+        on_store_of(&self.manager, call);
     }
 
     fn looks(&self) -> usize {

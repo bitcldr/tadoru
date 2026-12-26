@@ -261,7 +261,10 @@ impl Drop for Applying<'_> {
     /// process, because it can have committed a change that it did not queue.
     fn drop(&mut self) {
         let locked = self.locked();
-        let is_open = locked.owner().open().is_some() || locked.unsettled().owes();
+        // A change of keys that a start could not read is in the store alone.
+        let is_open = locked.owner().open().is_some()
+            || locked.unsettled().owes()
+            || !locked.keys_open().is_empty();
         locked.renewal_marks.set_open(is_open);
         if locked.serves_a_set()
             && let Some(live) = &locked.live

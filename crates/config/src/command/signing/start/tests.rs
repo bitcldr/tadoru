@@ -656,11 +656,17 @@ fn a_start_ends_where_the_store_fails() {
     }
 }
 
-/// While a change of the signing of the zone is open, no octet of its files changes.
-/// Break: the look at the change comes after the judgment.
+/// While a change of the signing of the zone is open, no octet of its files changes. A zone that was
+/// served signed says what stops it, also where the store lost the key, as after a restore.
+/// Breaks: the look at the change comes after the judgment. A name with no key counts as one that
+/// was never served signed.
 #[test]
 fn an_open_change_keeps_each_file() {
-    for place in [Which::Committed, Which::Next] {
+    for (place, knows_key) in [
+        (Which::Committed, true),
+        (Which::Next, true),
+        (Which::Next, false),
+    ] {
         let fixture = Fixture::new();
         let header = fixture.prepare(3, release());
         if place == Which::Committed {
@@ -668,16 +674,24 @@ fn an_open_change_keeps_each_file() {
             fixture.prepare(4, release());
         }
         signed_with_an_open_decision(&fixture.dir, APEX, "goes");
+        if !knows_key {
+            let store = rusqlite::Connection::open(fixture.root().join(state::STATE_FILE)).unwrap();
+            let changed = store.execute("UPDATE served_signed SET key = NULL", []);
+            assert_eq!(changed, Ok(1));
+        }
         let (serial, files) = (fixture.serial(), fixture.files());
         for start in [1, 2] {
+            let case = format!("{place:?}, {knows_key}, {start}");
             let (_manager, live) = fixture.start().unwrap();
             let says = answers(&live, APEX);
-            assert_eq!(word(&says), STOP_FILES, "{place:?}, {start}");
-            assert!(says.contains("restart the server"), "{says}");
+            assert_eq!(word(&says), STOP_FILES, "{case}");
+            assert!(says.contains("restart the server"), "{case}: {says}");
+            let is_gone = place == Which::Next;
+            assert_eq!(says.contains("its file is gone"), is_gone, "{case}: {says}");
             assert_eq!(
                 (fixture.serial(), fixture.files()),
                 (serial, files),
-                "{place:?}"
+                "{case}"
             );
         }
     }

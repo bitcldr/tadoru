@@ -43,6 +43,17 @@ impl ConfigManager {
         Ok(open.map(|head| head.command))
     }
 
+    /// The commands of the changes of keys that the open witness still holds.
+    pub(in crate::command) fn keys_open(&self) -> Vec<CommandId> {
+        let held = self.witness_lock();
+        let decisions = held.as_ref().map(|held| held.protected());
+        let decisions = decisions.iter().flat_map(|facts| facts.decisions());
+        decisions
+            .filter(|head| head.kind == DecisionKind::Keys)
+            .map(|head| head.command.clone())
+            .collect()
+    }
+
     /// The decisions of the store: those that the open witness holds, and else those of its file.
     fn decisions(&self) -> Result<Vec<DecisionHead>, String> {
         if let Some(held) = self.witness_lock().as_ref() {

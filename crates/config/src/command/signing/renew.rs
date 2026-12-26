@@ -26,6 +26,7 @@ use zone_store::zone_clock::{Ask, NoSigning, SharedClock, SigningTime};
 
 use super::admission::{Asker, NoPass};
 use super::guard::Candidate;
+use super::owed::digests_below;
 use super::published::Published;
 use super::run::{
     Attempt, Hands, NotRun, Outcome, RunFile, RunInput, Same, SizeKey, SourceKey, TurnBudget,
@@ -133,14 +134,6 @@ pub(super) fn waits<T>(why: impl Into<String>) -> Result<T, End> {
     Err(End::Waits(why.into()))
 }
 
-/// How the open work of a zone ended.
-#[derive(Debug, PartialEq, Eq)]
-enum Opened {
-    Ended,
-    /// The row names a version that no file has. Only a new version gives the zone a file.
-    Lost,
-}
-
 /// Where the file of a version stands that its row names.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Filed {
@@ -194,7 +187,7 @@ impl ZonesHandle<'_> {
     /// Try again what an earlier renewal left open: a write of a row with no known end, a file that
     /// waits for its name, and the end of a command that the ledger did not take. It makes no
     /// version. The zones that it gives lost the file of a version that their row names, so each one
-    /// needs [`Self::renew_signatures`] now.
+    /// needs [`Self::renew_signatures`] now. It names such a zone until a new version is there.
     #[must_use]
     pub fn settle_signed_versions(self) -> Vec<ZoneId> {
         let Ok(applying) = self.manager.hold_for(Purpose::Write) else {
@@ -208,11 +201,9 @@ impl ZonesHandle<'_> {
 impl Locked<'_> {
     /// [`ZonesHandle::settle_signed_versions`] under the lock that `self` holds.
     pub(super) fn settle_versions(&self) -> Vec<ZoneId> {
-        let mut lost = Vec::new();
-        for id in self.unsettled().zones() {
+        for id in self.owing() {
             match self.settle_open(&id) {
-                Ok(Opened::Ended) | Err(End::Refused(_)) => {}
-                Ok(Opened::Lost) => lost.push(id),
+                Ok(()) | Err(End::Refused(_)) => {}
                 Err(End::Waits(why)) => tracing::warn!(
                     zone = id.as_str(),
                     why,
@@ -221,7 +212,7 @@ impl Locked<'_> {
             }
         }
         self.end_again();
-        lost
+        self.renewal_marks.lost().iter().cloned().collect()
     }
 }
 
@@ -522,7 +513,7 @@ impl Locked<'_> {
     }
 
     /// The row at `apex` as a power cut leaves it, with a pointer that a power cut leaves too.
-    fn proven_row(
+    pub(super) fn proven_row(
         &self,
         apex: &dns_proto::Name<'_>,
         active: Option<Revision>,
@@ -541,7 +532,7 @@ impl Locked<'_> {
     }
 
     /// Leave room in each set for the versions that wait for their row, but for the one of `but`.
-    fn leave_room_but(&self, but: Option<&ZoneId>) {
+    pub(super) fn leave_room_but(&self, but: Option<&ZoneId>) {
         if let Some(live) = &self.live {
             let records = self.unsettled().records_but(but);
             live.record_reserve().set_pending(records);
@@ -572,7 +563,11 @@ impl Locked<'_> {
     }
 
     /// The set of `published` with `version` in it.
-    fn set_of(&self, published: &Snapshot, version: &Arc<Zone>) -> Result<Zones, String> {
+    pub(super) fn set_of(
+        &self,
+        published: &Snapshot,
+        version: &Arc<Zone>,
+    ) -> Result<Zones, String> {
         self.checked(published, &published.zones, vec![Arc::clone(version)])
     }
 
@@ -704,6 +699,7 @@ impl Locked<'_> {
                 commit.commit_zones(zones);
             }
         });
+        self.renewal_marks.found(id);
         let open = (filed == Filed::Waits).then(|| Open::Rename(Arc::clone(file)));
         self.owe(id, open);
         emptied.log(*self);
@@ -749,8 +745,9 @@ impl Locked<'_> {
     }
 
     /// The version that the row of the zone `id` names is lost. Each damaged file of the zone goes
-    /// aside, so none counts as its version, and the pointer is durable before this runs.
-    fn lose(&self, id: &ZoneId, apex: &dns_proto::Name<'_>) -> Result<(), End> {
+    /// aside, so none counts as its version, and the pointer is durable before this runs. The zone
+    /// then needs a renewal, whatever fails after this.
+    pub(super) fn lose(&self, id: &ZoneId, apex: &dns_proto::Name<'_>) -> Result<(), End> {
         for which in [Which::Next, Which::Committed] {
             let found = read(&self.roots.state.path, id, apex, which);
             if found.is_err_and(|error| error.class() == FailureClass::Damaged) {
@@ -812,16 +809,14 @@ impl Locked<'_> {
     /// [`CommandError::Storage`] where a zone that `payload` can change still owes it. Nothing is
     /// recorded for the change then, so the same one goes through later.
     pub(in crate::command) fn settle_before(&self, payload: &Payload) -> Result<(), CommandError> {
-        for id in self.unsettled().zones() {
+        for id in self.owing() {
             let Err(End::Waits(why)) = self.settle_open(&id) else {
                 continue;
             };
-            let mut paths = Vec::new();
-            touched_paths_of(payload, &mut paths);
-            let directory = std::path::Path::new(crate::ZONES_DIR).join(id.as_str());
-            if matches!(payload, Payload::Rollback { .. })
-                || paths.iter().any(|path| path.starts_with(&directory))
-            {
+            if self.changes_zone(payload, &id) {
+                if let Some(command) = self.unsettled().keys_of(&id) {
+                    return Err(CommandError::NotSettled { command });
+                }
                 return Err(CommandError::Storage(StoreError::Failed {
                     operation: "ending the last write of a signed zone",
                     problem: format!("zone {id}: {why}"),
@@ -831,46 +826,74 @@ impl Locked<'_> {
         Ok(())
     }
 
-    /// End what the zone `id` owes from an earlier call.
-    fn settle_open(&self, id: &ZoneId) -> Result<Opened, End> {
-        let Some(live) = &self.live else {
-            return Ok(Opened::Ended);
+    /// Whether `payload` gives the zone `id` other files. A rollback names no file, so the files of
+    /// the two revisions say it, and one that does not read says yes.
+    fn changes_zone(&self, payload: &Payload, id: &ZoneId) -> bool {
+        let directory = std::path::Path::new(crate::ZONES_DIR).join(id.as_str());
+        let Payload::Rollback { to } = payload else {
+            let mut paths = Vec::new();
+            touched_paths_of(payload, &mut paths);
+            return paths.iter().any(|path| path.starts_with(&directory));
         };
+        let of = |revision| {
+            Some(digests_below(
+                &self.generations.files(revision).ok()?,
+                &directory,
+            ))
+        };
+        let current = self.generations.current().ok().flatten();
+        match (of(*to), current.and_then(of)) {
+            (Some(after), Some(before)) => after != before,
+            _ => true,
+        }
+    }
+
+    /// Each zone that owes something, and that of a change of keys which a start could not read.
+    fn owing(&self) -> Vec<ZoneId> {
+        self.adopt_keys();
+        self.unsettled().zones()
+    }
+
+    /// End what the zone `id` owes from an earlier call.
+    pub(super) fn settle_open(&self, id: &ZoneId) -> Result<(), End> {
+        let Some(live) = &self.live else {
+            return Ok(());
+        };
+        self.adopt_keys();
         let file = match self.unsettled().of(id) {
-            None => return Ok(Opened::Ended),
+            None => return Ok(()),
             Some(Open::Row(work)) => return self.settle_row(live, id, &work),
+            Some(Open::Keys(_)) => return self.settle_keys(id),
             Some(Open::Rename(file)) => file,
         };
         let Some(zone) = self.may_act(&live.snapshot(), id)? else {
-            return Ok(Opened::Ended);
+            return Ok(());
         };
         // The pointer can be of a later generation than the one that the row was written in.
         self.generations.sync_pointer()?;
-        let ended = match self.rename_next(&zone, &file)? {
-            Filed::Named => Opened::Ended,
-            Filed::Lost => Opened::Lost,
-            Filed::Waits => return waits("the file of the version that serves waits for its name"),
-        };
+        if self.rename_next(&zone, &file)? == Filed::Waits {
+            return waits("the file of the version that serves waits for its name");
+        }
         self.owe(id, None);
-        Ok(ended)
+        Ok(())
     }
 
     /// End the work of a row whose version is not published. The proof of the row says which version
     /// the zone has: the new one is published, and with the one of before the new one goes, because
     /// nothing named it. The next renewal then makes another one.
-    fn settle_row(&self, live: &Live, id: &ZoneId, work: &RowWork) -> Result<Opened, End> {
+    fn settle_row(&self, live: &Live, id: &ZoneId, work: &RowWork) -> Result<(), End> {
         let active = self.generations.current()?;
         let row = self.proven_row(work.version.apex(), active)?;
         let published = live.snapshot();
         let Some(now) = self.may_act(&published, id)? else {
-            return Ok(Opened::Ended);
+            return Ok(());
         };
         let header = &work.file.header;
         if names(row.as_ref(), header) {
             let Some(version) = self.version_on(&now, work)? else {
                 self.lose(id, now.apex())?;
                 self.owe(id, None);
-                return Ok(Opened::Lost);
+                return Ok(());
             };
             // Its own room is the one that it takes now.
             self.leave_room_but(Some(id));
@@ -878,7 +901,7 @@ impl Locked<'_> {
             self.leave_room_but(None);
             let set = set.map_err(End::Waits)?;
             if self.put_in_force(live, set, (&version, &work.file), None)? == Filed::Lost {
-                return Ok(Opened::Lost);
+                return Ok(());
             }
             if let Some(octets) = work.before {
                 self.retire((now, octets));
@@ -887,12 +910,12 @@ impl Locked<'_> {
                 zone = id.as_str(),
                 "a signed version whose row was not known serves now"
             );
-            return Ok(Opened::Ended);
+            return Ok(());
         }
         self.owe(id, None);
         if same_row(row.as_ref(), work.base.as_ref()) {
             self.discard_prepared(id, (header.version(), header.made()));
-            return Ok(Opened::Ended);
+            return Ok(());
         }
         let shown = |row: Option<&WitnessRow>| {
             row.map_or_else(|| String::from("none"), |row| row.serial.to_string())

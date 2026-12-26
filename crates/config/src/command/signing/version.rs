@@ -65,6 +65,9 @@ pub enum NotMade {
     /// The keys do not sign with the algorithm that the zone asks for.
     #[error("the key file has another algorithm than the zone asks for")]
     OtherAlgorithm,
+    /// The zone asks for two keys and the file has one, or the other way round.
+    #[error("the key file has another number of keys than split_keys asks for")]
+    OtherMode,
     #[error("the zone asks for signatures of a number of days that no build signs with")]
     Days,
     #[error("the row of the zone in the serial witness is not one that a version can follow")]
@@ -147,16 +150,14 @@ impl Sources<'_> {
     ///
     /// # Errors
     ///
-    /// [`NotMade::OtherAlgorithm`], [`NotMade::AboveFile`] and [`NotMade::TooLarge`].
+    /// [`NotMade::AboveFile`], [`NotMade::TooLarge`], and what [`keys_fit`] gives.
     pub(super) fn takes(
         keys: &KeyFile,
         policy: &SigningPolicy,
         size: &SignedSize,
         served: usize,
     ) -> Result<(), NotMade> {
-        if keys.algorithm() != algorithm_of(policy.algorithm()) {
-            return Err(NotMade::OtherAlgorithm);
-        }
+        keys_fit(keys, policy)?;
         if !SignedFile::fits(size.records, size.octets) {
             return Err(NotMade::AboveFile {
                 records: size.records,
@@ -326,6 +327,22 @@ impl NewVersion {
             key: self.made.key,
             judged_in,
         }
+    }
+}
+
+/// Whether `keys` are what `policy` asks for.
+///
+/// # Errors
+///
+/// [`NotMade::OtherAlgorithm`] and [`NotMade::OtherMode`].
+pub(super) fn keys_fit(keys: &KeyFile, policy: &SigningPolicy) -> Result<(), NotMade> {
+    if keys.algorithm() != algorithm_of(policy.algorithm()) {
+        return Err(NotMade::OtherAlgorithm);
+    }
+    // No policy of this build asks for two keys.
+    match keys.mode() {
+        KeyMode::Csk => Ok(()),
+        KeyMode::KskZsk => Err(NotMade::OtherMode),
     }
 }
 

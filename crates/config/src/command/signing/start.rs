@@ -414,7 +414,10 @@ impl Locked<'_> {
         }
         snapshot.zones = Arc::new(zones);
         let served = judged.iter().filter(|one| one.version.is_some());
-        let served = served.map(|one| one.id.clone()).collect();
+        let served: Vec<ZoneId> = served.map(|one| one.id.clone()).collect();
+        for id in &served {
+            self.unsettled().is_served(id);
+        }
         let stops: Vec<_> = judged
             .iter()
             .filter_map(|one| Some((one.id.clone(), one.stop.clone()?)))
@@ -467,6 +470,57 @@ impl Locked<'_> {
         one
     }
 
+    /// Judge `zone`, whose change of keys did not end at this start. Its row did not move, so the
+    /// version of the row serves on, and a later try of the change gives the new one. Each file
+    /// stays. A zone that no version was served of waits for its first signature.
+    fn judge_beside_keys(&self, zone: &Zone, judged: &mut Judged, room: &mut u64) {
+        if judged.left {
+            return;
+        }
+        let root = &self.roots.state.path;
+        let row = {
+            let held = self.witness_lock();
+            held.as_ref()
+                .and_then(|held| held.row_at(&judged.key).cloned())
+        };
+        let was_served = self.protected().was_served_signed(zone.apex());
+        let found = match header_of(root, zone, Which::Committed) {
+            Ok(None) if was_served => Some(Err(String::from("its file is gone"))),
+            Ok(None) => None,
+            Ok(Some(header)) if names(row.as_ref(), &header) => Some(
+                match read_onto(root, zone, &header, Which::Committed, room) {
+                    Read::NoRoom => return judged.has_no_room(),
+                    Read::Fits(zone) => Ok((zone, header)),
+                    Read::Unknown(why) => Err(why),
+                    Read::OtherSource | Read::Damaged | Read::Foreign => {
+                        Err(String::from("it is damaged, or it is of other records"))
+                    }
+                },
+            ),
+            Ok(Some(_)) => Some(Err(String::from("the row of the zone names another one"))),
+            Err(error) => Some(Err(error.to_string())),
+        };
+        match found {
+            None => {}
+            Some(Ok((zone, header))) => {
+                judged.version = Some(Version {
+                    zone: *zone,
+                    header,
+                    which: Which::Committed,
+                    moves: None,
+                });
+            }
+            Some(Err(why)) => {
+                return judged.stopped(&format!(
+                    "a change of its keys did not end at this start, and its signed version of \
+                     before does not serve: {why}. Each of its files stays. Correct the cause that \
+                     the log names, and restart the server"
+                ));
+            }
+        }
+        judged.left = true;
+    }
+
     /// Judge both files of `zone`, whose source is `source`, and change nothing.
     fn judge_version(&self, zone: &Zone, source: &Source, revision: u64, room: &mut u64) -> Judged {
         let root = &self.roots.state.path;
@@ -489,6 +543,10 @@ impl Locked<'_> {
         };
         // The owner of an open change, or of a cleanup, ends it. Until then each file can be its.
         if self.protected().is_changing(apex) {
+            if self.unsettled().keys_of(id).is_some() {
+                self.judge_beside_keys(zone, &mut judged, room);
+                return judged;
+            }
             judged.stopped(
                 "a change of its signing did not end at this start, so each of its files stays. The \
                  log says why. Correct that cause, and the server goes on with the change by \

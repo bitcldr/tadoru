@@ -7,14 +7,16 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use super::keys::{KeyWork, Stage};
 use crate::command::journal::updates::Replayed;
 use state::WitnessRow;
+use tadoru_core::CommandId;
 use zone::{Zone, ZoneId};
 
 use super::admission::Room;
 use super::version::NamedFile;
 
-/// The most zones whose row can wait. Each one keeps a whole version in memory.
+/// The most zones whose version can wait in memory, and the most open changes of keys.
 pub(super) const MOST_ROWS: usize = 8;
 
 /// What a zone still owes.
@@ -25,6 +27,8 @@ pub(super) enum Open {
     Row(Arc<RowWork>),
     /// The version serves, and its file still has the name `signed.next`.
     Rename(Arc<NamedFile>),
+    /// A change of its keys is not at its end.
+    Keys(Arc<KeyWork>),
 }
 
 /// A version whose row can name it or not.
@@ -77,6 +81,30 @@ impl Unsettled {
         };
     }
 
+    /// The command of the change of the keys of `id`, where one is open.
+    pub(super) fn keys_of(&self, id: &ZoneId) -> Option<CommandId> {
+        match self.held().get(id) {
+            Some(Open::Keys(work)) => Some(work.command.clone()),
+            _ => None,
+        }
+    }
+
+    /// Whether the change `command` of keys is open here.
+    pub(super) fn has_keys(&self, command: &CommandId) -> bool {
+        let held = self.held();
+        let mut open = held.values();
+        open.any(|open| matches!(open, Open::Keys(work) if work.command == *command))
+    }
+
+    /// The start serves the version of the row of the zone `id`, so a change of keys whose result the
+    /// ledger has owes nothing more.
+    pub(super) fn is_served(&self, id: &ZoneId) {
+        let mut held = self.held();
+        if matches!(held.get(id), Some(Open::Keys(work)) if matches!(work.stage, Stage::Serving)) {
+            held.remove(id);
+        }
+    }
+
     /// Each zone that owes something.
     pub(super) fn zones(&self) -> Vec<ZoneId> {
         self.held().keys().cloned().collect()
@@ -90,6 +118,7 @@ impl Unsettled {
         adds.map(|(_, open)| match open {
             Open::Row(work) => work.adds(),
             Open::Rename(_) => 0,
+            Open::Keys(work) => work.adds(),
         })
         .fold(0, usize::saturating_add)
     }
@@ -130,10 +159,20 @@ impl Unsettled {
         self.has_ends() || !self.held().is_empty()
     }
 
-    /// Whether one more zone can wait for its row.
+    /// Whether one more version can wait in memory for its row.
     pub(super) fn takes_a_row(&self) -> bool {
-        let is_row = |open: &&Open| matches!(open, Open::Row(_));
-        self.held().values().filter(is_row).count() < MOST_ROWS
+        let waits = |open: &&Open| match open {
+            Open::Row(_) => true,
+            Open::Rename(_) => false,
+            Open::Keys(work) => work.has_a_version(),
+        };
+        self.held().values().filter(waits).count() < MOST_ROWS
+    }
+
+    /// Whether one more change of keys can be open. One of a zone in a hold counts here alone.
+    pub(super) fn takes_keys(&self) -> bool {
+        let is_keys = |open: &&Open| matches!(open, Open::Keys(_));
+        self.held().values().filter(is_keys).count() < MOST_ROWS
     }
 
     fn held(&self) -> std::sync::MutexGuard<'_, BTreeMap<ZoneId, Open>> {

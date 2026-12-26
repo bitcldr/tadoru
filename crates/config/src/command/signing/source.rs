@@ -6,12 +6,16 @@
 //! file up to the frame before ours, and then ours. The reader of a start replays these octets. So
 //! one reader judges a thaw, and a zone whose journal needs nothing, before the append and after it.
 
+use std::sync::Arc;
+
 use state::{Frames, FramesOf, JournalPlace, SigningTarget};
 use tadoru_core::Revision;
+use zone::ZoneId;
 use zone::journal::{End, Outline};
 use zone_store::journal::held::Unread;
 use zone_store::journal::{Before, Journal, JournalFileError};
 
+use super::walk::Waits;
 use crate::command::ConfigManager;
 use crate::command::journal::updates::{
     Head, OneReplay, ReadFor, Stop, ZoneRecord, history_of, history_step, thaw_pending,
@@ -38,6 +42,13 @@ pub(super) enum NoSource {
     Wrong { problem: String, journal: bool },
     /// A read or a write that did not work, so nothing is known.
     Unknown(String),
+}
+
+/// A zone that was read again.
+pub(super) struct Again {
+    pub(super) zone: Arc<zone::Zone>,
+    /// Its place in its journal, where a transaction after the files was replayed.
+    pub(super) head: Option<Head>,
 }
 
 impl NoSource {
@@ -307,6 +318,41 @@ impl ConfigManager {
             true => Ok(()),
             false => wrong("its records are not the ones of the change"),
         }
+    }
+
+    /// The zone `id` with its records, as the next start gives it: the files of the revision that the
+    /// pointer names, and its journal. For a zone that this process stopped, whose records are in no
+    /// memory.
+    pub(super) fn source_again(&self, id: &ZoneId) -> Result<Again, NoSource> {
+        let unknown = |Waits(problem)| NoSource::Unknown(format!("zone {id}: {problem}"));
+        let active = self.generations.current();
+        let active = active.map_err(|error| unknown(error.into()))?;
+        let gone = || {
+            unknown(Waits(String::from(
+                "the running generation does not give it",
+            )))
+        };
+        let active = active.ok_or_else(gone)?;
+        let unserved = self
+            .snapshot_of(active)
+            .map_err(|error| unknown(error.into()))?;
+        let mut zones = unserved.zones.iter();
+        let files = zones.find(|zone| zone.id() == id).ok_or_else(gone)?;
+        let recorded = self
+            .recorded_generation(active)
+            .map_err(|error| unknown(error.into()))?;
+        let recorded = recorded.ok_or_else(gone)?;
+        let recorded = ZoneRecord::in_generation(&recorded, id);
+        let read = self.read_source(files, recorded, active, None)?;
+        let frozen = read.frozen();
+        let (zone, head) = match read.into_headed() {
+            Some((zone, head)) => (zone, Some(head)),
+            None => (files.clone(), None),
+        };
+        Ok(Again {
+            zone: Arc::new(zone.with_frozen(frozen)),
+            head,
+        })
     }
 
     /// The zone `files` of `revision` as a start reads it, with nothing written. Where `octets` is

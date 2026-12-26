@@ -18,6 +18,7 @@ use zone::signed_file::{Change, Header};
 
 use super::end::{self, Prepared};
 use super::guard::{Protected, meta_of};
+use super::keys::{KeyWork, Stage};
 use super::next_keys::{self, Ended, NextFile};
 use super::retired_keys;
 use super::start::{STOP_FILES, names};
@@ -66,8 +67,14 @@ impl Locked<'_> {
             return Ok(());
         };
         let mut decisions: Vec<&DecisionHead> = protected.decisions().iter().collect();
-        decisions.sort_by_key(|head| head.end.is_some());
+        // A change of keys comes last: it keeps its own zone alone, and it waits for the end of each
+        // open generation.
+        decisions.sort_by_key(|head| (head.kind == DecisionKind::Keys, head.end.is_some()));
         for head in decisions {
+            if head.kind == DecisionKind::Keys {
+                self.keys_at_start(&head.command, now);
+                continue;
+            }
             if !matches!(head.kind, DecisionKind::Generation { .. }) && head.end.is_some() {
                 // The result of a change with no generation is in no row that this build writes.
                 continue;
@@ -116,6 +123,91 @@ impl Locked<'_> {
             next_keys::sweep(open, &facts);
         }
         Ok(())
+    }
+
+    /// Go on with the change of keys `command` that the last run left. What does not end keeps its own
+    /// zone alone, and a later try goes on. While a generation is open, the change is only noted.
+    ///
+    /// Where the row of the zone moved, the zone owes its version to the clients until the start
+    /// serves it.
+    fn keys_at_start(&self, command: &CommandId, now: UnixSeconds) {
+        let left = match self.decision_of(command) {
+            Ok(Some(decision)) => KeyWork::left(&decision),
+            Ok(None) => return,
+            Err(error) => {
+                tracing::error!(
+                    %command,
+                    %error,
+                    "a change of the keys of a zone did not read, so its zone takes no other change \
+                     until a later try reads it"
+                );
+                return;
+            }
+        };
+        let Some((zone, work)) = left else {
+            tracing::error!(%command, "a change of the keys of a zone names no zone");
+            return;
+        };
+        if let Some(open) = self.owner().bar() {
+            self.owe(&zone, work.at(Stage::Walking));
+            tracing::warn!(
+                %command,
+                %open,
+                "a change of the keys of a zone waits for the end of an open change of signed zones"
+            );
+            return;
+        }
+        let walked = self.walk_keys(command, now);
+        let ended = match walked.and_then(|()| self.has_moved(command, now)) {
+            Ok(has_moved) => {
+                let ended = self.finish_keys(command, now);
+                match (has_moved, &ended) {
+                    (true, Ok(())) => self.owe(&zone, work.moved().at(Stage::Serving)),
+                    // The delete of the decision can stand all the same, so the entry keeps the fact.
+                    (true, Err(_)) => self.owe(&zone, work.moved().at(Stage::Publishing)),
+                    (false, Ok(())) => {}
+                    (false, Err(_)) => self.owe(&zone, work.at(Stage::Publishing)),
+                }
+                ended
+            }
+            Err(waits) => {
+                self.owe(&zone, work.at(Stage::Walking));
+                Err(waits)
+            }
+        };
+        if let Err(Waits(problem)) = ended {
+            tracing::error!(
+                %command,
+                problem,
+                "a change of the keys of a zone did not end, so its zone takes no other change until \
+                 a later try ends it"
+            );
+        }
+    }
+
+    /// Take up each change of keys that the store holds and that no zone owes here. Only a start that
+    /// could not read it leaves one.
+    pub(super) fn adopt_keys(&self) {
+        for command in self.keys_open() {
+            if self.unsettled().has_keys(&command) {
+                continue;
+            }
+            match self.decision_of(&command) {
+                Ok(decision) => {
+                    let left = decision.as_ref().and_then(KeyWork::left);
+                    if let Some((zone, work)) = left
+                        && self.unsettled().of(&zone).is_none()
+                    {
+                        self.owe(&zone, work.at(Stage::Walking));
+                    }
+                }
+                Err(error) => tracing::warn!(
+                    %command,
+                    %error,
+                    "a change of the keys of a zone did not read, and a later try reads it again"
+                ),
+            }
+        }
     }
 
     /// Delete the files that a cut proof of the file system left in the directory of a zone, also of
@@ -202,7 +294,7 @@ impl Locked<'_> {
     ///
     /// The proof that failed, and then nothing went. Or the last zone whose file or directory can still
     /// have the version, so the caller asks again.
-    fn drop_prepared(
+    pub(super) fn drop_prepared(
         &self,
         found: Vec<(ZoneId, Option<Header>)>,
         own: Option<&CommandId>,
@@ -286,7 +378,7 @@ impl Locked<'_> {
     /// # Errors
     ///
     /// A version that can be of `command` and did not read.
-    fn versions_of(
+    pub(super) fn versions_of(
         &self,
         command: &CommandId,
         zones: Option<Vec<ZoneId>>,
@@ -363,13 +455,9 @@ impl Locked<'_> {
         else {
             return true;
         };
-        let zone = meta.parent();
-        let digests = |files: &FileSet| -> Vec<(PathBuf, [u8; 32])> {
-            let all = manifest_of(files).into_iter();
-            all.filter(|file| file.path.parent() == zone || file.path == Path::new("server.toml"))
-                .map(|file| (file.path, file.digest))
-                .collect()
-        };
+        let zone = meta.parent().unwrap_or(Path::new(crate::ZONES_DIR));
+        let server = Path::new("server.toml");
+        let digests = |files: &FileSet| [digests_below(files, zone), digests_below(files, server)];
         digests(&files) != digests(&before)
     }
 
@@ -734,6 +822,14 @@ impl Locked<'_> {
             .set_state(command, CommandState::Failed, Some(why), now)?;
         Ok(())
     }
+}
+
+/// The digest of each file of `files` at `path` or below it.
+pub(super) fn digests_below(files: &FileSet, path: &Path) -> Vec<(PathBuf, [u8; 32])> {
+    let all = manifest_of(files).into_iter();
+    all.filter(|file| file.path.starts_with(path))
+        .map(|file| (file.path, file.digest))
+        .collect()
 }
 
 /// The command whose change made the version of `header`, or `None` for a version of no decision.

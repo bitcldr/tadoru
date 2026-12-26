@@ -792,6 +792,13 @@ impl<'a> OneZone<'a> {
     }
 }
 
+impl super::OneReplay {
+    /// The zone after the replay with its head, where a transaction past the base was replayed.
+    pub(in crate::command) fn into_headed(self) -> Option<(zone::Zone, Head)> {
+        self.replayed
+    }
+}
+
 /// A journal as `replay_one` reads it: the last sequence and what follows it, and the decoded
 /// reading, every record with the outline. The journal opened for its appends comes with them
 /// where the reader opened one.

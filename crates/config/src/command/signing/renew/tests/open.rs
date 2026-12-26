@@ -169,7 +169,7 @@ fn a_lost_version_is_followed_by_one_past_its_row() {
             assert_eq!(row_of(&fixture), row, "{case}");
             assert_eq!(pending(&run), 0, "{case}");
             assert!(!has_open_work(&run), "{case}");
-            assert!(run.settle().is_empty(), "{case}");
+            assert_eq!(run.settle(), [id()], "{case}: until it has a new version");
         }
         let run = match by {
             "restart" => {
@@ -189,6 +189,7 @@ fn a_lost_version_is_followed_by_one_past_its_row() {
             CommandState::Activated,
             "{case}"
         );
+        assert!(run.settle().is_empty(), "{case}");
         assert_eq!(pending(&run), 0, "{case}");
         drop(run);
         let run = Run::of(&fixture, Some(&keys));

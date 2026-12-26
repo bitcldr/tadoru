@@ -148,6 +148,60 @@ fn the_file_that_served_last_never_goes() {
     }
 }
 
+/// The file of a change that was recorded and never decided goes, also where its name is held and
+/// where the file in place does not read. It stays where one thing of these is not so: it reads and has
+/// the identity of the row, its name was not last served signed with it, and it is not the file in
+/// place. A step that failed is told, and the next call ends it.
+/// Breaks: each of these questions is left out. A name with no file gets no sync.
+#[test]
+fn the_file_of_a_change_with_no_decision_goes_by_its_identity_alone() {
+    let ((from, from_id), (to, to_id), (other, _)) = (key(APEX), key(APEX), key(APEX));
+    let damaged = b"no key file".to_vec();
+    let held = || Facts::default().served(APEX, Some(from_id)).held(APEX);
+    let drop = |files: &Files, facts: Facts| {
+        let end = drop_undecided(files, &facts.of(), &id("example"), to_id);
+        assert_eq!(is_there(files, "example"), end != Ok(NextFile::Gone));
+        end
+    };
+    for current in [Some(&from), Some(&damaged), None] {
+        for facts in [held(), Facts::default().served(APEX, Some(from_id))] {
+            let files = slot(current.map(Vec::as_slice), Some(&to));
+            assert_eq!(drop(&files, facts), Ok(NextFile::Gone));
+            assert_eq!(files.octets(&id("example")).as_ref(), current);
+        }
+    }
+    let half = to[..to.len() - 20].to_vec();
+    for (case, current, next, facts) in [
+        ("another file", &from, &other, held()),
+        ("half a file", &from, &half, held()),
+        (
+            "the last key",
+            &from,
+            &to,
+            Facts::default().served(APEX, Some(to_id)).held(APEX),
+        ),
+        ("the file in place", &to, &to, held()),
+    ] {
+        let files = slot(Some(current), Some(next));
+        let end = drop(&files, facts);
+        assert!(matches!(end, Ok(NextFile::Stays(_))), "{case}: {end:?}");
+    }
+    let linked = slot(Some(&from), Some(&to));
+    let link = KeyFileFault::Refused(SecretFault::Link);
+    *linked.fault.lock().unwrap() = Some(("read_next", link));
+    let end = drop(&linked, held());
+    assert!(matches!(end, Ok(NextFile::Stays(_))), "{end:?}");
+    for step in ["read_next", "current", "confirm", "discard"] {
+        let files = slot(Some(&from), Some(&to));
+        *files.fault.lock().unwrap() = Some((step, STEP));
+        let call = || drop_undecided(&files, &held().of(), &id("example"), to_id);
+        assert_eq!(call(), Err(STEP), "{step}");
+        assert_eq!(call(), Ok(NextFile::Gone), "{step}");
+        *files.fault.lock().unwrap() = Some(("discard", STEP));
+        assert_eq!(call(), Err(STEP), "the sync after {step}");
+    }
+}
+
 /// Each thing that can stand at `keys.toml`, against what the store says of the apex in the prepared
 /// file. Only a file that the change knows, or a name that no parent can know, lets the prepared one
 /// go. A name that is held or changes keeps it, also beside a file that an old receipt names. Breaks:

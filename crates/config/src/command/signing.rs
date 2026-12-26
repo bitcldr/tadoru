@@ -7,6 +7,9 @@ pub(super) mod generation;
 pub(super) mod guard;
 mod key_look;
 mod key_swap;
+// Nothing asks for a change of keys yet: the commands that turn signing on and off do.
+#[allow(dead_code)]
+pub(in crate::command) mod keys;
 pub(super) mod lost;
 pub(in crate::command) mod next_keys;
 mod owed;

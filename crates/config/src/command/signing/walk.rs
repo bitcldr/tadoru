@@ -37,6 +37,8 @@ use crate::command::{
 use crate::generation::judge::Judged;
 use crate::generation::{ConfigGeneration, Marks};
 
+mod keys;
+
 /// Why a walk stopped before the end of its decision. The decision stays open.
 pub(super) struct Waits(pub(super) String);
 
@@ -64,6 +66,13 @@ const PUT_BACK: &str = "Stop the server. Then put the last good copy of `updates
                         back, from before it was changed, or restore an archive";
 /// What a person does where another thing keeps the change of a zone open.
 const RESTORE: &str = "Stop the server. Then restore an archive";
+
+impl From<NoSource> for Waits {
+    fn from(why: NoSource) -> Self {
+        let (NoSource::Wrong { problem, .. } | NoSource::Unknown(problem)) = why;
+        Self(problem)
+    }
+}
 
 fn waits<T>(why: impl Into<String>) -> Result<T, Waits> {
     Err(Waits(why.into()))
@@ -210,6 +219,10 @@ impl Locked<'_> {
         &self,
         command: &CommandId,
     ) -> Result<Option<SigningDecision>, StoreError> {
+        #[cfg(test)]
+        if let Some(error) = tests::unread() {
+            return Err(error);
+        }
         let held = self.witness_lock();
         let read = held
             .as_ref()
@@ -707,30 +720,11 @@ impl Locked<'_> {
             Ok(zone) => zone,
             Err(problem) => return Proof::Unknown(problem.to_owned()),
         };
-        let (problem, journal) = match self.inputs(command, target, side, (&id, &apex)) {
-            Ok(()) => return keys_alone(target, keys),
-            Err(NoSource::Unknown(problem)) => return Proof::Unknown(problem),
-            Err(NoSource::Wrong { problem, journal }) => (problem, journal),
-        };
-        match keys_alone(target, keys) {
-            Proof::Unknown(problem) => Proof::Unknown(problem),
-            Proof::Fits(step) => {
-                let stood = match step {
-                    KeyStep::None => KeyStood::After,
-                    KeyStep::Waits | KeyStep::Moved => KeyStood::NotAfter,
-                };
-                Proof::Conflict(Conflict {
-                    moved: step == KeyStep::Moved,
-                    journal,
-                    ..Conflict::new(problem, stood)
-                })
-            }
-            Proof::Conflict(of_keys) => Proof::Conflict(Conflict {
-                problem,
-                journal,
-                ..of_keys
-            }),
-        }
+        with_keys(
+            self.inputs(command, target, side, (&id, &apex)),
+            target,
+            keys,
+        )
     }
 
     /// What the inputs of `target` say, all but its key file.
@@ -843,6 +837,38 @@ pub(super) fn zone_of(target: &SigningTarget) -> Result<(ZoneId, Name<'_>), &'st
     match Name::parse(&target.apex, 0) {
         Ok((apex, end)) if end == target.apex.len() => Ok((id, apex)),
         _ => Err("the record of the change names no apex"),
+    }
+}
+
+/// `inputs`, what the other inputs of `target` say, with its key file.
+fn with_keys(
+    inputs: Result<(), NoSource>,
+    target: &SigningTarget,
+    keys: Option<&dyn KeyFiles>,
+) -> Proof {
+    let (problem, journal) = match inputs {
+        Ok(()) => return keys_alone(target, keys),
+        Err(NoSource::Unknown(problem)) => return Proof::Unknown(problem),
+        Err(NoSource::Wrong { problem, journal }) => (problem, journal),
+    };
+    match keys_alone(target, keys) {
+        Proof::Unknown(problem) => Proof::Unknown(problem),
+        Proof::Fits(step) => {
+            let stood = match step {
+                KeyStep::None => KeyStood::After,
+                KeyStep::Waits | KeyStep::Moved => KeyStood::NotAfter,
+            };
+            Proof::Conflict(Conflict {
+                moved: step == KeyStep::Moved,
+                journal,
+                ..Conflict::new(problem, stood)
+            })
+        }
+        Proof::Conflict(of_keys) => Proof::Conflict(Conflict {
+            problem,
+            journal,
+            ..of_keys
+        }),
     }
 }
 
@@ -990,4 +1016,4 @@ fn shown(revision: Option<Revision>) -> String {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests;
+pub(super) mod tests;

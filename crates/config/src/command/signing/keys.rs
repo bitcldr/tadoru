@@ -1,0 +1,1154 @@
+//! A change of the key file of one zone, with the version that the new keys sign.
+//!
+//! One decision holds both. The new file and the new version are on the disk before it, and each
+//! error up to there drops them. From the decision on the change goes forward: the key file gets its
+//! place, then the row of the zone moves, and then the clients get the version. Only its own zone
+//! waits meanwhile, so an open change is work of the zone ([`Open::Keys`]), and no bar of each writer.
+//!
+//! In a hold the zone serves nothing, so the change is the file alone, with no version and no clock.
+//!
+//! The row of the ledger has the result before the decision, because the change names it from its
+//! first write on. So a repeat of the command gets the same answer after each later change.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use settings::error::ConfigError;
+use signer::{KeyFile, KeyFileId};
+use state::{
+    ApexText, BaseRow, DecisionKind, DecisionResult, KeysKind, KeysRow, NewDecision, Outcome,
+    SignedFact, SigningDecision, SigningTarget, StoreError, TargetRow, TargetState,
+};
+use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
+use zone::signed_file::Change;
+use zone::{Compared, ContentDigest, Zone, ZoneId};
+
+use super::admission::{NoPass, Room};
+use super::end::{self, Prepared};
+use super::guard::{Candidate, meta_of};
+use super::next_keys::{self, Ended, NextFile};
+use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
+use super::run::{self, RunInput, Same, SizeKey, SourceKey};
+use super::turn::Turn;
+use super::unsettled::Open;
+use super::version::{NamedFile, NewVersion, NotMade, Sources, keys_fit};
+use super::walk::{Waits, is_settled};
+use crate::command::applying::Purpose;
+use crate::command::journal::updates::Head;
+use crate::command::witness::{apex_key, system_time};
+use crate::command::{CommandError, ConfigManager, KeyFileFault, KeyFiles, Locked, RetiredName};
+
+mod serve;
+
+/// The words of the row of a change of keys.
+const SUMMARY: &str = "change the keys of zone";
+
+/// What a change of the keys of a zone asks for.
+pub(in crate::command) struct NewKeys<'a> {
+    pub(in crate::command) command: CommandId,
+    pub(in crate::command) origin: ChangeOrigin,
+    /// Who asks, for the row of the command.
+    pub(in crate::command) acting: tadoru_core::Acting,
+    pub(in crate::command) zone: ZoneId,
+    /// What the person asked for, for the list of such changes.
+    pub(in crate::command) kind: KeysKind,
+    /// What the caller asks for, in words with nothing of a key. A repeat of the command with other
+    /// words is refused.
+    pub(in crate::command) what: &'a str,
+    /// The key file in place, where this change gives it a retired name. It need not read. With
+    /// `None` the new file goes over the one in place.
+    pub(in crate::command) retires: Option<KeyFileId>,
+    /// Refuses where the reason for the change is gone. It is asked under the lock of the applier
+    /// each time that the change starts from a base, before anything is written.
+    pub(in crate::command) judge: &'a mut dyn FnMut(&KeyBase<'_>) -> Result<(), CommandError>,
+    /// Makes the new file for a base that `judge` took, once for each base. A new key is another one
+    /// at each call, so a version that the first one signed fits no second one. The turns of one change
+    /// keep the file while its base stands.
+    pub(in crate::command) make: &'a mut dyn FnMut(&KeyBase<'_>) -> Result<KeyFile, CommandError>,
+}
+
+/// What a new key file starts from.
+pub(in crate::command) struct KeyBase<'k> {
+    /// The revision that the new file must have.
+    pub(in crate::command) revision: u64,
+    /// The identity of the key file in place, also of one that does not read.
+    pub(in crate::command) from: Option<KeyFileId>,
+    /// The keys in place. `None` where the zone has none, or where the file that goes does not read.
+    pub(in crate::command) current: Option<&'k KeyFile>,
+}
+
+/// What a change of keys made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::command) struct KeysChanged {
+    /// The key file of the zone now.
+    pub(in crate::command) key: KeyFileId,
+    /// The serial of the version that it signed first, or `None` for a zone in a hold.
+    pub(in crate::command) serial: Option<u32>,
+}
+
+/// How far an open change of keys came.
+#[derive(Debug, Clone)]
+pub(super) enum Stage {
+    /// The write of the decision has no known end, with why.
+    Deciding(String),
+    /// It is decided, and its steps go on.
+    Walking,
+    /// Its steps ended. The clients can lack its version, and the ledger its result.
+    Publishing,
+    /// Its row moved and the ledger has its result. The clients can lack its version.
+    Serving,
+    /// The clients have what they get. The ledger, a cleanup and the file of the version can be owed.
+    Result(FileOwed),
+    /// It has no decision, and its files or its row still go, for this reason.
+    Dropping(String),
+}
+
+/// What the file of a version that serves still needs.
+#[derive(Debug, Clone)]
+pub(super) enum FileOwed {
+    Nothing,
+    /// The rename to the name of the committed one.
+    Rename(Arc<Zone>, Arc<NamedFile>),
+}
+
+/// An open change of keys. A start leaves one too, and then no version of it is in memory.
+#[derive(Debug, Clone)]
+pub(super) struct KeyWork {
+    pub(super) command: CommandId,
+    pub(super) stage: Stage,
+    apex: Vec<u8>,
+    files: Ended,
+    /// Whether the change has a version. One of a zone in a hold has none.
+    signs: bool,
+    /// Whether the row of the zone is proven to name the version. The decision that says so can go
+    /// before the clients have the version.
+    has_moved: bool,
+    /// The place of the zone in its journal before this change stopped it, where it did.
+    head: Option<Head>,
+    /// The new version, from its making to its publication. A change that a start left gets it back
+    /// from its file.
+    made: Option<Arc<MadeByKeys>>,
+}
+
+#[derive(Debug)]
+struct MadeByKeys {
+    version: Arc<Zone>,
+    file: Arc<NamedFile>,
+    /// The zone in the set of the clients.
+    source: Arc<Zone>,
+    /// The digest of `source`, where a look of the change gave it.
+    digest: Option<ContentDigest>,
+    /// The difference from `source`, where the run gave it.
+    compared: Option<(ZoneId, Compared)>,
+    /// The octets of `source`, after a large run.
+    before: Option<usize>,
+    /// The share of the version in the memory, which goes back with this.
+    _room: Option<Room>,
+}
+
+impl KeyWork {
+    /// How many records more than the zone that serves the new version has, while the clients do
+    /// not have it.
+    pub(super) fn adds(&self) -> usize {
+        self.made.as_ref().map_or(0, |made| {
+            let served = made.source.served_count();
+            made.version.served_count().saturating_sub(served)
+        })
+    }
+
+    /// Whether a whole version is in memory for it.
+    pub(super) fn has_a_version(&self) -> bool {
+        self.made.is_some()
+    }
+
+    /// The digest of the source `zone`, where the version was made from this very one. A zone from
+    /// anywhere else needs its own proof.
+    pub(super) fn digest_of(&self, zone: &Arc<Zone>) -> Option<ContentDigest> {
+        let made = self.made.as_ref()?;
+        made.digest.filter(|_| Arc::ptr_eq(&made.source, zone))
+    }
+
+    /// Whether its version is in its file alone.
+    fn lacks_its_version(&self) -> bool {
+        self.signs && self.made.is_none()
+    }
+
+    /// The change of `decision` that a start could not end, with the zone that waits for it.
+    pub(super) fn left(decision: &SigningDecision) -> Option<(ZoneId, Self)> {
+        let target = &decision.targets.first()?.target;
+        let work = Self {
+            command: decision.head.command.clone(),
+            stage: Stage::Walking,
+            apex: target.apex.clone(),
+            files: Ended {
+                from: target.key_before.map(KeyFileId::from_octets),
+                to: target.key_after.map(KeyFileId::from_octets),
+            },
+            signs: matches!(target.row, TargetRow::Signed(_)),
+            has_moved: false,
+            head: None,
+            made: None,
+        };
+        Some((ZoneId::new(&target.zone_id).ok()?, work))
+    }
+
+    /// The change at `stage`. Its version goes once the clients have it, or once it is dropped.
+    pub(super) fn at(&self, stage: Stage) -> Option<Open> {
+        let keeps = !matches!(stage, Stage::Result(_) | Stage::Dropping(_));
+        Some(Open::Keys(Arc::new(Self {
+            stage,
+            made: self.made.clone().filter(|_| keeps),
+            ..self.clone()
+        })))
+    }
+
+    /// The change with a row that is proven to name its version.
+    pub(super) fn moved(self) -> Self {
+        Self {
+            has_moved: true,
+            ..self
+        }
+    }
+
+    fn with(&self, made: MadeByKeys) -> Open {
+        Open::Keys(Arc::new(Self {
+            made: Some(Arc::new(made)),
+            ..self.clone()
+        }))
+    }
+}
+
+/// What the zone of a change has before it.
+struct Before {
+    read: Read,
+    is_held: bool,
+    current: Option<KeyFile>,
+    from: Option<KeyFileId>,
+    /// The key file of the last signed version, for the look at a prepared file.
+    retired: Option<RetiredName>,
+}
+
+/// The new key file of a change, from one turn to the next.
+#[derive(Default)]
+struct KeptFile(Option<(Option<KeyFileId>, Arc<KeyFile>)>);
+
+impl KeptFile {
+    /// The file for `base`: the one that an earlier turn made for it, or a new one of `make`.
+    fn of(
+        &mut self,
+        base: &KeyBase<'_>,
+        make: &mut dyn FnMut(&KeyBase<'_>) -> Result<KeyFile, CommandError>,
+    ) -> Result<Arc<KeyFile>, CommandError> {
+        if let Some((from, file)) = &self.0
+            && (*from, file.revision()) == (base.from, base.revision)
+        {
+            return Ok(Arc::clone(file));
+        }
+        let file = Arc::new(make(base)?);
+        self.0 = Some((base.from, Arc::clone(&file)));
+        Ok(file)
+    }
+}
+
+/// The version that the new keys sign, before it has a file.
+struct Signed {
+    new: Box<NewVersion>,
+    /// The digest of its source.
+    digest: ContentDigest,
+    newest_inception: Option<std::time::SystemTime>,
+}
+
+impl ConfigManager {
+    /// Give the zone of `ask` a new key file, and the version that it signs. A command that the
+    /// ledger knows gets the answer of its first run, also while another change bars each writer. A
+    /// zone that is too large for one turn is signed with no lock, and the next turn takes the version.
+    ///
+    /// # Errors
+    ///
+    /// A refusal, with nothing left of the change. [`CommandError::NotSettled`] where a step has no
+    /// known end: the change goes on with a later try, and a repeat of the command gets its answer.
+    pub(in crate::command) fn change_keys(
+        &self,
+        mut ask: NewKeys<'_>,
+    ) -> Result<KeysChanged, CommandError> {
+        let mut kept = KeptFile::default();
+        self.in_turns(|guard, turn| {
+            let applying = self.hold_by(guard, Purpose::Command)?;
+            applying.locked().change_keys(&mut ask, &mut kept, turn)
+        })
+    }
+
+    /// The refusal of a change of the keys of `id`, for `end`.
+    fn keys_stay(&self, id: &ZoneId, end: End) -> CommandError {
+        match end {
+            End::Refused(why) => self.keys_refused(id, &why.to_string()),
+            End::Waits(why) => CommandError::Storage(StoreError::Failed {
+                operation: "changing the keys of a zone",
+                problem: format!("zone {id}: {why}"),
+            }),
+        }
+    }
+
+    fn keys_refused(&self, id: &ZoneId, why: &str) -> CommandError {
+        CommandError::Invalid(ConfigError::invalid(
+            &self.roots.config.path.join(meta_of(id)),
+            "signing",
+            format!("belongs to zone {id}, whose keys do not change: {why}"),
+        ))
+    }
+}
+
+impl Locked<'_> {
+    /// One turn of [`ConfigManager::change_keys`]. [`CommandError::Busy`] where it asks for work with no
+    /// lock, and then nothing of the change is written.
+    fn change_keys(
+        &self,
+        ask: &mut NewKeys<'_>,
+        kept: &mut KeptFile,
+        turn: &Turn<'_>,
+    ) -> Result<KeysChanged, CommandError> {
+        if let Some(answer) = self.key_receipt(ask)? {
+            return answer;
+        }
+        if let Some(command) = self.owner().bar() {
+            return Err(CommandError::NotSettled { command });
+        }
+        let (kind, what, retires) = (ask.kind, ask.what, ask.retires);
+        let (command, id) = (ask.command.clone(), ask.zone.clone());
+        let (origin, acting) = (ask.origin.clone(), ask.acting.clone());
+        let now = UnixSeconds::new(self.wall_now());
+        let refused = |end| self.keys_stay(&id, end);
+        self.settle_zone(&id)?;
+        let files = self.key_files_open().map_err(refused)?;
+        let files = &*files;
+        let before = self.before_keys(&id, files, retires).map_err(refused)?;
+        let (apex, from) = (before.read.zone.apex(), before.from);
+        let revision = files
+            .next_revision(&id, apex, before.retired.as_ref().and(from))
+            .map_err(|fault| refused(fault_of(fault)))?;
+        let base = KeyBase {
+            revision,
+            from,
+            current: before.current.as_ref(),
+        };
+        (ask.judge)(&base)?;
+        let file = kept.of(&base, &mut *ask.make)?;
+        if file.apex() != apex || file.revision() != revision {
+            return Err(self.keys_refused(&id, "the new key file is not one of this change"));
+        }
+        // A zone in a hold gets no version, so nothing after this compares the two.
+        keys_fit(&file, &before.read.policy).map_err(|why| refused(not_made(why)))?;
+        if !self.unsettled().takes_keys() {
+            let why = "too many changes of keys are not at their end";
+            return Err(refused(End::Waits(String::from(why))));
+        }
+        let mut signed = match before.is_held {
+            true => None,
+            false => Some(self.signed_by(&command, &before, &file, turn)?),
+        };
+        let done = KeysChanged {
+            key: file.identity(),
+            serial: signed.as_ref().map(|signed| serial_of(&signed.new)),
+        };
+        let digest = match &signed {
+            Some(signed) => signed.digest,
+            None => self.digest_in_hold(&before, &file, turn)?,
+        };
+        let target = target_of(&before, &file, signed.as_ref(), digest);
+
+        let Some(row) = row_of((kind, what), &before, &file, &done) else {
+            return Err(self.keys_refused(&id, "a DS record can name no key of the new key file"));
+        };
+        let summary = format!("{SUMMARY} {id}");
+        let mut work = KeyWork {
+            command: command.clone(),
+            stage: Stage::Walking,
+            apex: target.apex.clone(),
+            files: Ended {
+                from,
+                to: Some(done.key),
+            },
+            signs: signed.is_some(),
+            has_moved: false,
+            head: None,
+            made: None,
+        };
+        let drops = |work: &KeyWork, error: CommandError| {
+            let why = self.recorded_words(&error);
+            self.drop_keys(&id, work, why, now);
+            Err(error)
+        };
+        let recorded = self
+            .control
+            .record_keys(&command, &origin, &acting, &summary, &row, now);
+        match recorded {
+            Ok(Outcome::Recorded(())) => {}
+            // The lock is held since the look above, so only another process wrote it.
+            Ok(Outcome::AlreadyRecorded(recorded)) => {
+                return Err(CommandError::Unfinished {
+                    id: recorded.id,
+                    state: recorded.state,
+                });
+            }
+            // A row that landed all the same must not wait for an end that never comes. Where the
+            // ledger does not say it, the next start ends such a row.
+            Err(error) => match self.control.get(&command) {
+                Ok(Some(_)) => return drops(&work, error.into()),
+                Ok(None) | Err(_) => return Err(error.into()),
+            },
+        }
+        match self.fill_keys(&before, &file, signed.as_mut(), files) {
+            Ok(made) => work.made = made,
+            Err(end) => return drops(&work, refused(end)),
+        }
+        let decision = NewDecision {
+            command: command.clone(),
+            kind: DecisionKind::Keys,
+            targets: vec![target],
+        };
+        // It stands before the write, so no way out of the write loses it.
+        self.owe(&id, work.at(Stage::Deciding(String::new())));
+        match self.decide_keys(&decision, &before, signed.as_ref(), now) {
+            Ok(Ok(())) => self.owe(&id, work.at(Stage::Walking)),
+            Ok(Err(error)) => match self.keys_decided(&work, now) {
+                Ok(true) => self.owe(&id, work.at(Stage::Walking)),
+                Ok(false) => return drops(&work, error.into()),
+                Err(Waits(problem)) => {
+                    tracing::error!(
+                        command = command.as_str(),
+                        %error,
+                        problem,
+                        "it is not known whether a change of keys is decided, so its zone takes no \
+                         other change until the serial witness says it"
+                    );
+                    self.owe(&id, work.at(Stage::Deciding(error.to_string())));
+                    return Err(CommandError::NotSettled { command });
+                }
+            },
+            Err(end) => return drops(&work, refused(end)),
+        }
+        match self.settle_keys(&id) {
+            Ok(_) => {}
+            Err(End::Waits(why)) => tracing::error!(
+                command = command.as_str(),
+                zone = id.as_str(),
+                why,
+                "a change of keys is not at its end, and its zone takes no other change until then"
+            ),
+            Err(end @ End::Refused(_)) => return Err(refused(end)),
+        }
+        let repeat = (&command, &id, (kind, what));
+        self.receipt_of(repeat)?
+            .unwrap_or(Err(CommandError::NotSettled {
+                command: command.clone(),
+            }))
+    }
+
+    /// The answer to `ask` where the ledger knows its command, or `None` for a new one. It reads the
+    /// ledger alone.
+    fn key_receipt(
+        &self,
+        ask: &NewKeys<'_>,
+    ) -> Result<Option<Result<KeysChanged, CommandError>>, CommandError> {
+        self.receipt_of((&ask.command, &ask.zone, (ask.kind, ask.what)))
+    }
+
+    fn receipt_of(
+        &self,
+        (command, zone, asked): (&CommandId, &ZoneId, (KeysKind, &str)),
+    ) -> Result<Option<Result<KeysChanged, CommandError>>, CommandError> {
+        let Some(row) = self.control.answer_of(command, Again::Never)? else {
+            return Ok(None);
+        };
+        let keys = KeysRow::of(&row)
+            .filter(|keys| keys.zone == zone.as_str() && (keys.kind, &*keys.what) == asked);
+        let Some(keys) = keys else {
+            return Ok(Some(Err(self.keys_refused(
+                zone,
+                "this command id names another command. Send the change with an id of its own",
+            ))));
+        };
+        Ok(Some(match row.state {
+            CommandState::Activated => Ok(KeysChanged {
+                key: KeyFileId::from_octets(keys.key),
+                serial: keys.serial,
+            }),
+            CommandState::Failed => Err(CommandError::AlreadyFailed {
+                id: row.id,
+                problem: row
+                    .problem
+                    .unwrap_or_else(|| String::from("no reason was recorded")),
+            }),
+            _ => Err(CommandError::NotSettled { command: row.id }),
+        }))
+    }
+
+    /// End what the zone `id` owes from an earlier call, before another change of it.
+    fn settle_zone(&self, id: &ZoneId) -> Result<(), CommandError> {
+        match self.settle_open(id) {
+            Ok(()) | Err(End::Refused(_)) => Ok(()),
+            Err(end) => Err(match self.unsettled().keys_of(id) {
+                Some(command) => CommandError::NotSettled { command },
+                None => self.keys_stay(id, end),
+            }),
+        }
+    }
+
+    fn key_files_open(&self) -> Result<Box<dyn KeyFiles>, End> {
+        match &self.key_files {
+            Some(open) => open().map_err(fault_of),
+            None => refused(NotRenewed::NoKeys),
+        }
+    }
+
+    /// The zone `id` with its key file, where a change of its keys can start. `retires` is the file
+    /// that gets a retired name.
+    fn before_keys(
+        &self,
+        id: &ZoneId,
+        files: &dyn KeyFiles,
+        retires: Option<KeyFileId>,
+    ) -> Result<Before, End> {
+        let Some(live) = &self.live else {
+            return waits("no server runs on this configuration");
+        };
+        let published = live.snapshot();
+        let active = self.generations.current()?;
+        if active != Some(published.revision) {
+            return waits("another revision serves than the one that the pointer names");
+        }
+        let zone = shared(&published, id).filter(|zone| Candidate::Zone(zone).is_signed());
+        let policy = zone.and_then(|zone| zone.overrides().signing().cloned());
+        let (Some(zone), Some(policy)) = (zone, policy) else {
+            return refused(NotRenewed::NotSigned);
+        };
+        let apex = zone.apex();
+        let (protected, row) = {
+            let held = self.witness_lock();
+            let Some(held) = held.as_ref().filter(|held| !held.is_behind()) else {
+                return waits("the rows of the serial witness are not known");
+            };
+            (held.protected(), held.row_at(&apex_key(apex)).cloned())
+        };
+        let is_held = protected.is_held(apex);
+        if !protected.knows_each_name()
+            || protected.is_changing(apex)
+            || !(is_held || protected.is_settled(apex))
+        {
+            return refused(NotRenewed::NotSettled);
+        }
+        if let Some(reason) = zone.explicit_stop().filter(|_| !is_held) {
+            return refused(NotRenewed::Stopped(Arc::from(reason)));
+        }
+        // A prepared file that nothing names goes first, or no new one gets its name.
+        if files.next(id) != Ok(None)
+            && let NextFile::Stays(why) =
+                next_keys::drop_next(files, &protected, id, None).map_err(fault_of)?
+        {
+            return refused(NotRenewed::File(format!(
+                "a prepared key file of another change is there and stays: {why}. If nothing needs \
+                 it, stop the server and move {}/{id}/{} out of the state directory",
+                super::lost::KEYS_DIR,
+                next_keys::NEXT,
+            )));
+        }
+        let read = files.read(id, apex);
+        let (current, from) = match (read, retires) {
+            (Ok(current), None) => {
+                let from = current.as_ref().map(KeyFile::identity);
+                (current, from)
+            }
+            (Err(fault), None) => return refused(NotRenewed::Keys(fault)),
+            // The file goes as it is, also where it is damaged. Its identity comes from its octets.
+            (read, Some(named)) => {
+                if files.current(id).map_err(fault_of)? != Some(named) {
+                    return refused(NotRenewed::KeyChanged);
+                }
+                (read.ok().flatten(), Some(named))
+            }
+        };
+        // Another file than the one of the last version can be of a person, and only an override
+        // says that the zone goes on with it.
+        let served = protected.served_key(apex);
+        if !is_held && served.is_some() && served != from {
+            return refused(NotRenewed::KeyChanged);
+        }
+        let retired = match retires {
+            Some(named) => Some(files.retired_name(id, apex, named).map_err(fault_of)?),
+            None => None,
+        };
+        Ok(Before {
+            read: Read {
+                zone: Arc::clone(zone),
+                policy,
+                row,
+                active,
+                published: Arc::clone(&published),
+            },
+            is_held,
+            current,
+            from,
+            retired,
+        })
+    }
+
+    /// The version that `file` signs for `command`, judged as a renewal judges its own. Nothing of it
+    /// is on the disk.
+    fn signed_by(
+        &self,
+        command: &CommandId,
+        before: &Before,
+        file: &Arc<KeyFile>,
+        turn: &Turn<'_>,
+    ) -> Result<Signed, CommandError> {
+        let signed = self.signed_in(command, before, file, turn);
+        match signed.map_err(|end| self.keys_stay(before.read.zone.id(), end))? {
+            Ok(Some(signed)) => Ok(signed),
+            Ok(None) => Err(CommandError::Busy),
+            Err(stop) => Err(stop.into()),
+        }
+    }
+
+    /// The digest of the source of a held zone, which gets no version. A large zone is read with no
+    /// lock.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::Busy`] where the turn asks for it.
+    fn digest_in_hold(
+        &self,
+        before: &Before,
+        file: &KeyFile,
+        turn: &Turn<'_>,
+    ) -> Result<ContentDigest, CommandError> {
+        let zone = &before.read.zone;
+        let size = SizeKey {
+            source: SourceKey::Served(Same::of(zone)),
+            shape: file.shape(),
+            denial: before.read.policy.denial(),
+        };
+        match turn.sizes(size, zone) {
+            Some(sizes) => Ok(sizes.digest),
+            None => Err(CommandError::Busy),
+        }
+    }
+
+    /// The outer error refuses the change. The inner one is the stop, and `None` says that the turn
+    /// asks for work with no lock.
+    fn signed_in(
+        &self,
+        command: &CommandId,
+        before: &Before,
+        file: &Arc<KeyFile>,
+        turn: &Turn<'_>,
+    ) -> Result<Result<Option<Signed>, NoPass>, End> {
+        let read = &before.read;
+        let zone = &read.zone;
+        let is_filed = self.settle_next(read)?;
+        let Some(clock) = self.signing_clock.get() else {
+            return refused(NotRenewed::ClockStopped);
+        };
+        let served = zone.signature_times(system_time(self.wall_now()));
+        let newest_inception = served.map(|times| times.newest_inception);
+        let key = SourceKey::Served(Same::of(zone));
+        let size = SizeKey {
+            source: key.clone(),
+            shape: file.shape(),
+            denial: read.policy.denial(),
+        };
+        let Some(sizes) = turn.sizes(size, zone) else {
+            return Ok(Ok(None));
+        };
+        let (size, digest) = (sizes.size, sizes.digest);
+        // A signed zone can change its keys at any size, or it keeps a key that is not safe any more.
+        let served = match zone.signed() {
+            Some(_) => usize::MAX,
+            None => zone.served_count(),
+        };
+        Sources::takes(file, &read.policy, &size, served).map_err(not_made)?;
+        sizes.takes.map_err(|error| not_made(error.into()))?;
+        let room = read
+            .published
+            .zones
+            .room_for_version(zone.id(), size.records);
+        if let Err(error) = room {
+            return refused(NotRenewed::NoRoom(error.to_string()));
+        }
+        if !self.unsettled().takes_a_row() {
+            return waits("too many signed zones wait for the write of their row");
+        }
+        let at = self.signing_time(clock, newest_inception, &[], Ok)?;
+        let stops = || self.closing.load(Ordering::SeqCst) || self.admission.is_stopping();
+        let input = RunInput {
+            key,
+            source: Arc::clone(zone),
+            served: zone.signed().is_some().then(|| Arc::clone(zone)),
+            before: Some(Arc::clone(zone)),
+            old: None,
+            row: read.row.clone(),
+            keys: Arc::clone(file),
+            policy: read.policy.clone(),
+            scheme: zone
+                .overrides()
+                .serial()
+                .unwrap_or_else(|| read.published.server.zone_defaults().serial()),
+            is_filed,
+            change: Change::Decision {
+                command: String::from(command.as_str()),
+            },
+            size,
+        };
+        let header = input.header();
+        let run = match turn.version(input, &at, &stops) {
+            Ok(Some(run)) => run,
+            Ok(None) => return Ok(Ok(None)),
+            Err(stop) => return Ok(Err(stop)),
+        };
+        let (outcome, signed_at, room) = run.into_parts();
+        if matches!(outcome, run::Outcome::Same) {
+            return refused(NotRenewed::File(String::from(
+                "the new keys change nothing that is served",
+            )));
+        }
+        let new = NewVersion::of(outcome, signed_at, header, room)?;
+        let set = self.set_of(&read.published, &new.zone);
+        set.map_err(|error| End::Refused(NotRenewed::NotTaken(error)))?;
+        Ok(Ok(Some(Signed {
+            new,
+            digest,
+            newest_inception,
+        })))
+    }
+
+    /// Put the version and the key file on the disk, and make the pointer durable that the row will
+    /// stand beside.
+    fn fill_keys(
+        &self,
+        before: &Before,
+        file: &KeyFile,
+        signed: Option<&mut Signed>,
+        files: &dyn KeyFiles,
+    ) -> Result<Option<Arc<MadeByKeys>>, End> {
+        let zone = &before.read.zone;
+        let made = match signed {
+            None => None,
+            Some(Signed { new, digest, .. }) => Some(Arc::new(MadeByKeys {
+                digest: Some(*digest),
+                file: Arc::new(self.write_next(new)?),
+                version: Arc::clone(&new.zone),
+                source: Arc::clone(zone),
+                compared: new
+                    .compared
+                    .take()
+                    .map(|compared| (zone.id().clone(), compared)),
+                before: new.before.take().map(|(_, octets)| octets),
+                _room: new.room.take(),
+            })),
+        };
+        let prepared = files.prepare(zone.id(), zone.apex(), before.from, file);
+        if prepared.map_err(fault_of)? != file.identity() {
+            return waits("the prepared key file is not the one of this change");
+        }
+        self.generations.sync_pointer()?;
+        Ok(made)
+    }
+
+    /// Write `decision`. A version goes in under one more look at the clock, at which it still holds.
+    /// The outer error says that nothing was written.
+    fn decide_keys(
+        &self,
+        decision: &NewDecision,
+        before: &Before,
+        signed: Option<&Signed>,
+        now: UnixSeconds,
+    ) -> Result<Result<(), StoreError>, End> {
+        let active = before.read.active;
+        let write = || self.on_store(active, |store, basis| store.decide(decision, basis, now));
+        let Some(signed) = signed else {
+            return Ok(write());
+        };
+        let Some(clock) = self.signing_clock.get() else {
+            return refused(NotRenewed::ClockStopped);
+        };
+        self.signing_time(
+            clock,
+            signed.newest_inception,
+            &[signed.new.at],
+            |last| match signed.new.times.hold_at(last.wall()) {
+                true => Ok(write()),
+                false => refused(NotRenewed::NotMade(NotMade::Times)),
+            },
+        )
+    }
+
+    /// Whether the store has the decision of `work`.
+    fn keys_decided(&self, work: &KeyWork, now: UnixSeconds) -> Result<bool, Waits> {
+        self.are_keys_decided(&work.command, &work.apex, now)
+    }
+
+    /// Whether the store has the decision of `command`, a change of the keys of `apex`, after a write
+    /// that makes each earlier one durable.
+    fn are_keys_decided(
+        &self,
+        command: &CommandId,
+        apex: &[u8],
+        now: UnixSeconds,
+    ) -> Result<bool, Waits> {
+        let active = self.generations.current()?;
+        let apexes = [apex.to_vec()];
+        self.on_store(active, |store, basis| store.prove_rows(&apexes, basis, now))?;
+        Ok(self.decision_of(command)?.is_some())
+    }
+
+    /// Drop the change of `work`, which has no decision, for `why`: its files, and then its row.
+    /// What does not go stays with the zone, and a later try goes on.
+    fn drop_keys(&self, id: &ZoneId, work: &KeyWork, why: String, now: UnixSeconds) {
+        let open = match self.try_drop_keys(id, work, &why, now) {
+            Ok(()) => None,
+            Err(Waits(problem)) => {
+                tracing::error!(
+                    command = work.command.as_str(),
+                    zone = id.as_str(),
+                    problem,
+                    "a change of keys that was not decided left a file or its row, and its zone \
+                     takes no other change until they went"
+                );
+                work.at(Stage::Dropping(why))
+            }
+        };
+        self.owe(id, open);
+    }
+
+    /// Delete the prepared key file of `command`, which the last run recorded and never decided, and
+    /// say whether the row of the command can end. A row of another change has no such file.
+    ///
+    /// The row alone names the file. So the file goes for certain before the row does, or a loss of
+    /// power brings back a file that nothing names. Beside a held name such a file stays for good, and
+    /// it stops each later change of the keys.
+    pub(in crate::command) fn undecided_keys_went(
+        &self,
+        command: &CommandId,
+        now: UnixSeconds,
+    ) -> bool {
+        let row = match self.control.get(command) {
+            Ok(row) => row.as_ref().and_then(KeysRow::of),
+            Err(error) => {
+                tracing::error!(%command, %error, "the row of a command waits for the next start");
+                return false;
+            }
+        };
+        let Some((id, row)) = row.and_then(|row| Some((ZoneId::new(&row.zone).ok()?, row))) else {
+            return true;
+        };
+        let end = self.drop_undecided_file(command, &id, &row, now);
+        if let Err(Waits(problem)) = &end {
+            tracing::error!(
+                %command,
+                zone = id.as_str(),
+                problem,
+                "a change of keys that was not decided can have left its prepared key file, so its \
+                 row waits for the next start"
+            );
+        }
+        end.is_ok()
+    }
+
+    fn drop_undecided_file(
+        &self,
+        command: &CommandId,
+        id: &ZoneId,
+        row: &KeysRow,
+        now: UnixSeconds,
+    ) -> Result<(), Waits> {
+        let Some(apex) = dns_proto::Name::from_text(row.apex.as_str()) else {
+            return Err(Waits(String::from("the row has no name that reads")));
+        };
+        if self.are_keys_decided(command, &apex_key(&apex), now)? {
+            return Err(Waits(String::from("the serial witness has its decision")));
+        }
+        let Some(facts) = self.witness_lock().as_ref().map(|held| held.protected()) else {
+            return Err(Waits(String::from("the serial witness is not open")));
+        };
+        // Both can pass, and the row is what names the file then.
+        if !facts.knows_each_name() || facts.is_changing(&apex) {
+            return Err(Waits(String::from(
+                "the facts of the signing are lost, or another change of its name did not end",
+            )));
+        }
+        if let Some(open) = &self.key_files {
+            let files = open()?;
+            let end =
+                next_keys::drop_undecided(&*files, &facts, id, KeyFileId::from_octets(row.key))?;
+            if end != NextFile::Gone {
+                next_keys::say(id, Ok(end));
+            }
+        }
+        Ok(())
+    }
+
+    fn try_drop_keys(
+        &self,
+        id: &ZoneId,
+        work: &KeyWork,
+        why: &str,
+        now: UnixSeconds,
+    ) -> Result<(), Waits> {
+        self.versions_of(&work.command, Some(vec![id.clone()]), None)
+            .and_then(|found| self.drop_prepared(found, Some(&work.command), now))?;
+        let facts = self.witness_lock().as_ref().map(|held| held.protected());
+        if let (Some(facts), Some(open)) = (facts, &self.key_files) {
+            let files = open()?;
+            // Also where no file is there: a delete with no sync can come back.
+            let end = next_keys::drop_next(&*files, &facts, id, Some(work.files))?;
+            if end != NextFile::Gone {
+                next_keys::say(id, Ok(end));
+            }
+        }
+        self.control
+            .set_state(&work.command, CommandState::Failed, Some(why), now)?;
+        Ok(())
+    }
+
+    /// Take the open change of the keys of `id` as far as it goes. Each stage that ended is kept, so
+    /// a later try goes on from there.
+    pub(super) fn settle_keys(&self, id: &ZoneId) -> Result<(), End> {
+        let now = UnixSeconds::new(self.wall_now());
+        loop {
+            let Some(Open::Keys(work)) = self.unsettled().of(id) else {
+                return Ok(());
+            };
+            let next = match &work.stage {
+                Stage::Deciding(why) => match self.keys_decided(&work, now)? {
+                    true => Stage::Walking,
+                    false => Stage::Dropping(format!("the change was not decided: {why}")),
+                },
+                Stage::Walking => match self.with_room(id, &work)? {
+                    Some(open) => {
+                        self.owe(id, Some(open));
+                        continue;
+                    }
+                    None => {
+                        self.walk_keys(&work.command, now)?;
+                        Stage::Publishing
+                    }
+                },
+                Stage::Publishing if !work.has_moved && self.has_moved(&work.command, now)? => {
+                    self.owe(id, KeyWork::clone(&work).moved().at(Stage::Publishing));
+                    continue;
+                }
+                // A start can have stopped the zone, and the change failed. The clients then get the
+                // version of before, which the row still names.
+                Stage::Publishing
+                    if !work.has_moved && !(work.signs && self.is_stopped_for_files(id)) =>
+                {
+                    Stage::Result(FileOwed::Nothing)
+                }
+                Stage::Publishing | Stage::Serving => {
+                    self.publish_keys(id, &work, now)?;
+                    continue;
+                }
+                Stage::Result(file) => return self.end_keys(id, &work, file, now),
+                Stage::Dropping(why) => {
+                    self.try_drop_keys(id, &work, why, now)?;
+                    self.owe(id, None);
+                    return Ok(());
+                }
+            };
+            self.owe(id, work.at(next));
+        }
+    }
+
+    /// The decision of `command` with its proven end.
+    fn ended_keys(
+        &self,
+        command: &CommandId,
+        active: Option<Revision>,
+        now: UnixSeconds,
+    ) -> Result<Option<SigningDecision>, Waits> {
+        let Some(decision) = self.decision_of(command)? else {
+            return Ok(None);
+        };
+        match self.proven(&decision, active, now)? {
+            Some(decision) if is_settled(&decision) => Ok(Some(decision)),
+            _ => Err(Waits(String::from("its end is not proven"))),
+        }
+    }
+
+    /// Whether the row of the change `command` moved to its version. Its end is proven first.
+    pub(super) fn has_moved(&self, command: &CommandId, now: UnixSeconds) -> Result<bool, Waits> {
+        let active = self.generations.current()?;
+        let decision = self.ended_keys(command, active, now)?;
+        Ok(decision.is_some_and(|decision| {
+            let mut targets = decision.targets.iter();
+            targets.any(|stored| {
+                stored.state == TargetState::Done
+                    && matches!(stored.target.row, TargetRow::Signed(_))
+            })
+        }))
+    }
+
+    /// Give the file of `version`, which serves, the name of the committed one, and say what it still
+    /// needs.
+    fn name_file(&self, version: Arc<Zone>, file: Arc<NamedFile>) -> FileOwed {
+        let synced = self.generations.sync_pointer().map_err(End::from);
+        match synced.and_then(|()| self.rename_next(&version, &file)) {
+            Ok(Filed::Named | Filed::Lost) => FileOwed::Nothing,
+            Ok(Filed::Waits) | Err(_) => FileOwed::Rename(version, file),
+        }
+    }
+
+    /// Do the last steps of `work`: the name of its file, its row and its cleanup. Each one ends on
+    /// its own.
+    fn end_keys(
+        &self,
+        id: &ZoneId,
+        work: &KeyWork,
+        file: &FileOwed,
+        now: UnixSeconds,
+    ) -> Result<(), End> {
+        let told = self.finish_keys(&work.command, now);
+        let file = match file {
+            FileOwed::Rename(version, file) => {
+                self.name_file(Arc::clone(version), Arc::clone(file))
+            }
+            file => file.clone(),
+        };
+        if let Err(problem) = told {
+            self.owe(id, work.at(Stage::Result(file)));
+            return Err(problem.into());
+        }
+        let (open, ended) = match file {
+            FileOwed::Nothing => (None, Ok(())),
+            FileOwed::Rename(_, file) => (
+                Some(Open::Rename(file)),
+                waits("the file of the version that serves waits for its name"),
+            ),
+        };
+        self.owe(id, open);
+        ended
+    }
+
+    /// Say in the ledger how the change of keys `command` ended, delete what it left, and then forget
+    /// its decision. It runs at a start too, and it can run twice.
+    pub(super) fn finish_keys(&self, command: &CommandId, now: UnixSeconds) -> Result<(), Waits> {
+        let active = self.generations.current()?;
+        let Some(decision) = self.ended_keys(command, active, now)? else {
+            // An earlier try forgot it, as its last step.
+            return Ok(());
+        };
+        let end = decision.head.end.as_ref();
+        let (state, problem) = match end.map(|end| end.result) {
+            None | Some(DecisionResult::Applied) => (CommandState::Activated, None),
+            Some(DecisionResult::Failed) => (
+                CommandState::Failed,
+                end.and_then(|end| end.problem.clone()),
+            ),
+            Some(DecisionResult::Void) => (
+                CommandState::Failed,
+                Some(String::from("a restore ended the change")),
+            ),
+        };
+        if state == CommandState::Failed {
+            // The files go for certain before the ledger says that nothing is left of the change.
+            for stored in &decision.targets {
+                let Ok(id) = ZoneId::new(&stored.target.zone_id) else {
+                    continue;
+                };
+                let own = end::discard_own(&self.roots.state.path, &id, command)?;
+                if let Prepared::Stays(why) = own {
+                    tracing::warn!(zone = %id, why, "a prepared signed version stays");
+                }
+            }
+            self.drop_next_keys(&decision)?;
+        }
+        let row = self.control.get(command)?;
+        if row.is_some_and(|row| row.state == CommandState::Received) {
+            self.control
+                .set_state(command, state, problem.as_deref(), now)?;
+            tracing::info!(
+                command = command.as_str(),
+                state = state.label(),
+                "the ledger has the end of a change of keys"
+            );
+        }
+        if state != CommandState::Failed {
+            self.drop_next_keys(&decision)?;
+        }
+        self.on_store(active, |store, basis| store.forget_decision(command, basis))?;
+        Ok(())
+    }
+}
+
+fn fault_of(fault: KeyFileFault) -> End {
+    End::Refused(NotRenewed::Keys(fault))
+}
+
+fn serial_of(new: &NewVersion) -> u32 {
+    new.id.serial.value()
+}
+
+/// The one target of a change that puts `file` in the place of the file of `before`.
+fn target_of(
+    before: &Before,
+    file: &KeyFile,
+    signed: Option<&Signed>,
+    digest: ContentDigest,
+) -> SigningTarget {
+    let zone = &before.read.zone;
+    let row = before.read.row.as_ref();
+    let (moves, fact) = match signed {
+        Some(signed) => (
+            TargetRow::Signed(signed.new.serve(None, None).row),
+            SignedFact::Set,
+        ),
+        None => (TargetRow::Stays, SignedFact::Keep),
+    };
+    SigningTarget {
+        apex: apex_key(zone.apex()),
+        zone_id: String::from(zone.id().as_str()),
+        base: row.map(|row| BaseRow {
+            serial: row.serial,
+            digest: row.digest,
+            digest_version: row.digest_version,
+        }),
+        row: moves,
+        fact,
+        ends_hold: None,
+        source: Some(digest.octets()),
+        key_before: before.from.map(|from| *from.octets()),
+        key_after: Some(*file.identity().octets()),
+        frames: None,
+        permission: None,
+        retired_name: before
+            .retired
+            .as_ref()
+            .map(|name| String::from(name.as_str())),
+    }
+}
+
+/// The row of the change that puts `file` in the place of the file of `before`. `None` where a DS
+/// record can name no key of it.
+fn row_of(
+    (kind, what): (KeysKind, &str),
+    before: &Before,
+    file: &KeyFile,
+    done: &KeysChanged,
+) -> Option<KeysRow> {
+    let zone = &before.read.zone;
+    let named = file.keys().iter().find(|key| key.can_have_a_ds())?;
+    let key = named.key();
+    Some(KeysRow {
+        kind,
+        zone: String::from(zone.id().as_str()),
+        what: String::from(what),
+        apex: ApexText::of(&apex_key(zone.apex()))?,
+        key: *done.key.octets(),
+        serial: done.serial,
+        tag: key.dnskey().key_tag(),
+        algorithm: key.algorithm().algorithm().value(),
+        retired: before
+            .retired
+            .as_ref()
+            .map(|name| String::from(name.as_str())),
+    })
+}

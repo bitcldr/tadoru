@@ -41,8 +41,8 @@ pub(super) struct Ended {
     pub(super) to: Option<KeyFileId>,
 }
 
-/// Delete the prepared key file of the zone `id` where nothing can need it. The one place of the
-/// server that deletes one, and it can run twice.
+/// Delete the prepared key file of the zone `id` where nothing can need it. It can run twice. No
+/// other place of the server deletes one, but [`drop_undecided`] at a start.
 ///
 /// The apex in the prepared file is the one to judge, because a later zone can have the id and
 /// another name. `ended` is the change whose files the zone goes on with, or `None` for the file with
@@ -63,6 +63,50 @@ pub(super) fn drop_next(
         Ok(None) => files.discard(id).map(|_| NextFile::Gone),
         Err(fault) => stays_or(fault, "the prepared key file does not read"),
     }
+}
+
+/// Delete the prepared key file of the zone `id` where it is `made`, the file of a change that the
+/// last run recorded and never decided. The row of that change is the one thing that names the file,
+/// and only the identity says that the file is the one that this server made for it. Then no version
+/// was ever signed with it, so it goes from a held name too.
+///
+/// The caller has asked that the facts of the signing are there and that no change of the name is open.
+/// Each other file stays here for good, and [`sweep`] and a later change of the keys judge it.
+///
+/// # Errors
+///
+/// A look, a delete or a sync that failed. The file can be there or not, so the caller asks again.
+pub(super) fn drop_undecided(
+    files: &dyn KeyFiles,
+    facts: &Protected,
+    id: &ZoneId,
+    made: KeyFileId,
+) -> Result<NextFile, KeyFileFault> {
+    let next = match files.read_next(id) {
+        Ok(Some(next)) => next,
+        // The last run can have deleted it with no sync.
+        Ok(None) => return files.discard(id).map(|_| NextFile::Gone),
+        Err(fault) => return stays_or(fault, "the prepared key file does not read"),
+    };
+    if next.identity() != made {
+        return Ok(NextFile::Stays(
+            "it is not the one of the change that was not decided",
+        ));
+    }
+    if facts.served_key(next.apex()) == Some(made) {
+        return Ok(NextFile::Stays(
+            "it is the key file with which its name was last served signed",
+        ));
+    }
+    let current = match files.current(id) {
+        Ok(current) => current,
+        Err(fault) => return stays_or(fault, "the key file in place does not read"),
+    };
+    if !never_moved(files, id, current, made)? {
+        return Ok(NextFile::Stays("the key file in place is the same one"));
+    }
+    files.discard(id)?;
+    Ok(NextFile::Gone)
 }
 
 fn judged(

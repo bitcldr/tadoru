@@ -38,6 +38,26 @@ const FROM: [u8; 32] = [6; 32];
 const TO: [u8; 32] = [7; 32];
 const COMMAND: &str = "signs";
 
+thread_local! {
+    /// How many reads of a decision on this thread work, and how many fail after them.
+    pub(in crate::command::signing) static UNREAD: std::cell::Cell<Option<(usize, usize)>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The error of a read of a decision, where a test asked for one.
+pub(in crate::command::signing) fn unread() -> Option<StoreError> {
+    let (works, fails) = UNREAD.take()?;
+    let left = match works {
+        0 => (0, fails - 1),
+        works => (works - 1, fails),
+    };
+    UNREAD.set((left.1 > 0).then_some(left));
+    (works == 0).then(|| StoreError::Failed {
+        operation: "reading a decision",
+        problem: String::from("the disk does not read, for a test"),
+    })
+}
+
 fn command() -> CommandId {
     CommandId::new(COMMAND).unwrap()
 }

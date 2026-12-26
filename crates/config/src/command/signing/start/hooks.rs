@@ -21,7 +21,7 @@ pub(super) fn unread(which: Which) -> Option<SignedUnread> {
 
 thread_local! {
     /// The records that a start on this thread reads at most, where a test set it.
-    pub(super) static READ_ROOM: Cell<Option<u64>> = const { Cell::new(None) };
+    pub(in crate::command::signing) static READ_ROOM: Cell<Option<u64>> = const { Cell::new(None) };
 }
 
 /// The records of signed versions that one start reads at most.

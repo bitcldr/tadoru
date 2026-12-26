@@ -173,8 +173,9 @@ pub(in crate::command) struct Protected {
     stands: (Option<state::RestoreId>, Option<UnixSeconds>),
     /// Those whose row in the witness belongs to an open change, whatever their cause.
     changing: BTreeSet<Vec<u8>>,
-    /// The key file with which each name was last served signed, where the store knows it.
-    keys: BTreeMap<Vec<u8>, KeyFileId>,
+    /// Each name that was served signed, also a held one, and its last key file where the store knows
+    /// it. After a restore it can know the name alone.
+    keys: BTreeMap<Vec<u8>, Option<KeyFileId>>,
     /// Each hold, by the name.
     holds: BTreeMap<Vec<u8>, state::SigningHold>,
 }
@@ -231,7 +232,7 @@ impl Protected {
             keys: rows
                 .served_signed
                 .iter()
-                .filter_map(|row| Some((row.apex.clone(), KeyFileId::from_octets(row.key?))))
+                .map(|row| (row.apex.clone(), row.key.map(KeyFileId::from_octets)))
                 .collect(),
             holds: rows
                 .holds
@@ -300,7 +301,12 @@ impl Protected {
 
     /// The key file with which `name` was last served signed.
     pub(super) fn served_key(&self, name: &Name<'_>) -> Option<KeyFileId> {
-        self.keys.get(&apex_key(name)).copied()
+        self.keys.get(&apex_key(name)).copied().flatten()
+    }
+
+    /// Whether `name` was served signed, also where it is held now or the store lost its key.
+    pub(super) fn was_served_signed(&self, name: &Name<'_>) -> bool {
+        self.keys.contains_key(&apex_key(name))
     }
 
     /// The hold of `name`.

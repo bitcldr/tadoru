@@ -5591,7 +5591,21 @@ impl ConfigManager {
         applying.locked().signing_at_start(now)?;
 
         let mut recovered = Recovered::default();
-        let unfinished = self.control.unfinished()?;
+        let mut unfinished = self.control.unfinished()?;
+        // The decision of a change of keys gives its result, and no journal does. It can still be
+        // open here, and then its row stays as it is. So does the row of a change with no decision
+        // whose prepared key file did not go for certain.
+        let decided = self.keys_open();
+        unfinished.retain(|command| {
+            let waits = command.revision.is_none()
+                && (decided.contains(&command.id)
+                    || (command.state == CommandState::Received
+                        && !applying.locked().undecided_keys_went(&command.id, now)));
+            if waits {
+                recovered.waiting.push(command.id.clone());
+            }
+            !waits
+        });
         // The commands that a row of a record change names, by the rows themselves, so a row that
         // does not read counts too. The generic recovery would move such a
         // command without its result, which the triggers of the ledger refuse, and the start with

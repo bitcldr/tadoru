@@ -79,37 +79,26 @@ impl Left {
         problem.unwrap()
     }
 
-    /// Write a decision of `kind` about `other.test`, which no other decision names.
-    fn decide_other(&self, kind: DecisionKind) -> CommandId {
+    /// Write a decision for the end of signing of `other.test`, which no other decision names.
+    fn decide_other(&self) -> CommandId {
         let open = CommandId::new("another").unwrap();
-        let new = || NewRow {
-            serial: Serial::new(1),
-            digest: [9; 32],
-            digest_version: self.row("lab.test").digest_version,
-            expire: 3_600,
-        };
-        let (row, fact) = match kind {
-            DecisionKind::Leave => (TargetRow::Stays, SignedFact::End),
-            _ => (TargetRow::Signed(new()), SignedFact::Set),
-        };
-        let leaves = fact == SignedFact::End;
         let target = SigningTarget {
             apex: wire("other.test"),
             zone_id: String::from("other-test"),
             base: None,
-            row,
-            fact,
+            row: TargetRow::Stays,
+            fact: SignedFact::End,
             ends_hold: None,
-            source: (!leaves).then_some([1; 32]),
-            key_before: leaves.then_some([2; 32]),
-            key_after: (!leaves).then_some([2; 32]),
+            source: None,
+            key_before: Some([2; 32]),
+            key_after: None,
             frames: None,
-            permission: leaves.then_some(state::Permission::Override([3; 16])),
-            retired_name: leaves.then(|| String::from("keys.retired-1.toml")),
+            permission: Some(state::Permission::Override([3; 16])),
+            retired_name: Some(String::from("keys.retired-1.toml")),
         };
         let new = NewDecision {
             command: open.clone(),
-            kind,
+            kind: DecisionKind::Leave,
             targets: vec![target],
         };
         let basis = Self::basis(self.before);
@@ -372,32 +361,30 @@ fn a_journal_with_no_room_in_memory_keeps_the_change_open() {
 /// holds nobody.
 #[test]
 fn a_change_of_another_kind_stays_beside_an_open_generation() {
-    for kind in [DecisionKind::Keys, DecisionKind::Leave] {
-        let left = Left::decided();
-        let other = left.decide_other(kind);
-        let manager = left.start(|| answers(Err(disk_fault()), Ok(None)));
-        let mut states = held(&manager);
-        states.sort_by(|a, b| a.0.cmp(&b.0));
-        let both = [
-            (other.clone(), State::OtherKind),
-            (command(), State::Walking),
-        ];
-        assert_eq!(states, both, "{kind:?}");
-        drop(manager);
+    let left = Left::decided();
+    let other = left.decide_other();
+    let manager = left.start(|| answers(Err(disk_fault()), Ok(None)));
+    let mut states = held(&manager);
+    states.sort_by(|a, b| a.0.cmp(&b.0));
+    let both = [
+        (other.clone(), State::OtherKind),
+        (command(), State::Walking),
+    ];
+    assert_eq!(states, both);
+    drop(manager);
 
-        let manager = left.start(there);
-        assert_eq!(ledger(&manager), (CommandState::Activated, None));
-        assert_eq!(held(&manager), [(other.clone(), State::OtherKind)]);
-        let open = left.store().decision(&other).unwrap().unwrap();
-        assert_eq!(open.head.end, None, "{kind:?}");
-        let edit = replaced(records_at("lab.test", 7, 9));
-        let edit = crate::command::tests::command("later", edit);
-        let refused = manager.submit(edit, at(30)).unwrap_err();
-        assert!(
-            matches!(&refused, CommandError::NotSettled { command } if *command == other),
-            "{kind:?}: {refused:?}"
-        );
-    }
+    let manager = left.start(there);
+    assert_eq!(ledger(&manager), (CommandState::Activated, None));
+    assert_eq!(held(&manager), [(other.clone(), State::OtherKind)]);
+    let open = left.store().decision(&other).unwrap().unwrap();
+    assert_eq!(open.head.end, None);
+    let edit = replaced(records_at("lab.test", 7, 9));
+    let edit = crate::command::tests::command("later", edit);
+    let refused = manager.submit(edit, at(30)).unwrap_err();
+    assert!(
+        matches!(&refused, CommandError::NotSettled { command } if *command == other),
+        "{refused:?}"
+    );
 }
 
 /// A staged revision that waits for another change is not pruned, however many newer ones are
@@ -406,7 +393,7 @@ fn a_change_of_another_kind_stays_beside_an_open_generation() {
 #[test]
 fn a_prune_keeps_a_revision_that_waits_for_another_change() {
     let left = Left::staged(|_| {});
-    left.decide_other(DecisionKind::Keys);
+    left.decide_other();
     let unnamed = left.revision.value() + 1;
     for revision in (unnamed..).take(crate::generation::KEEP + 5) {
         std::fs::create_dir(left.generation(Revision::new(revision))).unwrap();
