@@ -136,8 +136,9 @@ impl Key {
     }
 }
 
-/// The keys of one DNSKEY set, before anything proved the set. Only its own signatures are checked
-/// with these.
+/// The keys of one DNSKEY set, before anything proved the set. A chain of trust checks only the
+/// signatures of that set with these. A look at the servers of a zone also asks which of them signed
+/// another set, and no answer to a client rests on that.
 #[derive(Debug)]
 #[cfg_attr(test, derive(Clone))]
 pub struct CandidateKeys {

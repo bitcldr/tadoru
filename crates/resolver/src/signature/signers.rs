@@ -146,6 +146,13 @@ mod tests {
         candidates.signers(set, SerialTime::new(NOW), &mut CryptoBudget::default())
     }
 
+    fn calls(calls: u32) -> CryptoBudget {
+        CryptoBudget::new(CryptoLimits {
+            calls,
+            ..CryptoLimits::default()
+        })
+    }
+
     /// Whether `seen` ended and has these keys, in any order.
     fn has(seen: &Signers, keys: &[&Key]) -> bool {
         seen.ended
@@ -231,7 +238,8 @@ mod tests {
         assert!(has(&seen, &[&own]), "{seen:?}");
     }
 
-    /// Two keys with one tag: a signature by either one names that one, and both keys are tried.
+    /// Two keys with one tag: a signature by either one names that one, and both keys are tried. With
+    /// one call, the scan does not end, and the key that it found stays.
     /// Breaks: only the first key of a tag is tried. The next signature follows a key that verified.
     #[test]
     fn two_keys_with_one_tag_are_told_apart() {
@@ -244,13 +252,20 @@ mod tests {
             by_tag.insert(next.dnskey.key_tag(), next);
         };
         let candidates = candidates(&[&one, &two]);
+        let mut found_first = 0;
         for signer in [&one, &two] {
             let mut budget = CryptoBudget::default();
             let set = signed(address(), &[(signer, GOOD)]);
             let seen = candidates.signers(&set, SerialTime::new(NOW), &mut budget);
             assert!(has(&seen, &[signer]), "{seen:?}");
             assert_eq!(budget.calls(), 2);
+
+            let seen = candidates.signers(&set, SerialTime::new(NOW), &mut calls(1));
+            assert!(!seen.ended, "{seen:?}");
+            found_first += seen.keys.len();
         }
+        // One of the two is tried first, so only its own signature is found with one call.
+        assert_eq!(found_first, 1);
         let both = signers_of(
             &candidates,
             &signed(address(), &[(&one, GOOD), (&two, GOOD)]),
@@ -263,17 +278,20 @@ mod tests {
     /// Breaks: a scan that a bound cut counts as ended. The keys found before it are dropped.
     #[test]
     fn a_scan_that_a_bound_cut_keeps_what_it_found() {
-        let (old, new) = (key(256), key(256));
+        let old = key(256);
+        // Two keys with one tag need a call more.
+        let new = loop {
+            let new = key(256);
+            if new.dnskey.key_tag() != old.dnskey.key_tag() {
+                break new;
+            }
+        };
         let candidates = candidates(&[&old, &new]);
         let set = signed(address(), &[(&old, GOOD), (&new, GOOD)]);
-        for (calls, found, ended) in [(1, 1, false), (2, 2, true)] {
-            let limits = CryptoLimits {
-                calls,
-                ..CryptoLimits::default()
-            };
-            let mut budget = CryptoBudget::new(limits);
+        for (most, found, ended) in [(1, 1, false), (2, 2, true)] {
+            let mut budget = calls(most);
             let seen = candidates.signers(&set, SerialTime::new(NOW), &mut budget);
-            assert_eq!((seen.keys.len(), seen.ended), (found, ended), "{calls}");
+            assert_eq!((seen.keys.len(), seen.ended), (found, ended), "{most}");
             assert_eq!(budget.stopped(), Some(CryptoLimit::Calls));
         }
         let mut spent = CryptoBudget::spent();
