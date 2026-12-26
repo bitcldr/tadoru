@@ -79,7 +79,12 @@ fn an_update_is_answered_while_two_signers_run() {
         }
         let second = second.borrow_mut().take().unwrap();
         second.join().unwrap().unwrap();
-        assert_eq!(server.zone().soa().serial.value(), 7, "{renews}");
+        // Two saves can land in either order. A renewal takes the records of the save.
+        let source = server.zone().soa().serial.value();
+        assert!(
+            source == 7 || (!renews && source == 2),
+            "{renews}: {source}"
+        );
         assert!(server.serves().unwrap() > serial, "{renews}");
         assert_eq!(server.row("u1").state, CommandState::Activated, "{renews}");
     }
