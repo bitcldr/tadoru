@@ -4,6 +4,7 @@ pub(super) mod checkpoint;
 pub(super) mod freeze;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub(super) mod hooks;
+mod in_root;
 pub(super) mod room;
 pub(super) mod thaw;
 

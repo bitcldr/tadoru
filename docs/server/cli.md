@@ -1343,12 +1343,16 @@ missing, and the next update makes it again`, make one update of the zone first.
 its records through `POST /api/zones/{id}/records`, or an RFC 2136 update that its update policy
 allows. A zone that `$INCLUDE` splits over more than one file takes no change through the records
 route, so only the RFC 2136 update works there. The update makes the journal again, and then the
-freeze works. [Troubleshooting](troubleshooting.md) lists the other reasons. It also refuses while a
-command waits that the next start settles. While the server runs, the command goes to it over the
-socket. The server first waits for the updates of the zone that it already took, at most for the
-deadline of a query. So they apply before the freeze. There a second run on a frozen zone is
-refused, because a freeze whose answer was lost can have landed. With the server stopped, the
-command takes the state root itself. While the zone is frozen, `config edit`, `config apply` and
+freeze works. [Troubleshooting](troubleshooting.md) lists the other reasons. The freeze puts the
+files of the running revision of the zone into the configuration root, because the thaw reads them
+there. Edit the files after the freeze, not before. An edit from before the freeze goes to the
+directory `overwritten` of the state root, and the log names the copy. Where the disk does not take
+the files, the command refuses the freeze. Correct the disk, then freeze the zone again. It also
+refuses while a command waits that the next start settles. While the server runs, the command goes
+to it over the socket. The server first waits for the updates of the zone that it already took, at
+most for the deadline of a query. So they apply before the freeze. There a second run on a frozen
+zone is refused, because a freeze whose answer was lost can have landed. With the server stopped,
+the command takes the state root itself. While the zone is frozen, `config edit`, `config apply` and
 `zone import --replace` refuse to change its files. Edit them in the configuration root with an
 editor instead.
 

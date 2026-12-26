@@ -1880,6 +1880,14 @@ that the configuration does not hold, with the reason after `takes no freeze:`. 
 | `the revision lists the zone as unmarked, so nothing says which transactions its files hold` | The zone has a journal. Run `tadoru zone checkpoint <zone-id>`, which binds the journal to the files. A zone with no journal gives the reason above, whose way out is a remake. Where the journal ends in a freeze that stands, the refusal names `tadoru zone thaw <zone-id>` instead, because a frozen zone takes no checkpoint: thaw the zone, then freeze it again |
 | `the ledger cannot be read`                                                 | The ledger does not read. Freeze the zone again once it reads |
 
+A freeze is also refused with `takes no freeze, because the files of revision <n> are not safe in
+the configuration root`. The thaw reads those files, so the freeze puts the files of the running
+revision there first, and makes sure that a power cut keeps them. The reason follows, for example
+that the disk is full, or that the server cannot write into the directory. Correct it, then freeze
+the zone again. A retry with the same key works. If you edited a file of the zone before the freeze,
+your text is in the directory `overwritten` of the state root. The log names the copy. Edit the
+files again after the freeze.
+
 A frozen zone
 answers as before, answers REFUSED to an update, and takes no checkpoint until its thaw. `tadoru
 zone thaw` refuses the same zones, with the reason after `takes no thaw:`, and a zone that is not

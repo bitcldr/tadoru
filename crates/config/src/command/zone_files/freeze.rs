@@ -49,7 +49,9 @@ impl ZonesHandle<'_> {
     /// zone whose journal ends in a freeze that the reading holds answers that freeze and writes
     /// nothing. Otherwise it checkpoints the zone where change transactions sit after its base, so
     /// `records.zone` holds the zone at the head. A zone with none, such as a static zone, gets no
-    /// checkpoint. It then records the command, makes the first journal of a zone that has none,
+    /// checkpoint. The thaw reads the files in the config root, so the freeze puts those of the running
+    /// revision there, with a copy of each file that it replaces or removes, and makes them and the
+    /// pointer durable. It then records the command, makes the first journal of a zone that has none,
     /// and appends the freeze at the serial of the zone in its files, synced. The zone is
     /// unsettled until it is published frozen, and the ledger records the place of the freeze, as
     /// it records the place of an update, so a lost journal reads as lost.
@@ -359,6 +361,7 @@ impl ConfigManager {
         } else {
             Revision::new(revision)
         };
+        self.put_files_for_thaw(zone, revision)?;
         // The zone at its files after the checkpoint is the zone at the head of its journal.
         let serial = self.served_at_files(zone, revision.value())?.soa().serial;
 

@@ -1165,7 +1165,8 @@ mod os {
         /// destroys something once the entry is durable, where [`flush`] only warns.
         pub(crate) fn sync(&self) -> Result<(), Refused> {
             let synced = match hooks::sync_fails() {
-                true => Err(Errno::IO),
+                // What a file system gives that stopped after a fault of the disk.
+                true => Err(Errno::ROFS),
                 false => file_io::sync::full(&self.held),
             };
             synced.map_err(|errno| io(&self.shown, errno))

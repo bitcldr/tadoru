@@ -13,6 +13,8 @@ mod cuts;
 mod damaged_kind;
 mod expiry_key;
 mod first_journal;
+#[cfg(unix)]
+mod freeze_roots;
 mod freezes;
 mod gauges;
 mod hand_edits;

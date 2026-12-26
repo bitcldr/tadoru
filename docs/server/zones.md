@@ -806,6 +806,10 @@ tadoru zone thaw home-arpa
 ```
 
 The freeze writes the updates of the journal into `records.zone`, so the file holds the whole zone.
+Edit the files after the freeze, not before. The freeze puts the files of the running revision into
+the configuration root. An edit from before the freeze goes to the directory `overwritten` of the
+state root, and the log names the copy.
+
 From then on the zone answers queries as before. It answers REFUSED to an update, with code 18 and
 the text `zone frozen` over a connection. It takes no checkpoint, and takes no change of its files
 from a command. A command that changes one of its files, deletes the zone or rolls back over its
