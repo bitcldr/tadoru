@@ -12,7 +12,7 @@ use query_log::Source;
 use tadoru_core::Transport;
 use tadoru_core::hops::{Clash, HopProofs};
 
-use crate::answer::{Answer, Note};
+use crate::answer::{Answer, Note, merged};
 use crate::chase::chain_of;
 use crate::context::QueryContext;
 use crate::policy::Policy;
@@ -414,6 +414,17 @@ pub(crate) fn written<'a>(
     // answer with validation off keeps them, as it did.
     if positive && let Some(verdict) = &answer.verdict {
         let proofs = proofs_of(verdict, answer.source);
+        // Where the answer is not Secure, validation chose no proof for an alias that a wildcard
+        // made, and a client with DO needs it all the same to judge the alias. A stored answer
+        // keeps it already.
+        if asked.dnssec_ok
+            && validation != tadoru_core::Validation::Secure
+            && matches!(proofs, Proofs::Judged(_))
+        {
+            let unjudged =
+                resolver::hop_proofs(&answer.records, &answer.authorities, &verdict.sets);
+            answer.hops = merged(answer.hops.take(), unjudged.map(Box::new));
+        }
         answer.authorities.retain(|record| proofs.keeps(record));
     }
     let judged = match positive {

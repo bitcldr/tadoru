@@ -73,6 +73,8 @@ the target.
 A chain can go from one forwarder, stub or walk to another. An alias of another server that a
 wildcard made keeps its NSEC or NSEC3 records on the way, for a client with DO set. The answer has
 AD clear unless validation proved each one of those records.
+A reply of one server that validation did not find Secure keeps them too, for example under a
+negative trust anchor or in an unsigned zone.
 The TTL of those records counts from the reply that gave them. For a validated record, it is never
 longer than the signature that validated it was valid at that time.
 

@@ -390,3 +390,74 @@ async fn a_chain_of_a_validating_stub_ends_where_two_zones_sign_one_name() {
     assert_eq!(reply.authorities, proof);
     assert!(reply.flags.authentic_data());
 }
+
+/// A validating forward `corp.test` whose reply holds the alias of the wildcard, the address of its
+/// target and the proof of the alias, where validation chose nothing: a negative trust anchor is on
+/// `corp.test`, or its parent proves that it has no DS record. The proof is an NSEC3 record where
+/// `hashed_proof` says so, and an NSEC record else. Gives the server of the forward, the service and
+/// the owner of the proof.
+pub(super) async fn unjudged(anchored: bool, hashed_proof: bool) -> (Served, DnsService, String) {
+    use RecordType as T;
+    let root = Signed::around_now(".");
+    let (public, dc) = (Served::at(60), Served::at(61));
+    let corp = if anchored {
+        delegated(&root, &public, "corp.test", &[&dc])
+    } else {
+        let corp = Signed::around_now("corp.test");
+        dc.put_zone(&corp);
+        let unsigned = nsec(&root, "corp.test", "d.test", &[T::NS, T::RRSIG, T::NSEC]);
+        let asked = (name("corp.test"), T::DS);
+        public.table.lock().unwrap().insert(asked, Vec::new());
+        public.say("corp.test", T::DS, Rcode::NOERROR, unsigned);
+        corp
+    };
+    let proof = match hashed_proof {
+        true => span(&corp, FIRST, LAST),
+        false => nsec(&corp, "w.corp.test", "z.w.corp.test", &[T::RRSIG, T::NSEC]),
+    };
+    let owner = proof[0].name.to_string();
+    let mut records = made(&corp, "x.w.corp.test", "target.corp.test");
+    records.extend(corp.sign(vec![record("target.corp.test", RData::A(GOOD))]));
+    let asked = (name("x.w.corp.test"), T::A);
+    dc.table.lock().unwrap().insert(asked, records);
+    dc.say("x.w.corp.test", T::A, Rcode::NOERROR, proof);
+    let at_dc = dc.serve().await;
+    let settings = signed_settings(&root, &public, &[], Vec::new(), Arc::default()).await;
+    let forward = tadoru_core::Forward::new(
+        name("corp.test"),
+        tadoru_core::Forwarder::Plain(at_dc),
+        Vec::new(),
+        tadoru_core::Dnssec::Validate,
+        false,
+    );
+    let service = DnsService::new().built_with(Settings {
+        forwards: tadoru_core::Forwards::of(vec![forward]),
+        ..settings
+    });
+    if anchored {
+        not_validated(&service);
+    }
+    (dc, service, owner)
+}
+
+/// The reply has the alias, AD clear and the proof of the alias, at `owner`.
+pub(super) fn unjudged_proof(reply: &Message<'_>, owner: &str) {
+    assert_eq!(reply.rcode(), Rcode::NOERROR, "{:?}", reply.answers);
+    assert!(!reply.flags.authentic_data(), "{:?}", reply.answers);
+    let owners: Vec<String> = (reply.authorities.iter())
+        .filter(|record| matches!(record.record_type(), RecordType::NSEC | RecordType::NSEC3))
+        .map(|record| record.name.to_string())
+        .collect();
+    assert_eq!(owners, [owner], "{:?}", reply.authorities);
+}
+
+/// A client with DO gets the proof of a wildcard alias in a reply that validation did not find
+/// Secure, so that it can judge the alias itself.
+#[tokio::test]
+async fn a_direct_reply_that_is_not_secure_keeps_the_proof_of_a_wildcard_alias() {
+    for (anchored, hashed_proof) in [(true, true), (true, false), (false, true), (false, false)] {
+        let (_dc, service, owner) = unjudged(anchored, hashed_proof).await;
+        let reply = answer_from(&service, &sized(X_W_CORP, 4096)).await;
+        unjudged_proof(&reply, &owner);
+    }
+}
