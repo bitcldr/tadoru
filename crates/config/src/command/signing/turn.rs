@@ -220,7 +220,7 @@ where
             0 => manager.applier.lock(),
             _ => {
                 let runner = manager.runner(TurnBudget::full());
-                let guard = runner.hold_until(self.until(), || manager.applier.try_lock());
+                let guard = runner.hold_until(self.until(), &manager.applier);
                 guard.map_err(NotRun::from)?
             }
         };

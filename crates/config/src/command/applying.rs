@@ -443,6 +443,8 @@ impl ConfigManager {
     /// change that needs no such run goes on. A second call changes nothing.
     pub fn stop_runs(&self) {
         self.admission.stop();
+        // A caller that waits for its next turn hears it now.
+        self.applier.wake();
     }
 
     /// Close the command applier, for a stop of the server.

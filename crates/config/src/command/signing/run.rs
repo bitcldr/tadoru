@@ -11,7 +11,6 @@
 
 use std::path::Path;
 use std::sync::{Arc, Weak};
-use std::time::{Duration, Instant};
 
 use signer::{KeyFile, KeyFileId, SigningAlgorithm};
 use state::WitnessRow;
@@ -25,15 +24,13 @@ use zone_store::zone_clock::SigningTime;
 
 use super::admission::{Admission, Asker, NoPass, Pass, Room, Ticket, Until};
 use super::version::{NotMade, Sources};
+use crate::gate::{Gate, GateGuard};
 
 /// How often one change asks for sizes, for runs and for room before it is refused as busy. A run
 /// that no longer fits needs another change of the same zone, so three of them are rare.
 const TRIES: usize = 3;
 
 const NO_ROOM: RunRoom = RunRoom { keeps: 0, works: 0 };
-
-/// How often a caller whose wait can end asks for the applier.
-const LOOK: Duration = Duration::from_millis(20);
 
 /// What the runs under the lock of one turn can still take, all of them together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -805,25 +802,19 @@ impl Runner<'_> {
         }
     }
 
-    /// What `take` gives, which is the applier: asked each [`LOOK`] until it gives something, or
-    /// until the stop or `until` ends the wait. A plain wait for that lock would end with neither.
-    pub(super) fn hold_until<T>(
+    /// The gate of the applier in its order, or why the wait for it ended: the stop, whose caller wakes
+    /// the gate, or the deadline of `until`.
+    pub(super) fn hold_until<'g, W>(
         &self,
         until: Until,
-        mut take: impl FnMut() -> Option<T>,
-    ) -> Result<T, NoPass> {
-        loop {
-            if self.admission.is_stopping() {
-                return Err(NoPass::Stopping);
-            }
-            if until.deadline.is_some_and(|end| end <= Instant::now()) {
-                return Err(NoPass::Late);
-            }
-            if let Some(taken) = take() {
-                return Ok(taken);
-            }
-            std::thread::sleep(LOOK);
-        }
+        gate: &'g Gate<W>,
+    ) -> Result<GateGuard<'g, W>, NoPass> {
+        let stops = || self.admission.is_stopping();
+        gate.lock_until(until.deadline, stops)
+            .ok_or_else(|| match stops() {
+                true => NoPass::Stopping,
+                false => NoPass::Late,
+            })
     }
 
     /// The stop of the server ends an attempt between two parts of a run too.

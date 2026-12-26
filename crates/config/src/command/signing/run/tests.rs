@@ -1,6 +1,8 @@
 //! Runs with a real key and a real file. The turns are those of a test, so each one ends as the
 //! case wants.
 
+use std::time::{Duration, Instant};
+
 use dns_proto::Serial;
 use signer::{KeyMode, KeyRole, NewKeyAlgorithm, RolloverState, StoredKey};
 use tadoru_core::{Clock, UnixSeconds};
@@ -548,7 +550,7 @@ fn a_wait_for_the_applier_can_end() {
         budget: TurnBudget::FULL,
     };
     let gate = crate::gate::Gate::new(());
-    let ends = |until| runner.hold_until(until, || gate.try_lock()).map(drop);
+    let ends = |until| runner.hold_until(until, &gate).map(drop);
     assert_eq!(ends(Until::default()), Ok(()));
     assert_eq!(crate::gate::held_on_this_thread(), 0);
     let panics = std::thread::scope(|threads| {
@@ -577,6 +579,7 @@ fn a_wait_for_the_applier_can_end() {
         let stopper = threads.spawn(|| {
             std::thread::sleep(Duration::from_millis(60));
             lab.admission.stop();
+            gate.wake();
         });
         assert_eq!(ends(Until::default()), Err(NoPass::Stopping));
         stopper.join().unwrap();

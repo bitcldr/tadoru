@@ -105,7 +105,7 @@ fn holds(name: &str, server: &Server, step: impl FnOnce()) {
 }
 
 /// The longest hold of the lock: a zone at the most records, with its first signature, an edit of one
-/// address and a renewal. Then the largest versions that a turn makes itself: one with 1,000 new
+/// address, a dry run of that edit and a renewal. The same edit with no signature is beside it. Then the largest versions that a turn makes itself: one with 1,000 new
 /// signatures, and one with 10,000 records whose signatures stay. Last a small signed zone beside an
 /// unsigned one of 10,000 and of 100,000 names, whose set is checked whole.
 #[test]
@@ -127,11 +127,18 @@ fn measure_the_holds_of_the_lock() {
         holds(&format!("{name}, sources"), &server, || {
             server.save("text", replace(RECORDS, &text(2, 8))).unwrap();
         });
+        holds(&format!("{name}, unsigned edit"), &server, || {
+            server.save("text2", replace(RECORDS, &text(3, 9))).unwrap();
+        });
         holds(&format!("{name}, first"), &server, || {
             server.save("policy", replace(META, &policy)).unwrap();
         });
+        holds(&format!("{name}, dry run"), &server, || {
+            let dry = command("dry", replace(RECORDS, &text(4, 9)));
+            server.manager.check(&dry, false, at(20)).outcome.unwrap();
+        });
         holds(&format!("{name}, edit"), &server, || {
-            server.save("edit", replace(RECORDS, &text(3, 9))).unwrap();
+            server.save("edit", replace(RECORDS, &text(4, 10))).unwrap();
         });
         holds(&format!("{name}, renewal"), &server, || {
             let renewed = server.renew(T0 + 12 * DAY);
@@ -182,34 +189,57 @@ fn measure_the_wait_beside_steady_writers() {
         let server = disk.start(T0);
         let ends = AtomicBool::new(false);
         let mut waits = Vec::new();
+        let updates = std::sync::Mutex::new(Vec::new());
+        let began = std::time::Instant::now();
         std::thread::scope(|scope| {
             for writer in 0..writers {
-                let (server, ends) = (&server, &ends);
+                let (server, ends, updates) = (&server, &ends, &updates);
                 scope.spawn(move || {
                     for round in 0_u32.. {
                         if ends.load(Ordering::SeqCst) {
                             break;
                         }
                         let host = u8::try_from(round % 200).unwrap();
+                        let began = std::time::Instant::now();
                         server.update(&format!("w{writer}-{round}"), host).unwrap();
+                        updates.lock().unwrap().push(began.elapsed());
                     }
                 });
             }
             let runner = server.manager.runner(TurnBudget::RENEWAL);
-            for _ in 0..200 {
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            // A caller that never gets the lock shows the time of all that is left.
+            let until = Until {
+                deadline: Some(end),
+            };
+            while waits.len() < 200 && std::time::Instant::now() < end {
                 let began = std::time::Instant::now();
                 let applier = &server.manager.applier;
-                let guard = runner.hold_until(Until::default(), || applier.try_lock());
+                let guard = runner.hold_until(until, applier);
                 waits.push(began.elapsed());
-                drop(guard.unwrap());
+                drop(guard.ok());
                 std::thread::sleep(std::time::Duration::from_millis(5));
             }
             ends.store(true, Ordering::SeqCst);
         });
+        let took = began.elapsed().as_secs_f64();
         waits.sort();
+        let mut updates = updates.into_inner().unwrap();
+        updates.sort();
         println!(
-            "MEASURE {writers} writers: half {:?}, 99 of 100 {:?}, longest {:?}",
-            waits[100], waits[197], waits[199]
+            "MEASURE {writers} writers, {} waits: mean {:?}, half {:?}, 99 of 100 {:?}, longest {:?}",
+            waits.len(),
+            waits.iter().sum::<std::time::Duration>() / u32::try_from(waits.len()).unwrap(),
+            waits[waits.len() / 2],
+            waits[waits.len() * 99 / 100],
+            waits[waits.len() - 1]
+        );
+        println!(
+            "MEASURE {writers} writers, {:.0} updates in a second: half {:?}, 99 of 100 {:?}, longest {:?}",
+            updates.len() as f64 / took,
+            updates[updates.len() / 2],
+            updates[updates.len() * 99 / 100],
+            updates[updates.len() - 1]
         );
     }
 }

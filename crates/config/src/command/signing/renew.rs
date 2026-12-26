@@ -224,7 +224,7 @@ impl Attempt for Renewal<'_> {
     fn turn(&mut self, hands: &mut Hands) -> Result<Turned<Renewed>, Self::Error> {
         let applier = &self.manager.applier;
         let runner = self.manager.runner(TurnBudget::RENEWAL);
-        let guard = runner.hold_until(self.until(), || applier.try_lock());
+        let guard = runner.hold_until(self.until(), applier);
         let guard = guard.map_err(NotRun::from)?;
         let applying = match self.manager.hold_by(guard, Purpose::Write) {
             Ok(applying) => applying,

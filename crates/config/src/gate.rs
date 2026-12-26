@@ -1,4 +1,4 @@
-//! The gate of the command applier: one mutex that orders every writer, and beside it the state
+//! The gate of the command applier: one line that orders every writer, and beside it the state
 //! that the writers change.
 //!
 //! Only a held gate gives a [`Turn`], and only a turn gives the state. A turn borrows the guard
@@ -93,7 +93,11 @@
 //! let _ = turn.state();
 //! ```
 
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::collections::VecDeque;
+use std::marker::PhantomData;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::Thread;
+use std::time::Instant;
 
 #[cfg(debug_assertions)]
 thread_local! {
@@ -121,10 +125,33 @@ enum Open {
     Closed,
 }
 
-/// The gate: the mutex that says whether the applier is open, and beside it `W`, the state that a
-/// writer changes. The state is private, so a writer reaches it only through a [`Turn`].
+/// Who has the gate, and who comes next.
+#[derive(Debug)]
+struct Line {
+    open: Open,
+    is_held: bool,
+    /// Those that wait, in the order in which they came, each with its number. A gate that becomes
+    /// free wakes the first one alone.
+    waits: VecDeque<(u64, Thread)>,
+    /// The number of the next one that waits.
+    next: u64,
+}
+
+impl Line {
+    fn wake_first(&self) {
+        if let Some((_, first)) = self.waits.front().filter(|_| !self.is_held) {
+            first.unpark();
+        }
+    }
+}
+
+/// The gate: who has it and whether the applier is open, and beside it `W`, the state that a writer
+/// changes. The state is private, so a writer reaches it only through a [`Turn`].
+///
+/// The callers get it in the order in which they came. So writers that follow each other without a
+/// pause keep nobody out, and a caller with much work done waits as long as each other one.
 pub struct Gate<W> {
-    open: Mutex<Open>,
+    line: Mutex<Line>,
     state: W,
 }
 
@@ -132,7 +159,12 @@ impl<W> Gate<W> {
     /// An open gate over `state`.
     pub const fn new(state: W) -> Self {
         Self {
-            open: Mutex::new(Open::Open),
+            line: Mutex::new(Line {
+                open: Open::Open,
+                is_held: false,
+                waits: VecDeque::new(),
+                next: 0,
+            }),
             state,
         }
     }
@@ -140,40 +172,97 @@ impl<W> Gate<W> {
     /// Take the gate, and wait while another holder has it. A holder that panicked does not keep
     /// the next one out: the gate is taken as the panic left it.
     pub fn lock(&self) -> GateGuard<'_, W> {
-        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(guard) = self.lock_until(None, || false) {
+                return guard;
+            }
+        }
+    }
+
+    /// Take the gate as [`Self::lock`] does, or give up at `deadline`, or once `ends` says so. It asks
+    /// `ends` first and after each [`Self::wake`], with no lock held.
+    pub(crate) fn lock_until(
+        &self,
+        deadline: Option<Instant>,
+        ends: impl Fn() -> bool,
+    ) -> Option<GateGuard<'_, W>> {
+        let mut place: Option<Place<'_>> = None;
+        loop {
+            let left = deadline.map(|end| end.saturating_duration_since(Instant::now()));
+            if ends() || left.is_some_and(|left| left.is_zero()) {
+                return None;
+            }
+            let mut line = lines(&self.line);
+            let own = place.as_ref().map(|place| place.number);
+            if !line.is_held && line.waits.front().map(|(number, _)| *number) == own {
+                line.waits.pop_front();
+                line.is_held = true;
+                drop(line);
+                return Some(self.taken());
+            }
+            if place.is_none() {
+                let number = line.next;
+                line.next += 1;
+                line.waits.push_back((number, std::thread::current()));
+                place = Some(Place {
+                    line: &self.line,
+                    number,
+                });
+                // A wake of before this place reached nobody, so `ends` is asked again.
+                continue;
+            }
+            drop(line);
+            match left {
+                Some(left) => std::thread::park_timeout(left),
+                None => std::thread::park(),
+            }
+        }
+    }
+
+    /// Let each caller of [`Self::lock_until`] ask now whether its wait ends.
+    pub(crate) fn wake(&self) {
+        let line = lines(&self.line);
+        line.waits.iter().for_each(|(_, thread)| thread.unpark());
+    }
+
+    fn taken(&self) -> GateGuard<'_, W> {
         #[cfg(debug_assertions)]
         HELD.with(|held| held.set(held.get() + 1));
         #[cfg(test)]
         reads::began();
         GateGuard {
-            open,
+            line: &self.line,
             state: &self.state,
+            of_thread: PhantomData,
         }
     }
+}
 
-    /// Take the gate where nobody has it now, and never wait. A caller whose wait can end by a stop
-    /// or a deadline asks again and again with it. A panic keeps nobody out, as in [`Self::lock`].
-    pub(crate) fn try_lock(&self) -> Option<GateGuard<'_, W>> {
-        let open = match self.open.try_lock() {
-            Ok(open) => open,
-            Err(TryLockError::Poisoned(left)) => left.into_inner(),
-            Err(TryLockError::WouldBlock) => return None,
-        };
-        #[cfg(debug_assertions)]
-        HELD.with(|held| held.set(held.get() + 1));
-        #[cfg(test)]
-        reads::began();
-        Some(GateGuard {
-            open,
-            state: &self.state,
-        })
+/// Nothing panics with this lock held, so what it guards is whole.
+fn lines(line: &Mutex<Line>) -> MutexGuard<'_, Line> {
+    line.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// A place in the line. Its drop leaves the line, and then the one behind it does not wait for it.
+struct Place<'g> {
+    line: &'g Mutex<Line>,
+    number: u64,
+}
+
+impl Drop for Place<'_> {
+    fn drop(&mut self) {
+        let mut line = lines(self.line);
+        line.waits.retain(|(number, _)| *number != self.number);
+        line.wake_first();
     }
 }
 
 /// The gate, held. Only a guard gives a [`Turn`], and it lets the gate go when it drops.
 pub struct GateGuard<'g, W> {
-    open: MutexGuard<'g, Open>,
+    line: &'g Mutex<Line>,
     state: &'g W,
+    /// The guard stays on the thread that took the gate, as the count of that thread does.
+    of_thread: PhantomData<MutexGuard<'g, ()>>,
 }
 
 impl<W> GateGuard<'_, W> {
@@ -184,23 +273,26 @@ impl<W> GateGuard<'_, W> {
 
     /// Whether the gate still takes writers: nothing closed it.
     pub fn is_open(&self) -> bool {
-        *self.open == Open::Open
+        lines(self.line).open == Open::Open
     }
 
     /// Close the gate for every later holder. Nothing opens it again.
     pub fn close(&mut self) {
-        *self.open = Open::Closed;
+        lines(self.line).open = Open::Closed;
     }
 }
 
 impl<W> Drop for GateGuard<'_, W> {
-    /// Count the gate as no longer held by this thread, in a build with debug assertions. The
-    /// mutex lets go after this, as a field drops after its struct.
+    /// Give the gate to the first one that waits, and count it as no longer held by this thread, in a
+    /// build with debug assertions.
     fn drop(&mut self) {
         #[cfg(debug_assertions)]
         HELD.with(|held| held.set(held.get().saturating_sub(1)));
         #[cfg(test)]
         reads::ended();
+        let mut line = lines(self.line);
+        line.is_held = false;
+        line.wake_first();
     }
 }
 
@@ -254,13 +346,112 @@ pub(crate) mod reads {
     }
 
     impl<W> super::Gate<W> {
-        /// Whether a holder has the gate now, as a test of the applier asks. A mutex that a panic
-        /// left poisoned with no holder is not held.
+        /// Whether a holder has the gate now, as a test of the applier asks.
         pub(crate) fn held_for_tests(&self) -> bool {
-            matches!(
-                self.open.try_lock(),
-                Err(std::sync::TryLockError::WouldBlock)
-            )
+            super::lines(&self.line).is_held
         }
+
+        /// How many callers wait for the gate.
+        pub(crate) fn waiting(&self) -> usize {
+            super::lines(&self.line).waits.len()
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Wait until `count` callers stand in the line.
+    fn wait_for(gate: &Gate<Mutex<Vec<u8>>>, count: usize) {
+        let end = Instant::now() + Duration::from_secs(10);
+        while gate.waiting() != count {
+            assert!(Instant::now() < end, "{} wait", gate.waiting());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    /// The callers get the gate in the order in which they came, also those whose wait can end. One
+    /// that gave up in between keeps nobody behind it.
+    /// Breaks: the last one first. A place that stays after its caller left.
+    #[test]
+    fn each_caller_has_its_turn_in_the_order_of_coming() {
+        let gate = Gate::new(Mutex::new(Vec::new()));
+        let ended = AtomicBool::new(false);
+        std::thread::scope(|threads| {
+            let held = gate.lock();
+            for number in 0..6_u8 {
+                let (gate, ended) = (&gate, &ended);
+                threads.spawn(move || {
+                    let guard = match number % 3 {
+                        0 => gate.lock_until(None, || ended.load(Ordering::SeqCst)),
+                        1 => gate
+                            .lock_until(Some(Instant::now() + Duration::from_secs(20)), || false),
+                        _ => Some(gate.lock()),
+                    };
+                    if let Some(guard) = guard {
+                        guard.turn().state().lock().unwrap().push(number);
+                    }
+                });
+                wait_for(gate, usize::from(number) + 1);
+            }
+            ended.store(true, Ordering::SeqCst);
+            gate.wake();
+            wait_for(&gate, 4);
+            drop(held);
+        });
+        assert_eq!(*gate.lock().turn().state().lock().unwrap(), [1, 2, 4, 5]);
+    }
+
+    /// A stop that comes after the first question and before the caller stands in the line wakes nobody.
+    /// The caller hears it all the same.
+    /// Break: the caller asks only once it was woken.
+    #[test]
+    fn a_wake_before_the_place_is_heard() {
+        let gate = Gate::new(());
+        let _held = gate.lock();
+        let calls = std::cell::Cell::new(0);
+        let ends = || {
+            calls.set(calls.get() + 1);
+            gate.wake();
+            calls.get() > 1
+        };
+        let end = Instant::now() + Duration::from_secs(20);
+        assert!(gate.lock_until(Some(end), ends).is_none());
+        assert!(Instant::now() < end);
+        assert_eq!(gate.waiting(), 0);
+    }
+
+    /// Writers that follow each other without a pause do not keep another caller out: it has its turn
+    /// after those that stood before it.
+    /// Break: a free gate goes to whoever asks first.
+    #[test]
+    fn steady_writers_keep_nobody_out() {
+        const WRITERS: usize = 4;
+        let gate = Gate::new(Mutex::new(Vec::new()));
+        let ended = AtomicBool::new(false);
+        std::thread::scope(|threads| {
+            for _ in 0..WRITERS {
+                threads.spawn(|| {
+                    while !ended.load(Ordering::SeqCst) {
+                        let guard = gate.lock();
+                        guard.turn().state().lock().unwrap().push(0);
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                });
+            }
+            for _ in 0..50 {
+                let before = gate.lock().turn().state().lock().unwrap().len();
+                let guard = gate.lock_until(None, || false).unwrap();
+                let after = guard.turn().state().lock().unwrap().len();
+                // Each writer stands in the line once, and one can have come before this caller did.
+                assert!(after - before <= 2 * WRITERS, "{}", after - before);
+            }
+            ended.store(true, Ordering::SeqCst);
+        });
     }
 }
