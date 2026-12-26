@@ -2218,6 +2218,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "through ApiState::auth",
             ),
             (
+                "crates/front/src/secrets/dnssec/tests/route.rs",
+                "a test of the routes of the zones that makes an account with the right on one zone",
+            ),
+            (
                 "crates/front/src/secrets/routes/tests.rs",
                 "a test of the routes of the secrets that builds a store for a login",
             ),

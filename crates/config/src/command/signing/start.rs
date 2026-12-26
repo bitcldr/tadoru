@@ -393,10 +393,17 @@ impl Locked<'_> {
         snapshot.zones = Arc::new(zones);
         let served = judged.iter().filter(|one| one.version.is_some());
         let served = served.map(|one| one.id.clone()).collect();
-        let stops = judged
+        let stops: Vec<_> = judged
             .iter()
             .filter_map(|one| Some((one.id.clone(), one.stop.clone()?)))
             .collect();
+        for (zone, reason) in &stops {
+            tracing::error!(
+                zone = zone.as_str(),
+                reason = reason.as_str(),
+                "the zone is stopped"
+            );
+        }
         Ok(StartSigning { served, stops })
     }
 

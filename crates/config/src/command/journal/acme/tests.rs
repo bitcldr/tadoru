@@ -235,6 +235,32 @@ fn a_record_that_is_not_made_names_its_cause_in_words() {
     );
 }
 
+/// The problem of an order goes to each account, so where the facts of the signing are lost, the refusal of
+/// its record names no key file of another zone: the bar of the lost facts comes before the reason of the
+/// stop. Break: the stop answers before the bar.
+#[test]
+fn a_record_refused_for_the_lost_facts_names_no_key_file() {
+    use crate::command::signing::lost::tests::{Keys, lose, start_with};
+    let (dir, manager, live) = serving();
+    drop((manager, live));
+    lose(&dir);
+    let (manager, live) = start_with(&dir, 200, Keys::default().damaged("covert"));
+    let record = AcmeRecord::add(&live.load(), "example.test", VALUE).unwrap();
+    let outcome = manager
+        .zones()
+        .submit_acme_record(record, acme_id(), UnixSeconds::new(210));
+    let AcmeOutcome::RefusedRetry(reason) = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert!(
+        reason.contains("the facts of the signing are lost"),
+        "{reason}"
+    );
+    for word in ["covert", "keys.toml"] {
+        assert!(!reason.contains(word), "{word}: {reason}");
+    }
+}
+
 /// The record of a challenge goes into a zone that names no update policy, as one transaction
 /// of its journal, with a lifetime of 60 seconds and the origin `acme`, and its add is held. A
 /// retry with the same id is a repeat. The removal that its add proves takes it out and lets

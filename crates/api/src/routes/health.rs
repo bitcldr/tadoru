@@ -527,7 +527,8 @@ pub struct ZoneHealth {
     /// off, or a freeze. Or `zonemd_off`, for a copy that nothing checked, `signatures_end_soon` or
     /// `signatures_ended`.
     pub state: ZoneHealthState,
-    /// Why, in plain words.
+    /// Why, in plain words. An account that cannot view every zone reads fixed words where the
+    /// reason can name another zone.
     pub reason: String,
     /// The cause of the stop, where the serial witness stops the zone: a code that a client reads
     /// in place of the words of `reason`. Absent for every other state and for every other stop.

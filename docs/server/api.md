@@ -10948,7 +10948,7 @@ ends soon. A secondary zone can have two entries, one for each of the two.
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `note` | string | no | What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses every dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone in another state that is frozen too carries it in that entry. The time of the freeze is on `GET /api/zones`, which needs a credential, as `frozen_since`. |
-| `reason` | string | yes | Why, in plain words. |
+| `reason` | string | yes | Why, in plain words. An account that cannot view every zone reads fixed words where the reason can name another zone. |
 | `state` | [`ZoneHealthState`](#schema-zonehealthstate) | yes | What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it off, or a freeze. Or `zonemd_off`, for a copy that nothing checked, `signatures_end_soon` or `signatures_ended`. |
 | `witness_stop` | [`WitnessStopCode`](#schema-witnessstopcode) | no | The cause of the stop, where the serial witness stops the zone: a code that a client reads in place of the words of `reason`. Absent for every other state and for every other stop. |
 | `zone` | string | yes | The id of the zone, the name of its directory under `zones/`. |
@@ -11025,7 +11025,7 @@ One zone of an operator, as the server runs it.
 | `name` | string | yes | The apex of the zone, with its final dot. |
 | `ns_ttl` | [`NsTtlRow`](#schema-nsttlrow) | no | The lifetime of a new NS set, one that the zone does not serve, where an add names none, with the key of `zone.toml` that sets it. Present for a primary zone on `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no such key. |
 | `query_from` | array of string | no | The `query_from` that the `zone.toml` of a primary, a catalog or a secondary zone writes, as networks. Absent where it writes none, and then `[zones]` decides for a primary and a secondary, and loopback alone for a catalog zone. Present on `GET /api/zones/{id}` alone. |
-| `reason` | string | no | Why the zone is not served as usual, in plain words. Present with `serving` alone. |
+| `reason` | string | no | Why the zone is not served as usual, in plain words. Present with `serving` alone. An account that cannot view every zone reads fixed words where the reason can name another zone. |
 | `record_expiry` | boolean | no | Whether the records of the zone take an expiry time: `record_expiry` of its `zone.toml`, `false` where the file names none. Only such a zone reads the mark `;expires=` of its files, and in any other zone that text is a comment. Present for a primary zone on `GET /api/zones/{id}` alone: the list leaves it out to stay small, and a stub zone takes no such key. |
 | `records` | integer | no | How many records the zone holds: the records that it serves, or for a zone turned off the records that it serves once it is turned on. Absent for a zone stopped for its journal, because the server keeps the name of such a zone alone until a start replays it, and for a secondary zone that holds no copy or that is stopped, as one whose copy expired is. |
 | `records_off` | integer | no | How many records `;off` lines turn off, counted as `records` is, and absent where it is. |

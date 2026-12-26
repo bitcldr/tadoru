@@ -161,6 +161,31 @@ pub enum SigningStop {
 }
 
 impl SigningStop {
+    /// The words of a stop for the lost facts, for who cannot view every zone.
+    const LOST_IN_GENERAL: &str = "signing-lost: the facts of the signing are lost, so no primary \
+         zone gives an answer. An account that can view every zone reads why, and the log of the \
+         server has the reason";
+
+    /// The words of a stop for a file of a signed version, for who cannot view every zone.
+    const FILES_IN_GENERAL: &str = "signing-files: a file of a signed version stops the zone. An \
+         account that can view every zone reads why, and the log of the server has the reason";
+
+    /// The words in place of `reason`, why a zone is stopped, for who cannot view every zone, or `None`
+    /// where the reason is about that zone alone. The stop for the lost facts is one of each primary,
+    /// and its words name the key file of any zone. The words of a stop for a file can have a path of
+    /// the server, or a count over every zone. The cause of each stop in `reason` decides it, also where
+    /// another stop comes first.
+    #[must_use]
+    pub fn in_place_of(reason: &str) -> Option<&'static str> {
+        let has =
+            |cause| crate::command::witness::stops_in(reason).any(|stop| Self::of(stop) == cause);
+        match (has(Self::Lost), has(Self::Files)) {
+            (true, _) => Some(Self::LOST_IN_GENERAL),
+            (false, true) => Some(Self::FILES_IN_GENERAL),
+            (false, false) => None,
+        }
+    }
+
     fn of(reason: &str) -> Self {
         match reason {
             zone::Zone::WAITS_FOR_SIGNATURE => return Self::WaitsForSignature,

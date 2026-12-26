@@ -167,6 +167,8 @@ An account with a right on one zone does not learn that other zones are there:
 - A refusal can come from a rule that reads another part. The account then reads fixed words with the same status. An
   account that can view all of the configuration reads the reason in the answer to the same change.
 - The warnings of a change and the health report hold what the account can view.
+- The reason of a stopped zone can name another zone, for example after a loss of the facts of the signing. It can also
+  have a path of the server, or a count over every zone. The account then reads fixed words. An account that can view every zone reads the whole reason.
 
 Two rights are different. `view` on `logs` shows the recent lines of the log as they are, and those lines name zones,
 clients and accounts of the whole server. `view` on `queries` shows the names that every client asked for, with the

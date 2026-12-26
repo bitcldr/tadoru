@@ -231,7 +231,11 @@ fn start_and(
     (manager, live)
 }
 
-fn start_with(dir: &tempfile::TempDir, now: i64, keys: Keys) -> (ConfigManager, Arc<Live>) {
+pub(in crate::command) fn start_with(
+    dir: &tempfile::TempDir,
+    now: i64,
+    keys: Keys,
+) -> (ConfigManager, Arc<Live>) {
     start_and(dir, now, keys, |_| {})
 }
 

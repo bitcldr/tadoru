@@ -331,15 +331,19 @@ impl Caller {
 
     /// The words for `reason`, why a zone that this caller views is not served as usual. Where the zone
     /// waits for an earlier change, `waits`, or such a change holds every zone, the reason can name a
-    /// change of a zone that is hidden from the caller, so it is fixed words.
+    /// change of a zone that is hidden from the caller, so it is fixed words. So is the reason of a stop
+    /// that names the key file of any zone.
     pub(crate) fn state_reason(&self, state: &ApiState, waits: bool, reason: String) -> String {
-        match self.views_every_zone() || !(waits || state.config.zones().held_whole()) {
-            true => reason,
-            false => String::from(
+        if self.views_every_zone() {
+            return reason;
+        }
+        if waits || state.config.zones().held_whole() {
+            return String::from(
                 "an earlier change has not settled, so the zone takes no change until the server \
                  settles it. An account that can view every zone reads which one",
-            ),
+            );
         }
+        config::SigningStop::in_place_of(&reason).map_or(reason, String::from)
     }
 
     /// Whether this caller can view the zone `id` of `snapshot`.

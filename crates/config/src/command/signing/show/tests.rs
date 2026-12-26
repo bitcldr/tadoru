@@ -484,3 +484,39 @@ fn a_start_deletes_the_files_of_a_cut_proof() {
     running(&dir, &Files::new());
     assert!(left.iter().all(|path| !path.exists()));
 }
+
+/// The reason of the lost facts names the key file of any zone, and that of a file can have a path or a
+/// count over every zone. So both have other words, whichever stop comes first. Every other reason stays.
+/// Breaks: the words of a file go out as they are; only the first stop counts; a word is looked for anywhere.
+#[test]
+fn what_can_tell_of_another_zone_has_words_in_its_place() {
+    use crate::command::witness::with_witness_stop;
+    let lost = format!("{STOP_LOST}: why. secrets/dnssec/b/keys.toml does not say its apex");
+    let held = format!("{STOP_HELD}: why");
+    for reason in [
+        lost.clone(),
+        with_witness_stop("the journal does not read", &lost),
+        with_witness_stop(&with_witness_stop(&held, &lost), "witness-bound: why"),
+    ] {
+        let words = SigningStop::in_place_of(&reason).unwrap();
+        assert_eq!(SigningStop::of(words), SigningStop::Lost);
+        assert!(!words.contains("secrets"), "{words}");
+    }
+    let files =
+        format!("{STOP_FILES}: /srv/tadoru/generations: no space. All zones have 900 records");
+    for reason in [files.clone(), with_witness_stop(&held, &files)] {
+        let words = SigningStop::in_place_of(&reason).unwrap();
+        assert_eq!(SigningStop::of(words), SigningStop::Files);
+        assert!(!words.contains("/srv") && !words.contains("900"), "{words}");
+    }
+    let both = with_witness_stop(&files, &lost);
+    let words = SigningStop::in_place_of(&both).unwrap();
+    assert_eq!(SigningStop::of(words), SigningStop::Lost);
+    for reason in [
+        held.clone(),
+        with_witness_stop("the journal does not read", &held),
+        format!("a disk fault: {STOP_LOST}: why"),
+    ] {
+        assert_eq!(SigningStop::in_place_of(&reason), None, "{reason}");
+    }
+}

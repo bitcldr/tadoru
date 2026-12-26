@@ -471,8 +471,9 @@ fn a_damaged_file_goes_aside() {
 }
 
 /// A `signed.next` that does not read says nothing, so the zone stops and each file stays, also
-/// beside a good `signed.zone`. Once it reads, the start finishes.
-/// Break: a read error counts as damage, or as no file.
+/// beside a good `signed.zone`. Each start logs the stop once, with its reason. Once the file reads, the
+/// start finishes.
+/// Breaks: a read error counts as damage, or as no file; the stop is not logged.
 #[test]
 fn a_file_that_does_not_read_stays() {
     let fixture = Fixture::new();
@@ -484,7 +485,14 @@ fn a_file_that_does_not_read_stays() {
     let before = fixture.octets();
     UNREAD.with(|unread| unread.set(Some(Which::Next)));
     for start in [1, 2] {
-        assert_eq!(fixture.answers(), STOP_FILES, "{start}");
+        let log = crate::testing::logged(|| {
+            assert_eq!(fixture.answers(), STOP_FILES, "{start}");
+        });
+        assert_eq!(log.matches("the zone is stopped").count(), 1, "{log}");
+        assert!(
+            log.contains(STOP_FILES) && log.contains(id().as_str()),
+            "{log}"
+        );
         assert_eq!(fixture.octets(), before, "{start}");
     }
     UNREAD.with(|unread| unread.set(None));

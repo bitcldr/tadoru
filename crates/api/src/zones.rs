@@ -111,7 +111,8 @@ pub struct ZoneRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub serving: Option<ZoneState>,
-    /// Why the zone is not served as usual, in plain words. Present with `serving` alone.
+    /// Why the zone is not served as usual, in plain words. Present with `serving` alone. An account
+    /// that cannot view every zone reads fixed words where the reason can name another zone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
     /// The cause of the stop, where the serial witness stops the zone: a code that a client reads
@@ -1741,7 +1742,8 @@ pub async fn records(
         Ok(view) => view,
         Err(problem) => return problem.into_response(),
     };
-    let (version, zone) = match at_head(&view, &id, std::time::SystemTime::now()) {
+    let (version, zone) = match at_head((&state, &caller), &view, &id, std::time::SystemTime::now())
+    {
         Ok(Head::Records(version, zone)) => (version, Some(zone)),
         // A secondary with no copy holds no record: one empty page.
         Ok(Head::Unloaded) => (crate::zone_secondary::unloaded_version(), None),
@@ -1845,7 +1847,7 @@ pub async fn export(
         Ok(view) => view,
         Err(problem) => return problem.into_response(),
     };
-    match at_head(&view, &id, std::time::SystemTime::now()) {
+    match at_head((&state, &caller), &view, &id, std::time::SystemTime::now()) {
         Ok(Head::Records(version, zone)) => entity(
             &version,
             (
@@ -1897,7 +1899,10 @@ enum Head<'v> {
 /// A secondary zone with no copy is [`Head::Unloaded`]. One that is stopped, as for a copy that
 /// expired, is a 503 that says so. So is one whose copy passed its deadline at `now` before the
 /// stop is published, so no read serves records that the zone no longer answers by.
+///
+/// The reason of a stop is in the words that `caller` can read.
 fn at_head<'v>(
+    (state, caller): (&ApiState, &auth::Caller),
     view: &'v config::command::view::ZoneView,
     id: &zone::ZoneId,
     now: std::time::SystemTime,
@@ -1931,6 +1936,7 @@ fn at_head<'v>(
         match zone.stopped() {
             Some(config::STOP_EXPIRED) => return Err(expired()),
             Some(reason) => {
+                let reason = caller.state_reason(state, false, reason.to_owned());
                 return Err(Problem::unavailable(format!(
                     "zone {id} is a secondary zone that is stopped, so it serves no record: \
                      {reason}"
@@ -1946,6 +1952,7 @@ fn at_head<'v>(
         }
     }
     if let Some(reason) = zone.stopped() {
+        let reason = caller.state_reason(state, false, reason.to_owned());
         return Err(Problem::unavailable(format!(
             "zone {id} is stopped for its journal, so its records are not known: {reason}"
         )));

@@ -777,6 +777,40 @@ async fn a_zone_that_waits_names_no_hidden_change() {
     assert_eq!(admin.state_reason(&served.state, true, reason()), reason());
 }
 
+/// The health for the owner of one zone names no key file of a hidden zone in the reason of the lost facts,
+/// and keeps the code of the stop. A viewer reads the whole reason. Break: give the reason in the
+/// health as it is.
+#[tokio::test]
+async fn the_health_names_no_key_file_of_a_hidden_zone() {
+    let served = served();
+    let mine = zone::ZoneId::new("mine").unwrap();
+    let reason = "signing-lost: why. secrets/dnssec/secret/keys.toml does not say its zone";
+    let mut snapshot = (*served.state.live.snapshot()).clone();
+    let zones = snapshot.zones.with_stopped(&[(mine, reason.into())]);
+    snapshot.zones = std::sync::Arc::new(zones);
+    served.state.live.publish(snapshot);
+    let rights = on_sections(
+        &[(Section::Node, Level::View)],
+        &[("mine.test", Level::View)],
+    );
+    let (owner, _) = limited_with(&served.state, &rights);
+    let viewer = token_of(&served.state, Role::Viewer, &Grants::default()).0;
+    let read = async |token: &str| {
+        let health = (&Method::GET, "/api/health");
+        let (_, _, body) = send(&served.router, token, health, &[], "").await;
+        serde_json::from_str::<Value>(&body).unwrap()["zones"][0].clone()
+    };
+    let told = read(&owner).await;
+    assert_eq!(
+        (&told["zone"], &told["state"]),
+        (&"mine".into(), &"stopped".into())
+    );
+    let words = told["reason"].as_str().unwrap();
+    assert!(words.starts_with("signing-lost: "), "{words}");
+    assert!(!words.contains("secret"), "{words}");
+    assert_eq!(read(&viewer).await["reason"], reason);
+}
+
 /// A warning about a member of a secondary catalog zone can hold what the member takes from it. Break: judge
 /// it by the file of the member.
 #[tokio::test]
