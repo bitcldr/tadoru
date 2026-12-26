@@ -1211,6 +1211,8 @@ mod move_lists;
 mod moves;
 mod open_change;
 mod operator;
+#[cfg(debug_assertions)]
+mod raised;
 mod restore_frozen;
 // The tests of a restore reach the seams of a hand-written row and of a crashed command, which
 // build with debug assertions.

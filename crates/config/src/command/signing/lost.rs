@@ -18,7 +18,7 @@ use state::{HoldCause, HoldWord, NewHold, SerialWitness, SigningBasis, SigningRo
 use tadoru_core::UnixSeconds;
 use zone::ZoneId;
 
-use super::guard::metas;
+use super::guard::{Protected, metas};
 use super::next_keys::NEXT;
 use crate::command::witness::apex_key;
 use crate::command::{ConfigManager, KeyFileFault, WitnessStartError};
@@ -255,6 +255,23 @@ impl ConfigManager {
             );
         }
         Ok(reason)
+    }
+
+    /// The names that `rows` protects, for a command with the server stopped. Where the facts of the
+    /// signing are lost, the next start holds the name of each key file, so they are here too. Where
+    /// a key file does not say its name, [`Protected::open`] has each such file with its way out,
+    /// because no log of a command names them. It writes nothing. A zone with a policy says that
+    /// itself.
+    pub(in crate::command) fn protected_after_loss(&self, rows: &SigningRows) -> Protected {
+        let protected = Protected::of(rows);
+        if rows.lost.is_none() {
+            return protected;
+        }
+        let mut evidence = Evidence::default();
+        self.key_file_apexes(&mut evidence, OpenedBy::Server { knows_keys: false });
+        let Evidence { apexes, open } = evidence;
+        let open = (!open.is_empty()).then(|| Arc::from(open.join(". ")));
+        protected.with_held(apexes.into_keys()).with_open(open)
     }
 
     /// Add each zone of the running generation that asks for a signature to `evidence`, and give the

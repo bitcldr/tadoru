@@ -1533,9 +1533,17 @@ the zone out, prints its `raise`, and exits 1. No build signs a zone yet, so no 
 this cause now. The `raise` has a serial where the witness has a row: 10,000 past the last serial of
 the row, or the last serial with room where that is nearer. This serial is an estimate. Where the
 witness has no row, the command has `<serial>` in the place of the serial. To find the serial, ask
-each secondary for the SOA of the zone. After the raise, the zone serves the serial one past the one
-that you give, and that one has to be ahead of the serial of each secondary. If no serial is ahead
-of all of them, a secondary needs a fresh transfer.
+each secondary for the SOA of the zone. Give a serial ahead of the serial of each secondary. After
+the raise and a start, ask the server for the SOA of the zone, and compare its serial with the one
+of each secondary. If no serial is ahead of all of them, a secondary needs a fresh transfer.
+
+In two cases the witness does not know which zones this server signed: after a restore of an archive
+whose witness did not read, and after a start that could not read each key file. Then `accept` and
+`raise` also read the key files in `secrets/dnssec` of the state root. A zone whose name has a key
+file there counts as one that this server served signed. If a key file does not say its zone,
+`accept` leaves each stopped primary zone out and names each such file with its way out. It still
+accepts secondary zones. Before you move such a file away, run `tadoru zone witness raise` for its
+zone, with a serial past the one of each secondary.
 
 `zone witness raise <APEX> <SERIAL>` writes the row of one apex at a serial ahead of its row, with
 no digest. Run it with the serial that the secondaries of the apex hold. Read it from a secondary,

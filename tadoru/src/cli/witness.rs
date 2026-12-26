@@ -34,9 +34,12 @@ pub(super) fn run(roots: &Roots, command: ZoneWitnessCommand) -> Result<(), Stri
         ZoneWitnessCommand::Raise { .. } => "raise",
         ZoneWitnessCommand::Reset { .. } => "reset",
     };
-    let (manager, _claim) = claimed(roots, || {
+    let (manager, claim) = claimed(roots, || {
         config::WitnessCommandError::NotMade(word).to_string()
     })?;
+    // `accept` asks for the key files after a loss of the facts of the signing.
+    let keys = front::secrets::DnssecFiles::opener(std::sync::Arc::new(claim));
+    let manager = config::with_key_files(manager, keys);
     let (actor, at) = (actor(), now());
     let said = |error: config::WitnessCommandError| error.to_string();
     let lines = match command {

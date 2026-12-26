@@ -178,7 +178,7 @@ pub(in crate::command) enum Candidate<'z> {
 
 impl Candidate<'_> {
     /// Whether the candidate is a primary, the one kind that this server signs.
-    fn is_primary(self) -> bool {
+    pub(in crate::command) fn is_primary(self) -> bool {
         match self {
             Self::Zone(zone) => {
                 zone.origin() == Origin::Operator
@@ -230,6 +230,13 @@ impl Protected {
     /// These names, while `open` says why other names can be missing.
     pub(in crate::command) fn with_open(self, open: Option<Arc<str>>) -> Self {
         Self { open, ..self }
+    }
+
+    /// These names, and each of `apexes` as one that is held.
+    pub(super) fn with_held(mut self, apexes: impl IntoIterator<Item = Vec<u8>>) -> Self {
+        self.names
+            .extend(apexes.into_iter().map(|apex| (apex, Cause::Held)));
+        self
     }
 
     /// Why names can be missing here, or `None`.

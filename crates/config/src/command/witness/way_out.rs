@@ -374,6 +374,12 @@ pub(super) const NO_ACCEPT_FOR_SIGNED: &str = "`tadoru zone witness accept` writ
                                                zone, and names the raise of each one that it leaves \
                                                out";
 
+/// What comes before the move of a key file that does not read, after a loss of the facts of the
+/// signing. Without the file, `accept` takes its zone for one that was never signed.
+pub(super) const RAISE_BEFORE_A_MOVE: &str = "Before you move a key file away, run `tadoru \
+                                               zone witness raise` for its zone, with a serial past \
+                                               the one of each secondary";
+
 /// The reset of the history at `name`, as a whole sentence, or the words of the open change that owns
 /// the row.
 pub(super) fn reset_way(name: &Name<'_>, protected: &Protected) -> String {

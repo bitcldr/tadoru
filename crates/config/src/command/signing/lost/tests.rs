@@ -42,13 +42,17 @@ impl Keys {
     }
 
     /// A `keys.toml` of `apex` in the directory `zone`.
-    fn of(self, zone: &str, apex: &str) -> Self {
+    pub(in crate::command) fn of(self, zone: &str, apex: &str) -> Self {
         self.head(zone, Ok(Some(apex)))
     }
 
     /// A prepared key file in the directory `zone`, beside no `keys.toml`.
     #[cfg(debug_assertions)]
-    fn prepared(mut self, zone: &str, file: Result<Vec<u8>, KeyFileFault>) -> Self {
+    pub(in crate::command) fn prepared(
+        mut self,
+        zone: &str,
+        file: Result<Vec<u8>, KeyFileFault>,
+    ) -> Self {
         self.prepared.insert(ZoneId::new(zone).unwrap(), file);
         self.head(zone, Ok(None))
     }
@@ -79,7 +83,7 @@ impl Keys {
         })
     }
 
-    fn opened(&self) -> usize {
+    pub(in crate::command) fn opened(&self) -> usize {
         self.opened.load(Ordering::Relaxed)
     }
 }

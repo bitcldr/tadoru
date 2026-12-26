@@ -813,6 +813,31 @@ fn a_backup_with_no_witness_has_no_key_and_its_restore_marks_the_loss() {
     assert!(signing(&roots).lost.is_some());
 }
 
+/// On the machine of that restore, `accept` runs before the first start. A key file that somebody
+/// put there says that the zone was served signed, so `accept` leaves the zone out and writes no row.
+/// The control: with no key file, it writes the row. Break: the command line hands no key files in.
+#[test]
+fn an_accept_before_the_first_start_reads_the_key_files() {
+    use crate::cli::{witness, zone_command::ZoneWitnessCommand};
+    let (node, key) = Node::signed();
+    without_a_witness(&node.roots);
+    let archive = node.dir.path().join("a.tar.gz");
+    assert_eq!(node.backed(&archive).0, Kept::NoSigningKeys);
+    for placed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let roots = super::restore_witness::empty_roots(dir.path());
+        restored_at(&roots, &archive, Some(&node.passphrase), true).unwrap();
+        if placed {
+            put_key(&roots, &key);
+        }
+        let ran = witness::run(&roots, ZoneWitnessCommand::Accept { max_expire: None });
+        assert_eq!(ran.is_err(), placed, "{ran:?}");
+        let rows = crate::cli::restore_witness::rows_at(&roots.state.path).unwrap();
+        let rows = rows.unwrap().0.rows;
+        assert_eq!(rows.iter().any(|row| row.apex == APEX), !placed);
+    }
+}
+
 /// A key that never signed: a whole run holds nothing, and one that a stop cut short holds the zone.
 /// The steps then have the way back to unsigned too, because no signed version exists to serve.
 /// Break: `--serve` alone beside a key that reads.

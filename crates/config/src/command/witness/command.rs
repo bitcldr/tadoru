@@ -18,7 +18,9 @@ use state::{
 use tadoru_core::UnixSeconds;
 
 use super::super::ConfigManager;
-use super::way_out::{EXPIRE_TO_GIVE, PrintedCommand, StoppedAt, needs_max_expire, open_change};
+use super::way_out::{
+    EXPIRE_TO_GIVE, PrintedCommand, RAISE_BEFORE_A_MOVE, StoppedAt, needs_max_expire, open_change,
+};
 use super::{WitnessStartError, hooks};
 use crate::command::WitnessHandle;
 use crate::command::signing::guard::{Candidate, Protected, has_signed};
@@ -1056,7 +1058,8 @@ impl WitnessHandle<'_> {
             .iter()
             .find(|held| held.zone.witnessed() && held.zone.wire() == wire);
         let rows = opened.store.read_all()?;
-        let protected = Protected::of(&rows.signing);
+        // A key file that does not say its name takes no part, so it blocks no raise.
+        let protected = self.manager.protected_after_loss(&rows.signing);
         if protected.is_changing(&name) {
             return Err(WitnessCommandError::Refused(open_change(&name)));
         }
@@ -1305,14 +1308,15 @@ impl WitnessHandle<'_> {
     /// with `max_expire` as the largest EXPIRE that a secondary can hold, or the EXPIRE of its SOA.
     /// A zone with a served row is left to the start. On a zone that is frozen or
     /// `freeze-uncertain`, the serial is H. A signed zone is left out with its raise, because its
-    /// files hold the serial of the source and not the one that it served. A zone that cannot be
-    /// written is left out with its reason, and the rest land in one audited command.
+    /// files hold the serial of the source and not the one that it served. After a loss of the facts
+    /// of the signing, a key file says that a name was served signed, before a start holds it. Where
+    /// a key file does not say its name, each stopped primary is left out with that reason. A zone
+    /// that cannot be written is left out with its reason, and the rest land in one audited command.
     ///
     /// # Errors
     ///
     /// The errors of `ConfigManager::open_for_command`, of the reading of the zones at their head
-    /// and of the audit. A refusal of one zone is no error: it is in
-    /// [`WitnessAccepted::left_out`].
+    /// and of the audit. A refusal of one zone is no error: it is in [`WitnessAccepted::left_out`].
     pub fn accept_witness(
         self,
         max_expire: Option<u32>,
@@ -1328,16 +1332,23 @@ impl WitnessHandle<'_> {
             Some(row) => row.state == state::WitnessState::Fenced,
             None => lost && !rows.past_bound.iter().any(|past| past.apex == apex),
         };
-        let protected = Protected::of(&rows.signing);
+        let is_stopped =
+            |zone: &ZoneAtHead| zone.zone.witnessed() && stopped_by_witness(&zone.zone.wire());
+        let is_uncopied = |secondary: &&SecondaryAtHead| {
+            secondary.enabled && stopped_by_witness(&secondary.apex.wire().to_ascii_lowercase())
+        };
+        // No key file is opened where the witness stops no zone.
+        let protected =
+            match heads.iter().any(is_stopped) || uncopied.iter().any(|one| is_uncopied(&one)) {
+                true => self.manager.protected_after_loss(&rows.signing),
+                false => Protected::default(),
+            };
         let mut writes: Vec<WitnessWrite> = Vec::new();
         let mut left_out = Vec::new();
-        for held in heads.iter().filter(|held| held.zone.witnessed()) {
+        for held in heads.iter().filter(|held| is_stopped(held)) {
             let zone = &held.zone;
             let apex = zone.wire();
             let row = rows.rows.iter().find(|row| row.apex == apex);
-            if !stopped_by_witness(&apex) {
-                continue;
-            }
             let at = StoppedAt::of(&protected, zone.apex(), held.candidate(), row);
             let at = at.with_wrote(&self.manager.roots.state.path, zone.id(), zone.apex());
             if let Some(way) = at.words(zone.apex(), "To lift its stop, ") {
@@ -1346,6 +1357,18 @@ impl WitnessHandle<'_> {
                     format!(
                         "zone {} is signed, so its files do not say which serial its secondaries \
                          hold. {way}",
+                        zone.id()
+                    ),
+                ));
+                continue;
+            }
+            // The next start stops each primary for the same reason, and it serves each copy.
+            if let Some(why) = protected.open().filter(|_| held.candidate().is_primary()) {
+                left_out.push((
+                    zone.id().clone(),
+                    format!(
+                        "zone {} can be one that this server served signed, so accept wrote no row \
+                         of it: {why}. {RAISE_BEFORE_A_MOVE}",
                         zone.id()
                     ),
                 ));
@@ -1372,9 +1395,7 @@ impl WitnessHandle<'_> {
             writes.push(write);
         }
         // A secondary with no copy that the start serves has no serial and no digest to lift.
-        for secondary in uncopied.iter().filter(|secondary| {
-            secondary.enabled && stopped_by_witness(&secondary.apex.wire().to_ascii_lowercase())
-        }) {
+        for secondary in uncopied.iter().filter(is_uncopied) {
             let why = secondary.copy.as_ref().err().map_or("", String::as_str);
             let apex = secondary.apex.wire().to_ascii_lowercase();
             let row = rows.rows.iter().find(|row| row.apex == apex);

@@ -14,6 +14,7 @@ use super::restore_frozen::{checked, revision_of};
 use super::*;
 use crate::command::signing::guard::tests::{adopted, hold, serve_signed, signed_meta};
 use crate::command::signing::guard::{Candidate, Protected};
+use crate::command::signing::lost::tests::{Keys, lose};
 use crate::command::witness::command::raise_room;
 use crate::command::witness::gate::row_stop_text;
 use crate::command::witness::way_out::needs_max_expire;
@@ -54,7 +55,7 @@ fn node() -> tempfile::TempDir {
 }
 
 /// The row of `apex` in the store of `dir`, from the first serial 0.
-fn put_row(dir: &tempfile::TempDir, apex: &str, serial: u32, state: WitnessState) {
+pub(super) fn put_row(dir: &tempfile::TempDir, apex: &str, serial: u32, state: WitnessState) {
     let mut put = row(&rows_of(dir), "lab.test").unwrap().clone();
     put.apex = wire(apex);
     put.zone_id = Some(apex.replace('.', "-"));
@@ -106,14 +107,14 @@ fn open_step(dir: &tempfile::TempDir, apex: &str) {
         .unwrap();
 }
 
-fn accept(dir: &tempfile::TempDir) -> WitnessAccepted {
+pub(super) fn accept(dir: &tempfile::TempDir) -> WitnessAccepted {
     stopped(dir)
         .witness()
         .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 30))
         .unwrap()
 }
 
-fn raise(
+pub(super) fn raise(
     dir: &tempfile::TempDir,
     apex: &str,
     serial: Serial,
@@ -139,7 +140,7 @@ fn refused<T>(done: Result<T, WitnessCommandError>) -> String {
 }
 
 /// Why `accept` left out the zone `id`.
-fn left_out<'a>(accepted: &'a WitnessAccepted, id: &str) -> Option<&'a str> {
+pub(super) fn left_out<'a>(accepted: &'a WitnessAccepted, id: &str) -> Option<&'a str> {
     let zone = |(zone, _): &&(ZoneId, String)| zone.as_str() == id;
     let found = accepted.left_out.iter().find(zone);
     found.map(|(_, why)| why.as_str())
@@ -238,6 +239,135 @@ fn accept_writes_no_row_of_a_signed_zone() {
         (lab.state, lab.serial),
         (WitnessState::Served, Serial::new(100))
     );
+}
+
+/// [`fenced_node`] after a loss of the facts of the signing and before the next start, so no hold is
+/// there yet. The row of `held.test` is behind its source, so `accept` can write that zone.
+fn facts_lost() -> tempfile::TempDir {
+    let dir = fenced_node();
+    put_row(&dir, "held.test", 60, WitnessState::Fenced);
+    rusqlite::Connection::open(state_root(&dir).join(state::STATE_FILE))
+        .unwrap()
+        .execute("DELETE FROM signing_holds", [])
+        .unwrap();
+    lose(&dir);
+    dir
+}
+
+fn accept_with(dir: &tempfile::TempDir, keys: &Keys) -> WitnessAccepted {
+    let manager = keys.clone().given(stopped(dir));
+    let witness = manager.witness();
+    let accepted = witness.accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 30));
+    accepted.unwrap()
+}
+
+/// The state and the serial of the row of `apex`.
+fn stands(dir: &tempfile::TempDir, apex: &str) -> (WitnessState, u32) {
+    let rows = rows_of(dir);
+    let row = row(&rows, apex).unwrap();
+    (row.state, row.serial.value())
+}
+
+/// After a loss of the facts, the key file of a name says that it was served signed, so `accept`
+/// leaves its zone out with the raise and accepts the plain zone. A prepared file alone says it too,
+/// and the case of the name plays no part. It writes no hold. The control: with no key file, the
+/// zone gets the serial of its source, and with no loss no key file is opened. Break: the names of
+/// the store alone.
+#[cfg(debug_assertions)]
+#[test]
+fn accept_asks_the_key_files_after_a_loss() {
+    let _open = settings::open_signing_for_tests();
+    let (prepared, _) = crate::command::witness::restore_keys::tests::key("held.test");
+    // The directory of a key file can have the id of another zone.
+    for (case, keys, is_known) in [
+        ("none", Keys::default(), false),
+        ("a key", Keys::default().of("any-zone", "HELD.test"), true),
+        (
+            "prepared",
+            Keys::default().prepared("any-zone", Ok(prepared)),
+            true,
+        ),
+    ] {
+        let dir = facts_lost();
+        let before = rows_of(&dir).signing;
+        let accepted = accept_with(&dir, &keys);
+        let why = left_out(&accepted, "held-test");
+        assert_eq!(why.is_some(), is_known, "{case}");
+        let raise = "run `tadoru zone witness raise held.test. 10060`";
+        assert!(why.is_none_or(|why| why.contains(raise)), "{case}: {why:?}");
+        let held = match is_known {
+            true => (WitnessState::Fenced, 60),
+            false => (WitnessState::Served, 100),
+        };
+        assert_eq!(stands(&dir, "held.test"), held, "{case}");
+        assert_eq!(stands(&dir, "lab.test"), (WitnessState::Served, 100));
+        assert_eq!(rows_of(&dir).signing, before, "{case}");
+    }
+    let dir = fenced_node();
+    let keys = Keys::default().damaged("any-zone");
+    accept_with(&dir, &keys);
+    assert_eq!(keys.opened(), 0);
+}
+
+/// Where key files do not say their names, `accept` leaves each stopped primary out and names each
+/// file, because no log does. It also says what comes before the move of a file: the raise of its
+/// zone, whose row a later `accept` then leaves as it is. Breaks: the first file alone, and no word
+/// of the raise.
+#[test]
+fn accept_names_each_key_file_that_does_not_read() {
+    let _open = settings::open_signing_for_tests();
+    let dir = facts_lost();
+    let before = rows_of(&dir);
+    let damaged = Keys::default().damaged("held-test").damaged("other-zone");
+    let accepted = accept_with(&dir, &damaged);
+    assert!(accepted.written.is_none());
+    assert_eq!(accepted.exit(), 1);
+    for id in ["held-test", "lab-test"] {
+        let why = left_out(&accepted, id).unwrap();
+        for part in [
+            "so accept wrote no row of it",
+            "secrets/dnssec/held-test/keys.toml does not say which zone was signed",
+            "secrets/dnssec/other-zone/keys.toml does not say which zone was signed",
+            "Before you move a key file away, run `tadoru zone witness raise` for its zone",
+        ] {
+            assert!(why.contains(part), "{part}: {why}");
+        }
+        assert!(!why.contains("The log"), "{why}");
+    }
+    assert_eq!(rows_of(&dir), before);
+
+    raise(&dir, "held.test", Serial::new(600), None).unwrap();
+    accept_with(&dir, &Keys::default());
+    assert_eq!(stands(&dir, "held.test"), (WitnessState::Served, 600));
+    assert_eq!(stands(&dir, "lab.test"), (WitnessState::Served, 100));
+}
+
+/// A key file that does not read stops no copy at the next start, so `accept` still takes the copy of
+/// a secondary and leaves the primary beside it out. Where the witness stops no zone, `accept` opens
+/// no key file and leaves nothing out. Breaks: the refusal of the whole command, and the look at the
+/// key files with no zone to judge.
+#[test]
+fn a_damaged_key_file_leaves_the_copies_to_accept() {
+    let (dir, manager, _live) = super::copies::secondary();
+    super::copies::load(&manager, super::copies::copy_of(5, ""), NOW + 200).unwrap();
+    drop(manager);
+    lose(&dir);
+    let keys = Keys::default().damaged("any-zone");
+    let accepted = accept_with(&dir, &keys);
+    assert_eq!((accepted.exit(), keys.opened()), (0, 0));
+
+    let store = state::testing::witness(&state_root(&dir)).unwrap();
+    for apex in ["example.test", "copy.test"] {
+        let mut fenced = row(&rows_of(&dir), apex).unwrap().clone();
+        fenced.state = WitnessState::Fenced;
+        store.write_row_as_is(&fenced).unwrap();
+    }
+    drop(store);
+    let accepted = accept_with(&dir, &keys);
+    assert_eq!(stands(&dir, "copy.test"), (WitnessState::Served, 5));
+    assert_eq!(stands(&dir, "example.test").0, WitnessState::Fenced);
+    assert_eq!(accepted.left_out.len(), 1);
+    assert!(left_out(&accepted, "example-test").is_some());
 }
 
 /// With no row, nothing says a serial, so `accept` prints a place for it and the way to find it, and
@@ -348,38 +478,63 @@ fn node_with_fenced_lab() -> tempfile::TempDir {
 }
 
 /// A frozen journal ends at a serial of the source, so it bounds no raise of a signed zone: one past
-/// the reach of a thaw from the head is taken, also where the journal does not read. The control: the
-/// same zone unsigned is refused, as before. Break: the head in the room of each raise.
+/// the reach of a thaw from the head is taken, one behind the head too, and one where the journal
+/// does not read. A key file says the same as the store after a loss of the facts, and one that does
+/// not read blocks nothing. The control: the same zone unsigned is refused, as before. Breaks: the
+/// head in the room of each raise, and the names of the store alone.
 #[test]
 fn a_raise_of_a_signed_zone_counts_from_its_row_alone() {
-    for signed in [false, true] {
-        for damaged in [false, true] {
+    for known_by in [
+        "nothing",
+        "the store",
+        "a key file",
+        "the store beside a damaged file",
+    ] {
+        for case in ["past", "behind", "damaged"] {
             let dir = frozen_node();
-            let far = Serial::new(FAR).plus(5);
+            let (from, to) = match case {
+                "behind" => (
+                    Serial::new(HEAD).plus(u32::MAX - 999),
+                    HEAD.wrapping_sub(500),
+                ),
+                _ => (Serial::new(HEAD + 100), FAR + 5),
+            };
+            let to = Serial::new(to);
             let mut put = row(&rows_of(&dir), "lab.test").unwrap().clone();
-            (put.first, put.serial) = (Serial::new(HEAD + 100), Serial::new(HEAD + 100));
+            (put.first, put.serial) = (from, from);
             put.state = WitnessState::Fenced;
             let store = state::testing::witness(&state_root(&dir)).unwrap();
             store.write_row_as_is(&put).unwrap();
             drop(store);
-            if signed {
+            if known_by.starts_with("the store") {
                 serve_signed(&dir, "lab.test");
             }
-            if damaged {
+            let keys = match known_by {
+                "a key file" => Some(Keys::default().of("any-zone", "lab.test")),
+                "the store beside a damaged file" => Some(Keys::default().damaged("any-zone")),
+                _ => None,
+            };
+            let mut manager = stopped(&dir);
+            if let Some(keys) = keys {
+                lose(&dir);
+                manager = keys.given(manager);
+            }
+            if case == "damaged" {
                 std::fs::write(lab_journal(&dir), b"not a journal").unwrap();
             }
-            let done = raise(&dir, "lab.test", far, None);
-            let case = format!("signed {signed}, damaged {damaged}");
-            if signed {
+            let at = UnixSeconds::new(NOW + 40);
+            let witness = manager.witness();
+            let done = witness.raise_witness("lab.test", to, None, None, "uid:1000", at);
+            let case = format!("{known_by}, {case}");
+            if known_by != "nothing" {
                 done.unwrap_or_else(|error| panic!("{case}: {error}"));
-                assert_eq!(row(&rows_of(&dir), "lab.test").unwrap().serial, far);
+                assert_eq!(row(&rows_of(&dir), "lab.test").unwrap().serial, to);
                 continue;
             }
             let words = refused(done);
-            let why = if damaged {
-                "does not read"
-            } else {
-                "Thaw the zone first"
+            let why = match case.ends_with("damaged") {
+                true => "does not read",
+                false => "Thaw the zone first",
             };
             assert!(words.contains(why), "{case}: {words}");
         }
