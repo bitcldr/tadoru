@@ -24,9 +24,10 @@ pub const FIRST_DS_WAIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZoneSeen {
     pub servers: SeenServers<ZoneAnswers>,
-    /// The servers that said with authority that the zone has no DNSKEY set. Nobody signs that, and
-    /// a cache can take it, so it can only make a wait longer.
-    pub without_keys: Vec<SocketAddr>,
+    /// The servers that said with authority that the zone has no DNSKEY set, or that gave a set that
+    /// no key of the key file signed. Nobody can vouch for that, and a cache can take it, so it can
+    /// only make a wait longer.
+    pub without_key: Vec<SocketAddr>,
 }
 
 /// What stands in the store for the first DS of one zone.
@@ -41,19 +42,19 @@ pub struct FirstDsFacts<'a> {
     pub serving: Serial,
 }
 
-/// How far the first DS is, by one look.
+/// How far the first DS is, by one look. While a rollover of a ZSK runs, its wait has the one row
+/// for a wait of the DNSKEY set. No wait of the first DS is written then: it begins after the
+/// rollover, and the state shows that the DS must wait.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FirstDs {
     /// The DS must not go to the parent yet.
     Waits(FirstDsWait),
     /// The wait is over, and this look says nothing against it.
     Stands,
-    /// The wait was over, and now a server shows the zone without the key. The parent does not name
-    /// the key, so the whole wait runs again.
+    /// The wait was over, and now a server shows the zone without the key. So the key is not ready
+    /// any more, and the whole wait runs again. In a rollover of a ZSK, only the first of these
+    /// happens at once.
     GoesBack(FirstDsWait),
-    /// These servers show the zone without the key, and the parent names the key already. No wait
-    /// helps, so a person has to look at the servers.
-    StandsAgainst(Vec<SocketAddr>),
 }
 
 /// The wait before the first DS, and what one look says for it.
@@ -62,6 +63,7 @@ pub struct FirstDsWait {
     about: StepIdentity,
     found: Finding,
     key: [u8; 32],
+    parent_names_key: bool,
 }
 
 impl FirstDsWait {
@@ -81,6 +83,12 @@ impl FirstDsWait {
     /// Each server that does not confirm.
     pub fn missing(&self) -> &[Missing] {
         &self.found.missing
+    }
+
+    /// Whether the parent names the key already. The DS is there too early, or a server went back, so
+    /// a person has to know which servers do not confirm.
+    pub fn parent_names_key(&self) -> bool {
+        self.parent_names_key
     }
 
     /// The key that is ready where `waited` is this wait and it is over at this look, as
@@ -148,39 +156,44 @@ pub fn judge_first_ds(
     let named = named(facts.file)?;
     let key = digest(named)?;
     let file = facts.file.identity();
-    let since = |brought| StepIdentity {
-        file,
-        brought,
-        goal: None,
+    let wait = |brought, found| FirstDsWait {
+        about: StepIdentity {
+            file,
+            brought,
+            goal: None,
+        },
+        found,
+        key,
+        parent_names_key: (parent.servers.iter()).any(|(_, seen)| names(seen, named)),
     };
     if facts.ready != Some(key) {
-        // The serial stays that of the row, so a later version does not make an earlier look old.
-        let about = match facts.running {
-            Some(running) if running.file == file => since(running.brought),
-            _ => since(facts.serving),
+        // The serial stays that of the row, so a later version does not make an earlier look old. A
+        // zone whose serial went back never comes to that serial, so it begins a wait of its own.
+        let is_before = |brought| facts.serving == brought || facts.serving.is_ahead_of(brought);
+        let brought = match facts.running {
+            Some(running) if running.file == file && is_before(running.brought) => running.brought,
+            _ => facts.serving,
         };
-        let shown = seen.servers.shows_keys(facts.file, about.brought, &[]);
-        let found = against(shown, &seen.without_keys);
-        return Ok(FirstDs::Waits(FirstDsWait { about, found, key }));
+        let shown = seen.servers.shows_keys(facts.file, brought, &[]);
+        let found = against(shown, &seen.without_key);
+        return Ok(FirstDs::Waits(wait(brought, found)));
     }
     let gone = without(seen, named);
     if gone.is_empty() {
         return Ok(FirstDs::Stands);
     }
-    if parent.servers.iter().any(|(_, seen)| names(seen, named)) {
-        return Ok(FirstDs::StandsAgainst(gone));
-    }
+    // Also where the parent names the key: the person can take the DS back, and a cache still holds
+    // what this look saw.
     let found = Finding {
         word: Word::OldAgain,
         missing: gone.into_iter().map(Missing::OtherKeys).collect(),
     };
-    let about = since(facts.serving);
-    Ok(FirstDs::GoesBack(FirstDsWait { about, found, key }))
+    Ok(FirstDs::GoesBack(wait(facts.serving, found)))
 }
 
-/// `found` with the servers that have no DNSKEY set, each as one with another set.
-fn against(mut found: Finding, without_keys: &[SocketAddr]) -> Finding {
-    for &server in without_keys {
+/// `found` with the servers that show the zone without the key, each as one with another set.
+fn against(mut found: Finding, without_key: &[SocketAddr]) -> Finding {
+    for &server in without_key {
         found.word = Word::OldAgain;
         found.missing.retain(|one| *one != Missing::Silent(server));
         let old = Missing::OtherKeys(server);
@@ -196,7 +209,7 @@ fn against(mut found: Finding, without_keys: &[SocketAddr]) -> Finding {
 /// that is one version behind has the key. Another ZSK in the set does not count for the same
 /// reason.
 fn without(seen: &ZoneSeen, key: &Dnskey<'static>) -> Vec<SocketAddr> {
-    let mut gone = seen.without_keys.clone();
+    let mut gone = seen.without_key.clone();
     for (server, answers) in &seen.servers.servers {
         let lacks = (answers.keys.as_ref())
             .is_some_and(|set| !set.keys.contains(key) || !set.signed_by.contains(key));
@@ -208,7 +221,8 @@ fn without(seen: &ZoneSeen, key: &Dnskey<'static>) -> Vec<SocketAddr> {
 }
 
 /// Whether a server of the parent gives a DS with the tag and the algorithm of `key`. The digest does
-/// not count: a record with a wrong one is there because a person put the key there.
+/// not count: this decides only whether a person gets a warning, and one with a wrong digest needs it
+/// too.
 fn names(seen: &ParentServerSeen, key: &Dnskey<'static>) -> bool {
     let ParentServerSeen::Names(set) = seen else {
         return false;

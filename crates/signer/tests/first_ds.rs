@@ -60,13 +60,13 @@ fn good(file: &KeyFile, serial: u32) -> ZoneAnswers {
     shows(serial, vec![key(file, 0)], vec![key(file, 0)])
 }
 
-fn zone(servers: Vec<ZoneAnswers>, without_keys: &[u8]) -> ZoneSeen {
+fn zone(servers: Vec<ZoneAnswers>, without_key: &[u8]) -> ZoneSeen {
     ZoneSeen {
         servers: SeenServers {
             whole: true,
             servers: (1..).map(at).zip(servers).collect(),
         },
-        without_keys: without_keys.iter().map(|number| at(*number)).collect(),
+        without_key: without_key.iter().map(|number| at(*number)).collect(),
     }
 }
 
@@ -211,6 +211,31 @@ fn a_running_wait_keeps_its_serial() {
     );
 }
 
+/// The serial of the zone went back, so no server comes to the serial of the row. The wait begins again
+/// with the serial of now, and the next look has that one in its row.
+/// Break: the serial of the row stays always.
+#[test]
+fn a_zone_whose_serial_went_back_begins_a_wait_that_can_end() {
+    let file = csk();
+    let of_row = |brought| StepIdentity {
+        file: file.identity(),
+        brought: Serial::new(brought),
+        goal: None,
+    };
+    for (row, brought) in [(20, 5), (5, 5), (4, 4)] {
+        let facts = FirstDsFacts {
+            running: Some(of_row(row)),
+            serving: Serial::new(5),
+            ..facts(&file)
+        };
+        let wait = waits(&facts, &zone(vec![good(&file, 5)], &[]));
+        assert_eq!(
+            (wait.word(), wait.about()),
+            (Word::Confirms, of_row(brought))
+        );
+    }
+}
+
 /// Break: the key of the end is not compared, so the DS of a new key is ready at once.
 #[test]
 fn another_key_waits_again() {
@@ -241,9 +266,11 @@ fn a_server_that_has_the_key_or_says_nothing_keeps_the_end() {
     }
 }
 
-/// After the end, one server without the key takes the state back, and the parent decides how.
-/// Breaks: the end is not judged again. A set that the key did not sign counts as good. The parent
-/// is not read. A DS of another key counts as this one. A silent parent counts as one that names it.
+/// After the end, one server without the key takes the state back, and the wait says whether the parent
+/// names the key.
+/// Breaks: the end is not judged again. A set that the key did not sign counts as good. The key stays
+/// ready where the parent names it. The parent is not read. A DS of another key counts as this one. A
+/// silent parent counts as one that names it.
 #[test]
 fn a_server_without_the_key_takes_the_end_back() {
     let (file, other) = (csk(), other_csk());
@@ -261,22 +288,37 @@ fn a_server_without_the_key_takes_the_end_back() {
         zone(vec![good(), lacks], &[]),
         zone(vec![good(), unsigned], &[]),
     ] {
-        for absent in [
-            unnamed(),
-            parent(vec![ParentServerSeen::Silent]),
-            parent(vec![has(&[&other])]),
+        for (parent, is_named) in [
+            (unnamed(), false),
+            (parent(vec![ParentServerSeen::Silent]), false),
+            (parent(vec![has(&[&other])]), false),
+            (
+                parent(vec![ParentServerSeen::Silent, has(&[&other, &file])]),
+                true,
+            ),
         ] {
-            let judged = judge_first_ds(&is_ready(&file), &seen, &absent).unwrap();
+            let judged = judge_first_ds(&is_ready(&file), &seen, &parent).unwrap();
             let FirstDs::GoesBack(wait) = judged else {
                 panic!("{judged:?}")
             };
             assert_eq!(wait.word(), Word::OldAgain);
             assert_eq!(wait.missing(), [Missing::OtherKeys(at(2))]);
             assert_eq!(wait.about().brought, N);
+            assert_eq!(wait.parent_names_key(), is_named);
         }
-        let named = parent(vec![ParentServerSeen::Silent, has(&[&other, &file])]);
-        let judged = judge_first_ds(&is_ready(&file), &seen, &named);
-        assert_eq!(judged, Ok(FirstDs::StandsAgainst(vec![at(2)])));
+    }
+    // The key is not ready after that look. The person repairs the servers and takes the DS back, and
+    // the state still waits, with a warning for as long as the DS is there.
+    let repaired = zone(vec![good(), good()], &[]);
+    for (parent, is_named) in [(parent(vec![has(&[&file])]), true), (unnamed(), false)] {
+        let judged = judge_first_ds(&facts(&file), &repaired, &parent).unwrap();
+        let FirstDs::Waits(wait) = judged else {
+            panic!("{judged:?}")
+        };
+        assert_eq!(
+            (wait.word(), wait.parent_names_key()),
+            (Word::Confirms, is_named)
+        );
     }
 }
 
