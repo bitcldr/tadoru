@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::time::{Duration, SystemTime};
 
 use config::{LongExpire, Renewal, RenewalDue};
+use tadoru_core::{RenewalFault, UnixSeconds, ZoneSigningReport};
 use tokio::time::Instant;
 use zone::ZoneId;
 
@@ -50,6 +51,8 @@ struct Slot<S> {
     is_done: bool,
     /// When the zone is tried next. `None` where only another state makes it due.
     eligible: Option<Instant>,
+    /// What the last look and the last try say of the zone.
+    report: ZoneSigningReport,
 }
 
 impl<S> Slot<S> {
@@ -62,6 +65,7 @@ impl<S> Slot<S> {
             tries: 0,
             is_done: false,
             eligible: None,
+            report: ZoneSigningReport::default(),
         }
     }
 
@@ -107,15 +111,20 @@ impl<S: PartialEq> Schedule<S> {
     ) {
         self.now = now;
         let mut before = std::mem::take(&mut self.slots);
-        for Renewal {
-            zone,
-            state,
-            due,
-            ends,
-            long_expire: _,
-        } in renewals
-        {
-            let mut slot = match before.remove(&zone) {
+        for renewal in renewals {
+            let found = report_of(&renewal);
+            let Renewal {
+                zone,
+                state,
+                due,
+                ends,
+                half,
+                ..
+            } = renewal;
+            let old = before.remove(&zone);
+            // A zone stays late through another state, such as another key file that does not read.
+            let late_before = old.as_ref().and_then(|slot| slot.report.overdue_since);
+            let mut slot = match old {
                 Some(slot) if slot.state == state => slot,
                 Some(slot) => Slot {
                     is_done: slot.is_done,
@@ -126,6 +135,20 @@ impl<S: PartialEq> Schedule<S> {
                 None => Slot::new(state),
             };
             slot.ends = ends;
+            let is_late = due == RenewalDue::Now || half.is_some_and(|half| half <= now);
+            // A clock that was ahead for a while leaves no time to come.
+            let wall = UnixSeconds::of(now);
+            let overdue_since = is_late.then(|| late_before.map_or(wall, |late| late.min(wall)));
+            slot.report = ZoneSigningReport {
+                due_at: match due {
+                    RenewalDue::Never => None,
+                    RenewalDue::Now => overdue_since,
+                    RenewalDue::At(due) => Some(UnixSeconds::of(due)),
+                },
+                overdue_since,
+                last_try: slot.report.last_try,
+                ..found
+            };
             let due_at = match due {
                 RenewalDue::Never => None,
                 RenewalDue::Now => Some(at),
@@ -163,6 +186,21 @@ impl<S: PartialEq> Schedule<S> {
         self.slots.values().filter_map(|slot| slot.eligible).min()
     }
 
+    /// What the task knows of each zone.
+    pub(super) fn report(&self) -> BTreeMap<String, ZoneSigningReport> {
+        let slots = self.slots.iter();
+        slots
+            .map(|(zone, slot)| (zone.as_str().to_owned(), slot.report.clone()))
+            .collect()
+    }
+
+    /// Take why the last try of `zone` gave nothing, and `None` where it gave signatures.
+    pub(super) fn fault(&mut self, zone: &ZoneId, fault: Option<RenewalFault>) {
+        if let Some(slot) = self.slots.get_mut(zone) {
+            slot.report.last_try = fault;
+        }
+    }
+
     /// Take how the renewal of `zone` ended at `at`. Whether the log says `why`: for a new reason, and
     /// for the same one once a day.
     pub(super) fn record(
@@ -192,6 +230,18 @@ impl<S: PartialEq> Schedule<S> {
             self.said.insert(zone.clone(), (why.to_owned(), at));
         }
         !is_said
+    }
+}
+
+/// What a look says of a zone, with nothing of a try and of its lateness.
+fn report_of<S>(renewal: &Renewal<S>) -> ZoneSigningReport {
+    ZoneSigningReport {
+        serial: renewal.serial,
+        first_end: renewal.ends.map(UnixSeconds::of),
+        newest_inception: renewal.newest_inception.map(UnixSeconds::of),
+        long_expire: (renewal.long_expire).map(|long| (long.expire, long.at_most)),
+        rollover: renewal.rollover,
+        ..ZoneSigningReport::default()
     }
 }
 

@@ -23,6 +23,18 @@ pub const RECORDS_EXPIRED: &str = "dns_records_expired_total";
 /// now, and 0 for a reason that it had. A reason is a word of `blocked` in `expiry` of a zone. The
 /// scheduler of the binary sets it at each report.
 pub const EXPIRY_BLOCKED: &str = "dns_record_expiry_blocked";
+/// The zones with a signing policy, by `state`: `fresh`, `failing`, `ended`, `future` or `unserved`.
+/// The task that renews the signatures sets all five at each report.
+pub const SIGNING_ZONES: &str = "dns_zone_signing_zones";
+/// When the first signature of the zones that this server signs ends. No value before the first
+/// signed version, and 0 where none is left.
+pub const SIGNING_FIRST_END: &str = "dns_zone_signing_first_end_timestamp_seconds";
+/// 1 while the task that renews the signatures runs, and 0 after its end.
+pub const SIGNING_TASK_RUNNING: &str = "dns_zone_signing_task_running";
+/// The tries to renew the signatures of a zone, by `result`: `new`, `same` or the word of a
+/// [`tadoru_core::RenewalFault`].
+pub const SIGNING_RENEWALS: &str = "dns_zone_signing_renewals_total";
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -39,6 +51,10 @@ mod tests {
             ZONE_CLOCK_HELD,
             RECORDS_EXPIRED,
             EXPIRY_BLOCKED,
+            SIGNING_ZONES,
+            SIGNING_FIRST_END,
+            SIGNING_TASK_RUNNING,
+            SIGNING_RENEWALS,
         ] {
             assert!(name.starts_with("dns_"), "{name} lacks the prefix");
             assert!(
@@ -52,5 +68,9 @@ mod tests {
         assert!(!ZONE_CLOCK_HELD.ends_with("_total"), "a gauge does not");
         assert!(RECORDS_EXPIRED.ends_with("_total"), "a counter says so");
         assert!(!EXPIRY_BLOCKED.ends_with("_total"), "a gauge does not");
+        assert!(SIGNING_RENEWALS.ends_with("_total"), "a counter says so");
+        for gauge in [SIGNING_ZONES, SIGNING_FIRST_END, SIGNING_TASK_RUNNING] {
+            assert!(!gauge.ends_with("_total"), "a gauge does not");
+        }
     }
 }

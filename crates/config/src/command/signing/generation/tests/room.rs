@@ -105,6 +105,12 @@ fn a_full_node_takes_each_edit_that_does_not_grow_it() {
         Some((keys.shape(), policy.denial()))
     });
     assert!(matches!(&past[..], [(own, _)] if *own == id()), "{past:?}");
+    // A look gives the same count from the keys that the zone serves.
+    let mut seen = crate::command::SeenVersions::default();
+    let looked =
+        (server.manager.zones().signing()).renewals(&mut seen, system_time(T0.cast_signed()));
+    let rollover = looked.iter().find_map(|renewal| renewal.rollover);
+    assert_eq!(rollover, Some((past[0].1, zone::MAX_SET_RECORDS)));
 
     let before = server.serves().unwrap();
     server.save("edit", grown(3, 2)).unwrap();

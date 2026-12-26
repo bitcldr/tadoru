@@ -134,3 +134,26 @@ fn a_set_can_fit_and_have_no_room_for_a_rollover() {
         );
     }
 }
+
+/// The served DNSKEY set gives the peak that the keys themselves give, for one key, for two that
+/// share the work, and for two that sign each set. A zone with no signature has no peak.
+/// Breaks: each record at the apex is a key. The count of the keys is always one. The chain is NSEC.
+#[test]
+fn the_served_keys_give_the_peak() {
+    let split = [
+        TestKey::csk(1).answers(true, false),
+        TestKey::csk(2).answers(false, true),
+    ];
+    let both = [TestKey::csk(1), TestKey::csk(2)];
+    let source = zone("signed", 5);
+    for denial in DENIALS {
+        assert_eq!(source.peak_in_a_rollover(denial), None);
+        for keys in [&one()[..], &split, &both] {
+            let held = first_of(&source, keys, 2, denial);
+            let shape = KeyShape::of(keys).unwrap().in_a_rollover();
+            let peak = SignedForm::Made(shape, denial).records(&held);
+            assert!(peak > held.own_records() + held.signed_records());
+            assert_eq!(held.peak_in_a_rollover(denial), Some(peak), "{denial:?}");
+        }
+    }
+}

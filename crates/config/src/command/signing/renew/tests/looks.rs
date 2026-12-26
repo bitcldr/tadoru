@@ -1,7 +1,7 @@
 //! What a look for the task of the renewals says of a zone.
 
 use signer::KeyFileError;
-use tadoru_core::SecretFault;
+use tadoru_core::{RenewalFault, SecretFault};
 use zone::sign::DraftError;
 use zone_store::zone_clock::NoSigning;
 
@@ -56,11 +56,16 @@ fn a_look_says_when_a_zone_is_due() {
     let mut seen = SeenVersions::default();
     let first = run.look(&mut seen, T0);
     assert_eq!((first.due, first.ends), (RenewalDue::Now, None));
+    let facts = |found: &Renewal| (found.serial, found.newest_inception, found.half);
+    assert_eq!(facts(&first), (None, None, None));
     let serial = moved(&run.renew(T0));
     let served = run.look(&mut seen, T0);
     let due = T0 + 15 * DAY - 3_600;
     assert_eq!(served.due, RenewalDue::At(second(due)));
     assert_eq!(served.ends, Some(second(T0 + 30 * DAY)));
+    let begins = second(T0 - 3_600);
+    let expected = (Some(serial), Some(begins), Some(second(due)));
+    assert_eq!(facts(&served), expected);
     assert_ne!(served.state, first.state);
     assert!(matches!(run.renew(due - 1), Renewed::Same));
     assert_eq!(run.look(&mut seen, due - 1), served);
@@ -77,8 +82,9 @@ fn a_look_says_when_a_zone_is_due() {
 }
 
 /// A zone that is held or stopped is not due, however late it is, and the end of that is another
-/// state.
-/// Breaks: the hold is not asked. The stop is not asked.
+/// state. The held one serves on, so a look still has its times. The stopped one serves nothing, so
+/// a look has none.
+/// Breaks: the hold is not asked. The stop is not asked. Half of the days comes from the due time.
 #[test]
 fn a_zone_that_nothing_may_sign_is_never_due() {
     let fixture = Fixture::new();
@@ -94,6 +100,9 @@ fn a_zone_that_nothing_may_sign_is_never_due() {
     let held = run.look(&mut seen, late);
     assert_eq!(held.due, RenewalDue::Never);
     assert_ne!(held.state, free.state);
+    let times = |found: &Renewal| (found.serial, found.ends, found.half);
+    assert_eq!(times(&held), times(&free));
+    assert!(held.half.is_some_and(|half| half < second(late)));
 
     let fixture = Fixture::new();
     let run = Run::of(&fixture, Some(&keys));
@@ -101,7 +110,33 @@ fn a_zone_that_nothing_may_sign_is_never_due() {
     let applying = run.manager.hold_for(Purpose::Stop).unwrap();
     applying.locked().stop_zone(&id(), "a test stopped it");
     drop(applying);
-    assert_eq!(run.look(&mut seen, late).due, RenewalDue::Never);
+    let stopped = run.look(&mut seen, late);
+    assert_eq!(stopped.due, RenewalDue::Never);
+    assert_eq!(times(&stopped), (None, None, None));
+    assert_eq!(stopped.newest_inception, None);
+}
+
+/// A look counts the peak of a rollover once for each version, and says where the set has no room
+/// for it.
+/// Breaks: each look walks the version. A new version keeps the peak of the old one.
+#[test]
+fn a_look_counts_a_rollover_once() {
+    let fixture = Fixture::new();
+    let keys = key_octets(1);
+    let run = Run::of(&fixture, Some(&keys));
+    moved(&run.renew(T0));
+    let mut seen = SeenVersions::default();
+    assert_eq!(run.look(&mut seen, T0).rollover, None);
+    let own = seen.0.get_mut(&id()).unwrap();
+    assert!(own.peak.is_some_and(|peak| peak < zone::MAX_SET_RECORDS));
+    own.peak = Some(2 * zone::MAX_SET_RECORDS);
+    let past = run.look(&mut seen, T0).rollover;
+    assert!(
+        matches!(past, Some((records, zone::MAX_SET_RECORDS)) if records >= 2 * zone::MAX_SET_RECORDS),
+        "{past:?}"
+    );
+    moved(&run.renew(T0 + 20 * DAY));
+    assert_eq!(run.look(&mut seen, T0 + 20 * DAY).rollover, None);
 }
 
 /// A version that lost its file makes the zone due while its signatures are new, until a renewal gives
@@ -211,9 +246,9 @@ fn a_run_that_gives_nothing_says_why() {
     assert_eq!(why.try_again(), TryAgain::AtTheClock);
 }
 
-/// What the next try after each refusal waits for.
+/// What the next try after each refusal waits for, and its word for a report.
 /// Breaks: a fault of the disk waits for a change of the zone. Each fault of a key file does. The room
-/// does.
+/// does. A zone that is too large for its file is another fault than the room.
 #[test]
 fn a_refusal_says_what_the_next_try_waits_for() {
     let text = || String::from("why");
@@ -227,37 +262,107 @@ fn a_refusal_says_what_the_next_try_waits_for() {
         operation: "a test",
         problem: text(),
     };
-    for (why, again) in [
-        (NotRenewed::Clock(clock), TryAgain::AtTheClock),
-        (NotRenewed::ClockStopped, TryAgain::AtTheClock),
-        (NotRenewed::NotMade(NotMade::Times), TryAgain::Later),
-        (NotRenewed::File(text()), TryAgain::Later),
-        (NotRenewed::Store(store), TryAgain::Later),
-        (NotRenewed::NoKeys, TryAgain::AtAChange),
-        (NotRenewed::KeyChanged, TryAgain::AtAChange),
-        (NotRenewed::NotSettled, TryAgain::AtAChange),
-        (NotRenewed::NoRoom(text()), TryAgain::Later),
-        (NotRenewed::Keys(step), TryAgain::Later),
-        (NotRenewed::Keys(unread), TryAgain::Later),
+    for (why, again, fault) in [
+        (
+            NotRenewed::Clock(clock),
+            TryAgain::AtTheClock,
+            RenewalFault::Clock,
+        ),
+        (
+            NotRenewed::ClockStopped,
+            TryAgain::AtTheClock,
+            RenewalFault::Clock,
+        ),
+        (
+            NotRenewed::NotMade(NotMade::Times),
+            TryAgain::Later,
+            RenewalFault::Clock,
+        ),
+        (
+            NotRenewed::File(text()),
+            TryAgain::Later,
+            RenewalFault::Disk,
+        ),
+        (
+            NotRenewed::Store(store),
+            TryAgain::Later,
+            RenewalFault::Other,
+        ),
+        (NotRenewed::NoKeys, TryAgain::AtAChange, RenewalFault::NoKey),
+        (
+            NotRenewed::KeyChanged,
+            TryAgain::AtAChange,
+            RenewalFault::KeyChanged,
+        ),
+        (
+            NotRenewed::NotSettled,
+            TryAgain::AtAChange,
+            RenewalFault::NotSettled,
+        ),
+        (
+            NotRenewed::NoRoom(text()),
+            TryAgain::Later,
+            RenewalFault::NoRoom,
+        ),
+        (
+            NotRenewed::Keys(step),
+            TryAgain::Later,
+            RenewalFault::KeyUnreadable,
+        ),
+        (
+            NotRenewed::Keys(unread),
+            TryAgain::Later,
+            RenewalFault::KeyUnreadable,
+        ),
         (
             NotRenewed::Keys(KeyFileFault::Refused(SecretFault::Unread)),
             TryAgain::Later,
+            RenewalFault::KeyUnreadable,
         ),
         (
             NotRenewed::Keys(KeyFileFault::Refused(SecretFault::WrongMode)),
             TryAgain::AtAChange,
+            RenewalFault::KeyUnreadable,
         ),
-        (NotRenewed::Keys(KeyFileFault::Linked), TryAgain::AtAChange),
+        (
+            NotRenewed::Keys(KeyFileFault::Linked),
+            TryAgain::AtAChange,
+            RenewalFault::KeyUnreadable,
+        ),
         (
             NotRenewed::Keys(KeyFileError::NotTheForm.into()),
             TryAgain::AtAChange,
+            RenewalFault::KeyUnreadable,
         ),
         (
             NotRenewed::NotMade(NotMade::Draft(DraftError::Fenced)),
             TryAgain::AtAChange,
+            RenewalFault::Other,
+        ),
+        (
+            NotRenewed::NotTaken(text()),
+            TryAgain::AtAChange,
+            RenewalFault::NoRoom,
+        ),
+        (
+            NotRenewed::NotMade(NotMade::AboveFile {
+                records: 2,
+                octets: 1,
+            }),
+            TryAgain::AtAChange,
+            RenewalFault::NoRoom,
+        ),
+        (
+            NotRenewed::NotMade(NotMade::TooLarge {
+                records: 2,
+                most: 1,
+            }),
+            TryAgain::AtAChange,
+            RenewalFault::NoRoom,
         ),
     ] {
         assert_eq!(why.try_again(), again, "{why}");
+        assert_eq!(why.fault(), fault, "{why}");
     }
 }
 

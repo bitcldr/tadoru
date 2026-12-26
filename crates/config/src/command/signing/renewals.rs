@@ -7,9 +7,9 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
 use signer::KeyFileId;
-use tadoru_core::UnixSeconds;
+use tadoru_core::{RenewalFault, UnixSeconds};
 use zone::sign::{SignatureDays, SignatureTimes};
-use zone::{Zone, ZoneId};
+use zone::{MAX_SET_RECORDS, Zone, ZoneId};
 
 use super::admission::Until;
 use super::guard::{Candidate, Protected};
@@ -81,10 +81,18 @@ impl Marks {
     }
 }
 
-/// The times of the versions that the last look saw, so no look walks a version twice. It holds no
-/// version.
+/// What the last look read from the versions that it saw, so no look walks a version twice. It holds
+/// no version.
 #[derive(Debug, Default)]
-pub struct SeenVersions(BTreeMap<ZoneId, (Same<Zone>, SignatureTimes)>);
+pub struct SeenVersions(pub(super) BTreeMap<ZoneId, Seen>);
+
+#[derive(Debug)]
+pub(super) struct Seen {
+    version: Same<Zone>,
+    times: SignatureTimes,
+    /// The records that the zone spends of the set at the peak of a rollover.
+    pub(super) peak: Option<usize>,
+}
 
 /// A zone with a signing policy, as one look found it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -94,6 +102,14 @@ pub struct Renewal<S = RenewalState> {
     pub due: RenewalDue,
     /// When the first signature of the version that serves ends. `None` where no version serves.
     pub ends: Option<SystemTime>,
+    /// The serial of that version.
+    pub serial: Option<u32>,
+    pub newest_inception: Option<SystemTime>,
+    /// When half of the days of that version are over, also where no renewal can run.
+    pub half: Option<SystemTime>,
+    /// The records of the whole set at the peak of a rollover of the zone and the most that a set
+    /// can have, where the rollover does not fit.
+    pub rollover: Option<(usize, usize)>,
     /// The EXPIRE of the zone, where it is too long for the days of its signatures.
     pub long_expire: Option<LongExpire>,
 }
@@ -130,6 +146,38 @@ pub enum TryAgain {
 }
 
 impl NotRenewed {
+    /// The word of the reason for a report, which has none of its text: that can name a path.
+    pub fn fault(&self) -> RenewalFault {
+        match self {
+            Self::Clock(_)
+            | Self::ClockStopped
+            | Self::NoTime(_)
+            | Self::NotMade(NotMade::Times) => RenewalFault::Clock,
+            Self::NoKeys => RenewalFault::NoKey,
+            Self::Keys(_) => RenewalFault::KeyUnreadable,
+            Self::KeyChanged => RenewalFault::KeyChanged,
+            Self::NoRoom(_)
+            | Self::NotTaken(_)
+            | Self::NotMade(NotMade::AboveFile { .. } | NotMade::TooLarge { .. }) => {
+                RenewalFault::NoRoom
+            }
+            Self::File(_) => RenewalFault::Disk,
+            Self::NotSettled => RenewalFault::NotSettled,
+            Self::NotSigned
+            | Self::Stopped(_)
+            | Self::Store(_)
+            | Self::NotMade(
+                NotMade::OtherAlgorithm
+                | NotMade::OtherMode
+                | NotMade::Days
+                | NotMade::Row
+                | NotMade::Bound
+                | NotMade::Draft(_)
+                | NotMade::Encoded(_),
+            ) => RenewalFault::Other,
+        }
+    }
+
     /// What the next try waits for.
     pub fn try_again(&self) -> TryAgain {
         match self {
@@ -172,19 +220,23 @@ impl SigningHandle<'_> {
         };
         // The set of a look can be older than a mark, so a look takes none away.
         let lost = manager.renewal_marks.lost().clone();
-        let mut looked = BTreeMap::new();
-        let renewals = zones
+        let mut looked: BTreeMap<ZoneId, Seen> = BTreeMap::new();
+        let mut renewals: Vec<Renewal> = zones
             .into_iter()
             .map(|zone| {
                 let id = zone.id();
                 let same = Same::of(zone);
-                let times = match seen.0.remove(id) {
-                    Some((version, times)) if version == same => Some(times),
-                    _ => zone.signature_times(now),
+                let policy = zone.overrides().signing();
+                let found = match seen.0.remove(id) {
+                    Some(seen) if seen.version == same => Some(seen),
+                    _ => zone.signature_times(now).map(|times| Seen {
+                        version: same.clone(),
+                        times,
+                        peak: policy.and_then(|policy| zone.peak_in_a_rollover(policy.denial())),
+                    }),
                 };
-                if let Some(times) = times {
-                    looked.insert(id.clone(), (same.clone(), times));
-                }
+                let times = found.as_ref().map(|seen| seen.times);
+                looked.extend(found.map(|seen| (id.clone(), seen)));
                 let state = RenewalState {
                     zone: same,
                     is_free: is_free(zone, facts.as_deref()),
@@ -193,17 +245,30 @@ impl SigningHandle<'_> {
                         .and_then(|facts| facts.served_key(zone.apex())),
                     is_lost: lost.contains(id),
                 };
+                let days = policy.and_then(|policy| SignatureDays::new(policy.signature_days()));
+                let half = (times.zip(days)).map(|(times, days)| days.due_at(times.earliest_end));
                 Renewal {
                     zone: id.clone(),
-                    due: due(zone, &state, times, now),
+                    due: due(&state, times, half, now),
                     ends: times.map(|times| times.earliest_end),
-                    long_expire: (zone.overrides().signing()).and_then(|policy| {
+                    serial: times.map(|_| zone.served_soa().serial.value()),
+                    newest_inception: times.map(|times| times.newest_inception),
+                    half,
+                    rollover: None,
+                    long_expire: policy.and_then(|policy| {
                         LongExpire::of(zone.soa().expire, policy.signature_days())
                     }),
                     state,
                 }
             })
             .collect();
+        let peak = |zone: &Zone| looked.get(zone.id()).and_then(|seen| seen.peak);
+        let past: BTreeMap<ZoneId, usize> =
+            published.zones.rollover_peaks(peak).into_iter().collect();
+        for renewal in &mut renewals {
+            let records = past.get(&renewal.zone);
+            renewal.rollover = records.map(|records| (*records, MAX_SET_RECORDS));
+        }
         seen.0 = looked;
         renewals
     }
@@ -275,19 +340,17 @@ fn is_free(zone: &Zone, facts: Option<&Protected>) -> bool {
 }
 
 fn due(
-    zone: &Zone,
     state: &RenewalState,
     times: Option<SignatureTimes>,
+    half: Option<SystemTime>,
     now: SystemTime,
 ) -> RenewalDue {
     if !state.is_free {
         return RenewalDue::Never;
     }
-    let days =
-        (zone.overrides().signing()).and_then(|policy| SignatureDays::new(policy.signature_days()));
-    match (times, days) {
-        (Some(times), Some(days)) if !state.is_lost && times.newest_inception <= now => {
-            RenewalDue::At(days.due_at(times.earliest_end))
+    match (times, half) {
+        (Some(times), Some(half)) if !state.is_lost && times.newest_inception <= now => {
+            RenewalDue::At(half)
         }
         _ => RenewalDue::Now,
     }

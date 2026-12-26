@@ -3908,7 +3908,12 @@ async fn run(
         Arc::clone(&expiry_report),
     ));
     // The signatures of the zones, on the same clock.
-    let resigning = resign::start(Arc::clone(manager), live, Arc::clone(&zone_clock.shared));
+    let resigning = resign::start(
+        Arc::clone(manager),
+        live,
+        Arc::clone(&zone_clock.shared),
+        Arc::default(),
+    );
 
     let snapshot = live.snapshot();
     let listen = snapshot

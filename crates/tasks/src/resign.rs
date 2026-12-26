@@ -6,18 +6,21 @@
 //! again after each zone. It also ends what a renewal left open, and frees the large versions that a
 //! new one replaced. All of that is on the blocking pool, and its state is in memory alone.
 
+mod report;
 mod schedule;
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use arc_swap::ArcSwap;
 use config::{ConfigManager, Renewal, RenewalState, Renewed, SeenVersions, TryAgain};
-use tadoru_core::UnixSeconds;
+use tadoru_core::{RenewalFault, SigningReport, UnixSeconds};
 use tokio::sync::watch;
 use tokio::time::Instant;
 use zone::ZoneId;
 use zone_store::zone_clock::{Ask, SharedClock};
 
+use report::Watch;
 use schedule::{HOUR, LongExpires, MINUTE, Outcome, Schedule};
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
@@ -93,19 +96,25 @@ pub struct Resigning {
     task: tokio::task::JoinHandle<()>,
 }
 
-/// Start the task on the runtime of the caller.
+/// Start the task on the runtime of the caller. It publishes what it knows in `report`.
 pub fn start(
     manager: Arc<ConfigManager>,
     live: &settings::Live,
     clock: Arc<SharedClock>,
+    report: Arc<ArcSwap<SigningReport>>,
 ) -> Resigning {
     let wakes = Wakes::new(clock.changes(), clock.gate_changes(), live.zones_changed());
-    started(Server { manager, clock }, wakes)
+    started(Server { manager, clock }, wakes, report)
 }
 
-fn started(signer: impl Signer, wakes: Wakes) -> Resigning {
+fn started(signer: impl Signer, wakes: Wakes, report: Arc<ArcSwap<SigningReport>>) -> Resigning {
     let (stop, stopped) = watch::channel(false);
-    let task = tokio::spawn(run(Arc::new(signer), wakes, stopped));
+    // Made before the spawn, so an abort before the first poll of the task still publishes its end.
+    let mut watch = Watch::new(report);
+    let task = tokio::spawn(async move {
+        run(Arc::new(signer), wakes, stopped, &mut watch).await;
+        watch.stop();
+    });
     Resigning { stop, task }
 }
 
@@ -253,7 +262,12 @@ fn look<S: Signer>(
 }
 
 /// The loop of the task, until `stop` says so or its sender goes.
-async fn run<S: Signer>(signer: Arc<S>, mut wakes: Wakes, mut stop: watch::Receiver<bool>) {
+async fn run<S: Signer>(
+    signer: Arc<S>,
+    mut wakes: Wakes,
+    mut stop: watch::Receiver<bool>,
+    watch: &mut Watch,
+) {
     let mut schedule = Schedule::default();
     let mut long_expires = LongExpires::default();
     let mut seen = SeenVersions::default();
@@ -278,6 +292,7 @@ async fn run<S: Signer>(signer: Arc<S>, mut wakes: Wakes, mut stop: watch::Recei
                     "a look at the signatures of the zones panicked, and the next one comes in a \
                      minute"
                 );
+                watch.publish_blind();
                 // The clock can have moved for a zone that waits for it.
                 wakes.seen = None;
                 let again = tokio::time::sleep(MINUTE);
@@ -305,6 +320,7 @@ async fn run<S: Signer>(signer: Arc<S>, mut wakes: Wakes, mut stop: watch::Recei
         }
         let at = looked.at;
         schedule.refresh(looked.renewals, looked.allows, (looked.now, at));
+        watch.publish(schedule.report(), looked.now);
         let Some(zone) = schedule.first_due(at) else {
             let mut until = at + HOUR;
             for sooner in [schedule.next_wake(), settle_at].into_iter().flatten() {
@@ -322,16 +338,22 @@ async fn run<S: Signer>(signer: Arc<S>, mut wakes: Wakes, mut stop: watch::Recei
         if *stop.borrow() {
             return;
         }
-        let (outcome, why) = match renewed {
+        let Ended {
+            outcome,
+            result,
+            why,
+        } = match renewed {
             Ok(renewed) => outcome_of(renewed),
             Err(error) => {
                 let why = format!("it panicked: {}", crate::ended(&error));
-                (Outcome::Later, Some(why))
+                Ended::fault(Outcome::Later, RenewalFault::Other, why)
             }
         };
-        if schedule.record(&zone, outcome, why.as_deref(), Instant::now())
-            && let Some(why) = why
-        {
+        report::count(result.unwrap_or_else(RenewalFault::as_str));
+        let is_said = schedule.record(&zone, outcome, why.as_deref(), Instant::now());
+        // The next round looks at once, and its report has this.
+        schedule.fault(&zone, result.err());
+        if is_said && let Some(why) = why {
             tracing::warn!(
                 target: TARGET,
                 zone = zone.as_str(),
@@ -342,28 +364,58 @@ async fn run<S: Signer>(signer: Arc<S>, mut wakes: Wakes, mut stop: watch::Recei
     }
 }
 
-/// When the next try comes, with why this one gave no version.
-fn outcome_of(renewed: Renewed) -> (Outcome, Option<String>) {
+/// How a try ended.
+struct Ended {
+    /// When the next try comes.
+    outcome: Outcome,
+    /// The word of its signatures, or why it gave none.
+    result: Result<&'static str, RenewalFault>,
+    /// The reason for the log.
+    why: Option<String>,
+}
+
+impl Ended {
+    fn done(word: &'static str) -> Self {
+        Self {
+            outcome: Outcome::Done,
+            result: Ok(word),
+            why: None,
+        }
+    }
+
+    fn fault(outcome: Outcome, fault: RenewalFault, why: impl Into<String>) -> Self {
+        Self {
+            outcome,
+            result: Err(fault),
+            why: Some(why.into()),
+        }
+    }
+}
+
+fn outcome_of(renewed: Renewed) -> Ended {
     match renewed {
-        Renewed::Same | Renewed::Moved { .. } => (Outcome::Done, None),
+        Renewed::Same => Ended::done("same"),
+        Renewed::Moved { .. } => Ended::done("new"),
         Renewed::Refused(why) => {
             let outcome = match why.try_again() {
                 TryAgain::AtTheClock => Outcome::AtTheClock,
                 TryAgain::AtAChange => Outcome::AtAChange,
                 TryAgain::Later => Outcome::Later,
             };
-            (outcome, Some(why.to_string()))
+            Ended::fault(outcome, why.fault(), why.to_string())
         }
-        Renewed::Waits(why) => (Outcome::Later, Some(why)),
-        Renewed::Busy => {
-            let why = "too many changes wait for a signature, or the zone changed in each run";
-            (Outcome::Busy, Some(why.to_owned()))
-        }
+        Renewed::Waits(why) => Ended::fault(Outcome::Later, RenewalFault::Disk, why),
+        Renewed::Busy => Ended::fault(
+            Outcome::Busy,
+            RenewalFault::Busy,
+            "too many changes wait for a signature, or the zone changed in each run",
+        ),
         // The mark of the lost file is a new state, so the first such try is followed by one now.
-        Renewed::Lost => {
-            let why = "the file of the new version was lost before the version was served";
-            (Outcome::Later, Some(why.to_owned()))
-        }
+        Renewed::Lost => Ended::fault(
+            Outcome::Later,
+            RenewalFault::FileLost,
+            "the file of the new version was lost before the version was served",
+        ),
     }
 }
 

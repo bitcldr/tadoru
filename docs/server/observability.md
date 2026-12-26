@@ -1094,6 +1094,47 @@ in `dns_ledger_prune_failures_total`. While the batches fail, the server logs on
 commits starts the hour again, also when it changed no row.
 [A ledger that keeps growing](troubleshooting.md#a-ledger-that-keeps-growing) says what to do.
 
+### The signatures of your zones
+
+A zone with `enabled = true` in `[signing]` gets new signatures from a task of the server. The task
+makes them when half of `signature_days` is over. [This release signs no
+zone](configuration.md#signing-signing), so the counts of the zones are 0 in it.
+
+| Metric                            | Type    | Labels   | What it counts                                                    |
+| --------------------------------- | ------- | -------- | ----------------------------------------------------------------- |
+| `dns_zone_signing_zones`          | gauge   | `state`  | The zones that the server is to sign, by state: `fresh`, `failing`, `ended`, `future` or `unserved` |
+| `dns_zone_signing_first_end_timestamp_seconds` | gauge | | When the first signature of all these zones ends, as Unix time in seconds |
+| `dns_zone_signing_task_running`   | gauge   |          | 1 while the task runs, and 0 after its end |
+| `dns_zone_signing_renewals_total` | counter | `result` | Tries of the task to give a zone new signatures: `new`, `same` where the old ones stay, or why it made none: `clock`, `no-key`, `key-unreadable`, `key-changed`, `no-room`, `disk`, `not-settled`, `busy`, `file-lost` or `other` |
+
+A zone is in one state at a time:
+
+- `fresh`: its signatures hold, and the next ones are not late.
+- `failing`: it has no new signatures 1 hour after they were due. The old ones still hold. With less
+  than 3 days left, a zone is in this state as soon as it is late.
+- `ended`: a signature of it ended, so a resolver that validates refuses its answers.
+- `future`: a signature of it begins later than now, so the clock of the server is behind, or it was
+  ahead.
+- `unserved`: it serves no signed version, because it is stopped or waits for its first signature.
+
+The task sets these gauges at each look. It looks at least once an hour, after each try, and after
+each change of a zone. No label names a zone. The log names it, with the reason:
+`a zone has no new signatures yet, and a later try follows`.
+
+Alert on these conditions:
+
+```text
+dns_zone_signing_task_running == 0
+dns_zone_signing_zones{state=~"failing|ended|future"} > 0
+(dns_zone_signing_first_end_timestamp_seconds > 0) - time() < 5 * 86400
+```
+
+- The first one says that no zone gets new signatures until a restart of the server. The gauge
+  `dns_zone_signing_zones` then keeps its last values, so do not read it.
+- The third one also works after the end of the task. Keep the part `> 0`. The gauge has no value
+  before the first signed version. It reads 0 when no signed version is left, because the exporter
+  removes no series.
+
 ### The serial witness
 
 The serial witness, the part `serials` of `state.sqlite`, holds the first and the last serial that the

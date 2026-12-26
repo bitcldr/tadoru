@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 
 use config::{LongExpire, NotRenewed, RenewalDue};
-use tadoru_core::Clock;
+use tadoru_core::{Clock, SigningTask, SigningTrouble, ZoneSigningReport};
 use zone_store::zone_clock::NoSigning;
 
 use super::*;
@@ -51,6 +51,8 @@ struct Hands {
     is_open: Mutex<bool>,
     settled: Mutex<Vec<Duration>>,
     looks: AtomicUsize,
+    /// Each look panics.
+    is_broken: Mutex<bool>,
 }
 
 impl Hands {
@@ -97,6 +99,8 @@ impl Signer for FakeServer {
 
     fn renewals(&self, _: &mut SeenVersions, _: SystemTime) -> Vec<Renewal<u32>> {
         self.0.looks.fetch_add(1, Ordering::SeqCst);
+        let is_broken = *self.0.is_broken.lock().unwrap();
+        assert!(!is_broken, "the test asks for this panic");
         let zones = self.0.zones.lock().unwrap();
         let wall = |after: Duration| SystemTime::UNIX_EPOCH + T0 + after;
         zones
@@ -110,6 +114,10 @@ impl Signer for FakeServer {
                     (Some(due), Some(_)) => RenewalDue::At(wall(due)),
                 },
                 ends: fake.ends.map(wall),
+                serial: fake.ends.map(|_| fake.state),
+                newest_inception: fake.ends.map(|_| SystemTime::UNIX_EPOCH),
+                half: fake.ends.and(fake.due).map(wall),
+                rollover: None,
                 long_expire: None,
             })
             .collect()
@@ -158,9 +166,14 @@ struct Case {
     gate: watch::Sender<u64>,
     zones: watch::Sender<u64>,
     task: Option<Resigning>,
+    report: Arc<ArcSwap<SigningReport>>,
 }
 
 impl Case {
+    fn reported(&self, name: &str) -> ZoneSigningReport {
+        self.report.load().zones[name].clone()
+    }
+
     /// Whether `is_so` holds within `seconds` of the paused clock, which this moves second by second
     /// while a call is on the blocking pool.
     async fn is_so_within(&self, seconds: u32, is_so: impl Fn() -> bool) -> bool {
@@ -196,11 +209,13 @@ impl Case {
                 is_open: Mutex::default(),
                 settled: Mutex::default(),
                 looks: AtomicUsize::new(0),
+                is_broken: Mutex::default(),
             }),
             clock: counts(),
             gate: counts(),
             zones: counts(),
             task: None,
+            report: Arc::default(),
         }
     }
 
@@ -210,12 +225,15 @@ impl Case {
             self.gate.subscribe(),
             self.zones.subscribe(),
         );
-        self.task = Some(started(FakeServer(Arc::clone(&self.hands)), wakes));
+        let report = Arc::clone(&self.report);
+        self.task = Some(started(FakeServer(Arc::clone(&self.hands)), wakes, report));
         self
     }
 
     fn answers(&self, answer: impl FnMut(&Hands, &ZoneId) -> Renewed + Send + 'static) {
-        *self.hands.answer.lock().unwrap() = Some(Box::new(answer));
+        // One that panicked left the lock poisoned.
+        let held = self.hands.answer.lock();
+        *held.unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Box::new(answer));
     }
 
     /// Let the time of the test go on to `after` the start.
@@ -225,6 +243,21 @@ impl Case {
 
     async fn stop(mut self) {
         self.task.take().unwrap().stop().await;
+    }
+}
+
+/// A zone that serves no version and is not due.
+fn renewal_of(zone: &str, state: u32) -> Renewal<u32> {
+    Renewal {
+        zone: id(zone),
+        state,
+        due: RenewalDue::Never,
+        ends: None,
+        serial: None,
+        newest_inception: None,
+        half: None,
+        rollover: None,
+        long_expire: None,
     }
 }
 
@@ -561,11 +594,8 @@ fn a_reason_is_said_once_a_day() {
     let start = Instant::now();
     let zone = id("own");
     let renewal = Renewal {
-        zone: zone.clone(),
-        state: 1,
         due: RenewalDue::Now,
-        ends: None,
-        long_expire: None,
+        ..renewal_of(zone.as_str(), 1)
     };
     schedule.refresh(vec![renewal], false, (SystemTime::UNIX_EPOCH + T0, start));
     let later = Outcome::Later;
@@ -589,11 +619,8 @@ fn a_reason_is_said_once_a_day() {
 #[test]
 fn a_long_expire_is_said_at_each_change() {
     let renewal = |zone: &str, long: Option<(u32, u32)>| Renewal {
-        zone: id(zone),
-        state: 1,
-        due: RenewalDue::Never,
-        ends: None,
         long_expire: long.map(|(expire, at_most)| LongExpire { expire, at_most }),
+        ..renewal_of(zone, 1)
     };
     let mut said = LongExpires::default();
     for (case, own, is_said) in [
@@ -633,3 +660,5 @@ async fn a_steady_flow_puts_no_look_off() {
     assert!((8..=13).contains(&looks), "{looks}");
     case.stop().await;
 }
+
+mod reports;
