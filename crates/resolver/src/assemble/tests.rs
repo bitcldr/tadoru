@@ -1876,3 +1876,33 @@ mod aggressive {
         assert!(with("a.nx.example.com", later).is_some(), "an anchor below");
     }
 }
+
+/// A failure entry of an answer that failed validation gives each authority record the time that
+/// the entry has left, and a record with less of its own keeps it. The entry lives 30 seconds and
+/// is read after 10, so the TTL of the entry alone and that of the record alone both show.
+#[test]
+fn a_bogus_entry_caps_the_ttl_of_its_authority_records_at_its_own_time() {
+    let cache = cache();
+    let now = Instant::now();
+    let bad = tadoru_core::BadAnswer {
+        rcode: Rcode::NXDOMAIN,
+        answers: Vec::new(),
+        authorities: vec![soa_record(300), address(CDN, 7, 5)],
+        proofs: None,
+    };
+    let asked = question(CDN, RecordType::A);
+    assert!(cache.fail_bogus(
+        Generation::INITIAL,
+        &asked,
+        bad,
+        tadoru_core::Fault::Signature,
+        Ttl::new(30).unwrap(),
+        now
+    ));
+    let later = now + Duration::from_secs(10);
+    let failure =
+        assemble(&cache, &asked, Generation::INITIAL, None, None, later).expect("the failure");
+    let held = failure.held.expect("what a client with CD set reads");
+    let ttls: Vec<u32> = held.authorities.iter().map(|r| r.ttl.seconds()).collect();
+    assert_eq!(ttls, [20, 5]);
+}

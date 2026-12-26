@@ -387,6 +387,58 @@ async fn a_slow_validation_comes_off_a_held_proof_one_time() {
     );
 }
 
+/// The proof of an alias that nobody judged Secure comes from the authority section, and the wait
+/// for the validation does not come off it in the failure entry: the entry holds it with the TTL
+/// that it had when the reply arrived, however long the validation took.
+#[tokio::test]
+async fn a_slow_validation_leaves_the_held_proof_its_ttl_from_the_arrival() {
+    let mut forwarded = Forwarded::new();
+    forwarded.proof = 5;
+    // Signed by another key, so the alias fails.
+    let other = Signed::around_now("corp.test");
+    let records = made_for(&other, ALIAS, FAR, 300);
+    forwarded.answer(&forwarded.dc, records);
+    let address = forwarded.root.sign(vec![record(FAR, RData::A(GOOD))]);
+    forwarded.public.put(address);
+    let service = forwarded.service().await;
+    let (arrived, release) = forwarded.dc.hold("corp.test");
+    let asked = service.clone();
+    let refused = tokio::spawn(async move { answer_from(&asked, &query()).await.rcode() });
+    tokio::time::timeout(Duration::from_secs(5), arrived.notified())
+        .await
+        .expect("the server hears the question for the keys");
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    release.send(true).expect("the server waits");
+    assert_eq!(refused.await.expect("a reply"), Rcode::SERVFAIL);
+    let stored = held_proof_ttls(&service);
+    assert!(
+        !stored.is_empty() && stored.iter().all(|ttl| ttl.seconds() == 5),
+        "{stored:?}"
+    );
+}
+
+/// The TTL of each proof record that the failure entry of [`query`] holds, as it is stored.
+fn held_proof_ttls(service: &DnsService) -> Vec<Ttl> {
+    let policy = service.inner.policy.load_full();
+    let question = Message::parse(&query()).expect("a query").questions[0]
+        .clone()
+        .into_owned();
+    let clock = crate::stop::Clock::new();
+    let crate::route::Route::Forwarded(forwarder) = policy.route(&question, false, &clock) else {
+        panic!("the forward covers the name");
+    };
+    let partition = forwarder.partition(policy.cache_generation);
+    let key = tadoru_core::CacheKey::borrowing(&question.name, question.qclass, &partition);
+    let now = std::time::Instant::now();
+    let hit = service.inner.cache.get(&key, question.qtype, now);
+    let Some(tadoru_core::Value::Bogus(bad)) = hit.map(|hit| hit.value) else {
+        panic!("a failure entry of an answer that failed validation");
+    };
+    let proofs = bad.proofs.expect("the proofs of the alias");
+    let added = proofs.additions(&[]).expect("one version of each set");
+    added.records.iter().map(|record| record.ttl).collect()
+}
+
 /// The alias of the wildcard to a name that does not exist, with a reply whose one authority
 /// section proves both.
 fn alias_to_no_name(forwarded: &Forwarded, third: RecordType) {
