@@ -465,6 +465,7 @@ pub mod catalog_sync;
 mod check_hook_tests;
 pub mod convert;
 pub mod copies;
+mod damaged_kind;
 mod downgrade;
 mod echo;
 mod escapes;

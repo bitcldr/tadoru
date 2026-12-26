@@ -9,6 +9,8 @@ mod convert;
 mod convert_secondary;
 mod cut_frames;
 mod cuts;
+#[cfg(debug_assertions)]
+mod damaged_kind;
 mod expiry_key;
 mod first_journal;
 mod freezes;

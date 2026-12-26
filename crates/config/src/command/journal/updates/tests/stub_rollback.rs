@@ -341,7 +341,7 @@ fn plant(dir: &tempfile::TempDir, revision: u64, entry: Entry) -> impl FnOnce() 
 /// A rollback that makes a zone over a frozen journal, where the running generation directory
 /// holds something at the place of the zone that its record does not name, is refused: that zone
 /// can run. A `zone.toml` there is a zone that does not read, which can be a stub, so the trace of
-/// the journal refuses it with the words of a stub, in the process, before the replay of a start
+/// the journal refuses it with the words of a zone that nothing tells, in the process, before the replay of a start
 /// and after it. A link at the place of the zone that points to nothing is a zone that runs, and so
 /// is a link in place of `zones`, where the look fails. The freeze refuses both before the replay,
 /// where the journal says that the zone is frozen, with words that name the entry and no thaw.
@@ -388,9 +388,8 @@ fn a_rollback_over_an_entry_of_the_running_directory_is_refused() {
                     };
                     let words = error.to_string();
                     assert!(
-                        words.contains("this stub holds the journal of a primary zone")
-                            && words
-                                .contains("its zone.toml of the running revision does not read"),
+                        words.contains("its zone.toml of the running revision does not read")
+                            && words.contains("names no such zone"),
                         "{case}: {words}"
                     );
                 }
@@ -743,7 +742,7 @@ fn a_blind_rollback_over_a_zone_with_no_metadata_is_refused() {
     .unwrap_err()
     .to_string();
     assert!(
-        words.contains("this stub holds the journal of a primary zone"),
+        words.contains("this zone can be a stub, and it holds the journal of a primary zone"),
         "{words}"
     );
     assert!(words.contains("holds no zone.toml"), "{words}");

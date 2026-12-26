@@ -1565,7 +1565,8 @@ with the server stopped by a rollback to a revision that does not hold it, then 
 rollback makes the zone again,
 and a primary made over a journal that ends in a freeze is published frozen. Where the record of the
 running revision cannot be read, the words say `nothing proves that this rollback leaves it`, and
-the way out is the same. A rollback that removes the stub, or leaves it as it is, goes through.
+the way out is the same. A zone whose `zone.toml` does not read either is then named with `this zone
+can be a stub`. A rollback that removes the stub, or leaves it as it is, goes through.
 
 The rollback that makes the primary again goes through with the server stopped too. Where its
 journal ends in a freeze, its files do not come back to the configuration root: write them in
@@ -4736,6 +4737,28 @@ Through the API the answer is a `422`, with the `type` `invalid-configuration`.
 | `is a symbolic link`                                       | The directory of revision N under `generations/` is a symbolic link. The server reads only a directory that it wrote, and it does not follow the link. Put the directory back, or choose another revision                                                              |
 | `Revision N was recorded with the file`                    | An older build wrote revision N with a file under a name that the config root skips, such as `.notes`. No rollback can put that file back. Choose another revision                                                                                                     |
 | An error that reads `generations/N` and finds no directory | The server keeps only the 10 configurations before the one that runs, and it deleted the older ones                                                                                                                                                                    |
+
+A rollback can also meet a zone with a journal whose `zone.toml` in the running revision is damaged.
+It goes through where the zone is a primary by the records of the kept revisions. Where nothing tells
+that, it is refused with `No kept revision tells whether the zone is a primary or a stub`. The
+refusal names two ways out:
+
+- Put the right file back at the path that the refusal names, then roll back again. The refusal also
+  gives the SHA-256 of that file.
+- Roll back first to a revision that does not hold the zone, then roll back to the revision that you
+  want. The journal stays. The first rollback makes one more revision, and the server keeps 10 before
+  the one that runs. If the revision that you want is the oldest one that is kept, the first rollback
+  deletes it. Put the file back instead.
+
+Where nothing tells the kind of the zone and its journal ends in a freeze, a rollback that drops the
+zone is refused too. So the refusal names the file alone. Put the right file back, then roll back
+again. The next refusal knows the kind of the zone:
+
+- For a primary, it names the thaw. Run `tadoru zone thaw <zone-id>`, and roll back.
+- For a stub, it names the deletion of the stub. A rollback that drops the stub then goes through.
+
+Where the zone is a primary by the kept revisions and is frozen, the refusal names the file and the
+thaw. Put the right file back first, because a thaw reads it too.
 
 `GET /api/revisions` says which revisions a rollback can reach: the rows with `restorable` set to
 `true`. Choose one of them. `GET /api/revisions/N/difference` then says what the rollback changes:

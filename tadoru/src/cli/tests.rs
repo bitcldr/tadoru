@@ -297,6 +297,9 @@ mod restore_unjudged;
 /// run.
 #[cfg(target_os = "linux")]
 mod restore_witness;
+/// A rollback with the server stopped over a damaged `zone.toml` of the running revision.
+#[cfg(target_os = "linux")]
+mod rollback_damaged;
 /// `config rollback` with the server stopped, over the first updates of a zone.
 #[cfg(target_os = "linux")]
 mod rollback_serials;

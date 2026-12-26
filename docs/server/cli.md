@@ -412,6 +412,12 @@ stub, or leaves it as it is, goes through. Delete the stub with `tadoru zone del
 server runs. Or, with the server stopped, roll back first to a revision that does not hold the stub.
 Then roll back: the rollback makes the zone again.
 
+A damaged `zone.toml` of the running revision does not stop such a rollback for a primary zone. The
+rollback learns from the records of the kept revisions that the zone is a primary, and the journal
+of the zone stays. Where nothing tells whether the zone is a primary or a stub, the rollback is
+refused, and the refusal names the ways out, as [A rollback that is
+refused](troubleshooting.md#a-rollback-that-is-refused) says.
+
 A rollback that makes a primary zone again over a journal that ends in a freeze goes through, with
 the server running or stopped, as a command that makes a zone does. The primary is published
 frozen. Its files do not come back to the configuration root, so write them in `zones/<zone-id>/`,

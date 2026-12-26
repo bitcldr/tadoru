@@ -171,10 +171,10 @@ fn a_start_settles_no_row_of_a_zone_whose_file_does_not_read() {
 }
 
 /// A `zone.toml` that is damaged in each generation of a server that signs nothing keeps no waiting
-/// thaw from the start, so no thaw stands in the way of a rollback. The rule for a stub over a
-/// journal then answers it, as before. Once the file is repaired, the server takes changes again.
-/// At a name that was served signed, or that is held, the thaw waits, and the refusal says why and
-/// names no restart.
+/// thaw from the start, so no thaw stands in the way of a rollback. The record of the running
+/// revision says that the zone is a primary, so the rollback lands and the server takes changes.
+/// At a name that was served signed, or that is held, the thaw waits, and the refusal says why,
+/// names no restart and writes nothing.
 /// Breaks: a bar with nothing protected. A hold that does not protect the name.
 #[test]
 fn a_damaged_file_leaves_the_way_out_of_an_unsigned_server() {
@@ -211,19 +211,26 @@ fn a_damaged_file_leaves_the_way_out_of_an_unsigned_server() {
         for (file, octets) in good {
             std::fs::write(file, octets).unwrap();
         }
+        let before = left(&dir);
         let manager = reopened(&dir);
         assert_eq!(manager.zones().waiting_thaw().unwrap().is_some(), signed);
         let back = crate::command::Payload::Rollback { to: first };
-        let refused = manager
-            .submit(crate::command::tests::command("back", back), start)
-            .unwrap_err()
-            .to_string();
-        assert!(refused.contains(cause.unwrap_or_default()), "{refused}");
-        // The words of the rule for a stub over a journal, which refuses this rollback too.
-        let stub = "this stub holds the journal of a primary zone";
-        assert_eq!(refused.contains(stub), !signed, "{refused}");
-        assert!(!refused.contains("Restart the server"), "{refused}");
+        let octets_before = std::fs::read(journal(&dir)).unwrap();
+        let answer = manager.submit(crate::command::tests::command("back", back), start);
+        assert_eq!(std::fs::read(journal(&dir)).unwrap(), octets_before);
+        let now = manager.generations.current().unwrap().unwrap();
         drop(manager);
+        match cause {
+            None => assert_eq!(answer.unwrap().revision, now),
+            Some(cause) => {
+                let refused = answer.unwrap_err().to_string();
+                assert!(refused.contains(cause), "{refused}");
+                assert!(!refused.contains("Restart the server"), "{refused}");
+                // The refusal wrote nothing.
+                assert_eq!(now, running);
+                assert_eq!(left(&dir), before);
+            }
+        }
         std::fs::write(file, octets).unwrap();
         let (manager, _live, _replayed) = restarted_with(&dir, |_| {});
         let later = manager.submit(crate::command::tests::command("later", note()), start);

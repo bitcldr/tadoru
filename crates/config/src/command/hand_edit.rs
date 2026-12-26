@@ -9,6 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
+use super::damaged_kind::{Told, frozen_unread};
 use super::stopped::remake::Work;
 use super::stub_trace::{made_again, stub_with_journal};
 use super::zone_files::freeze::Held;
@@ -585,6 +586,8 @@ impl ConfigManager {
     /// A stub of the running generation comes first: a rollback that drops it passes, and
     /// one that changes it, or turns it into a primary, is refused where a journal left a trace
     /// under its id. With no `parent`, a stub of the running directory with a trace refuses it.
+    /// Where the `zone.toml` of the running generation does not read, the proofs of
+    /// [`ConfigManager::kind_told`] say whether the zone is a stub.
     ///
     /// A zone that the rollback makes, which neither the record of `parent` nor its directory
     /// holds, is made over its journal as a command that makes a zone is: a journal that ends in a
@@ -654,18 +657,24 @@ impl ConfigManager {
                 };
                 if let Some(trace) = self.journal_trace(id) {
                     let trace = trace.words();
-                    let how = match kind {
-                        Running::Unread(why) => format!(
-                            "its zone.toml of the running revision does not read ({why}), and the \
-                             record of that revision cannot be read, so nothing proves that this \
-                             rollback leaves it"
+                    let (what, how) = match kind {
+                        Running::Unread(why) => (
+                            CAN_BE_A_STUB,
+                            format!(
+                                "its zone.toml of the running revision does not read ({why}), and \
+                                 the record of that revision cannot be read, so nothing proves \
+                                 that this rollback leaves it"
+                            ),
                         ),
-                        _ => String::from(
-                            "the record of the running revision cannot be read, so nothing proves \
-                             that this rollback leaves it",
+                        _ => (
+                            A_STUB,
+                            String::from(
+                                "the record of the running revision cannot be read, so nothing \
+                                 proves that this rollback leaves it",
+                            ),
                         ),
                     };
-                    return Err(refusal(self, id, &rolled_back_stub(id, &how, trace)));
+                    return Err(refusal(self, id, &rolled_back_stub(id, what, &how, trace)));
                 }
             }
             for id in ids {
@@ -736,33 +745,50 @@ impl ConfigManager {
         }
         for id in ids {
             let kind = self.kind_in(parent, &id);
+            let mut told = Told::Primary;
+            let meta = Path::new(crate::ZONES_DIR)
+                .join(id.as_str())
+                .join(settings::zones::META);
             match &kind {
                 // A stub of the running generation: a rollback that drops it passes and keeps its
                 // journal, as its deletion does, and any other change of it meets the traces of a
                 // journal first, so no freeze of a stub names a thaw, which takes no stub.
                 Running::Stub => {
-                    let meta = Path::new(crate::ZONES_DIR)
-                        .join(id.as_str())
-                        .join(settings::zones::META);
                     if !files.contains_key(&meta) {
                         continue;
                     }
                     if let Some(trace) = self.journal_trace(&id) {
                         let how = "this rollback changes it";
                         let trace = trace.words();
-                        return Err(refusal(self, &id, &rolled_back_stub(&id, how, trace)));
+                        return Err(refusal(
+                            self,
+                            &id,
+                            &rolled_back_stub(&id, A_STUB, how, trace),
+                        ));
                     }
                 }
-                // A zone whose `zone.toml` of the running generation does not read can be a stub,
-                // so a trace refuses any change of it, its drop included.
+                // A zone whose `zone.toml` of the running generation does not read can be a stub.
+                // What else says its kind decides, and with a trace and no answer only its drop
+                // passes, which keeps the journal of either kind. A freeze is still checked below
+                // for a zone that nothing says is a stub.
                 Running::Unread(why) => {
-                    if let Some(trace) = self.journal_trace(&id) {
-                        let how = format!(
-                            "its zone.toml of the running revision does not read ({why}), so \
-                             nothing says that this rollback leaves no stub of it"
+                    let dropped = !files.contains_key(&meta);
+                    told = self.kind_told(parent, &id);
+                    if dropped && told == Told::Stub {
+                        continue;
+                    }
+                    if !dropped
+                        && told != Told::Primary
+                        && let Some(trace) = self.journal_trace(&id)
+                    {
+                        let problem = told.refused(
+                            parent,
+                            &id,
+                            why,
+                            trace.words(),
+                            matches!(self.files_held(&id), Held::Frozen(_)),
                         );
-                        let trace = trace.words();
-                        return Err(refusal(self, &id, &rolled_back_stub(&id, &how, trace)));
+                        return Err(refusal(self, &id, &problem));
                     }
                 }
                 Running::Primary => {}
@@ -796,14 +822,14 @@ impl ConfigManager {
                     ));
                 }
                 Held::Frozen(_) => {
-                    return Err(frozen(
-                        self,
-                        &id,
-                        &format!(
+                    let problem = match &kind {
+                        Running::Unread(why) => frozen_unread(parent, &id, why, &told),
+                        Running::Primary | Running::Stub => format!(
                             "zone {id} is frozen, and this rollback changes its files: thaw it \
                              first with tadoru zone thaw {id}, then roll back"
                         ),
-                    ));
+                    };
+                    return Err(frozen(self, &id, &problem));
                 }
                 Held::Doubted(way_out) => {
                     return Err(refusal(
@@ -1266,12 +1292,18 @@ pub(super) fn unreplayed(id: &zone::ZoneId, what: &str, why: &str) -> String {
     )
 }
 
+/// What [`rolled_back_stub`] calls a zone that is a stub.
+pub(super) const A_STUB: &str = "this stub";
+
+/// What [`rolled_back_stub`] calls a zone that nothing says is a stub or is none.
+const CAN_BE_A_STUB: &str = "this zone can be a stub, and it";
+
 /// The words of the refusal of a rollback over the stub `id`, which holds `trace` of a journal of a
-/// primary zone, where `how` says what the rollback does to it. The way out is its deletion, after
-/// which the rollback makes the zone again.
-fn rolled_back_stub(id: &zone::ZoneId, how: &str, trace: &str) -> String {
+/// primary zone, where `what` is [`A_STUB`] or [`CAN_BE_A_STUB`] and `how` says what the rollback
+/// does to it. The way out is its deletion, after which the rollback makes the zone again.
+pub(super) fn rolled_back_stub(id: &zone::ZoneId, what: &str, how: &str, trace: &str) -> String {
     format!(
-        "zone {id}: this stub holds the journal of a primary zone, and {how} (found: {trace}). \
+        "zone {id}: {what} holds the journal of a primary zone, and {how} (found: {trace}). \
          Delete the stub first, with tadoru zone delete {id} while the server runs, or with the \
          server stopped by a rollback to a revision that does not hold it, then roll back: the \
          rollback then makes the zone again. {}",
