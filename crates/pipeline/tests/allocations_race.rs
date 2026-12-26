@@ -65,6 +65,24 @@ static LATER_ONE: Count = Count::new();
 static NONE: Count = Count::new();
 static WARNINGS: Count = Count::new();
 
+/// Whether the runtime of the question has nothing to run, so it turns its I/O driver.
+static PARKED: AtomicBool = AtomicBool::new(false);
+
+/// Wait on a thread of the blocking pool until the runtime is parked, for some seconds at most.
+///
+/// The judgement of a signed reply runs on that pool, and it can end before the question waits for it
+/// or after that. The two orders have two counts. tokio keeps each closed socket in a list until the
+/// next turn of its I/O driver, which takes the list. Where the question waits first, the runtime parks
+/// and the driver turns, so the socket of the loser pays for a new list. Where the judgement ends
+/// first, no turn comes, and the count is one block less. A machine with much to do gives either order,
+/// so this holds the first one.
+fn wait_for_the_question() {
+    let limit = Instant::now() + Duration::from_secs(5);
+    while !PARKED.load(Ordering::SeqCst) && Instant::now() < limit {
+        std::thread::sleep(Duration::from_micros(50));
+    }
+}
+
 /// A counter in a static, which `metrics` takes with no allocation.
 struct Count(AtomicU64);
 
@@ -82,7 +100,8 @@ impl Count {
     }
 }
 
-/// Counts `dns_forward_races_total` by its outcome, and drops every other measurement.
+/// Counts `dns_forward_races_total` by its outcome, and drops every other measurement. The judgement
+/// counts each signature that it checked, so that counter is where the test holds it.
 struct Races([metrics::Counter; 3]);
 
 /// The counter that `metrics` holds of one [`Count`].
@@ -124,6 +143,9 @@ impl metrics::Recorder for Races {
     }
 
     fn register_counter(&self, key: &metrics::Key, _: &metrics::Metadata<'_>) -> metrics::Counter {
+        if key.name() == "dns_dnssec_crypto_calls_total" {
+            wait_for_the_question();
+        }
         if key.name() != "dns_forward_races_total" {
             return metrics::Counter::noop();
         }
@@ -366,6 +388,8 @@ fn run(case: &Case, servers: &[Server; 2], root: &Signed) -> (u64, u64) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .enable_io()
+        .on_thread_park(|| PARKED.store(true, Ordering::SeqCst))
+        .on_thread_unpark(|| PARKED.store(false, Ordering::SeqCst))
         .build()
         .expect("a runtime");
     let upstreams = servers.iter().map(|server| server.upstream.clone());
