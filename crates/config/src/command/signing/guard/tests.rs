@@ -71,7 +71,12 @@ pub(in crate::command) fn hold(dir: &tempfile::TempDir, apex: &str) {
 /// Give the zone `zone` of the set that `live` serves the policy of an empty `[signing]`, as a
 /// build that opens signing serves it.
 pub(in crate::command) fn sign_live(live: &Live, zone: &ZoneId) {
-    give_live(live, zone, Some(policy(14)));
+    sign_live_for(live, zone, 14);
+}
+
+/// [`sign_live`] with signatures of `days` days.
+pub(in crate::command) fn sign_live_for(live: &Live, zone: &ZoneId, days: u16) {
+    give_live(live, zone, Some(policy(days)));
 }
 
 fn policy(days: u16) -> zone::SigningPolicy {

@@ -181,6 +181,7 @@ crates/config/src/command/signing/owed.rs	%command	6
 crates/config/src/command/signing/owed.rs	%error	1
 crates/config/src/command/signing/owed.rs	%fault	1
 crates/config/src/command/signing/owed.rs	%zone	1
+crates/config/src/command/signing/owed.rs	.to_string()error	2
 crates/config/src/command/signing/published.rs	.to_string()error	1
 crates/config/src/command/signing/renew.rs	.to_string()error	2
 crates/config/src/command/signing/retired_keys.rs	.to_string()fault	2

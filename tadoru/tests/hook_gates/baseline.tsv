@@ -1339,7 +1339,7 @@ call	crates/config/src/command/prune/ledger_prune.rs	ledger_batch	command::prune
 call	crates/config/src/command/prune/prune_rounds.rs	batch_of	command::prune::hooks::fake_arm	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/signing/guard.rs	guard_signing	command::signing::guard::hooks::passes	not(test)
 call	crates/config/src/command/signing/guard.rs	meta_in	command::signing::guard::hooks::parent_read	not(test)
-call	crates/config/src/command/signing/guard.rs	protected	command::signing::guard::hooks::witness_looked	not(test)
+call	crates/config/src/command/signing/guard.rs	protected_if_known	command::signing::guard::hooks::witness_looked	not(test)
 call	crates/config/src/command/signing/renew.rs	rename_next	command::signing::renew::hooks::before_settle	not(test)
 call	crates/config/src/command/signing/start.rs	admit_each	command::signing::start::hooks::read_room	not(test)
 call	crates/config/src/command/signing/start.rs	header_of	command::signing::start::hooks::unread	not(test)

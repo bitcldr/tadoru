@@ -44,7 +44,8 @@ impl Locked<'_> {
     /// anything else: the open one, then each one whose end has a step left. What does not end stays
     /// with the owner, and the rest of the start leaves every staged generation as it is.
     ///
-    /// A store with no decision is one look at a list in memory.
+    /// It first deletes what a cut proof of a file system left. A store with no decision is then one
+    /// look at a list in memory.
     ///
     /// # Errors
     ///
@@ -54,6 +55,7 @@ impl Locked<'_> {
         &self,
         now: UnixSeconds,
     ) -> Result<(), CommandError> {
+        self.remove_probes();
         let Some(protected) = self.protected_names() else {
             return Ok(());
         };
@@ -101,6 +103,28 @@ impl Locked<'_> {
             next_keys::sweep(open, &facts);
         }
         Ok(())
+    }
+
+    /// Delete the files that a cut proof of the file system left in the directory of a zone, also of
+    /// one that is not signed: a proof runs before the zone has a key. They are empty and nothing
+    /// reads them, so a failure is a line of the log and stops nothing.
+    fn remove_probes(&self) {
+        match zone_store::signed_zones::remove_probes(&self.roots.state.path) {
+            Ok(failed) => {
+                for (zone, error) in failed {
+                    tracing::warn!(
+                        zone = zone.as_str(),
+                        error = error.to_string(),
+                        "the files that a proof of the file system left stay, and the next start \
+                         tries again"
+                    );
+                }
+            }
+            Err(error) => tracing::warn!(
+                error = error.to_string(),
+                "the zones were not looked at for the files that a proof of the file system left"
+            ),
+        }
     }
 
     /// Delete the prepared key file of each zone of the ended change `decision` that has another key

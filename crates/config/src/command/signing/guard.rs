@@ -161,6 +161,8 @@ pub(in crate::command) struct Protected {
     changing: BTreeSet<Vec<u8>>,
     /// The key file with which each name was last served signed, where the store knows it.
     keys: BTreeMap<Vec<u8>, KeyFileId>,
+    /// Each hold, by the name.
+    holds: BTreeMap<Vec<u8>, state::SigningHold>,
 }
 
 /// What stands at a name that the guard judges.
@@ -217,6 +219,11 @@ impl Protected {
                 .iter()
                 .filter_map(|row| Some((row.apex.clone(), KeyFileId::from_octets(row.key?))))
                 .collect(),
+            holds: rows
+                .holds
+                .iter()
+                .map(|hold| (hold.apex.clone(), hold.clone()))
+                .collect(),
         }
     }
 
@@ -268,6 +275,11 @@ impl Protected {
     /// The key file with which `name` was last served signed.
     pub(super) fn served_key(&self, name: &Name<'_>) -> Option<KeyFileId> {
         self.keys.get(&apex_key(name)).copied()
+    }
+
+    /// The hold of `name`.
+    pub(super) fn hold(&self, name: &Name<'_>) -> Option<state::SigningHold> {
+        self.holds.get(&apex_key(name)).cloned()
     }
 
     /// Whether `name` is the apex of a signed zone where `candidate` stands: the candidate has a
@@ -500,20 +512,28 @@ impl ConfigManager {
     /// its file, for a command that runs with the server stopped. A file that does not read
     /// protects none here, because the stop at the next start is the one that holds.
     pub(super) fn protected(&self) -> Arc<Protected> {
+        self.protected_if_known().unwrap_or_default()
+    }
+
+    /// [`ConfigManager::protected`], or `None` where no row of the store was read, so nothing says
+    /// which names it protects.
+    pub(super) fn protected_if_known(&self) -> Option<Arc<Protected>> {
         if let Some(held) = self.witness_lock().as_ref() {
-            return held.protected();
+            return Some(held.protected());
         }
         hooks::witness_looked();
         match state::SerialWitness::look(&self.roots.state.path) {
-            Ok(state::WitnessLook::Store { rows, .. }) => Arc::new(Protected::of(&rows.signing)),
-            Ok(_) => Arc::default(),
+            Ok(state::WitnessLook::Store { rows, .. }) => {
+                Some(Arc::new(Protected::of(&rows.signing)))
+            }
+            Ok(_) => None,
             Err(error) => {
                 let error = error.to_string();
                 tracing::warn!(
                     error,
                     "the serial witness does not say which zones this server signed"
                 );
-                Arc::default()
+                None
             }
         }
     }

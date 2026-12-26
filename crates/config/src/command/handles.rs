@@ -30,6 +30,21 @@ pub struct StoppedHandle<'a> {
     pub(in crate::command) manager: &'a ConfigManager,
 }
 
+/// The signing of the zones of a manager.
+#[derive(Clone, Copy)]
+pub struct SigningHandle<'a> {
+    pub(in crate::command) manager: &'a ConfigManager,
+}
+
+impl<'a> ZonesHandle<'a> {
+    /// The signing of the zones.
+    pub const fn signing(self) -> SigningHandle<'a> {
+        SigningHandle {
+            manager: self.manager,
+        }
+    }
+}
+
 impl ConfigManager {
     /// The zones of this manager.
     pub const fn zones(&self) -> ZonesHandle<'_> {
@@ -50,4 +65,5 @@ impl ConfigManager {
 // Each handle is one borrow, so a call through it costs what a call on the manager costs.
 const _: () = assert!(size_of::<ZonesHandle<'static>>() == size_of::<&ConfigManager>());
 const _: () = assert!(size_of::<WitnessHandle<'static>>() == size_of::<&ConfigManager>());
+const _: () = assert!(size_of::<SigningHandle<'static>>() == size_of::<&ConfigManager>());
 const _: () = assert!(size_of::<StoppedHandle<'static>>() == size_of::<&ConfigManager>());

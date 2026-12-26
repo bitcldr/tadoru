@@ -541,7 +541,7 @@ pub use crate::command::journal::updates::{
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
 pub use builders::with_key_files;
-pub use handles::{StoppedHandle, WitnessHandle, ZonesHandle};
+pub use handles::{SigningHandle, StoppedHandle, WitnessHandle, ZonesHandle};
 pub use withheld::{WithheldRows, withheld_summary};
 // The hooks that the tests of this crate name at the path of the applier.
 #[cfg(test)]
@@ -578,6 +578,7 @@ pub use seams::{
 pub use set_names::check_set_names;
 use settings::live::ZonesCommitted;
 pub use signing::renew::{NotRenewed, Renewed};
+pub use signing::show::{DsState, PublicKey, ShowError, ShownState, SignWarning, SigningShown};
 pub use signing::version::NotMade;
 pub use stopped::cut::{Cut, CutDecision};
 pub use stopped::export;
