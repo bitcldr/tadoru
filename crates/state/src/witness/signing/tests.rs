@@ -8,6 +8,7 @@ use crate::witness::{SerialWitness, WitnessRow, WitnessWrite};
 
 mod cuts;
 mod decide;
+mod looks;
 mod model;
 mod release;
 mod restore;

@@ -140,6 +140,8 @@ impl Part {
                 "signing_targets",
                 "signing_decisions",
                 "signing_waits",
+                "signing_servers",
+                "signing_parent",
                 "signing_holds",
                 "served_signed",
             ],

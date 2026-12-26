@@ -1097,6 +1097,7 @@ fn a_reason_says_what_the_store_knows() {
         apex,
         key: None,
         since: UnixSeconds::new(1),
+        ds_ready: None,
     });
     let served = reason(&rows);
     assert_eq!(word(&served), STOP_UNSIGNED);

@@ -26,6 +26,7 @@ use super::MAX_WITNESS_ROWS;
 
 mod decide;
 mod holds;
+mod looks;
 mod read;
 mod release;
 mod restore;
@@ -34,6 +35,8 @@ mod serve;
 pub use decide::Settled;
 pub(super) use decide::{not_owed, owes, reserved_rows, still_settles};
 pub use holds::{HoldCause, NewHold};
+pub(super) use looks::MIGRATION_9;
+pub use looks::{ParentLook, RunningWait, SigningParent, SigningServer};
 pub(super) use read::{check, read};
 pub use release::{ServedKey, SigningRelease};
 pub(super) use restore::restored;
@@ -45,6 +48,9 @@ pub use serve::SignedServe;
 pub const MAX_SIGNED_ROWS: usize = MAX_WITNESS_ROWS;
 /// How many waits stand: a zone has two at once at most in each step of a change of keys.
 pub const MAX_WAITS: usize = 2 * MAX_WITNESS_ROWS;
+/// How many addresses of the parent of one apex are kept, and of all of them together.
+pub const MAX_SERVERS_OF_APEX: usize = 64;
+pub const MAX_SERVER_ROWS: usize = MAX_WITNESS_ROWS;
 /// How many decisions stand, the ended ones that wait for their receipt included.
 pub const MAX_DECISIONS: usize = 1_000;
 /// How many targets all the decisions hold together: a generation can touch every zone.
@@ -198,11 +204,13 @@ pub(super) const MIGRATION_8: &str = "
 ";
 
 /// The tables of the signing with their columns, for the check of the schema at a start.
-pub(super) const SCHEMA: [(&str, &str); 6] = [
+pub(super) const SCHEMA: [(&str, &str); 8] = [
     ("store", "last_restore, signing_lost"),
     ("served_signed", read::SERVED),
     ("signing_holds", read::HOLDS),
     ("signing_waits", read::WAITS),
+    ("signing_parent", read::PARENTS),
+    ("signing_servers", read::SERVERS),
     ("signing_decisions", read::DECISIONS),
     ("signing_targets", read::TARGETS),
 ];
@@ -346,6 +354,16 @@ pub struct ServedSigned {
     /// The identity of the key file with which this node last committed a signed version, or `None`
     /// for an apex that only an archive says was served signed.
     pub key: Option<[u8; 32]>,
+    /// The key with which the first DS wait ended, and when.
+    pub ds_ready: Option<DsReady>,
+}
+
+/// That the first DS wait of an apex ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DsReady {
+    /// The SHA-256 digest of the DNSKEY data of the key.
+    pub key: [u8; 32],
+    pub at: UnixSeconds,
 }
 
 /// A hold of an apex.
@@ -376,6 +394,10 @@ pub struct SigningWait {
     /// The boot of the last proof, and the monotonic time in it.
     pub boot_id: [u8; 16],
     pub boot_ms: u64,
+    /// The number of what the wait is for, which its maker counts.
+    pub goal: u64,
+    /// The number of the writes of the row, which the store counts.
+    pub revision: u64,
 }
 
 /// What a decision is about.
@@ -593,6 +615,10 @@ pub struct SigningRows {
     pub holds: Vec<SigningHold>,
     /// Each wait, in the order of the apex.
     pub waits: Vec<SigningWait>,
+    /// What the parent of each apex showed, in the order of the apex.
+    pub parents: Vec<SigningParent>,
+    /// Each address that a parent named, in the order of the apex, the address and the port.
+    pub servers: Vec<SigningServer>,
     /// Each decision, open or ended, in the order of its command.
     pub decisions: Vec<DecisionHead>,
     /// Each apex with a target that is owed or whose cleanup is left, in order and each once.

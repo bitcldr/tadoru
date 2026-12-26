@@ -14,7 +14,7 @@ use super::decide::{self, drop_what_is_left, end, insert_head, insert_target};
 use super::{
     DecisionEnd, DecisionHead, DecisionKind, DecisionResult, HoldWord, MAX_DECISIONS,
     MAX_SIGNED_ROWS, MAX_TARGETS, Permission, RestoreId, SigningBasis, SigningHold, SigningRows,
-    StoredTarget, holds, read,
+    StoredTarget, holds, looks, read,
 };
 use crate::error::StoreError;
 use crate::witness::{Length, SerialWitness, rolled_back};
@@ -310,6 +310,33 @@ pub(in crate::witness) fn restored(
             })
             .map_err(failed)?;
     }
+    // The larger TTL and each address of either side stay. Their waits begin again, because they
+    // are of another restore.
+    for parent in archive.iter().flat_map(|archive| &archive.rows.parents) {
+        looks::parent_row(transaction, &parent.apex)?;
+        transaction
+            .prepare_cached(
+                "UPDATE signing_parent SET largest_ds_ttl =
+                     MAX(COALESCE(largest_ds_ttl, ?2), COALESCE(?2, largest_ds_ttl))
+                 WHERE apex = ?1",
+            )
+            .and_then(|mut statement| {
+                statement.execute(params![parent.apex, parent.largest_ds_ttl])
+            })
+            .map_err(failed)?;
+        let marked_here = here
+            .parents
+            .iter()
+            .any(|own| own.apex == parent.apex && own.lost.is_some());
+        if parent.lost.is_some() && !marked_here {
+            looks::set_lost(transaction, &parent.apex, parent.lost)?;
+        }
+    }
+    for server in archive.iter().flat_map(|archive| &archive.rows.servers) {
+        if !looks::sighted(transaction, &server.apex, server.server, server.wait)? {
+            looks::set_lost(transaction, &server.apex, Some(server.wait))?;
+        }
+    }
     let own = |apex: &[u8]| {
         here.served_signed
             .binary_search_by(|served| served.apex.as_slice().cmp(apex))
@@ -386,6 +413,11 @@ pub(in crate::witness) fn restored(
         }
     }
     for (what, limit, count) in [
+        (
+            "parents",
+            MAX_SIGNED_ROWS,
+            "SELECT COUNT(*) FROM signing_parent",
+        ),
         (
             "apexes served signed",
             MAX_SIGNED_ROWS,

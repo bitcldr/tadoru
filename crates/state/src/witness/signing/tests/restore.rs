@@ -115,7 +115,7 @@ fn alone(local: &SerialWitness, restore: &RestoreSigning<'_>) -> RestoredSigning
 }
 
 /// Sign `name`, which has no row, at serial 6.
-fn sign(store: &SerialWitness, name: &str) {
+pub(super) fn sign(store: &SerialWitness, name: &str) {
     let command = format!("sign-{name}");
     store
         .decides(
@@ -786,4 +786,43 @@ fn a_row_of_an_archive_brings_no_key() {
         .map(|served| served.key)
         .collect();
     assert_eq!(keys, [Some([5; 32]), None]);
+}
+
+/// Break: take the parents of one side alone, or the smaller TTL.
+#[test]
+fn a_restore_keeps_what_either_side_saw_of_the_parents() {
+    let (_dir, local) = store();
+    let (_copy_dir, copy) = store();
+    let name = apex("a.test");
+    let [one, two] = ["192.0.2.1:53", "192.0.2.2:53"].map(|at| at.parse().unwrap());
+    let begun = RunningWait {
+        restore: None,
+        proved_ms: 0,
+        boot_id: [7; 16],
+        boot_ms: 100,
+    };
+    for (store, ttl, at) in [(&local, 60, one), (&copy, 3_600, two)] {
+        sign(store, "a.test");
+        let named = [at];
+        let look = ParentLook {
+            apex: &name,
+            ds_ttl: Some(ttl),
+            named: &named,
+            begun,
+        };
+        store.saw_parent(&basis(store, AFTER), &look).unwrap();
+    }
+    let lost = apex("b.test");
+    sign(&copy, "b.test");
+    copy.keep_lost(&basis(&copy, AFTER), &lost, Some(begun))
+        .unwrap();
+    let none = |_: &[u8], _: Option<&[u8; 32]>| HoldWord::None;
+    merged(&local, &copy, &restore_of(ID, true, &none), LATER);
+    let held = rows(&local);
+    let ttls: Vec<_> = held.parents.iter().map(|row| row.largest_ds_ttl).collect();
+    assert_eq!(ttls, [Some(3_600), None]);
+    let marks: Vec<_> = held.parents.iter().map(|row| row.lost.is_some()).collect();
+    assert_eq!(marks, [false, true]);
+    let listed: Vec<_> = held.servers.iter().map(|row| row.server).collect();
+    assert_eq!(listed, [one, two]);
 }

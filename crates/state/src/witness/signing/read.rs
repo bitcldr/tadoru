@@ -6,6 +6,7 @@
 //! can be 64 MiB. [`check`] reads each target whole, for a start and for the check of a copy.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::net::{IpAddr, SocketAddr};
 
 use dns_proto::Serial;
 use rusqlite::types::{FromSql, ValueRef};
@@ -14,19 +15,23 @@ use tadoru_core::{CommandId, UnixSeconds};
 
 use super::decide::{NO_PERMISSION, parts_fit};
 use super::{
-    BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, Frames, FramesOf,
-    HoldWord, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES, MAX_PROBLEM,
-    MAX_RETIRED_NAME, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID, NewRow, Permission,
-    RestoreId, ServedSigned, SignedFact, SigningDecision, SigningHold, SigningRows, SigningTarget,
-    SigningWait, StoredTarget, TargetRow, TargetState, WaitKind,
+    BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, DsReady, Frames,
+    FramesOf, HoldWord, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES, MAX_PROBLEM,
+    MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID,
+    NewRow, Permission, RestoreId, RunningWait, ServedSigned, SignedFact, SigningDecision,
+    SigningHold, SigningParent, SigningRows, SigningServer, SigningTarget, SigningWait,
+    StoredTarget, TargetRow, TargetState, WaitKind,
 };
 use crate::error::StoreError;
 use crate::witness::{apex_text, hex, read_failed};
 
-pub(super) const SERVED: &str = "apex, name, since, key";
+pub(super) const SERVED: &str = "apex, name, since, key, ds_ready, ds_ready_at";
 pub(super) const HOLDS: &str = "apex, name, word, restore_id, since";
 pub(super) const WAITS: &str = "apex, name, kind, restore_id, key_identity, serial, needed_ms, \
-                                proved_ms, boot_id, boot_ms";
+                                proved_ms, boot_id, boot_ms, goal, revision";
+pub(super) const PARENTS: &str = "apex, name, largest_ds_ttl, lost_restore_id, lost_proved_ms, \
+                                  lost_boot_id, lost_boot_ms";
+pub(super) const SERVERS: &str = "apex, address, port, restore_id, proved_ms, boot_id, boot_ms";
 pub(super) const DECISIONS: &str = "command, kind, restore_id, revision, revision_before, \
                                     decided_at, result, problem, ended_at";
 pub(super) const TARGETS: &str = "command, apex, name, zone_id, base_serial, base_digest, \
@@ -190,6 +195,45 @@ fn every_of<T>(
     Ok(found)
 }
 
+fn parent_of(row: &Row<'_>) -> Result<SigningParent, StoreError> {
+    let (cells, apex) = Cells::of_apex(row, "signing_parent", 0)?;
+    let lost = match cells.number::<u64>(4)? {
+        Some(proved_ms) => Some(RunningWait {
+            restore: cells.restore_id(3)?,
+            proved_ms,
+            boot_id: cells.present(cells.octets(5)?)?,
+            boot_ms: cells.present(cells.number(6)?)?,
+        }),
+        None => None,
+    };
+    Ok(SigningParent {
+        apex,
+        largest_ds_ttl: cells.number(2)?,
+        lost,
+    })
+}
+
+fn server_of(row: &Row<'_>) -> Result<SigningServer, StoreError> {
+    let (cells, apex) = Cells::of_apex(row, "signing_servers", 0)?;
+    let address = cells.present(cells.blob(1, 16)?)?;
+    let address = match (<[u8; 4]>::try_from(address), <[u8; 16]>::try_from(address)) {
+        (Ok(octets), _) => IpAddr::from(octets),
+        (_, Ok(octets)) => IpAddr::from(octets),
+        _ => return Err(cells.bad("an address of another size")),
+    };
+    let port = cells.present(cells.number::<u16>(2)?)?;
+    Ok(SigningServer {
+        apex,
+        server: SocketAddr::new(address, port),
+        wait: RunningWait {
+            restore: cells.restore_id(3)?,
+            proved_ms: cells.present(cells.number(4)?)?,
+            boot_id: cells.present(cells.octets(5)?)?,
+            boot_ms: cells.present(cells.number(6)?)?,
+        },
+    })
+}
+
 /// The id of the last restore and the mark of lost facts, from the store row.
 pub(super) fn store_row(
     connection: &Connection,
@@ -234,6 +278,13 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
                 apex,
                 since: cells.time(2)?,
                 key: cells.octets(3)?,
+                ds_ready: match cells.octets(4)? {
+                    Some(key) => Some(DsReady {
+                        key,
+                        at: cells.time(5)?,
+                    }),
+                    None => None,
+                },
             })
         },
     )?;
@@ -259,8 +310,22 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
                 proved_ms: cells.present(cells.number(7)?)?,
                 boot_id: cells.present(cells.octets(8)?)?,
                 boot_ms: cells.present(cells.number(9)?)?,
+                goal: cells.present(cells.number(10)?)?,
+                revision: cells.present(cells.number(11)?)?,
             })
         },
+    )?;
+    let parents = every(
+        connection,
+        ("signing_parent", MAX_SIGNED_ROWS),
+        &format!("SELECT {PARENTS} FROM signing_parent ORDER BY apex"),
+        parent_of,
+    )?;
+    let servers = every(
+        connection,
+        ("signing_servers", MAX_SERVER_ROWS),
+        &format!("SELECT {SERVERS} FROM signing_servers ORDER BY apex, address, port"),
+        server_of,
     )?;
     let decisions = every(
         connection,
@@ -304,6 +369,8 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
             served_signed,
             holds,
             waits,
+            parents,
+            servers,
             decisions,
             open: open.into_iter().collect(),
         }),

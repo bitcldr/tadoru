@@ -81,6 +81,8 @@ impl Store {
                     "signing_targets",
                     "signing_decisions",
                     "signing_waits",
+                    "signing_parent",
+                    "signing_servers",
                     "signing_holds",
                     "served_signed",
                     "commands",

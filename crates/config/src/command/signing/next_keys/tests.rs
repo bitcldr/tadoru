@@ -25,6 +25,7 @@ impl Facts {
             apex: apex_key(&name(apex)),
             since: UnixSeconds::new(1),
             key: key.map(|key| *key.octets()),
+            ds_ready: None,
         });
         self
     }

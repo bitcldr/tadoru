@@ -830,10 +830,19 @@ fn settled(
     match target.fact {
         SignedFact::Keep => {}
         SignedFact::Set => set_served_signed(transaction, &target.apex, target.key_after, now)?,
-        SignedFact::End => done(transaction.execute(
-            "DELETE FROM served_signed WHERE apex = ?1",
-            params![target.apex],
-        ))?,
+        SignedFact::End => {
+            done(transaction.execute(
+                "DELETE FROM served_signed WHERE apex = ?1",
+                params![target.apex],
+            ))?;
+            // The parent has no DS for a zone that ends its signing, so its history is over.
+            for delete in [
+                "DELETE FROM signing_parent WHERE apex = ?1",
+                "DELETE FROM signing_servers WHERE apex = ?1",
+            ] {
+                done(transaction.execute(delete, params![target.apex]))?;
+            }
+        }
     }
     if target.ends_hold.is_some() {
         done(transaction.execute(

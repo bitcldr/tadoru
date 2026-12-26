@@ -147,7 +147,7 @@ fn older_part(connection: &Connection, path: &Path, version: u32) {
 /// the facts of the signing lost.
 #[test]
 fn every_older_version_migrates_with_its_rows_and_no_fact_of_a_signing() {
-    for version in 1..=7 {
+    for version in 1..=8 {
         let root = older_root(version);
         let mut opened = state_file::open_at_start(root.path(), &mut |_| {}).unwrap();
         let control = opened.control().unwrap();
@@ -187,9 +187,10 @@ fn every_older_version_migrates_with_its_rows_and_no_fact_of_a_signing() {
     }
 }
 
-/// The step to version 8 cut at each frame of its log: the file is whole at version 7, with none of
-/// the new tables, or whole at version 8, and its row is as it was. The next start brings it to
-/// version 8. Break: write the version in a transaction of its own.
+/// The steps after version 7 cut at each frame of their log: the file is whole at version 7, with
+/// none of the new tables, or at version 8 or 9 with all of the tables of that version, and its row
+/// is as it was. The next start brings it to version 9. Break: write the version in a transaction of
+/// its own.
 #[test]
 fn a_cut_of_the_step_leaves_a_whole_version() {
     let root = older_root(7);
@@ -216,6 +217,7 @@ fn a_cut_of_the_step_leaves_a_whole_version() {
         match version {
             7 => assert_eq!((objects, columns), (0, 0)),
             8 => assert_eq!((objects, columns), (6, 2)),
+            9 => assert_eq!((objects, columns), (8, 2)),
             other => panic!("version {other}"),
         }
         assert_eq!(one("SELECT serial FROM witness"), 5);
@@ -225,25 +227,25 @@ fn a_cut_of_the_step_leaves_a_whole_version() {
         assert_eq!(at(&store, "a.test"), Some((1, 5, 1)));
         assert_eq!(rows(&store), SigningRows::default());
     }
-    assert_eq!(found.into_iter().collect::<Vec<_>>(), [7, 8]);
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), [7, 8, 9]);
 }
 
-/// A build that knows the steps up to 7 refuses the part and changes no octet of the file. Break:
-/// put the tables into step 7, and the older build takes the file.
+/// A build that knows the steps up to 8 refuses the part and changes no octet of the file. Break:
+/// put the tables into step 8, and the older build takes the file.
 #[test]
-fn a_build_of_version_7_refuses_the_part_and_changes_nothing() {
+fn a_build_of_version_8_refuses_the_part_and_changes_nothing() {
     let (dir, store) = store();
     store.lock().execute_batch(FULL_ROWS).unwrap();
     folded(dir.path());
     drop(store);
     let before = std::fs::read(dir.path().join(FILE)).unwrap();
-    let refused = part::open_part_read_only(dir.path(), Part::Serials, &MIGRATIONS[..7]).err();
+    let refused = part::open_part_read_only(dir.path(), Part::Serials, &MIGRATIONS[..8]).err();
     assert!(
         matches!(
             &refused,
             Some(StoreError::PartFromTheFuture {
-                found: 8,
-                known: 7,
+                found: 9,
+                known: 8,
                 ..
             })
         ),
@@ -252,7 +254,7 @@ fn a_build_of_version_7_refuses_the_part_and_changes_nothing() {
     let refused = part::open_part(
         dir.path(),
         Part::Serials,
-        &MIGRATIONS[..7],
+        &MIGRATIONS[..8],
         part::Busy::Handled,
     )
     .err();
@@ -260,8 +262,8 @@ fn a_build_of_version_7_refuses_the_part_and_changes_nothing() {
         matches!(
             &refused,
             Some(StoreError::PartFromTheFuture {
-                found: 8,
-                known: 7,
+                found: 9,
+                known: 8,
                 ..
             })
         ),
@@ -295,6 +297,12 @@ fn rules_hold(connection: &Connection, name: &str) {
         "UPDATE signing_holds SET word = 'other'",
         "UPDATE store SET last_restore = zeroblob(15)",
         "UPDATE served_signed SET key = zeroblob(31)",
+        "UPDATE served_signed SET ds_ready = zeroblob(31)",
+        "UPDATE served_signed SET ds_ready_at = NULL WHERE ds_ready IS NOT NULL",
+        "UPDATE signing_waits SET revision = 0",
+        "UPDATE signing_parent SET lost_boot_id = NULL WHERE lost_proved_ms IS NOT NULL",
+        "UPDATE signing_servers SET address = zeroblob(5)",
+        "UPDATE signing_servers SET port = 0",
     ] {
         refused(long, "CHECK");
     }
@@ -325,7 +333,7 @@ fn every_copy_of_the_part_keeps_the_full_rows_and_their_rules() {
         let (dir, store) = store();
         store.lock().execute_batch(FULL_ROWS).unwrap();
         let rows = dump(&store.lock());
-        assert_eq!(rows.len(), 1 + 1 + 1 + 2 + 2 + 3);
+        assert_eq!(rows.len(), 1 + 1 + 1 + 2 + 2 + 3 + 2 + 2);
         drop(store);
         (dir, rows)
     };

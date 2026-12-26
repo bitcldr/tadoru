@@ -77,12 +77,13 @@ pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
 pub use restore::WitnessHere;
 pub use signing::{
     BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, DecisionSide,
-    EndedDecision, Frames, FramesOf, HoldCause, HoldWord, KeyStood, MAX_ALL_FRAMES, MAX_DECISIONS,
-    MAX_EVIDENCE, MAX_FRAMES, MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SIGNED_ROWS, MAX_TARGETS,
-    MAX_WAITS, MAX_ZONE_ID, NewDecision, NewHold, NewRow, Permission, RestoreId, RestoreSigning,
-    RestoredSigning, ServedKey, ServedSigned, Settled, SignedFact, SignedServe, SigningBasis,
-    SigningDecision, SigningHold, SigningRelease, SigningRows, SigningTarget, SigningWait,
-    StoredTarget, TargetRow, TargetState, WaitKind,
+    DsReady, EndedDecision, Frames, FramesOf, HoldCause, HoldWord, KeyStood, MAX_ALL_FRAMES,
+    MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES, MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SERVER_ROWS,
+    MAX_SERVERS_OF_APEX, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID, NewDecision,
+    NewHold, NewRow, ParentLook, Permission, RestoreId, RestoreSigning, RestoredSigning,
+    RunningWait, ServedKey, ServedSigned, Settled, SignedFact, SignedServe, SigningBasis,
+    SigningDecision, SigningHold, SigningParent, SigningRelease, SigningRows, SigningServer,
+    SigningTarget, SigningWait, StoredTarget, TargetRow, TargetState, WaitKind,
 };
 pub(crate) use start::schema_stands;
 pub use start::{WitnessFound, WitnessLook, WitnessStart};
@@ -187,6 +188,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 8,
         statements: signing::MIGRATION_8,
+    },
+    // The goals of the waits, the first DS waits that ended, and what the parents showed.
+    Migration {
+        version: 9,
+        statements: signing::MIGRATION_9,
     },
 ];
 
