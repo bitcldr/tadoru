@@ -8,6 +8,9 @@ describes: cuts, glue, DS at a cut, wildcards and DNAME.
 One more pair of forms compares this server with Unbound, where both resolve and validate:
 [Validation against Unbound](#validation-against-unbound).
 
+One pair of forms starts no server and has two outside programs judge the signed zones of this one:
+[The signed zones under two outside programs](#the-signed-zones-under-two-outside-programs).
+
 BIND runs in a container, so `cargo test` does not run it. `scheduled.yml` runs it each Sunday, and a run by hand
 selects the `differential` or `all` suite. `tadoru/tests/differential.rs` holds the fixture under `cargo test`: every file
 validates, the zones read as one set, and every question reads.
@@ -567,6 +570,51 @@ nobody. The last line of the file is `whole` and the number of passes. A file wi
 a pass lacks a question, is refused, because that run stopped early.
 `tadoru/tests/differential.rs` tests the comparison that way.
 
+## The signed zones under two outside programs
+
+```bash
+./tools/differential/run.sh --signed-zone
+./tools/differential/run.sh --signed-zone-control
+```
+
+`dnssec-verify` of BIND and `ldns-verify-zone` of ldns judge the signed zones of this server. They share
+no code with it. No server starts here, and the run needs `cargo`, `docker` and `python3`.
+
+- The ignored test of `crates/signer/tests/outside_programs.rs` signs the zones and writes each one as
+  the server writes `signed.zone`. There are 32: P-256, Ed25519 and RSA with one key, Ed25519 with two
+  keys, and four steps of a rollover, each with NSEC and with NSEC3. In a step, a CSK, a KSK or
+  a ZSK comes in beside the active one, or the old ZSK goes out.
+- Each has a first version of a day before, and a second one after a change. In the change, an address is
+  another one, a name comes, and a name goes with the empty non-terminal over it. The test fails where the
+  second version kept no old signature.
+- No signature covers glue, so no program misses it. The test compares each record that the signer did not
+  make with those of the source.
+- Where the test wrote no file, too few or too many, the run fails and names the difference.
+- Neither program reads a `signed.zone`. So `signed-zone.py` writes it as text, with one generic line of
+  RFC 3597 for each record. It is a second reader of the format, and shares no code with the server. It
+  does not prove the checksum and the digests, which need BLAKE3.
+- Both programs run in the image of Unbound, with no network. Where one is not in the image, the run
+  fails and names it.
+- `dnssec-verify` gets `-z` for a zone where one key signs every set. Without it, it asks for a second key.
+
+`--signed-zone-control` puts one fault at a time in a zone with NSEC and in one with NSEC3. The programs
+do not find the same faults:
+
+| The fault | `dnssec-verify` | `ldns-verify-zone` 1.8.4 |
+| --------- | --------------- | ------------------------ |
+| A signature is gone, or its last octet is another | refuses | refuses |
+| An address is another | refuses | refuses |
+| A record of the chain is gone, with its signature | refuses | refuses |
+| The DNSKEY set is gone, with its signature | refuses | refuses |
+| A TTL is not the one that was signed | refuses | accepts |
+| The NSEC3PARAM record is gone, with its signature | refuses | accepts |
+
+The control fails where a program accepts a fault that it must refuse. For the last two rows it prints
+what `ldns-verify-zone` says and does not judge it.
+
+The server itself does not sign a zone here, and nothing compares the file with the zone that a transfer
+gives. That needs a command that signs a zone, which no build has yet.
+
 ## The zone with an ANAME
 
 `zones/aname-test` holds an ANAME, which BIND reads in no file and which no transfer carries. So
@@ -601,6 +649,8 @@ records file, and holds it to what the zone reader finds.
 | `tsig/tool.py`  | The relay, the replay, the AXFR, the probe and the short MAC (`trunc`) of `--tsig`, on dnspython in the container of BIND |
 | `catalog-producer.sh` | The steps of the forms with BIND as the producer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` and `catalog-consumer.sh` |
 | `unbound.sh`    | The steps of the forms with Unbound, which `run.sh` reads with the helpers of `bind-primary.sh` and the network of `local-root.sh` |
+| `signed-zone.sh` | The steps of `--signed-zone` and its control, which `run.sh` reads |
+| `signed-zone.py` | Writes a `signed.zone` as a zone file of generic lines, with one fault for the control |
 | `unbound/Dockerfile` | The image of Unbound, with the tools that sign the scratch tree. The base image is pinned by its digest and the packages by a time of the snapshot archive |
 | `unbound/zones.sh` | Makes and signs the scratch tree |
 | `unbound/anchors.py` | Makes the trust anchor file of this server from DNSKEY lines          |

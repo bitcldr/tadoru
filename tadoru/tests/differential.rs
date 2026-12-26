@@ -539,6 +539,34 @@ fn the_xot_form_is_wired_and_its_files_read() {
     );
 }
 
+/// `run.sh --signed-zone` and its control are parsed, read from `signed-zone.sh`, written up in the
+/// README and run by the workflow, and the script is valid shell.
+#[test]
+fn the_forms_with_signed_zones_are_wired() {
+    let tools = workspace().join("tools/differential");
+    let read = |file: PathBuf| std::fs::read_to_string(&file).expect("a file of the tool");
+    let run = read(tools.join("run.sh"));
+    assert!(run.contains(". \"$here/signed-zone.sh\"\n\tsigned_zone_run"));
+    let readme = read(tools.join("README.md"));
+    let workflow = read(workspace().join(".github/workflows/scheduled.yml"));
+    for (form, value) in [
+        ("--signed-zone", "yes"),
+        ("--signed-zone-control", "control"),
+    ] {
+        let parsed = format!("{form}) form \"$1\"; SIGNED={value}; shift ;;");
+        assert!(run.contains(&parsed), "run.sh does not parse {form}");
+        let line = format!("./tools/differential/run.sh {form}\n");
+        assert!(readme.contains(&line), "the README does not name {form}");
+        assert!(
+            workflow.contains(&line),
+            "scheduled.yml does not run {form}"
+        );
+    }
+    let script = tools.join("signed-zone.sh");
+    let checked = Command::new("bash").arg("-n").arg(script).status();
+    assert!(checked.expect("bash runs").success(), "signed-zone.sh");
+}
+
 /// The listeners of a process in the form that `sockets.py` reads: one socket in the table of TCP,
 /// in the state LISTEN, on 127.0.0.1:5303.
 const LISTENING_5303: &str = "fd socket:[4242]\n== tcp\n  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n   0: 0100007F:14B7 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 4242 1 0 0 0 0\n";

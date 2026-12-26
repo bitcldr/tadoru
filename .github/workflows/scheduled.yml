@@ -1087,7 +1087,8 @@ jobs:
     # form of TSIG adds about 2 minutes, and the form of XoT about 20 seconds. The two forms with Unbound
     # took 12 seconds each on that machine, and the first one builds the image of Unbound from the
     # snapshot archive of Debian, which can be slow. No log of a run gave the margin with all of them,
-    # so the limit is 85.
+    # so the limit is 85. The two forms with signed zones took 28 seconds on that machine, with the build of
+    # their test.
     timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1186,6 +1187,17 @@ jobs:
 
       - name: Check that the comparison fails where Unbound does not validate two zones
         run: ./tools/differential/run.sh --unbound-control
+
+      # The dev build of the test of `signer` that writes the zones.
+      - name: Have dnssec-verify and ldns-verify-zone judge the signed zones of this server
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: ./tools/differential/run.sh --signed-zone
+
+      - name: Check that both programs refuse a signed zone with a fault
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: ./tools/differential/run.sh --signed-zone-control
 
   bounds:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}
