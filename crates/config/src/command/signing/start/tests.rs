@@ -67,6 +67,18 @@ fn serve_in(root: &Path, write: &SignedServe) {
         .unwrap();
 }
 
+/// Give the zone in `dir` its signing policy, with the server stopped.
+fn signs(dir: &tempfile::TempDir) {
+    offline(dir, NOW + 2, |manager| {
+        let edit = by_file(
+            "policy",
+            replace("zones/example-test/zone.toml", &signed_meta()),
+        );
+        let made = with_later_build(|| manager.submit(edit, UnixSeconds::new(NOW + 2)));
+        made.unwrap();
+    });
+}
+
 impl Fixture {
     pub(in crate::command::signing) fn new() -> Self {
         Self::left_by(|_| {}).0
@@ -99,14 +111,7 @@ impl Fixture {
         let left = leave(&manager);
         drop(manager);
         stopped(&dir);
-        offline(&dir, NOW + 2, |manager| {
-            let edit = by_file(
-                "policy",
-                replace("zones/example-test/zone.toml", &signed_meta()),
-            );
-            let made = with_later_build(|| manager.submit(edit, UnixSeconds::new(NOW + 2)));
-            made.unwrap();
-        });
+        signs(&dir);
         let octets = std::fs::read(state_root(&dir).join("zones/example-test/updates.jnl"));
         let octets = octets.unwrap();
         let read = zone::journal::outline(&octets).unwrap();
@@ -124,6 +129,26 @@ impl Fixture {
             _open: open,
         };
         (fixture, left)
+    }
+
+    /// A server whose zone has the policy, and never took an update. No frame made a version of it.
+    pub(in crate::command::signing) fn with_no_journal() -> Self {
+        let open = settings::open_signing_for_tests();
+        let (dir, manager, _live) = serving();
+        drop(manager);
+        let (manager, live, _witness, replayed) = started(&dir, NOW, |_| {});
+        replayed.unwrap();
+        let zones = live.snapshot().zones.clone();
+        let zone = zones.iter().find(|zone| *zone.id() == id()).unwrap();
+        let zone = zone.clone();
+        drop(manager);
+        signs(&dir);
+        Self {
+            dir,
+            zone,
+            frame: Change::Renewal,
+            _open: open,
+        }
     }
 
     /// The zone with each frame of its journal, as a start reads it.
@@ -254,7 +279,16 @@ impl Fixture {
         &self,
         with: impl FnOnce(ConfigManager) -> ConfigManager,
     ) -> Result<(ConfigManager, Arc<Live>), CommandError> {
-        let (manager, live, _witness, replayed) = started_with(&self.dir, NOW + 10, with, |_| {});
+        self.start_and(with, |_| {})
+    }
+
+    /// [`Fixture::start_with`], where `before` runs right before the start reads the journals.
+    pub(in crate::command::signing) fn start_and(
+        &self,
+        with: impl FnOnce(ConfigManager) -> ConfigManager,
+        before: impl FnOnce(&ConfigManager),
+    ) -> Result<(ConfigManager, Arc<Live>), CommandError> {
+        let (manager, live, _witness, replayed) = started_with(&self.dir, NOW + 10, with, before);
         replayed.map(|_| (manager, live))
     }
 

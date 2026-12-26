@@ -27,7 +27,7 @@ use super::turn::Turn;
 use super::unsettled::{JournalWork, Open};
 use super::version::{NewVersion, Sources};
 use crate::command::journal::updates::{
-    Append, Bound, Frame, Held, UpdateDone, UpdateFailed, journal_digest,
+    Append, Bound, Frame, Held, JournalEnd, UpdateDone, UpdateFailed, journal_digest,
 };
 use crate::command::seams::DoubtShare;
 use crate::command::witness::lists::PublishedAs;
@@ -236,6 +236,23 @@ impl Locked<'_> {
             return Err(End::Refused(NotRenewed::Store(error)).into());
         }
 
+        // Where this file stays with no frame, the next turn has to know that the journal ends right
+        // before it. A start proves that only of a journal that was there.
+        let place = JournalPlace {
+            journal: journal.id(),
+            sequence,
+        };
+        let start = self.unsettled().start();
+        if !start.is_some_and(|start| start.source_of(id).ends_before(place)) {
+            // The last frame is not known here, and this file can have one. A prepared version of that
+            // frame is then not taken as covered, and nothing more.
+            let end = JournalEnd {
+                sequence: journal.place().sequence,
+                last: None,
+            };
+            let source = read.zone.source_digest();
+            self.unsettled().ends_at(id, place.journal, end, source);
+        }
         let file = Arc::new(self.write_next(&mut version)?);
         hooks::after(hooks::Step::Version);
         let Some(doubt) = (client.commits)() else {
@@ -302,7 +319,11 @@ impl Locked<'_> {
         );
         emptied.log(*self);
         hooks::after(hooks::Step::Served);
-        self.unsettled().has_frame(id, journal.id(), frame, digest);
+        let end = JournalEnd {
+            sequence,
+            last: Some(frame),
+        };
+        self.unsettled().ends_at(id, journal.id(), end, digest);
         self.owe(id, (!is_named).then(|| Open::Rename(Arc::clone(&file))));
         self.end_update(write.command, place, write.now)?;
         tracing::debug!(
@@ -359,27 +380,38 @@ fn not_known(id: &ZoneId, what: &str, end: End) -> UpdateFailed {
 impl ConfigManager {
     /// `failed`, as the client of an update of zone `id` can hear it. While the result of an earlier
     /// update is not known, this one can be the same one again. So the client gets no answer in the
-    /// place of one that says that nothing took effect.
-    pub(in crate::command) fn doubted(&self, id: &ZoneId, failed: UpdateFailed) -> UpdateFailed {
+    /// place of one that says that nothing took effect. With `was_in_doubt`, the zone was in doubt as
+    /// this update came, which counts too.
+    pub(in crate::command) fn doubted(
+        &self,
+        id: &ZoneId,
+        failed: UpdateFailed,
+        was_in_doubt: bool,
+    ) -> UpdateFailed {
         let says_nothing_happened = match failed {
             UpdateFailed::Abandoned | UpdateFailed::NotKnown { .. } => false,
             UpdateFailed::Frozen { .. } => true,
             _ => failed.rcode() == Rcode::SERVFAIL,
         };
-        let queue = self.updates_waiting.as_ref();
-        match says_nothing_happened && queue.is_some_and(|queue| queue.in_doubt(id)) {
+        match says_nothing_happened && (was_in_doubt || self.is_in_doubt(id)) {
             true => UpdateFailed::NotKnown {
                 reason: format!("an earlier update of zone {id} is not settled: {failed}"),
             },
             false => failed,
         }
     }
+
+    /// Whether the result of an update of zone `id` is not known.
+    pub(in crate::command) fn is_in_doubt(&self, id: &ZoneId) -> bool {
+        let queue = self.updates_waiting.as_ref();
+        queue.is_some_and(|queue| queue.in_doubt(id))
+    }
 }
 
 impl Locked<'_> {
     /// Put each signed zone in doubt for each of `updates`, the updates that the start leaves with no
     /// result: the client of one can send it again. Where the ledger does not say the zones of one,
-    /// each signed zone is in doubt for it.
+    /// or gives none, each signed zone is in doubt for it.
     pub(in crate::command) fn doubt_at_start(
         &self,
         updates: &[CommandId],
@@ -389,9 +421,11 @@ impl Locked<'_> {
             return Ok(());
         };
         for command in updates {
+            // An update always names its zone, so an empty list is a damaged ledger. The doubt then
+            // stays until the recovery of a later start ends the command, which is the safe side.
             let zones = match self.control.zones_of(command) {
-                Ok(zones) => zones,
-                Err(_) => self.zones_of_the_running_revision()?,
+                Ok(zones) if !zones.is_empty() => zones,
+                _ => self.zones_of_the_running_revision()?,
             };
             let zones = zones.iter().filter_map(|zone| ZoneId::new(zone).ok());
             let doubts: Vec<DoubtShare> = zones

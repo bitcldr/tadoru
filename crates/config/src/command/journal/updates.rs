@@ -1050,6 +1050,11 @@ impl ZonesHandle<'_> {
     }
 }
 
+/// Why a signed zone is unsettled while the result of an update is not known.
+const UNCERTAIN: &str = "the server does not know whether the disk has the last update of the zone. \
+    Until a restart, the zone takes no update and gets no new signature, and the server takes no \
+    change of the configuration. Make sure that the disk is healthy, then restart the server";
+
 impl ConfigManager {
     /// The journal change of an update or of the record of a challenge, which
     /// [`ZonesHandle::submit_update_while`] and [`ZonesHandle::submit_acme_record`] share.
@@ -1071,22 +1076,30 @@ impl ConfigManager {
             commits: &commits,
             ..client
         };
-        let done = self.change_held(command, now, client, serial_now);
-        match (done, zone) {
-            (Err(failed), Some(zone)) if !committed.get() => Err(self.doubted(&zone, failed)),
-            (done, _) => done,
-        }
+        let answer = |failed, was_in_doubt| match &zone {
+            Some(zone) if !committed.get() => self.doubted(zone, failed, was_in_doubt),
+            _ => failed,
+        };
+        // A refusal of the lock comes with no lock, so the doubt can end before the answer to it.
+        let was_in_doubt = zone.as_ref().is_some_and(|zone| self.is_in_doubt(zone));
+        let applying = match self.hold_for(Purpose::Write) {
+            Ok(applying) => applying,
+            Err(shut) => return Err(answer(CommandError::from(shut).into(), was_in_doubt)),
+        };
+        // Asked under the lock, because the next turn can end a doubt.
+        self.change_held(&applying, command, now, client, serial_now)
+            .map_err(|failed| answer(failed, false))
     }
 
     fn change_held(
         &self,
+        applying: &Applying<'_>,
         command: Command,
         now: i64,
         client: Client<'_>,
         serial_now: &dyn Fn() -> i64,
     ) -> Result<UpdateDone, UpdateFailed> {
         let wanted = client.wanted;
-        let applying = self.hold_for(Purpose::Write).map_err(CommandError::from)?;
         // A zone that owes the result of a change of records tries it first, right after the
         // lock and before `wanted`, any read and any row, and takes no change of its journal
         // where it stays owed.
@@ -1096,7 +1109,7 @@ impl ConfigManager {
             _ => (None, false),
         };
         if let Some(zone) = tried {
-            self.update_barrier(&applying, zone, acme)?;
+            self.update_barrier(applying, zone, acme)?;
         }
         if !wanted() {
             return Err(UpdateFailed::Abandoned);
@@ -1171,10 +1184,10 @@ impl ConfigManager {
         }
         // A missing journal that is not lost is made again before the row, so a remake
         // that fails writes no row.
-        self.remake_missing(&applying, Writing::Command(&command), id)?;
+        self.remake_missing(applying, Writing::Command(&command), id)?;
         // A held zone whose journal cannot be read fails the update before its row too, so the
         // same identifier can be sent again.
-        let held = self.held_replays(&applying, Writing::Command(&command), id)?;
+        let held = self.held_replays(applying, Writing::Command(&command), id)?;
         // Asked again before the row, which costs nothing yet: the two steps above can take long
         // where they read journals. Past this point a late SERVFAIL can still come for an update
         // that applies.
@@ -1208,7 +1221,7 @@ impl ConfigManager {
         }
 
         let outcome = self.apply_update(
-            &applying,
+            applying,
             &command,
             id,
             writer,
@@ -2608,6 +2621,9 @@ impl ConfigManager {
         for (id, owes) in &owed {
             name(id, ZoneState::Unsettled, Arc::from(owes.as_str()));
         }
+        for id in &self.renewal_marks.uncertain() {
+            name(id, ZoneState::Unsettled, Arc::from(UNCERTAIN));
+        }
         let mut earlier: Vec<(ZoneId, state::JournalPlace)> = Vec::new();
         let mut heads: Vec<(ZoneId, bool)> = self
             .heads
@@ -2926,8 +2942,13 @@ impl crate::command::Locked<'_> {
         let stopped = self.settle_recovering(&replayed, revision.value(), &published);
         replayed.stopped.extend(stopped);
         // The commands whose change a signed zone serves now.
-        self.end_commands(&published, UnixSeconds::new(self.wall_now()));
-        if let Some(signed) = replayed.of_signed() {
+        let signed = replayed.of_signed();
+        self.end_commands(
+            &published,
+            signed.as_ref(),
+            UnixSeconds::new(self.wall_now()),
+        );
+        if let Some(signed) = signed {
             self.unsettled().keep_start(signed);
         }
         self.record_raised(&replayed);
@@ -3095,7 +3116,7 @@ impl ConfigManager {
         // The proof of a cut of a short frame after transaction `last`, which `Journal::cut`
         // synced, for the torn row of a change of records that the start settles.
         let torn = cut.map(|_| (journal_id, last));
-        let end = proof::End::of(reading);
+        let end = proof::JournalEnd::of(reading);
         // A reading that writes nothing leaves the cut for the next start.
         let repair = (tail == Tail::Short && journal.is_none()).then_some("cuts a torn append");
         let raised = one.raised(current_row, reading);
@@ -4604,7 +4625,7 @@ pub(in crate::command) struct OneReplay {
     /// The id of the journal that the reading read whole, whose writer the ledger says.
     journal: Option<[u8; 16]>,
     /// The journal that the start read and opened for its appends, with its last frame.
-    held: Option<(Journal, proof::End)>,
+    held: Option<(Journal, proof::JournalEnd)>,
 }
 
 impl OneReplay {
@@ -4818,7 +4839,7 @@ mod barrier;
 mod generation_replay;
 pub(in crate::command) mod held_set;
 mod proof;
-pub(in crate::command) use proof::{Absence, Frame, Source};
+pub(in crate::command) use proof::{Absence, Frame, JournalEnd, Source};
 mod replay;
 mod scan;
 #[cfg(test)]

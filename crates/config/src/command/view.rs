@@ -115,6 +115,8 @@ struct Built {
     /// The changes of the times of the records, so a write, a failed write and the judgment of the
     /// start each build a new view.
     times: u64,
+    /// The zones with an update whose result is not known.
+    uncertain: u64,
 }
 
 /// The inputs of the version of the records of each zone in `record`: the files under `zones/` by
@@ -566,6 +568,7 @@ impl crate::command::Locked<'_> {
             heads: self.heads.changes(),
             at_files: self.at_files.changes(),
             times: self.zone_book().times_maps_changed(),
+            uncertain: self.renewal_marks.uncertain_changes(),
         };
         let last = self.view.load_full();
         // The view published last, or the one a writer of this lock built and has not published

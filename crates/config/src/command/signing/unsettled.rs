@@ -3,12 +3,12 @@
 //! The disk is the truth. A stop of the server loses only what is here, and the next start judges
 //! the same files and rows again.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::keys::{KeyWork, Stage};
-use crate::command::journal::updates::{Frame, Replayed};
+use crate::command::journal::updates::{JournalEnd, Replayed};
 use crate::command::seams::DoubtShare;
 use state::WitnessRow;
 use tadoru_core::CommandId;
@@ -37,12 +37,22 @@ pub(super) enum Open {
 }
 
 /// The version of an update that is not at its end.
-#[derive(Debug)]
 pub(super) struct JournalWork {
     pub(super) version: Arc<Zone>,
     /// The zone that serves.
     pub(super) source: Arc<Zone>,
     pub(super) _room: Option<Room>,
+}
+
+impl std::fmt::Debug for JournalWork {
+    /// The zone and its serials alone, with no record and no signature.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("JournalWork")
+            .field("zone", self.version.id())
+            .field("serial", &self.version.served_soa().serial)
+            .field("serves", &self.source.served_soa().serial)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A version whose row can name it or not.
@@ -124,6 +134,13 @@ impl Unsettled {
         self.held().keys().cloned().collect()
     }
 
+    /// Each zone with an update whose result is not known.
+    pub(in crate::command) fn uncertain(&self) -> BTreeSet<ZoneId> {
+        let held = self.held();
+        let journal = (held.iter()).filter(|(_, open)| matches!(open, Open::Journal(_)));
+        journal.map(|(id, _)| id.clone()).collect()
+    }
+
     /// What the versions that wait for their row add to the records of the zones that serve, but for
     /// the one of the zone `but`.
     pub(super) fn records_but(&self, but: Option<&ZoneId>) -> usize {
@@ -153,23 +170,28 @@ impl Unsettled {
         }
     }
 
-    /// Say that the zone `id` serves `source`, whose journal ends with `frame`. A renewal then ends the
-    /// commands up to it.
-    pub(super) fn has_frame(
+    /// Say that the zone `id` serves `source`, and that `source` has the whole journal, which ends at
+    /// `end`. A renewal then ends the commands up to it.
+    pub(super) fn ends_at(
         &self,
         id: &ZoneId,
         journal: [u8; 16],
-        frame: Frame,
+        end: JournalEnd,
         source: zone::ContentDigest,
     ) {
         let mut start = self.start.lock().unwrap_or_else(PoisonError::into_inner);
         let start = start.get_or_insert_default();
-        Arc::make_mut(start).has_frame(id, journal, frame, source);
+        Arc::make_mut(start).ends_at(id, journal, end, source);
     }
 
     /// Keep `doubt`, the share of `command` in the doubt of its zone, until its result is known.
     pub(super) fn doubt(&self, command: &CommandId, doubt: DoubtShare) {
         self.doubts().insert(command.clone(), doubt);
+    }
+
+    /// Whether the result of `command` is not known.
+    pub(super) fn is_in_doubt(&self, command: &CommandId) -> bool {
+        self.doubts().contains_key(command)
     }
 
     /// The result of `command` is known.
@@ -179,6 +201,12 @@ impl Unsettled {
 
     fn doubts(&self) -> std::sync::MutexGuard<'_, BTreeMap<CommandId, DoubtShare>> {
         self.doubts.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Forget what the start proved, as for a zone that a save signed after it.
+    #[cfg(all(test, debug_assertions))]
+    pub(super) fn forget_start(&self) {
+        *self.start.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 
     pub(super) fn start(&self) -> Option<Arc<Replayed>> {

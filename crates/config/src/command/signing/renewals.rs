@@ -21,12 +21,15 @@ use super::version::NotMade;
 use crate::command::ConfigManager;
 use crate::command::applying::{Applying, Purpose};
 use crate::command::handles::SigningHandle;
+use crate::command::view::Counted;
 
 /// What the books behind the gate say to a look that takes no gate.
 #[derive(Debug, Default)]
 pub(in crate::command) struct Marks {
     is_open: AtomicBool,
     lost: Mutex<BTreeSet<ZoneId>>,
+    /// Counted, so a change builds a new view of the zones.
+    uncertain: Counted<BTreeSet<ZoneId>>,
 }
 
 impl Marks {
@@ -34,6 +37,26 @@ impl Marks {
     /// end.
     pub(in crate::command) fn set_open(&self, is_open: bool) {
         self.is_open.store(is_open, Ordering::Release);
+    }
+
+    /// Say which zones have an update whose result is not known. Each hold of the applier says it at
+    /// its end, before it publishes the view of the zones.
+    pub(in crate::command) fn set_uncertain(&self, zones: BTreeSet<ZoneId>) {
+        let mut held = (self.uncertain.lock()).unwrap_or_else(PoisonError::into_inner);
+        if *held != zones {
+            *held = zones;
+        }
+    }
+
+    /// What [`Self::set_uncertain`] said last.
+    pub(in crate::command) fn uncertain(&self) -> BTreeSet<ZoneId> {
+        let held = self.uncertain.lock();
+        held.unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    /// How many times [`Self::uncertain`] changed.
+    pub(in crate::command) fn uncertain_changes(&self) -> u64 {
+        self.uncertain.changes()
     }
 
     /// Say that no file has the version that the row of the zone `id` names. The zone serves what it

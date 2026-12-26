@@ -10,7 +10,7 @@ use tadoru_core::{CommandId, CommandState, UnixSeconds};
 use zone::{ZoneId, Zones};
 
 use super::guard::Candidate;
-use crate::command::journal::updates::{Replayed, Source, row_digest};
+use crate::command::journal::updates::{Replayed, Scan, Source, row_digest};
 use crate::command::{ConfigManager, Locked};
 use state::{JournalPlace, StoreError};
 
@@ -52,24 +52,57 @@ impl Published {
     }
 }
 
+/// Whether `start` proved the end of the journal of each zone of `zones`, and `scan`, which found no
+/// frame of a command, read each one up to that end.
+fn is_absent(start: &Replayed, zones: &[String], scan: &Scan) -> bool {
+    let ends = |zone: &String| {
+        let source = ZoneId::new(zone).map(|id| start.source_of(&id));
+        let Ok(Source::Accepted { journal, end, .. }) = source else {
+            return false;
+        };
+        let end = JournalPlace {
+            journal: *journal,
+            sequence: end.sequence,
+        };
+        scan.journals.get(zone) == Some(&end)
+    };
+    !zones.is_empty() && zones.iter().all(ends)
+}
+
 impl Locked<'_> {
     /// End each command that waits and whose every frame is in a version of `published`. A change
     /// of records is none of them, because its answer goes with its own row. Where the ledger does
     /// not read or does not take it, the command stays, and the next try of the open work ends it.
-    pub(in crate::command) fn end_commands(&self, published: &Published, now: UnixSeconds) {
-        if published.0.is_empty() {
+    ///
+    /// `start` is what the replay of a start proved. It ends each update in doubt that no journal has,
+    /// where its own take-back worked and the earlier one did not. Where the ledger does not take that
+    /// end, the command waits for the next start: a later try does not have the proof, because the
+    /// journal can change after it.
+    pub(in crate::command) fn end_commands(
+        &self,
+        published: &Published,
+        start: Option<&Replayed>,
+        now: UnixSeconds,
+    ) {
+        if published.0.is_empty() && start.is_none() {
             return;
         }
-        if let Err(error) = self.end_each(published, now) {
+        if let Err(error) = self.end_each(published, start, now) {
             tracing::error!(
                 error = error.to_string(),
-                "a command of a signed zone waits for a later try, because the ledger failed"
+                "a command of a signed zone waits, because the ledger failed: a later try ends it where \
+                 the zone serves it, and the next start where no journal holds it"
             );
             self.unsettled().ends_again(true);
         }
     }
 
-    fn end_each(&self, published: &Published, now: UnixSeconds) -> Result<(), StoreError> {
+    fn end_each(
+        &self,
+        published: &Published,
+        start: Option<&Replayed>,
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
         let waits: Vec<_> = self
             .control
             .unfinished()?
@@ -103,6 +136,16 @@ impl Locked<'_> {
                 if zones.is_empty() || zones.iter().any(served) {
                     self.unsettled().ends_again(true);
                 }
+                continue;
+            }
+            if found.is_empty()
+                && self.unsettled().is_in_doubt(&command)
+                && start.is_some_and(|start| is_absent(start, &zones, &scan))
+            {
+                let reason = "the last run stopped before this finished, and no journal holds its \
+                              transaction";
+                self.control.fail_unwritten(&command, reason, now)?;
+                self.unsettled().end_doubt(&command);
                 continue;
             }
             if places.is_empty() || !found.iter().all(is_served) {

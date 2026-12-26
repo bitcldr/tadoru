@@ -1248,10 +1248,10 @@ fn an_unsigned_server_reads_no_file_for_the_guard() {
 
 /// Each file that calls an append, the count of its calls, and the guard that stands before them.
 /// A new call fails the test below until its guard is written here.
-const APPENDS: [(&str, usize, &str); 6] = [
+const APPENDS: [(&str, usize, &str); 7] = [
     (
-        "command/journal/updates.rs",
-        5,
+        "command/journal/updates/append.rs",
+        6,
         "`tried_barrier`, which each writer of a change calls right after its lock",
     ),
     (
@@ -1264,6 +1264,11 @@ const APPENDS: [(&str, usize, &str); 6] = [
         1,
         "`target_source`, which only the walk of a decided change calls. While that change is open, \
          no other change is taken",
+    ),
+    (
+        "command/signing/write.rs",
+        1,
+        "`takes_an_update`, right after the lock of an update",
     ),
     (
         "command/stopped/statement.rs",
@@ -1307,10 +1312,13 @@ fn each_append_of_a_journal_stands_behind_the_guard() {
         .filter_map(|file| {
             let text = std::fs::read_to_string(file).unwrap();
             let text = text.split("\nmod tests {").next().unwrap();
-            let calls = [".append(", ".append_encoded(", ".append_freeze("]
-                .iter()
-                .map(|call| text.matches(call).count())
-                .sum::<usize>();
+            let calls = [
+                ".append(",
+                ".append_encoded(",
+                ".append_signed(",
+                ".append_freeze(",
+            ];
+            let calls: usize = calls.iter().map(|call| text.matches(call).count()).sum();
             let name = file.strip_prefix(&source).unwrap().to_string_lossy();
             (calls > 0).then(|| (name.into_owned(), calls))
         })

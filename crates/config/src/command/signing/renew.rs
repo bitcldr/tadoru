@@ -569,7 +569,7 @@ impl Locked<'_> {
         let revision = snapshot.revision.value();
         // A zone that this stops says so in its own log line, and stays stopped.
         self.settle_recovering(&start, revision, &published);
-        self.end_commands(&published, UnixSeconds::new(self.wall_now()));
+        self.end_commands(&published, None, UnixSeconds::new(self.wall_now()));
     }
 
     /// Try again the end of a command that the ledger did not take.

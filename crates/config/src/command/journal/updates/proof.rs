@@ -28,13 +28,14 @@ pub(in crate::command) struct Frame {
 
 /// Where the whole transactions of a journal end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::command) struct End {
+pub(in crate::command) struct JournalEnd {
     /// The sequence of the last one, or the base of the header where there is none.
     pub sequence: u64,
+    /// The last one. `None` where there is none, or where it is not known.
     pub last: Option<Frame>,
 }
 
-impl End {
+impl JournalEnd {
     pub(super) fn of(reading: &Outline) -> Self {
         Self {
             sequence: reading.sequence(),
@@ -77,7 +78,7 @@ pub(in crate::command) enum Source {
     /// transaction up to it. An earlier transaction whose own sync failed can be in the cache alone.
     Accepted {
         journal: [u8; 16],
-        end: End,
+        end: JournalEnd,
         source: ContentDigest,
     },
     /// The zone has no journal: neither the ledger nor the generation knows one, or it is gone and
@@ -98,7 +99,7 @@ impl Source {
 /// What the reading of one journal proves, before the set of the zones is checked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Proof {
-    Journal([u8; 16], End),
+    Journal([u8; 16], JournalEnd),
     NoJournal,
     Unknown,
 }
@@ -323,18 +324,14 @@ impl Replayed {
         }
     }
 
-    /// Take `frame` as the last one of the journal of the zone `id`, which serves `source` with it.
-    pub(in crate::command) fn has_frame(
+    /// Take `end` as the end of the journal of the zone `id`, which serves `source` with all of it.
+    pub(in crate::command) fn ends_at(
         &mut self,
         id: &ZoneId,
         journal: [u8; 16],
-        frame: Frame,
+        end: JournalEnd,
         source: ContentDigest,
     ) {
-        let end = End {
-            sequence: frame.sequence,
-            last: Some(frame),
-        };
         let accepted = Source::Accepted {
             journal,
             end,
@@ -375,7 +372,7 @@ mod tests {
     #[test]
     fn a_journal_ends_right_before_one_place() {
         let source = ContentDigest::new([3; 32]);
-        let end = End {
+        let end = JournalEnd {
             sequence: 4,
             last: None,
         };

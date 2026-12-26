@@ -4536,10 +4536,12 @@ new record without its signature. The update fails with SERVFAIL, and changes no
 
 - The server does not trust its clock, or it cannot read the key of the zone.
 - The zone is too large for the signatures of one update.
+- A signed zone does not take the record, for example one with a TTL above 345600 seconds.
 
 If the disk fails in the middle of an update, the server does not know whether the disk has it. Its
 client then gets no answer, because SERVFAIL says that nothing changed. The zone serves the version from
 before. Until a restart, each other update of the zone gets no answer, and the server refuses each save.
+`tadoru health` counts the zone as `unsettled`, with the reason.
 Make sure that the disk is healthy, then restart the server. The start reads the journal of the zone, and
 the zone then has the update whole or not at all.
 
