@@ -25,6 +25,8 @@ thread_local! {
     pub static FAIL_NEXT_APPEND: Cell<bool> = const { Cell::new(false) };
     /// Set by a test to make the sync of the next append of this thread fail, after its write.
     pub static FAIL_NEXT_SYNC: Cell<bool> = const { Cell::new(false) };
+    /// Set by a test to make the next sync of a journal that this thread holds open to read fail.
+    pub static FAIL_NEXT_HELD_SYNC: Cell<bool> = const { Cell::new(false) };
     /// Set by a test to make the next append of this thread write half of its frames, synced,
     /// and then fail as a write to the disk fails.
     pub static TEAR_NEXT_APPEND: Cell<bool> = const { Cell::new(false) };
@@ -86,6 +88,14 @@ pub(super) fn append_tears() -> bool {
 /// Whether a test asked the sync of the next append to fail, once.
 pub(super) fn sync_fails() -> bool {
     FAIL_NEXT_SYNC.with(|fail| fail.replace(false))
+}
+
+/// The error of the sync of a journal held open to read, where a test asked for it, once.
+pub(super) fn held_sync_fails() -> std::io::Result<()> {
+    match FAIL_NEXT_HELD_SYNC.replace(false) {
+        true => Err(std::io::Error::other("a sync that fails for a test")),
+        false => Ok(()),
+    }
 }
 
 /// Whether a test asked the next failed append to keep its tail, once.

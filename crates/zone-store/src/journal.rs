@@ -989,6 +989,11 @@ mod hooks {
     }
 
     #[inline(always)]
+    pub(super) fn held_sync_fails() -> std::io::Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
     pub(super) fn before_read_again(_: &Path) {}
 
     #[inline(always)]
@@ -1057,8 +1062,8 @@ mod hooks {
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
-    BEFORE_READ_AGAIN, DIRECTORY_IS_GONE, FAIL_NEXT_APPEND, FAIL_NEXT_SYNC, KEEP_NEXT_TAIL,
-    RETRACT_FAILS_AT, TEAR_NEXT_APPEND, fail_next_new_journal_for_tests,
+    BEFORE_READ_AGAIN, DIRECTORY_IS_GONE, FAIL_NEXT_APPEND, FAIL_NEXT_HELD_SYNC, FAIL_NEXT_SYNC,
+    KEEP_NEXT_TAIL, RETRACT_FAILS_AT, TEAR_NEXT_APPEND, fail_next_new_journal_for_tests,
 };
 
 #[cfg(test)]

@@ -5546,6 +5546,17 @@ impl ConfigManager {
                     recovered.waiting.push(command.id);
                 }
                 CommandState::Received if command.revision.is_none() => {
+                    match self.settle_statement_at_start(&command.id, &bars, now) {
+                        Some(true) => {
+                            recovered.journaled.push(command.id);
+                            continue;
+                        }
+                        Some(false) => {
+                            recovered.waiting.push(command.id);
+                            continue;
+                        }
+                        None => {}
+                    }
                     // The scan counts the marks of the running generation, and the head of a
                     // thaw generation is its thaw. So a thaw that the last run committed and did
                     // not append went into the journal before this command (`between_passes`),

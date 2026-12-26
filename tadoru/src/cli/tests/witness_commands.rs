@@ -239,7 +239,7 @@ fn settle_freeze_takes_one_flag_before_it_reads_a_root() {
 /// A cut of a damaged journal says that the freeze state of the zone is not certain, and names the
 /// statement. `settle-freeze --not-frozen` then records the statement with the actor `uid:<n>`, the
 /// real uid of the process, and no name of the environment. Its lines name what the next start
-/// does. Break: take the actor from `$USER`.
+/// does. Breaks: take the actor from `$USER`, and give the command no key files.
 #[cfg(debug_assertions)]
 #[test]
 fn a_statement_after_a_cut_records_the_uid_of_the_process() {
@@ -258,13 +258,19 @@ fn a_statement_after_a_cut_records_the_uid_of_the_process() {
         "{cut}"
     );
 
+    // After a loss of the facts of the signing, the report asks for the key files, and there are none.
+    rusqlite::Connection::open(roots.state.path.join(state::STATE_FILE))
+        .unwrap()
+        .execute("UPDATE store SET signing_lost = 7 WHERE one = 1", [])
+        .unwrap();
     let said = witness::settle_freeze(&roots, "home-arpa", config::Stated::NotFrozen).unwrap();
     assert!(
         said[0].starts_with("stated that zone home-arpa is not frozen as command"),
         "{said:?}"
     );
     assert!(
-        said.iter().any(|line| line.contains("at the next start")),
+        said.iter()
+            .any(|line| line.contains("serves again at the next start")),
         "{said:?}"
     );
     let statements = state::ControlStore::open(&roots.state.path)

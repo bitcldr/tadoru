@@ -9,6 +9,8 @@ thread_local! {
     pub(super) static PARENT_READS: Cell<usize> = const { Cell::new(0) };
     /// How many times the guard looked for the witness on the disk on this thread.
     pub(in crate::command) static WITNESS_LOOKS: Cell<usize> = const { Cell::new(0) };
+    /// Set by a test to make the next look of the guard for the witness on this thread fail.
+    pub(in crate::command) static FAIL_NEXT_LOOK: Cell<bool> = const { Cell::new(false) };
     /// Whether the guard passes each generation of this thread.
     static PASSES: Cell<bool> = const { Cell::new(false) };
 }
@@ -27,9 +29,13 @@ pub(super) fn passes() -> bool {
     PASSES.with(Cell::get)
 }
 
-/// Count one look for the witness on the disk.
-pub(super) fn witness_looked() {
+/// Count one look for the witness on the disk, and give its error where a test asked for one.
+pub(super) fn witness_looked() -> Result<(), String> {
     WITNESS_LOOKS.with(|looks| looks.set(looks.get() + 1));
+    match FAIL_NEXT_LOOK.replace(false) {
+        true => Err(String::from("a look that fails, for a test")),
+        false => Ok(()),
+    }
 }
 
 /// Count one read.

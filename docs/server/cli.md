@@ -1520,13 +1520,19 @@ in a freeze that stands. It refuses `--frozen-at` on a journal that is gone or o
 its files. It refuses it on a journal that holds updates past its files. It refuses it at a serial
 that is not the serial at the head of the journal. It refuses it where no thaw from that serial can
 move past the serial witness. It refuses while an update, another command or a thaw of the zone
-waits for the next start. A run that finds the statement of an earlier run that did not finish
-settles it, and says so.
+waits for the next start.
+
+If a crash stops the command after its freeze frame, the next start ends the statement from the
+journal. If you run the command again first, that run ends it, and says so. If a start cannot end
+it, its log names the zone and this command, and the zone stays stopped. Until the statement ends,
+`zone witness accept`, `raise`, `reset` and the export of a zone with the server stopped are
+refused, and the refusal names the zone and this command.
 
 A zone that this server signs with DNSSEC takes both flags, whatever serial the serial witness has
 for it, because its thaw moves the serial of its files alone. The command refuses while a step of
-the signing did not end. If a crash stops the command on such a zone, run the same command again. A
-start does not finish it.
+the signing did not end, or where the serial witness does not say whether one did. After a restore
+that lost the facts of the signing, the command reads the key files, as the next start does. Its
+report then names the stop that this start gives the zone.
 
 ```bash
 tadoru zone journal settle-freeze home-arpa --not-frozen

@@ -18,7 +18,7 @@ use state::{HoldCause, HoldWord, NewHold, SerialWitness, SigningBasis, SigningRo
 use tadoru_core::UnixSeconds;
 use zone::ZoneId;
 
-use super::guard::{Protected, metas};
+use super::guard::{Candidate, Protected, metas};
 use super::next_keys::NEXT;
 use crate::command::witness::apex_key;
 use crate::command::{ConfigManager, KeyFileFault, WitnessStartError};
@@ -272,6 +272,18 @@ impl ConfigManager {
         let Evidence { apexes, open } = evidence;
         let open = (!open.is_empty()).then(|| Arc::from(open.join(". ")));
         protected.with_held(apexes.into_keys()).with_open(open)
+    }
+
+    /// [`ConfigManager::protected_after_loss`], with `zone` held too where it has a policy: what the
+    /// next start knows before it publishes `zone`.
+    pub(in crate::command) fn protected_at_next_start(
+        &self,
+        rows: &SigningRows,
+        zone: &zone::Zone,
+    ) -> Protected {
+        let held = rows.lost.is_some() && Candidate::Zone(zone).is_signed();
+        self.protected_after_loss(rows)
+            .with_held(held.then(|| apex_key(zone.apex())))
     }
 
     /// Add each zone of the running generation that asks for a signature to `evidence`, and give the

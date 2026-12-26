@@ -178,6 +178,7 @@ fn a_freeze_over_updates_past_the_files_is_refused() {
                 .unwrap();
         }
         let head = if updates { 3 } else { 2 };
+        let before = std::fs::read(example_journal(&dir)).unwrap();
         let decided = decide(&dir, Stated::FrozenAt(Serial::new(head)));
         match updates {
             true => {
@@ -187,6 +188,8 @@ fn a_freeze_over_updates_past_the_files_is_refused() {
                      into its files first, so it was not frozen at the head of its journal: state \
                      --not-frozen, or restore a backup"
                 );
+                assert_eq!(std::fs::read(example_journal(&dir)).unwrap(), before);
+                assert!(super::statement_steps::statements_of(&dir).is_empty());
                 assert!(matches!(
                     decide(&dir, Stated::NotFrozen),
                     Ok(StatementDecision::Statement(_))

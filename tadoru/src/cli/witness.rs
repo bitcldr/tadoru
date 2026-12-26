@@ -139,12 +139,16 @@ pub(super) fn settle_freeze(
     stated: config::Stated,
 ) -> Result<Vec<String>, String> {
     let id = zone_id(zone)?;
-    let (manager, _claim) = claimed(roots, || {
+    let (manager, claim) = claimed(roots, || {
         String::from(
             "the state root has no lock file, so no server ran on it yet, and no zone waits for \
              a statement of its freeze state",
         )
     })?;
+    // The next start asks for the key files after a loss of the facts of the signing, so the report
+    // does too.
+    let keys = front::secrets::DnssecFiles::opener(std::sync::Arc::new(claim));
+    let manager = config::with_key_files(manager, keys);
     let at = now();
     let statement = match manager
         .stopped()

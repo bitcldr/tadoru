@@ -2414,7 +2414,13 @@ either flag, `--not-frozen` on a journal that ends in a freeze that stands, and 
 serial other than the head of the journal, on a gone journal, on a zone that serves its files, on
 a journal with updates past its files, and where no thaw from that serial can pass the serial
 witness. The last one is no refusal for a zone that this server signs. A step of the signing that
-did not end refuses both flags, until a start ends it. Each refusal names its way out.
+did not end refuses both flags, until a start ends it. So does a serial witness that does not say
+whether such a step is open. Each refusal names its way out.
+
+If a crash stops `settle-freeze`, the next start ends the statement, or you run the same command
+again. If the log then says `the start did not settle the statement of a freeze state`, correct the
+cause in its field `error`. Then start the server again, or stop it and run the command that the
+line names.
 
 ### A frozen zone whose journal has a damaged end
 
@@ -6423,7 +6429,7 @@ answer:
 | `does not match what was recorded for it`               | A file of the running revision differs from its record, as the start finds it. Roll back to a revision that verifies, or restore from a backup                |
 | `this build knows`                                      | A newer build wrote the database. Run the newer build's `tadoru`                                                                                              |
 | `stops the zone, as the start would stop it`            | The journal of the zone does not place against its files, or its replay breaks a check of the set. The reason follows. A start stops the zone for it too      |
-| `which the next start decides`                          | The last run left a command unfinished, or a thaw that waits for its append. Start the server once, then export                                               |
+| `which the next start decides`                          | The last run left a command unfinished, or a thaw that waits for its append. Start the server once, then export. If a start leaves a statement of a freeze, run the command that the line names |
 | `is not read alone`                                     | `state.sqlite-wal` holds a log that only a writer recovers, or a side file of it cannot be made. Start the server once, which recovers it, then export        |
 | `row of the part control holds`                         | The ledger does not pass the check of a start. See [A ledger that does not pass its check](#a-ledger-that-does-not-pass-its-check)                            |
 | `names, so a read of the ledger`                        | `state.sqlite-wal` or `state.sqlite-shm` has a second name, such as a hard link outside the state root. Remove it, then export                                |

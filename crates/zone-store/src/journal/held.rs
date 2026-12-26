@@ -254,7 +254,9 @@ impl Held {
     /// A sync that fails, with the path of what it synced.
     pub fn sync(&self) -> Result<(), Unread> {
         let failed = |path: PathBuf| move |source| Unread::Io { path, source };
-        self.file.sync_all().map_err(failed(self.path.clone()))?;
+        super::hooks::held_sync_fails()
+            .and_then(|()| self.file.sync_all())
+            .map_err(failed(self.path.clone()))?;
         let directory = self.path.parent().unwrap_or(Path::new("."));
         match &self.directory {
             Some(held) => held.sync_all(),

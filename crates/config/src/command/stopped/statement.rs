@@ -10,6 +10,8 @@
 //! recovery of a start settles its row from the journal, as it settles a freeze. Every other
 //! statement writes no frame, and is written `activated` in one transaction of the ledger.
 
+use std::sync::Arc;
+
 use dns_proto::Serial;
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
@@ -20,7 +22,7 @@ use super::remake::{JournalCommandError, Prepared, Work, hex};
 use crate::command::ConfigManager;
 use crate::command::StoppedHandle;
 use crate::command::journal::updates::{Append, Bound, ReadFor, Stop, command_digest};
-use crate::command::signing::guard::{Candidate, Protected};
+use crate::command::signing::guard::{Candidate, Protected, StartBars};
 
 pub use state::Stated;
 
@@ -149,9 +151,7 @@ impl StoppedHandle<'_> {
         // The reading of the start can cut a torn append, so the file is read again after it.
         let bytes = zone_store::journal::held::read_in(&read.zones_dir, id)
             .map_err(|unread| JournalCommandError::of_place(id, &unread))?;
-        let finished = self
-            .manager
-            .settle_earlier_statements(id, bytes.as_deref(), now.value())?;
+        let finished = self.manager.settle_earlier_statements(id, now)?;
         let doubt = self.manager.doubt_of_reading(
             id,
             one.journal_gone(),
@@ -207,10 +207,12 @@ impl StoppedHandle<'_> {
                     // here. Where no thaw frame from the freeze passes the serial that the zone
                     // served, the thaw runs with the server stopped.
                     let thaw = match self.manager.bounding_serial(&read.served) {
-                        Some(witness) if !zone::thaw_reaches(frozen.serial, witness) => format!(
-                            "then thaw it with the server stopped, `tadoru zone thaw {id} \
+                        Some((witness, _)) if !zone::thaw_reaches(frozen.serial, witness) => {
+                            format!(
+                                "then thaw it with the server stopped, `tadoru zone thaw {id} \
                              --serial-bump`, and start the server"
-                        ),
+                            )
+                        }
                         _ => String::from("and thaw the zone once it serves"),
                     };
                     return refused(format!(
@@ -268,11 +270,13 @@ impl StoppedHandle<'_> {
                         None,
                     );
                 }
-                if self
+                let record = self
                     .manager
-                    .changes_past_base(id, read.revision)
-                    .map_err(JournalCommandError::Failed)?
-                {
+                    .recorded_generation(Revision::new(read.revision))?;
+                let (Some(record), Some(outline)) = (record, &outline) else {
+                    return refused(String::from("the running revision has no record"));
+                };
+                if self.manager.changes_in(id, &record, outline)? {
                     return refused(format!(
                         "zone {id} holds updates past its files, and a freeze writes them into its \
                          files first, so it was not frozen at the head of its journal: state \
@@ -303,81 +307,184 @@ impl StoppedHandle<'_> {
 }
 
 impl ConfigManager {
-    /// Settle each statement of zone `id` that an earlier run left at `received`, from `bytes`,
-    /// the journal of the zone as the reading of the start left it: `activated` where its freeze
-    /// frame, with the digest of its id, is at its place, and `failed` where it is not. Gives the
-    /// last one that it activated.
+    /// Settle each statement of zone `id` that an earlier run left at `received`: `activated` where
+    /// its freeze frame is at its place in the journal ([`ConfigManager::frame_of`]), and `failed`
+    /// where it is not. Gives the last one that it activated.
     fn settle_earlier_statements(
         &self,
         id: &zone::ZoneId,
-        bytes: Option<&[u8]>,
-        now: i64,
+        now: UnixSeconds,
     ) -> Result<Option<(CommandId, Stated)>, JournalCommandError> {
-        let waiting: Vec<state::FreezeStatement> = self
-            .control
-            .freeze_statements_of(id.as_str())?
-            .into_iter()
-            .filter(|statement| statement.state == CommandState::Received)
-            .collect();
-        if waiting.is_empty() {
-            return Ok(None);
-        }
-        let reading = bytes
-            .map(zone::journal::read)
-            .transpose()
-            .map_err(|error| {
-                JournalCommandError::Refused(format!(
-                    "cut or remake the journal of zone {id} first, then state its freeze: {error}"
-                ))
-            })?;
         let mut activated = None;
-        for statement in waiting {
-            let digest = command_digest(&statement.command);
-            let at_place = reading.as_ref().is_some_and(|reading| {
-                Some(reading.header.id.octets()) == statement.journal
-                    && reading.transactions.iter().any(|(transaction, _)| {
-                        transaction.kind == zone::journal::Kind::Freeze
-                            && transaction.sequence == statement.sequence
-                            && transaction.command == digest
-                    })
-            });
-            match (at_place, statement.journal) {
-                (true, Some(journal)) => {
-                    let place = state::JournalPlace {
-                        journal,
-                        sequence: statement.sequence,
-                    };
-                    self.control.finish_in_journals(
-                        &statement.command,
-                        CommandState::Activated,
-                        None,
-                        UnixSeconds::new(now),
-                        &[place],
-                    )?;
-                    tracing::info!(
-                        zone = %id,
-                        command = %statement.command,
-                        "settled the statement of a freeze state that an earlier run left"
-                    );
-                    activated = Some((statement.command, statement.stated));
-                }
-                _ => {
-                    self.control.set_state(
-                        &statement.command,
-                        CommandState::Failed,
-                        Some("its freeze frame is not in the journal, so the statement does not hold"),
-                        UnixSeconds::new(now),
-                    )?;
-                    tracing::warn!(
-                        zone = %id,
-                        command = %statement.command,
-                        "a statement of a freeze state that an earlier run left has no freeze \
-                         frame, so it failed"
-                    );
-                }
+        for statement in self.control.freeze_statements_of(id.as_str())? {
+            if statement.state != CommandState::Received {
+                continue;
             }
+            if let Some(place) = self.frame_of(id, &statement)? {
+                self.finish_statement(id, &statement.command, place, now)?;
+                activated = Some((statement.command, statement.stated));
+                continue;
+            }
+            self.control.set_state(
+                &statement.command,
+                CommandState::Failed,
+                Some("its freeze frame is not in the journal, so the statement does not hold"),
+                now,
+            )?;
+            tracing::warn!(
+                zone = %id,
+                command = %statement.command,
+                "a statement of a freeze state that an earlier run left has no freeze frame, so it \
+                 failed"
+            );
         }
         Ok(activated)
+    }
+
+    /// The place of the freeze frame of `statement` in the journal of zone `id`: the frame of its
+    /// sequence, in its journal, with the digest of its command. `None` where the journal holds no
+    /// such frame. The journal is synced before the read, because the run that wrote the frame can
+    /// have stopped before its sync, and the ledger must not run ahead of the disk.
+    fn frame_of(
+        &self,
+        id: &zone::ZoneId,
+        statement: &state::FreezeStatement,
+    ) -> Result<Option<state::JournalPlace>, JournalCommandError> {
+        use zone_store::journal::held::{Name, reader};
+        let of_place = |unread| JournalCommandError::of_place(id, &unread);
+        let zones = self.roots.state.path.join(crate::ZONES_DIR);
+        let (Some(journal), Some(held)) = (
+            statement.journal,
+            reader(&zones, id, Name::Journal).map_err(of_place)?,
+        ) else {
+            return Ok(None);
+        };
+        held.sync().map_err(of_place)?;
+        let (_, bytes) = held.take().map_err(of_place)?;
+        let reading = zone::journal::read(&bytes).map_err(|error| {
+            JournalCommandError::Refused(format!(
+                "cut or remake the journal of zone {id} first, then state its freeze: {error}"
+            ))
+        })?;
+        let digest = command_digest(&statement.command);
+        let is_there = reading.header.id.octets() == journal
+            && reading.transactions.iter().any(|(transaction, _)| {
+                transaction.kind == zone::journal::Kind::Freeze
+                    && transaction.sequence == statement.sequence
+                    && transaction.command == digest
+            });
+        Ok(is_there.then_some(state::JournalPlace {
+            journal,
+            sequence: statement.sequence,
+        }))
+    }
+
+    /// End the statement `command` of zone `id`, whose frame an earlier run put at `place`.
+    fn finish_statement(
+        &self,
+        id: &zone::ZoneId,
+        command: &CommandId,
+        place: state::JournalPlace,
+        now: UnixSeconds,
+    ) -> Result<(), state::StoreError> {
+        self.settle_at(command, place, now)?;
+        tracing::info!(
+            zone = %id,
+            %command,
+            "settled the statement of a freeze state that an earlier run left"
+        );
+        Ok(())
+    }
+
+    /// Write that the frame of the statement `command` is at `place`.
+    fn settle_at(
+        &self,
+        command: &CommandId,
+        place: state::JournalPlace,
+        now: UnixSeconds,
+    ) -> Result<(), state::StoreError> {
+        if let Some(failed) = hooks::settle_fails(StatementStop::SettleFails) {
+            return Err(failed);
+        }
+        let activated = CommandState::Activated;
+        self.control
+            .finish_in_journals(command, activated, None, now, &[place])
+    }
+
+    /// The statement that `command` recorded, with its zone, or `None` for another command.
+    fn statement_of(
+        &self,
+        command: &CommandId,
+    ) -> Result<Option<(zone::ZoneId, state::FreezeStatement)>, state::StoreError> {
+        for zone in self.control.zones_of(command)? {
+            let statements = self.control.freeze_statements_of(&zone)?;
+            let statement = statements.into_iter().find(|one| one.command == *command);
+            if let (Some(statement), Ok(id)) = (statement, zone::ZoneId::new(&zone)) {
+                return Ok(Some((id, statement)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// What a start does with `command`, where it is a statement of a zone of `bars` whose frame is
+    /// in the journal: `Some(true)` where it ended the command, and `Some(false)` where the
+    /// journal or the ledger did not let it, so the zone keeps its stop. Every other step of the
+    /// start leaves such a command as it is. A freeze frame changes no record, so this end needs no
+    /// signature. `None` leaves the command to the other steps: another command, a zone outside
+    /// `bars`, a journal without the frame, and a zone with an open step of its signing. It runs
+    /// after the recovery of the signing, and writes the ledger alone.
+    pub(in crate::command) fn settle_statement_at_start(
+        &self,
+        command: &CommandId,
+        bars: &StartBars<'_>,
+        now: UnixSeconds,
+    ) -> Option<bool> {
+        // Where the ledger does not say it, the other steps meet the same failure.
+        let (id, statement) = self.statement_of(command).ok()??;
+        if bars.of(&id).is_none() || self.signing_can_be_open(&id) {
+            return None;
+        }
+        let ended = self.frame_of(&id, &statement).and_then(|place| {
+            place
+                .map(|place| self.finish_statement(&id, command, place, now))
+                .transpose()
+                .map_err(JournalCommandError::from)
+        });
+        match ended {
+            Ok(done) => done.map(|()| true),
+            Err(error) => {
+                hooks::spend_stop(StatementStop::SettleFails);
+                tracing::error!(
+                    zone = %id,
+                    %command,
+                    %error,
+                    "the start did not settle the statement of a freeze state, so the zone stays \
+                     stopped. The next start tries it again, and so does `tadoru zone journal \
+                     settle-freeze {id}` with the server stopped"
+                );
+                Some(false)
+            }
+        }
+    }
+
+    /// What a refusal adds for the unfinished `command`, after its advice to start the server: where
+    /// the command is a statement that a start can fail to settle, the command line that settles
+    /// it. Else nothing.
+    pub(in crate::command) fn settle_advice(
+        &self,
+        command: &CommandId,
+    ) -> Result<String, state::StoreError> {
+        Ok(match self.statement_of(command)? {
+            Some((id, statement)) => format!(
+                ". It states the freeze of zone {id}. If a start leaves it, run `tadoru zone journal \
+                 settle-freeze {id} {}` with the server stopped",
+                match statement.stated {
+                    Stated::NotFrozen => String::from("--not-frozen"),
+                    Stated::FrozenAt(serial) => format!("--frozen-at {serial}"),
+                }
+            ),
+            None => String::new(),
+        })
     }
 
     /// The refusals of a statement of zone `id` for other work that the next start decides, read
@@ -417,7 +524,7 @@ impl ConfigManager {
 
     /// Refuse a freeze of zone `served` at `head` from which no thaw frame passes the serial that
     /// its apex served, where the serial witness reads now and holds a row of the apex, and the zone
-    /// is not signed. The check
+    /// is not signed. Where a key file does not say its zone, nothing says that it is not. The check
     /// reads the store as immutable and writes nothing. Where the witness does not read, the next
     /// start judges the zone, as it judges every command with the server stopped.
     fn bound_from_head(
@@ -426,46 +533,48 @@ impl ConfigManager {
         served: &zone::Zone,
         head: Serial,
     ) -> Result<(), JournalCommandError> {
-        let Some(witness) = self.bounding_serial(served) else {
+        let Some((witness, open)) = self.bounding_serial(served) else {
             return Ok(());
         };
         if zone::thaw_reaches(head, witness) {
             return Ok(());
         }
-        Err(JournalCommandError::Refused(format!(
-            "zone {id} served serial {witness}, too far past the head {head} to freeze there: \
-             state --not-frozen, or restore a backup"
-        )))
+        let problem = match open {
+            Some(open) => format!(
+                "zone {id} served serial {witness}, too far past the head {head} to freeze there \
+                 if it is not signed, and nothing says whether it was served signed. {open}"
+            ),
+            None => format!(
+                "zone {id} served serial {witness}, too far past the head {head} to freeze there: \
+                 state --not-frozen, or restore a backup"
+            ),
+        };
+        Err(JournalCommandError::Refused(problem))
     }
 
-    /// The serial that a thaw of `served` has to pass in one frame, or `None`. A signed zone has
-    /// none, because its row holds the serial of a signed version and no serial of its journal.
-    fn bounding_serial(&self, served: &zone::Zone) -> Option<Serial> {
-        let signs = self
-            .protected()
-            .signs(served.apex(), Candidate::Zone(served));
-        self.served_serial(served).filter(|_| !signs)
-    }
-
-    /// The serial that the row of the apex of `served` holds, good or past the bound, where the
-    /// serial witness reads now.
-    pub(in crate::command) fn served_serial(&self, served: &zone::Zone) -> Option<Serial> {
-        let apex = served.apex().wire().to_ascii_lowercase();
-        match state::SerialWitness::look(&self.roots.state.path) {
-            Ok(state::WitnessLook::Store { rows, .. }) => rows
-                .rows
-                .iter()
-                .find(|row| row.apex == apex)
-                .map(|row| row.serial)
-                .or_else(|| {
-                    rows.past_bound
-                        .iter()
-                        .find(|row| row.apex == apex)
-                        .map(|row| row.serial)
-                }),
-            _ => None,
+    /// The serial that a thaw of `served` has to pass in one frame, or `None`, and why the zone can
+    /// be a signed one all the same. A signed zone has none, because its row holds the serial of a
+    /// signed version and no serial of its journal.
+    fn bounding_serial(&self, served: &zone::Zone) -> Option<(Serial, Option<Arc<str>>)> {
+        let look = state::SerialWitness::look(&self.roots.state.path);
+        let Ok(state::WitnessLook::Store { rows, .. }) = look else {
+            return None;
+        };
+        let protected = self.protected_after_loss(&rows.signing);
+        if protected.signs(served.apex(), Candidate::Zone(served)) {
+            return None;
         }
+        Some((served_serial_in(&rows, served)?, protected.open()))
     }
+}
+
+/// The serial that the row of the apex of `served` holds in `rows`, good or past the bound.
+fn served_serial_in(rows: &state::WitnessRows, served: &zone::Zone) -> Option<Serial> {
+    let apex = served.apex().wire().to_ascii_lowercase();
+    let row = rows.rows.iter().find(|row| row.apex == apex);
+    let past = || rows.past_bound.iter().find(|row| row.apex == apex);
+    row.map(|row| row.serial)
+        .or_else(|| past().map(|row| row.serial))
 }
 
 /// What a statement did, and what the next start does with its zone.
@@ -797,7 +906,7 @@ impl ConfigManager {
         if Some(place.journal) != statement.journal || place.sequence != statement.sequence {
             return Err(JournalCommandError::Unfinished(format!(
                 "the freeze frame of zone {id} landed at update {} of journal {}, and the \
-                 statement names update {}: the next start settles it",
+                 statement names update {}. Run this again, which settles it from the journal",
                 place.sequence,
                 hex(&place.journal),
                 statement.sequence
@@ -806,18 +915,7 @@ impl ConfigManager {
         if let Some(stop) = hooks::statement_stops(StatementStop::AfterAppend) {
             return Err(stop);
         }
-        let settle = || {
-            if let Some(failed) = hooks::settle_fails(StatementStop::SettleFails) {
-                return Err(failed);
-            }
-            self.control.finish_in_journals(
-                command,
-                CommandState::Activated,
-                None,
-                UnixSeconds::new(now),
-                &[place],
-            )
-        };
+        let settle = || self.settle_at(command, place, UnixSeconds::new(now));
         if let Err(error) = settle().or_else(|_| settle()) {
             hooks::spend_stop(StatementStop::SettleFails);
             self.control.record_highest(place)?;
@@ -855,13 +953,18 @@ impl ConfigManager {
         // The mark of a spent history stops the zone at the start whatever its candidate, as a row
         // past the bound does. Beside a stop of the replay, the start gives both, composed as it
         // composes them.
+        let protected = match &look {
+            Ok(state::WitnessLook::Store { rows, .. }) => {
+                self.protected_at_next_start(&rows.signing, &zone)
+            }
+            _ => Protected::default(),
+        };
         let spent = match &look {
             Ok(state::WitnessLook::Store { rows, .. }) => rows
                 .rows
                 .iter()
                 .find(|row| row.apex == apex && row.spent_at.is_some())
                 .map(|row| {
-                    let protected = Protected::of(&rows.signing);
                     let (first, serial) = (row.first, row.serial);
                     crate::command::witness::spent_reason(zone.apex(), first, serial, &protected)
                 }),
@@ -885,7 +988,6 @@ impl ConfigManager {
             }
             _ => return NextStart::Unknown,
         };
-        let protected = Protected::of(&rows.signing);
         if let Some(past) = rows.past_bound.iter().find(|row| row.apex == apex) {
             return NextStart::Stopped(vec![crate::command::witness::past_bound_reason(
                 zone.apex(),
@@ -941,10 +1043,10 @@ impl ConfigManager {
             }
             // A stop of the row comes before the one of a name that this server signed, as at the
             // start.
-            _ if signs => match protected.stop(zone.apex(), Candidate::Zone(&zone)) {
-                Some(reason) => NextStart::Stopped(vec![reason]),
-                None => NextStart::ServesSigned { frozen },
-            },
+            _ if let Some(reason) = protected.stop(zone.apex(), Candidate::Zone(&zone)) => {
+                NextStart::Stopped(vec![reason])
+            }
+            _ if signs => NextStart::ServesSigned { frozen },
             (zone::Judgment::Same | zone::Judgment::Ahead, _) => serves,
             (zone::Judgment::MovePast { .. }, Some(row)) if frozen => NextStart::Stopped(vec![
                 crate::command::witness::move_reason(&zone, row.serial, true).to_string(),

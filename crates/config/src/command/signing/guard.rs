@@ -47,7 +47,9 @@ mod hooks {
     pub(super) fn parent_read() {}
 
     #[inline(always)]
-    pub(super) fn witness_looked() {}
+    pub(super) fn witness_looked() -> Result<(), String> {
+        Ok(())
+    }
 
     #[inline(always)]
     pub(super) fn passes() -> bool {
@@ -556,23 +558,37 @@ impl ConfigManager {
     /// [`ConfigManager::protected`], or `None` where no row of the store was read, so nothing says
     /// which names it protects.
     pub(super) fn protected_if_known(&self) -> Option<Arc<Protected>> {
+        self.protected_or_why().unwrap_or_else(|error| {
+            tracing::warn!(
+                error,
+                "the serial witness does not say which zones this server signed"
+            );
+            None
+        })
+    }
+
+    /// [`ConfigManager::protected`], or `None` where there is no serial witness yet, so this server
+    /// signed nothing.
+    ///
+    /// # Errors
+    ///
+    /// Why the rows of the store do not read now.
+    fn protected_or_why(&self) -> Result<Option<Arc<Protected>>, String> {
         if let Some(held) = self.witness_lock().as_ref() {
-            return Some(held.protected());
+            return Ok(Some(held.protected()));
         }
-        hooks::witness_looked();
+        hooks::witness_looked()?;
         match state::SerialWitness::look(&self.roots.state.path) {
             Ok(state::WitnessLook::Store { rows, .. }) => {
-                Some(Arc::new(Protected::of(&rows.signing)))
+                Ok(Some(Arc::new(Protected::of(&rows.signing))))
             }
-            Ok(_) => None,
-            Err(error) => {
-                let error = error.to_string();
-                tracing::warn!(
-                    error,
-                    "the serial witness does not say which zones this server signed"
-                );
-                None
+            Ok(state::WitnessLook::Absent) => Ok(None),
+            Ok(state::WitnessLook::Orphans) => Err(String::from("its file is gone")),
+            Ok(state::WitnessLook::Older { version }) => {
+                Err(format!("an older build wrote it, at version {version}"))
             }
+            Ok(state::WitnessLook::Damaged { problem }) => Err(problem),
+            Err(error) => Err(error.to_string()),
         }
     }
 
@@ -756,13 +772,35 @@ impl ConfigManager {
     /// Why a statement of the freeze state of the zone `id` at `name` is refused for its signing, or
     /// `None`. A freeze frame changes no record, so the zone can be a signed one or a held one. A
     /// step of the signing that did not end reads the journal again, so no frame comes before its
-    /// end.
+    /// end. Where the rows of the signing do not read, nothing says that there is no such step.
     pub(in crate::command) fn statement_bar(&self, id: &ZoneId, name: &Name<'_>) -> Option<String> {
-        self.protected().is_changing(name).then(|| {
-            format!(
-                "a step of the signing of zone {id} at {name} did not end. Start the server once, \
-                 which ends it, stop it, and run this again"
-            )
+        let problem = match self.protected_or_why() {
+            Ok(Some(protected)) if protected.is_changing(name) => {
+                format!("a step of the signing of zone {id} at {name} did not end")
+            }
+            Ok(_) => return None,
+            Err(error) => format!(
+                "the serial witness does not say whether a step of the signing of zone {id} at \
+                 {name} is open ({error})"
+            ),
+        };
+        Some(format!(
+            "{problem}. Start the server once, stop it, and run this again"
+        ))
+    }
+
+    /// Whether a step of the signing of the zone `id` did not end, or nothing says that each one
+    /// did.
+    pub(in crate::command) fn signing_can_be_open(&self, id: &ZoneId) -> bool {
+        let Ok(protected) = self.protected_or_why() else {
+            return true;
+        };
+        protected.is_some_and(|protected| {
+            !protected.changing.is_empty()
+                && self
+                    .last_said(id)
+                    .named
+                    .map_or(true, |named| protected.is_changing(&named.apex))
         })
     }
 

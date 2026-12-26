@@ -1002,24 +1002,25 @@ impl ConfigManager {
     /// [`WitnessCommandError::Refused`] with the advice to start the server once, and a ledger or
     /// a record of a thaw that does not read.
     pub(in crate::command) fn next_start_decides(&self) -> Result<(), WitnessCommandError> {
-        let next_start = |what: String| {
+        let next_start = |what: String, advice: &str| {
             WitnessCommandError::Refused(format!(
                 "{what}, which the next start decides, so the zones that it serves are not known \
-                 yet. Start the server once, then stop it and run this again"
+                 yet. Start the server once, then stop it and run this again{advice}"
             ))
         };
         if let Some(command) = self.control.unfinished()?.first() {
-            return Err(next_start(format!(
+            let what = format!(
                 "command {} of the last run is {}",
                 command.id, command.state
-            )));
+            );
+            return Err(next_start(what, &self.settle_advice(&command.id)?));
         }
         if let Some((zone, why)) = self
             .zones()
             .waiting_thaw()
             .map_err(|error| WitnessCommandError::Refused(error.to_string()))?
         {
-            return Err(next_start(format!("{why} of zone {zone}")));
+            return Err(next_start(format!("{why} of zone {zone}"), ""));
         }
         Ok(())
     }

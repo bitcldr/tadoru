@@ -146,24 +146,25 @@ pub(in crate::command) fn opened_to_read(
     };
     let store = state::ControlStore::open_read_only(state_root)?;
     let manager = ConfigManager::of_store(roots, generations, store);
-    let next_start = |what: String| {
+    let next_start = |what: String, advice: &str| {
         CommandError::Invalid(ConfigError::invalid(
             &state_root.join(state::STATE_FILE),
             "commands",
             format!(
                 "{what}, which the next start decides, so {unknown} not known yet. Start the server \
-                 once, then {then}"
+                 once, then {then}{advice}"
             ),
         ))
     };
     if let Some(command) = manager.control.unfinished()?.first() {
-        return Err(next_start(format!(
+        let what = format!(
             "command {} of the last run is {}",
             command.id, command.state
-        )));
+        );
+        return Err(next_start(what, &manager.settle_advice(&command.id)?));
     }
     if let Some((zone, why)) = manager.zones().waiting_thaw()? {
-        return Err(next_start(format!("{why} of zone {zone}")));
+        return Err(next_start(format!("{why} of zone {zone}"), ""));
     }
     Ok(Some((manager, revision)))
 }
