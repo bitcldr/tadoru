@@ -604,7 +604,11 @@ impl ConfigManager {
     /// is barred, because it can be a zone that was served signed. A server that protects no name
     /// and signs nothing reads no file, and bars nothing.
     fn bar_in_files(&self, id: &ZoneId) -> (Option<Bar>, bool) {
-        let protected = self.protected();
+        self.bar_by(&self.protected(), id)
+    }
+
+    /// [`ConfigManager::bar_in_files`] with the names that `protected` holds.
+    fn bar_by(&self, protected: &Protected, id: &ZoneId) -> (Option<Bar>, bool) {
         if !protected.can_bar() {
             return (None, true);
         }
@@ -696,8 +700,9 @@ impl ConfigManager {
         }
     }
 
-    /// Whether an open decision can move the pointer to `revision`: the store has one, or its rows do
-    /// not read.
+    /// Whether a decision can own the thaw of `revision`: the store has an open one that moves the
+    /// pointer there, its rows do not read, or the facts of the signing are lost, and the decision
+    /// with them.
     fn can_be_decided(&self, revision: Revision) -> bool {
         let moves_to = |decision: &DecisionHead| {
             let DecisionKind::Generation { revision: to, .. } = decision.kind else {
@@ -706,14 +711,39 @@ impl ConfigManager {
             decision.end.is_none() && to == revision.value()
         };
         let known = self.protected_if_known();
-        known.is_none_or(|protected| protected.decisions().iter().any(moves_to))
+        known.is_none_or(|protected| {
+            !protected.knows_each_name() || protected.decisions().iter().any(moves_to)
+        })
     }
 
-    /// Why no start appends the thaw of the zone `id` that the running generation commits, or `None`
-    /// where the next one does ([`StartBars::leaves_thaw`]).
+    /// Why no start appends the thaw of the zone `id` that the running generation commits, with each
+    /// place that the operator corrects first, or `None` where the next one does
+    /// ([`StartBars::leaves_thaw`]). Each refusal for a thaw that waits takes its words from here, so
+    /// none sends the operator to a start that leaves the thaw. With the server stopped, no process
+    /// holds the answer of the start, so this reads the key files as the start reads them.
     pub(in crate::command) fn thaw_bar(&self, id: &ZoneId) -> Option<String> {
-        let bar = self.bar_in_files(id).0?;
-        (!bar.proves).then_some(bar.reason)
+        let held = self.witness_lock().is_some();
+        let look = (!held).then(|| state::SerialWitness::look(&self.roots.state.path));
+        let (protected, is_lost) = match look {
+            // The next start ends the loss where each key file says its name.
+            Some(Ok(state::WitnessLook::Store { rows, .. })) => {
+                let next = Arc::new(self.protected_after_loss(&rows.signing));
+                let is_lost = next.open.is_some();
+                (next, is_lost)
+            }
+            _ => {
+                let now = self.protected();
+                let is_lost = !now.knows_each_name();
+                (now, is_lost)
+            }
+        };
+        let bar = self.bar_by(&protected, id).0.filter(|_| is_lost)?;
+        let places = protected.open();
+        let places = places.map_or_else(String::new, |open| format!(". {open}"));
+        Some(format!(
+            "no start appends it while the facts of the signing are lost: {}{places}",
+            bar.reason
+        ))
     }
 
     /// The refusal of a freeze, a thaw or a checkpoint of the zone `zone`, where the bar stands.
@@ -1073,11 +1103,11 @@ impl StartBars<'_> {
     /// Whether the thaw of the zone `id` that the running `revision` commits stays out of its journal
     /// here. The walk of the start appends the one of an open decision, and moves the row with it. A
     /// thaw that no decision names has only this start: it is a part of the running generation, and it
-    /// changes no answer of a zone that is stopped. Where only the lost facts of the signing bar the
-    /// zone, nothing says which of the two it is.
+    /// changes no answer of a zone that is stopped. While the facts of the signing are lost, nothing
+    /// says which of the two it is, also for a zone that a hold of this start bars.
     pub(in crate::command) fn leaves_thaw(&self, id: &ZoneId, revision: Revision) -> bool {
         self.bar(id)
-            .is_some_and(|bar| !bar.proves || self.manager.can_be_decided(revision))
+            .is_some_and(|_| self.manager.can_be_decided(revision))
     }
 }
 

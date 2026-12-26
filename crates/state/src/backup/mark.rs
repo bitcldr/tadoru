@@ -167,9 +167,13 @@ impl Mark {
             .nth(2)
             .and_then(|line| line.strip_prefix(super::node_witness::NODE_WITNESS))
             .map(str::to_owned);
+        // Line 4 of a mark without both lines before it belongs to the path of its archive, which can
+        // hold a line break.
+        let has_both = sealed.is_some() && node.as_deref().is_some_and(known_node);
         let pointer = match text
             .lines()
             .nth(3)
+            .filter(|_| has_both)
             .and_then(|line| line.strip_prefix(NODE_POINTER))
         {
             Some(value) => pointer_of(value).ok_or_else(|| {
@@ -516,8 +520,10 @@ pub fn mark_unfinished(
 
 /// [`mark_unfinished`] in the fourth form, which holds `list`, the list of the redactions of this
 /// node, and the bytes of the absolute path of `archive`, or `absent` where that path is longer than
-/// 4,096 bytes. A build before this one refuses it as the mark of another archive, before it reads
-/// or writes a list.
+/// 4,096 bytes. A build before the fourth form refuses it as the mark of another archive, before it
+/// reads or writes a list. A build of the fourth form that does not know the line of the pointer
+/// refuses it as a mark that does not read. The build that wrote the mark, or a later one, finishes
+/// the restore.
 ///
 /// # Errors
 ///

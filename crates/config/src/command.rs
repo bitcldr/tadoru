@@ -668,7 +668,7 @@ pub(crate) use zone_files::freeze::{Held, Waiting, zone_of_path};
 pub(crate) use zone_files::hooks::JOURNAL_READS;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use zone_files::hooks::fail_next_thaw_append_for_tests;
-pub use zone_files::thaw::{Thaw, ThawSerial};
+pub use zone_files::thaw::{Thaw, ThawSerial, UnheldThaw};
 
 /// The one writer of every config file.
 pub struct ConfigManager {

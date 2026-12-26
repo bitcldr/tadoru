@@ -24,6 +24,7 @@ use super::way_out::{
 use super::{WitnessStartError, hooks};
 use crate::command::WitnessHandle;
 use crate::command::signing::guard::{Candidate, Protected, has_signed};
+use crate::command::zone_files::thaw::{ONCE_APPENDED, ThawWaits};
 
 pub(in crate::command) mod secondaries;
 
@@ -999,8 +1000,9 @@ impl ConfigManager {
     ///
     /// # Errors
     ///
-    /// [`WitnessCommandError::Refused`] with the advice to start the server once, and a ledger or
-    /// a record of a thaw that does not read.
+    /// [`WitnessCommandError::Refused`] with the advice to start the server once, or with what
+    /// keeps that start from the append of the thaw, and a ledger or a record of a thaw that does not
+    /// read.
     pub(in crate::command) fn next_start_decides(&self) -> Result<(), WitnessCommandError> {
         let next_start = |what: String, advice: &str| {
             WitnessCommandError::Refused(format!(
@@ -1015,14 +1017,20 @@ impl ConfigManager {
             );
             return Err(next_start(what, &self.settle_advice(&command.id)?));
         }
-        if let Some((zone, why)) = self
-            .zones()
-            .waiting_thaw()
-            .map_err(|error| WitnessCommandError::Refused(error.to_string()))?
-        {
-            return Err(next_start(format!("{why} of zone {zone}"), ""));
+        let waits = self
+            .thaw_waits()
+            .map_err(|error| WitnessCommandError::Refused(error.to_string()))?;
+        match waits {
+            None => Ok(()),
+            Some(ThawWaits {
+                left: Some(left), ..
+            }) => Err(WitnessCommandError::Refused(format!(
+                "{left}. {ONCE_APPENDED} and run this again"
+            ))),
+            Some(ThawWaits { zone, why, .. }) => {
+                Err(next_start(format!("{why} of zone {zone}"), ""))
+            }
         }
-        Ok(())
     }
 }
 

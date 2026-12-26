@@ -1,7 +1,8 @@
 //! The zone of the active revision at its head, for `tadoru zone export` with the server stopped.
 
 use crate::command::journal::updates::ReadFor;
-use crate::command::{CommandError, ConfigManager};
+use crate::command::zone_files::thaw::{ONCE_APPENDED, ThawWaits};
+use crate::command::{CommandError, ConfigManager, KeyFileFault, KeyFiles};
 use crate::generation::Generations;
 use settings::error::ConfigError;
 
@@ -31,8 +32,8 @@ pub struct ZoneAtHead {
 
 /// Zone `id` of the active revision at its head, with its journal applied, for `tadoru zone
 /// export` with no server. `lock` is the lock of the state root, which the caller holds, so no
-/// append, no command and no restore lands while this reads. `None` where the state root has
-/// adopted nothing.
+/// append, no command and no restore lands while this reads. `open` opens the key files, which are
+/// read only where a thaw waits. `None` where the state root has adopted nothing.
 ///
 /// It writes no page of a database. The ledger is the part `control` of `state.sqlite`, read alone
 /// ([`state::ControlStore::open_read_only`]), which can leave its `-shm` and an empty `-wal`: a
@@ -57,9 +58,10 @@ pub fn zone_at_head(
     roots: &crate::Roots,
     id: &zone::ZoneId,
     lock: &state::Owner,
+    open: impl Fn() -> Result<Box<dyn KeyFiles>, KeyFileFault> + Send + Sync + 'static,
 ) -> Result<Option<ZoneAtHead>, CommandError> {
     let words = ("the zone at its head is", "export");
-    let Some((manager, revision)) = opened_to_read(roots, lock, words)? else {
+    let Some((manager, revision)) = opened_to_read(roots, lock, words, open)? else {
         return Ok(None);
     };
     let state_root = &roots.state.path;
@@ -127,7 +129,7 @@ pub fn zone_at_head(
 /// revision that the pointer names. `None` where the state root has adopted nothing. The ledger opens
 /// to read alone, so nothing is migrated, and no directory of an interrupted stage is swept.
 /// `unknown` and `then` are the words of a refusal: what is not known yet, and what a person does after
-/// a start.
+/// a start. `open` opens the key files, which say whether a start appends a thaw that waits.
 ///
 /// # Errors
 ///
@@ -137,6 +139,7 @@ pub(in crate::command) fn opened_to_read(
     roots: &crate::Roots,
     lock: &state::Owner,
     (unknown, then): (&str, &str),
+    open: impl Fn() -> Result<Box<dyn KeyFiles>, KeyFileFault> + Send + Sync + 'static,
 ) -> Result<Option<(ConfigManager, tadoru_core::Revision)>, CommandError> {
     let _ = lock;
     let state_root = &roots.state.path;
@@ -146,14 +149,15 @@ pub(in crate::command) fn opened_to_read(
     };
     let store = state::ControlStore::open_read_only(state_root)?;
     let manager = ConfigManager::of_store(roots, generations, store);
+    let manager = crate::command::with_key_files(manager, open);
+    let refused = |problem: String| {
+        let file = state_root.join(state::STATE_FILE);
+        CommandError::Invalid(ConfigError::invalid(&file, "commands", problem))
+    };
     let next_start = |what: String, advice: &str| {
-        CommandError::Invalid(ConfigError::invalid(
-            &state_root.join(state::STATE_FILE),
-            "commands",
-            format!(
-                "{what}, which the next start decides, so {unknown} not known yet. Start the server \
-                 once, then {then}{advice}"
-            ),
+        refused(format!(
+            "{what}, which the next start decides, so {unknown} not known yet. Start the server \
+             once, then {then}{advice}"
         ))
     };
     if let Some(command) = manager.control.unfinished()?.first() {
@@ -163,10 +167,13 @@ pub(in crate::command) fn opened_to_read(
         );
         return Err(next_start(what, &manager.settle_advice(&command.id)?));
     }
-    if let Some((zone, why)) = manager.zones().waiting_thaw()? {
-        return Err(next_start(format!("{why} of zone {zone}"), ""));
+    match manager.thaw_waits()? {
+        None => Ok(Some((manager, revision))),
+        Some(ThawWaits {
+            left: Some(left), ..
+        }) => Err(refused(format!("{left}. {ONCE_APPENDED}, then {then}"))),
+        Some(ThawWaits { zone, why, .. }) => Err(next_start(format!("{why} of zone {zone}"), "")),
     }
-    Ok(Some((manager, revision)))
 }
 
 #[cfg(test)]
@@ -183,6 +190,7 @@ mod tests {
     };
     #[cfg(debug_assertions)]
     use crate::command::journal::updates::tests::{journal, note};
+    use crate::command::signing::lost::tests::Keys;
     use crate::command::tests::{ZONE_RECORDS, roots_of};
 
     fn state_of(dir: &tempfile::TempDir) -> PathBuf {
@@ -221,7 +229,7 @@ mod tests {
         id: &zone::ZoneId,
     ) -> Result<Option<ZoneAtHead>, CommandError> {
         let lock = state::owner::testing::take(&state_of(dir)).unwrap();
-        zone_at_head(&roots_of(dir), id, &lock)
+        zone_at_head(&roots_of(dir), id, &lock, Keys::default().opener())
     }
 
     /// With no server, the export is the zone at its head: the update that the journal holds is

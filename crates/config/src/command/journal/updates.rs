@@ -4384,7 +4384,7 @@ impl Stop {
 
     /// Whether this is the stop of [`Stop::thaw_not_appended`], whose running generation holds the
     /// freeze state of the zone, thawed.
-    fn is_thaw_not_appended(&self) -> bool {
+    pub(in crate::command) fn is_thaw_not_appended(&self) -> bool {
         matches!(self, Self::Journal(reason) if reason == THAW_NOT_APPENDED)
     }
 

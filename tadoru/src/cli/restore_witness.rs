@@ -424,7 +424,7 @@ pub(super) fn preview(
         &put_back_copy,
         &scratch.join("here"),
         staged.manifest.revision.value(),
-        run,
+        (run, keys),
     );
     if !unheld.is_empty() {
         for (zone, refusal) in unheld {
@@ -759,7 +759,7 @@ fn judged(
         &put_back,
         node_at,
         staged.manifest.revision.value(),
-        run,
+        (run, keys),
     );
     super::print_lines(&preflight.lines());
     if !unheld.is_empty() {
@@ -815,7 +815,7 @@ pub(super) fn unheld_thaws(
     put_back: &Path,
     here: &Path,
     revision: u64,
-    run: super::restore::Run,
+    (run, keys): (super::restore::Run, &Keys),
 ) -> Vec<(Option<zone::ZoneId>, String)> {
     #[cfg(all(test, debug_assertions))]
     if BEFORE_THE_CHECK.with(|before| before.replace(false)) {
@@ -845,7 +845,7 @@ pub(super) fn unheld_thaws(
         ConfigManager::open_beside_ledger_at(roots, put_back).and_then(|manager| {
             manager
                 .stopped()
-                .unheld_thaws_of(Revision::new(revision), &here)
+                .unheld_thaws_of(Revision::new(revision), &keys.given(here))
         })
     }) {
         Ok(unheld) => unheld,
@@ -853,17 +853,17 @@ pub(super) fn unheld_thaws(
     };
     unheld
         .into_iter()
-        .map(|(zone, appends)| {
-            let start_first = appends.is_some();
-            let refusal = thaw_refusal(&zone, revision, start_first, run, &roots.state.path);
+        .map(|(zone, start)| {
+            let refusal = thaw_refusal(&zone, revision, &start, run, &roots.state.path);
             (Some(zone), refusal)
         })
         .collect()
 }
 
 /// The refusal of a restore whose revision `revision` thaws `zone` and no journal here holds the
-/// thaw, with its way out, by the run: a first run starts first where `start_first`, else restores
-/// an archive of another revision. Under the mark of its own earlier run no start runs, so a run
+/// thaw, with its way out, by the run and by what a `start` here does with it: a first run starts
+/// first where that start appends the thaw. Where that start leaves it, the operator first corrects
+/// what keeps it. Else the run restores an archive of another revision. Under the mark of its own earlier run no start runs, so a run
 /// again says what not to do and to replace that restore with an archive of another revision, or,
 /// in a state root of the layout of a build before the state file, which no run here replaces, to
 /// restore into an empty state root. A run that replaces the restore of another archive takes an
@@ -873,11 +873,12 @@ pub(super) fn unheld_thaws(
 pub(super) fn thaw_refusal(
     zone: &zone::ZoneId,
     revision: u64,
-    start_first: bool,
+    start: &config::UnheldThaw,
     run: super::restore::Run,
     state_root: &Path,
 ) -> String {
     use super::restore::Run;
+    use config::UnheldThaw;
     let older = || {
         state::backup::PinnedRoot::open(state_root)
             .ok()
@@ -889,7 +890,7 @@ pub(super) fn thaw_refusal(
          journal here does not hold that thaw, so the restore cannot record its revision, and no \
          start runs while the restore is unfinished"
     );
-    match (run, start_first) {
+    match (run, start) {
         (Run::Again, _) if older() => format!(
             "{unheld}. This state root is of the layout of a build before the state file, so no \
              run here can replace that restore. Instead, {}",
@@ -913,12 +914,17 @@ pub(super) fn thaw_refusal(
             super::restore_takeover::EMPTY_ROOT,
             super::restore_takeover::TAKEOVER_STAYS
         ),
-        (Run::First, true) => format!(
+        (Run::First, UnheldThaw::Left(left)) => format!(
+            "zone {zone}: revision {revision} of this archive thaws the zone, and its journal here \
+             does not hold that thaw yet, so the restore could not record its revision, and {left}. \
+             Once a start appended the thaw, stop the server and restore. Nothing was replaced"
+        ),
+        (Run::First, UnheldThaw::Appended(_)) => format!(
             "zone {zone}: revision {revision} of this archive thaws the zone, and its journal here \
              does not hold that thaw yet, so the restore could not record its revision. Start the \
              server first, so that it appends the thaw, then restore. Nothing was replaced"
         ),
-        (Run::First, false) => format!(
+        (Run::First, UnheldThaw::Never) => format!(
             "zone {zone}: revision {revision} of this archive thaws the zone, and the journal of \
              the zone here does not hold that thaw, and a start here cannot append it, so the \
              restore could not record its revision. Restore an archive of a revision made after \

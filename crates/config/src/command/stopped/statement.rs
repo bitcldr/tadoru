@@ -23,6 +23,7 @@ use crate::command::ConfigManager;
 use crate::command::StoppedHandle;
 use crate::command::journal::updates::{Append, Bound, ReadFor, Stop, command_digest};
 use crate::command::signing::guard::{Candidate, Protected, StartBars};
+use crate::command::zone_files::thaw::{ONCE_APPENDED, ThawWaits};
 
 pub use state::Stated;
 
@@ -113,6 +114,7 @@ impl StoppedHandle<'_> {
     /// whole and holds no such frame. Then it refuses, each before any write:
     ///
     /// - a journal that does not read whole, with either flag: the cut or the remake comes first
+    /// - a journal that ends in the freeze of a thaw that waits for the start
     /// - a zone whose freeze state is certain
     /// - a change of records that the next start settles, another command that the next start
     ///   decides, and a thaw of the zone that waits for the start
@@ -142,7 +144,11 @@ impl StoppedHandle<'_> {
         let one = match self.manager.read_of_start(&read) {
             Ok(one) => one,
             Err(Stop::Failed(reason)) => return Err(JournalCommandError::Unreadable(reason)),
-            Err(Stop::Journal(_) | Stop::Unread(_) | Stop::Differs(_)) => {
+            Err(stop @ (Stop::Journal(_) | Stop::Unread(_) | Stop::Differs(_))) => {
+                // The journal is whole, and it ends in the freeze that the thaw follows.
+                if stop.is_thaw_not_appended() {
+                    self.manager.no_thaw_first(id)?;
+                }
                 return refused(format!(
                     "cut or remake the journal of zone {id} first, then state its freeze"
                 ));
@@ -517,12 +523,8 @@ impl ConfigManager {
     /// command of a revision or of the zone or of no zone that is not finished, and a thaw of the
     /// zone that waits for the start.
     fn statement_refusals(&self, id: &zone::ZoneId) -> Result<(), JournalCommandError> {
-        let next_start = |what: String| {
-            Err(JournalCommandError::Refused(format!(
-                "{what}, which the next start decides. Start the server once, stop it, and run \
-                 this again"
-            )))
-        };
+        let next_start =
+            |what: String| Err(JournalCommandError::Refused(decided_by_a_start(&what)));
         let unfinished = self.control.unfinished()?;
         if let Some(reason) = self.records_stop_of(id, &unfinished) {
             return next_start(format!("a change of records of zone {id} waits: {reason}"));
@@ -536,15 +538,20 @@ impl ConfigManager {
                 return next_start(format!("command {} is {}", command.id, command.state));
             }
         }
-        if let Some((zone, why)) = self
-            .zones()
-            .waiting_thaw()
-            .map_err(JournalCommandError::Failed)?
-            && zone == *id
-        {
-            return next_start(format!("{why} of zone {zone}"));
+        self.no_thaw_first(id)
+    }
+
+    /// The refusal of a statement of zone `id` where its thaw waits for a start.
+    fn no_thaw_first(&self, id: &zone::ZoneId) -> Result<(), JournalCommandError> {
+        match self.thaw_waits().map_err(JournalCommandError::Failed)? {
+            Some(ThawWaits { zone, why, left }) if zone == *id => {
+                Err(JournalCommandError::Refused(match left {
+                    Some(left) => format!("{left}. {ONCE_APPENDED} and run this again"),
+                    None => decided_by_a_start(&format!("{why} of zone {zone}")),
+                }))
+            }
+            _ => Ok(()),
         }
-        Ok(())
     }
 
     /// Refuse a freeze of zone `served` at `head` from which no thaw frame passes the serial that
@@ -600,6 +607,13 @@ fn served_serial_in(rows: &state::WitnessRows, served: &zone::Zone) -> Option<Se
     let past = || rows.past_bound.iter().find(|row| row.apex == apex);
     row.map(|row| row.serial)
         .or_else(|| past().map(|row| row.serial))
+}
+
+/// The refusal of a statement for `what`, which only a start ends.
+fn decided_by_a_start(what: &str) -> String {
+    format!(
+        "{what}, which the next start decides. Start the server once, stop it, and run this again"
+    )
 }
 
 /// What a statement did, and what the next start does with its zone.

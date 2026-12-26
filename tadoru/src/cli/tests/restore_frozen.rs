@@ -236,7 +236,7 @@ fn the_dry_run_says_what_yes_does_with_each_frozen_journal() {
 
 /// The dry run of `roots` with `archive`, as its report.
 #[cfg(debug_assertions)]
-fn previewed(roots: &Roots, archive: &Path) -> String {
+pub(super) fn previewed(roots: &Roots, archive: &Path) -> String {
     let mut report = Vec::new();
     restore_reporting(roots, archive, None, false, "0.1.0", &mut report).unwrap();
     String::from_utf8(report).unwrap()

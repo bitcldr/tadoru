@@ -1903,7 +1903,7 @@ fn revision_recorded(
                     restore_witness::thaw_refusal(
                         &zone,
                         staged.manifest.revision.value(),
-                        false,
+                        &config::UnheldThaw::Never,
                         Run::Again,
                         &roots.state.path,
                     )

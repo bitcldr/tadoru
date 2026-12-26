@@ -284,6 +284,10 @@ mod restore_stub;
 #[cfg(debug_assertions)]
 #[cfg(target_os = "linux")]
 mod restore_takeover;
+/// The refusals for a thaw that no start appends while the facts of the signing are lost.
+#[cfg(debug_assertions)]
+#[cfg(target_os = "linux")]
+mod restore_thaw_facts;
 /// The times of records that a restore deletes and a backup leaves out.
 #[cfg(target_os = "linux")]
 mod restore_times;

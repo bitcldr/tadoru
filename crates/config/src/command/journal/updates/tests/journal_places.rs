@@ -152,14 +152,14 @@ fn a_waiting_thaw_over_a_place_that_cannot_be_read_is_not_appended() {
     };
     assert_eq!(
         within_deadline(&dir, unheld),
-        [(example_test(), Some(frozen.sequence))],
+        [(example_test(), crate::UnheldThaw::Appended(frozen.sequence))],
         "the control"
     );
     for place in [Place::Pipe, Place::Link] {
         put(&dir, place);
         assert_eq!(
             within_deadline(&dir, unheld),
-            [(example_test(), None)],
+            [(example_test(), crate::UnheldThaw::Never)],
             "{place:?}"
         );
         std::fs::remove_file(journal(&dir)).unwrap();

@@ -178,11 +178,12 @@ fn a_start_settles_no_row_of_a_zone_whose_file_does_not_read() {
 /// each change of the configuration is refused with that reason. The start that knows the names holds
 /// the zone, and the thaw goes in: the frame is there, the hold stays, and another change is taken.
 /// The start after it changes nothing.
-/// Breaks: the bar skips the waiting thaw. The thaw goes in while the facts are lost.
+/// Breaks: the bar skips the waiting thaw. The thaw goes in while the facts are lost, also by the hold
+/// of the own key file of the zone.
 #[test]
 fn a_waiting_thaw_of_a_held_zone_goes_in() {
     use crate::command::signing::guard::STOP_HELD;
-    use crate::command::signing::guard::tests::{at, word};
+    use crate::command::signing::guard::tests::{at, name, word};
     use crate::command::signing::lost::tests::{Keys, lose, start_with};
     let frames = |dir: &tempfile::TempDir| {
         let octets = std::fs::read(journal(dir)).unwrap();
@@ -202,8 +203,22 @@ fn a_waiting_thaw_of_a_held_zone_goes_in() {
         "{refused}"
     );
     drop(manager);
-
+    // The start holds the zone by its own key file. The loss stands, because another one does not read.
     let keys = || Keys::default().of("example-test", "example.test");
+    let octets = std::fs::read(journal(&dir)).unwrap();
+    let (manager, live) = start_with(&dir, 550, keys().damaged("other-test"));
+    assert_ne!(word(&at(&live, "example.test")), "serves");
+    assert!(manager.is_held_at(&name("example.test")));
+    assert_eq!(std::fs::read(journal(&dir)).unwrap(), octets);
+    let refused = manager.submit(change("still-lost"), UnixSeconds::new(551));
+    let refused = refused.unwrap_err().to_string();
+    assert!(
+        refused.contains("while the facts of the signing are lost")
+            && refused.contains("other-test/keys.toml"),
+        "{refused}"
+    );
+    drop(manager);
+
     for start in [1, 2] {
         let now = 600 + start;
         let (manager, live) = start_with(&dir, now, keys());

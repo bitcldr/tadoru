@@ -1913,8 +1913,8 @@ restarted.
 
 A start appends the thaw of a held zone too, and the zone stays held. Only while the facts of the
 signing are lost does the thaw wait, and each refusal then says `no start appends it while the facts
-of the signing are lost`. The log of the start names the key file that does not say its name.
-Correct that file, then start the server again.
+of the signing are lost`. The refusal and the log of the start name the key file that does not say its
+name. Correct that file, then start the server again.
 
 While the directory of a frozen zone is gone from the configuration root, every new zone directory
 there waits, and the log says `the directory of a frozen zone is gone and a new zone is there`, or
@@ -6450,7 +6450,7 @@ answer:
 | `does not match what was recorded for it`               | A file of the running revision differs from its record, as the start finds it. Roll back to a revision that verifies, or restore from a backup                |
 | `this build knows`                                      | A newer build wrote the database. Run the newer build's `tadoru`                                                                                              |
 | `stops the zone, as the start would stop it`            | The journal of the zone does not place against its files, or its replay breaks a check of the set. The reason follows. A start stops the zone for it too      |
-| `which the next start decides`                          | The last run left a command unfinished, or a thaw that waits for its append. Start the server once, then export. If a start leaves a statement of a freeze, run the command that the line names |
+| `which the next start decides`                          | The last run left a command unfinished, or a thaw that waits for its append. Start the server once, then export. A thaw that waits while the facts of the signing are lost gives other words, which name each key file to correct first. If a start leaves a statement of a freeze, run the command that the line names |
 | `is not read alone`                                     | `state.sqlite-wal` holds a log that only a writer recovers, or a side file of it cannot be made. Start the server once, which recovers it, then export        |
 | `row of the part control holds`                         | The ledger does not pass the check of a start. See [A ledger that does not pass its check](#a-ledger-that-does-not-pass-its-check)                            |
 | `names, so a read of the ledger`                        | `state.sqlite-wal` or `state.sqlite-shm` has a second name, such as a hard link outside the state root. Remove it, then export                                |

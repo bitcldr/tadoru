@@ -126,16 +126,19 @@ fn every_word_under_a_mark_names_the_flag() {
 /// a restore the words of a run again.
 #[test]
 fn the_words_of_a_thaw_follow_the_run_and_the_layout() {
+    use config::UnheldThaw;
     let zone = zone::ZoneId::new("lab").unwrap();
     let here = tempfile::tempdir().unwrap();
     std::fs::write(here.path().join(state::STATE_FILE), b"").unwrap();
-    let words = |run: Run, start_first: bool, root: &Path| {
-        crate::cli::restore_witness::thaw_refusal(&zone, 3, start_first, run, root)
+    let (appended, never) = (UnheldThaw::Appended(1), UnheldThaw::Never);
+    let words = |run: Run, start: &UnheldThaw, root: &Path| {
+        crate::cli::restore_witness::thaw_refusal(&zone, 3, start, run, root)
     };
-    assert!(words(Run::First, true, here.path()).contains("Start the server first"));
-    assert!(words(Run::First, false, here.path()).contains("Restore an archive of a revision"));
-    for start_first in [false, true] {
-        let takeover = words(Run::Takeover, start_first, here.path());
+    assert!(words(Run::First, &appended, here.path()).contains("Start the server first"));
+    assert!(words(Run::First, &never, here.path()).contains("Restore an archive of a revision"));
+    let left = UnheldThaw::Left(String::from("no start appends it"));
+    for start in [&never, &appended, &left] {
+        let takeover = words(Run::Takeover, start, here.path());
         assert!(
             takeover.contains("an archive whose active revision does not need that thaw")
                 && takeover.contains("with --replace-unfinished")
@@ -145,7 +148,7 @@ fn the_words_of_a_thaw_follow_the_run_and_the_layout() {
             "{takeover}"
         );
     }
-    let again = words(Run::Again, false, here.path());
+    let again = words(Run::Again, &never, here.path());
     assert!(
         again.contains("tadoru restore <archive> --replace-unfinished")
             && again.contains("an archive whose active revision does not need that thaw"),
@@ -157,7 +160,7 @@ fn the_words_of_a_thaw_follow_the_run_and_the_layout() {
         b"an older store",
     )
     .unwrap();
-    let again = words(Run::Again, false, older.path());
+    let again = words(Run::Again, &never, older.path());
     assert!(
         again.contains("--state-dir <that directory>") && !again.contains("--replace-unfinished,"),
         "{again}"

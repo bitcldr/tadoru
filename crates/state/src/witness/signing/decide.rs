@@ -363,8 +363,9 @@ impl SerialWitness {
                 return refused(problem);
             }
             let row = stored(transaction, apex)?;
-            if base_of(row.as_ref()) != target.base {
-                return refused("the row of the witness is not the base of the target");
+            // A writer can have put the version of the target into the row since the decision.
+            if !row_fits(&target, row.as_ref()) {
+                return refused("the row of the witness is neither the base nor the version");
             }
             allowed(transaction, &target, row, history_lost(transaction)?, now)
                 .map_err(|problem| problem.of(command, apex, refusal))?;

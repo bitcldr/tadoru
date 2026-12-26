@@ -610,3 +610,48 @@ fn a_receipt_of_an_archive_keeps_each_value_that_a_start_asks_for() {
     assert_eq!(rows(&node).decisions.len(), 3);
     assert_eq!(rows(&node).targets, []);
 }
+
+/// A writer put the version of an owed target into the row of its apex. The target still takes another
+/// end of its journal with that version, and nothing else of it moves, and it settles. A version that
+/// is neither the one of the row nor past its base is refused. Break: the row has to be the base.
+#[test]
+fn another_end_goes_in_where_the_row_has_the_version_already() {
+    let (_dir, store) = store();
+    super::restore::sign(&store, "a.test");
+    let on = BaseRow {
+        digest: Some([2; 32]),
+        ..base(6)
+    };
+    let old = ends("a.test", on, 8);
+    let new = decision("e", GENERATION, vec![old.clone()]);
+    store.decides(&new, AT).unwrap();
+    let version = old.row.new_row().unwrap();
+    let mut row = store.read_all().unwrap().rows.remove(0);
+    (row.serial, row.digest) = (version.serial, Some(version.digest));
+    row.digest_version = version.digest_version;
+    store.record(&[WitnessWrite::Serve(row)]).unwrap();
+    let (this, at) = (command("e"), apex("a.test"));
+    let to = |row| NewSource {
+        row,
+        source: old.source.unwrap(),
+        frames: None,
+        end: end_at(9),
+    };
+    let change = |row| store.change_frames(&this, &at, to(row), &basis(&store, AFTER), AT);
+    let other = refused(change(new_row(9, 9)));
+    assert!(other.contains("neither the base"), "{other}");
+    change(version).unwrap();
+    let found = target_of(&store, "e");
+    let expected = SigningTarget {
+        frames: None,
+        end: Some(end_at(9)),
+        ..old
+    };
+    assert_eq!(found.target, expected);
+    assert_eq!(
+        (found.state, found.cleanup),
+        (TargetState::Owed, Cleanup::Left)
+    );
+    store.settles(&this, std::slice::from_ref(&at), AT).unwrap();
+    assert_eq!(target_of(&store, "e").state, TargetState::Done);
+}

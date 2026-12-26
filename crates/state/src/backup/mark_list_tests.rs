@@ -633,3 +633,28 @@ fn the_pointer_of_the_node_reads_back_and_an_older_mark_lacks_it() {
         }
     }
 }
+
+/// The archive path of the two oldest forms of the mark is plain text, so a line break in it can put
+/// words like those of the pointer on line 4. The mark reads, and nothing names the pointer. The
+/// control has both lines before it. Break: line 4 counts whatever stands before it.
+#[test]
+fn a_path_of_an_older_mark_is_no_pointer() {
+    let print = super::fingerprint(&manifest());
+    let path = |lines: &str| format!("A restore of /srv/{lines} started and did not finish.\n");
+    let first = path("a\nb\nnode pointer: revision 7");
+    let damaged = path("a\nb\nnode pointer: 7 of 9");
+    let second = format!("sealed: []\n{}", path("a\nnode pointer: revision 7"));
+    let whole = "sealed: []\nnode witness: unknown\nnode pointer: revision 7\nA restore\n";
+    for (rest, pointer) in [
+        (first.as_str(), RanPointer::Unknown),
+        (&damaged, RanPointer::Unknown),
+        (&second, RanPointer::Unknown),
+        (whole, RanPointer::At(Some(7))),
+    ] {
+        let (_dir, pinned, _archive) = a_root(b"a.tar.gz");
+        std::fs::write(pinned.path().join(UNFINISHED), format!("{print}\n{rest}")).unwrap();
+        let mark = Mark::read(&pinned).unwrap().unwrap();
+        assert_eq!(mark.pointer(), pointer, "{rest}");
+        assert_eq!(mark.fingerprint(), print);
+    }
+}

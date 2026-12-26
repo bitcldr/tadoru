@@ -23,6 +23,8 @@ pub(super) const OVER_A_MARKER: &str = "this preview does not say which key file
 pub(super) struct Keys {
     plan: RestoreKeys,
     files: Option<DnssecFiles>,
+    /// The hold of the state root, which each open of the key files takes.
+    owner: Arc<state::Owner>,
     unproved: Vec<(Vec<u8>, [u8; 32])>,
     /// Whether the archive says that its node had key files and no witness that reads.
     archive_lost: bool,
@@ -93,6 +95,7 @@ impl Keys {
             return Ok(Self {
                 plan: RestoreKeys::NONE,
                 files: None,
+                owner: Arc::clone(owner),
                 unproved: Vec::new(),
                 archive_lost,
                 node,
@@ -123,6 +126,7 @@ impl Keys {
             unproved: plan.unproved(),
             plan,
             files: Some(files),
+            owner: Arc::clone(owner),
             archive_lost,
             node,
         })
@@ -157,6 +161,11 @@ impl Keys {
                 archive: state::RanPointer::At(Some(manifest.revision.value())),
             },
         }
+    }
+
+    /// `manager` with the key files of this node, for what a start here does.
+    pub(super) fn given(&self, manager: config::ConfigManager) -> config::ConfigManager {
+        config::with_key_files(manager, DnssecFiles::opener(Arc::clone(&self.owner)))
     }
 
     /// The pointer of the node from before this restore, for the mark.

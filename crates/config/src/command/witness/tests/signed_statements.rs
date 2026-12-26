@@ -253,6 +253,7 @@ fn raise_waits(dir: &tempfile::TempDir) {
         &roots_of(dir),
         &zone::ZoneId::new("lab-test").unwrap(),
         &state::Owner::take(&state_root(dir)).unwrap(),
+        crate::command::signing::lost::tests::Keys::default().opener(),
     );
     let exported = exported.map(drop).unwrap_err().to_string();
     assert!(exported.contains(command), "{exported}");

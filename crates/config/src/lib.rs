@@ -78,7 +78,7 @@ pub use command::{
     RemakeDecision, Renewal, RenewalDue, RenewalState, Renewed, Replayed, SeenVersions, ShowError,
     ShownState, SignWarning, SigningHandle, SigningShown, SigningStop, SkippedFiles, Stated,
     StatedFlagsError, Statement, StatementDecision, StatementMade, StoppedCheckpoint,
-    StoppedHandle, StubAtRestore, Thaw, ThawSerial, TryAgain, UnjudgedStub, UpdateDone,
+    StoppedHandle, StubAtRestore, Thaw, ThawSerial, TryAgain, UnheldThaw, UnjudgedStub, UpdateDone,
     UpdateFailed, UpdatesWaiting, WithheldRows, WitnessAccepted, WitnessCommandDone,
     WitnessCommandError, WitnessHandle, WitnessListing, WitnessStop, ZoneState, ZonesHandle,
     check_set_names, command_id, command_id_against, command_id_for_key, command_id_salted,

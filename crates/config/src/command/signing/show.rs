@@ -388,9 +388,9 @@ pub fn shown_with_no_server(
     open: impl Fn() -> Result<Box<dyn KeyFiles>, KeyFileFault> + Send + Sync + 'static,
 ) -> Result<SigningShown, ShowError> {
     let words = ("the signing of the zone is", "run this again");
-    let manager = opened_to_read(roots, lock, words)
+    let manager = opened_to_read(roots, lock, words, open)
         .map_err(|error| ShowError::NotReadable(error.to_string()))?
-        .map(|(manager, _)| crate::command::with_key_files(manager, open))
+        .map(|(manager, _)| manager)
         .ok_or_else(|| ShowError::NoZone {
             zone: id.clone(),
             problem: String::from("nothing has been adopted yet"),

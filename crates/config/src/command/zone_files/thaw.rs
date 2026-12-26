@@ -215,14 +215,12 @@ impl ConfigManager {
                  settles it",
             ));
         }
-        if let Some((waiting, _)) = self.zones().waiting_thaw()?
-            && waiting == *zone
+        if let Some(waits) = self.thaw_waits()?
+            && waits.zone == *zone
         {
-            return Err(refused(
-                self,
-                zone,
-                "a thaw of the zone waits for the start to append it. Start the server first",
-            ));
+            let first =
+                "a thaw of the zone waits for the start to append it. Start the server first";
+            return Err(refused(self, zone, waits.left.as_deref().unwrap_or(first)));
         }
         if let Some(problem) = self.waiting_command(zone, None)? {
             return Err(refused(self, zone, &problem));
@@ -1166,7 +1164,43 @@ impl ZonesHandle<'_> {
     }
 }
 
+/// A thaw that waits, for the refusal of what cannot come before it.
+pub(in crate::command) struct ThawWaits {
+    pub(in crate::command) zone: zone::ZoneId,
+    /// Why it waits.
+    pub(in crate::command) why: String,
+    /// The words for a thaw that the next start leaves too, and `None` where that start appends it.
+    pub(in crate::command) left: Option<String>,
+}
+
+/// What a person does after the correction that [`ThawWaits::left`] names, with the server stopped.
+pub(in crate::command) const ONCE_APPENDED: &str =
+    "Once a start appended the thaw, stop the server";
+
+/// What a start here does with a thaw that no journal here holds
+/// ([`StoppedHandle::unheld_thaws_of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UnheldThaw {
+    /// It appends the thaw after the freeze at this sequence.
+    Appended(u64),
+    /// It leaves the thaw until the facts of the signing are known again, for this reason.
+    Left(String),
+    /// It cannot append the thaw.
+    Never,
+}
+
 impl ConfigManager {
+    /// The thaw that waits ([`ZonesHandle::waiting_thaw`]), with what the next start does with it.
+    pub(in crate::command) fn thaw_waits(&self) -> Result<Option<ThawWaits>, CommandError> {
+        let Some((zone, why)) = self.zones().waiting_thaw()? else {
+            return Ok(None);
+        };
+        let left = self
+            .thaw_bar(&zone)
+            .map(|bar| format!("a thaw of zone {zone} waits ({why}), and {bar}"));
+        Ok(Some(ThawWaits { zone, why, left }))
+    }
+
     /// [`ZonesHandle::waiting_thaw`], with the record of the thaw that waits.
     pub(in crate::command) fn waiting_thaw_record(
         &self,
@@ -1199,12 +1233,12 @@ impl StoppedHandle<'_> {
     ///
     /// A thaw whose zone has no journal file here, as on a new machine, since an archive carries no
     /// journal, is passed over: the zone starts from its restored files, and the revision of the
-    /// restore passes it ([`ConfigManager::no_waiting_thaw_for`]). Each other zone comes with the
-    /// sequence of the freeze that its journal here ends in, where a start of `here`, a manager
-    /// over the same journals and the ledger of this node, appends this very thaw after it
-    /// ([`ConfigManager::appends_at_start`]), and `None` where it cannot: another thaw, a damaged
-    /// tail, another journal, or a journal that does not read. The marks before that freeze are not
-    /// read, as the append does not read them. A record that the ledger does not hold has no thaw.
+    /// restore passes it ([`ConfigManager::no_waiting_thaw_for`]). Each other zone comes with what a
+    /// start of `here` does, a manager over the same journals, the ledger of this node and its key
+    /// files ([`ConfigManager::at_start`]). It cannot append another thaw, or one after a damaged
+    /// tail, in another journal, or in a journal that does not read. The marks before the freeze are
+    /// not read, as the append does not read them. A record that the ledger does not hold has no
+    /// thaw.
     ///
     /// # Errors
     ///
@@ -1213,7 +1247,7 @@ impl StoppedHandle<'_> {
         self,
         revision: Revision,
         here: &ConfigManager,
-    ) -> Result<Vec<(zone::ZoneId, Option<u64>)>, CommandError> {
+    ) -> Result<Vec<(zone::ZoneId, UnheldThaw)>, CommandError> {
         let Some(record) = self.manager.recorded_generation(revision)? else {
             return Ok(Vec::new());
         };
@@ -1229,13 +1263,11 @@ impl StoppedHandle<'_> {
                     .find(|marks| marks.zone == zone.as_str());
                 // The answer of the rules of the append alone: the journal ends in the freeze of
                 // the thaw, whatever order the marks before it hold, as the append reads it (19f).
-                let appends = reading
-                    .filter(|reading| {
-                        marks
-                            .is_some_and(|marks| here.appends_at_start(&zone, thaw, marks, reading))
-                    })
-                    .map(|_| thaw.sequence.saturating_sub(1));
-                (zone, appends)
+                let does = match (reading, marks) {
+                    (Some(reading), Some(marks)) => here.at_start(&zone, thaw, marks, &reading),
+                    _ => UnheldThaw::Never,
+                };
+                (zone, does)
             })
             .collect())
     }
@@ -1247,12 +1279,31 @@ impl ConfigManager {
         std::fs::symlink_metadata(self.journal_path(zone)).is_ok()
     }
 
-    /// Whether a start of this manager appends `thaw`, with `marks`, to the journal of `zone` as
-    /// `reading` reads it, by the rules of [`ConfigManager::append_waiting_thaw`], with nothing
-    /// written: the record of the running revision holds this very thaw with these marks, the
-    /// journal ends in its freeze with no damaged frame after it (`thaw_pending`), and the ledger
-    /// knows no transaction past the freeze.
-    fn appends_at_start(
+    /// What a start of this manager does with `thaw`, with `marks`, for the journal of `zone` as
+    /// `reading` reads it, with nothing written. By the rules of
+    /// [`ConfigManager::append_waiting_thaw`] it appends the thaw where the record of the running
+    /// revision holds this very thaw with these marks, the journal ends in its freeze with no damaged
+    /// frame after it (`thaw_pending`), and the ledger knows no transaction past the freeze. It
+    /// leaves such a thaw where the facts of the signing are lost ([`ConfigManager::thaw_bar`]).
+    fn at_start(
+        &self,
+        zone: &zone::ZoneId,
+        thaw: &ThawRecord,
+        marks: &crate::generation::ZoneMarks,
+        reading: &zone::journal::Outline,
+    ) -> UnheldThaw {
+        match self.can_append(zone, thaw, marks, reading) {
+            false => UnheldThaw::Never,
+            true => self.thaw_bar(zone).map_or(
+                UnheldThaw::Appended(thaw.sequence.saturating_sub(1)),
+                UnheldThaw::Left,
+            ),
+        }
+    }
+
+    /// Whether the journal and the ledger here take `thaw`, the first part of
+    /// [`ConfigManager::at_start`].
+    fn can_append(
         &self,
         zone: &zone::ZoneId,
         thaw: &ThawRecord,
@@ -1414,14 +1465,11 @@ impl ConfigManager {
     /// Refuse a change while a thaw waits for the start ([`ZonesHandle::waiting_thaw`]). Where no
     /// start appends it before the facts of the signing are known again, the refusal says so.
     pub(in crate::command) fn no_waiting_thaw(&self) -> Result<(), CommandError> {
-        let Some((zone, why)) = self.zones().waiting_thaw()? else {
+        let Some(ThawWaits { zone, why, left }) = self.thaw_waits()? else {
             return Ok(());
         };
-        let problem = match self.thaw_bar(&zone) {
-            Some(barred) => format!(
-                "a thaw of zone {zone} waits ({why}), and no start appends it while the facts of the \
-                 signing are lost: {barred}. No change of the configuration comes before the thaw"
-            ),
+        let problem = match left {
+            Some(left) => format!("{left}. No change of the configuration comes before the thaw"),
             None => format!(
                 "a thaw of zone {zone} waits for the start to append it ({why}), so no change of the \
                  configuration comes before it. Restart the server: the start appends the thaw"

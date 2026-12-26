@@ -900,7 +900,7 @@ fn export_zone(roots: &Roots, zone: &str) -> Result<(), String> {
 /// What `zone export` prints: the text, the owners of the ANAME records in it, and the notes
 /// for standard error about where the text comes from.
 #[derive(Debug)]
-struct Exported {
+pub(super) struct Exported {
     text: String,
     anames: Vec<String>,
     notes: Vec<String>,
@@ -925,7 +925,7 @@ struct Exported {
 /// A state root that a restore did not finish is refused under the lock. The command runs as the
 /// user of the server or as root, because the socket, the record of the revisions and the lock
 /// admit them alone.
-fn zone_text(roots: &Roots, zone: &str) -> Result<Exported, String> {
+pub(super) fn zone_text(roots: &Roots, zone: &str) -> Result<Exported, String> {
     let id = zone_id(zone)?;
     if let Some(server) = answering(roots)? {
         return zone_online(&server, &id);
@@ -938,7 +938,7 @@ fn zone_text(roots: &Roots, zone: &str) -> Result<Exported, String> {
     match crate::cli::take_existing(&roots.state.path) {
         Ok(claim) => {
             restore_finished(roots)?;
-            zone_at_head(roots, &id, &claim)
+            zone_at_head(roots, &id, claim)
         }
         Err(state::StoreError::Owned { .. }) => match answering(roots)? {
             Some(server) => zone_online(&server, &id),
@@ -978,8 +978,10 @@ pub(super) fn restore_finished(roots: &Roots) -> Result<(), String> {
 
 /// The text of `zone export` under the lock of the state root, which `claim` holds: the zone at
 /// its head, with its journal applied as the start applies it, and nothing written.
-fn zone_at_head(roots: &Roots, id: &zone::ZoneId, claim: &Owner) -> Result<Exported, String> {
-    let head = config::command::export::zone_at_head(roots, id, claim)
+fn zone_at_head(roots: &Roots, id: &zone::ZoneId, claim: Owner) -> Result<Exported, String> {
+    let claim = std::sync::Arc::new(claim);
+    let keys = front::secrets::DnssecFiles::opener(std::sync::Arc::clone(&claim));
+    let head = config::command::export::zone_at_head(roots, id, &claim, keys)
         .map_err(|error| error.to_string())?
         .ok_or("there is no configuration yet: nothing has been adopted")?;
     let revision = head.revision;

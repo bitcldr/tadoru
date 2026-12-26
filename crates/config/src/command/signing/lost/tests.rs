@@ -77,10 +77,17 @@ impl Keys {
 
     /// `manager` with these key files.
     pub(in crate::command) fn given(self, manager: ConfigManager) -> ConfigManager {
-        crate::command::with_key_files(manager, move || {
+        crate::command::with_key_files(manager, self.opener())
+    }
+
+    /// How a process opens these key files.
+    pub(in crate::command) fn opener(
+        self,
+    ) -> impl Fn() -> Result<Box<dyn KeyFiles>, KeyFileFault> + Send + Sync + 'static {
+        move || {
             self.opened.fetch_add(1, Ordering::Relaxed);
             Ok(Box::new(self.clone()))
-        })
+        }
     }
 
     pub(in crate::command) fn opened(&self) -> usize {
