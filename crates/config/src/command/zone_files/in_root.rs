@@ -66,11 +66,7 @@ impl ConfigManager {
 
     fn put_in_root(&self, zone: &ZoneId, generation: &ConfigGeneration) -> Result<(), ConfigError> {
         let directory = Path::new(crate::ZONES_DIR).join(zone.as_str());
-        let files = generation.manifest.iter();
-        let files: BTreeMap<&Path, &FileEntry> = files
-            .map(|entry| (entry.path.as_path(), entry))
-            .filter(|(path, _)| path.starts_with(&directory))
-            .collect();
+        let files = files_below(&directory, generation);
         let found = self.found_in_root(&directory, &files)?;
         // The removals first: on a disk that ignores case, the old name of a file finds the new one.
         for (path, bytes) in &found.other {
@@ -95,6 +91,27 @@ impl ConfigManager {
             return Err(ConfigError::invalid(&root, "freeze", problem));
         }
         Ok(())
+    }
+
+    /// What to do about the first file of `zone` in the config root that this server wrote last, and
+    /// that is not the one of `generation`. It reads the directory of this zone alone.
+    pub(in crate::command) fn left_in_root(
+        &self,
+        zone: &ZoneId,
+        generation: &ConfigGeneration,
+    ) -> Result<Option<String>, ConfigError> {
+        let directory = Path::new(crate::ZONES_DIR).join(zone.as_str());
+        let files = files_below(&directory, generation);
+        let found = self.found_in_root(&directory, &files)?;
+        let other = found.other.iter().map(|(path, bytes)| {
+            let is_held = files.contains_key(path.as_path());
+            (path.as_path(), Some(bytes.as_slice()), is_held)
+        });
+        let is_there = |path: &Path| found.same.contains(path) || found.other.contains_key(path);
+        let gone = files.keys().filter(|path| !is_there(path));
+        let gone = gone.map(|path| (*path, None, true));
+        let left = self.left_from_before(generation.revision, other.chain(gone));
+        Ok(left.map(|(_, left)| left))
     }
 
     /// The files below `directory` in the config root, read as a thaw reads them.
@@ -233,6 +250,18 @@ impl ConfigManager {
         }
         record.write(state)
     }
+}
+
+/// The files of `generation` below `directory`.
+fn files_below<'g>(
+    directory: &Path,
+    generation: &'g ConfigGeneration,
+) -> BTreeMap<&'g Path, &'g FileEntry> {
+    let files = generation.manifest.iter();
+    files
+        .map(|entry| (entry.path.as_path(), entry))
+        .filter(|(path, _)| path.starts_with(directory))
+        .collect()
 }
 
 impl Found {

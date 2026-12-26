@@ -28,6 +28,7 @@ use crate::command::{
     Applied, Command, CommandError, CommandId, ConfigManager, Payload, UpdateFailed,
 };
 use crate::generation::ThawRecord;
+use crate::projected::Record;
 use settings::error::ConfigError;
 
 /// Whether a thaw moves the serial of the edited file ([`ZonesHandle::thaw`]).
@@ -292,6 +293,23 @@ impl ConfigManager {
         // that the revision holds.
         self.check_not_moved(zone, &files)?;
         let mut changes = self.zone_changes(zone, &files)?;
+        let changed = changes.iter().filter_map(|change| match change {
+            Payload::ReplaceFile { path, content } => {
+                Some((path.as_path(), Some(content.as_bytes()), true))
+            }
+            Payload::CreateFile { path, content } => {
+                Some((path.as_path(), Some(content.as_bytes()), false))
+            }
+            Payload::DeleteFile { path } => Some((path.as_path(), None, true)),
+            _ => None,
+        });
+        if let Some((path, left)) = self.left_from_before(revision, changed) {
+            return Err(CommandError::ZoneState(ConfigError::invalid(
+                &root.join(path),
+                "thaw",
+                format!("zone {zone} takes no thaw, because {left}. Then thaw the zone again"),
+            )));
+        }
         let mut edited = files;
         for change in &changes {
             match change {
@@ -869,7 +887,7 @@ impl ConfigManager {
     /// The changes that make the files of `zone` in `files` the files of its directory in the
     /// config root: a whole file for each that differs or is new, and a deletion for each that is
     /// gone. Each is text, and a file that is not text is refused.
-    fn zone_changes(
+    pub(in crate::command) fn zone_changes(
         &self,
         zone: &zone::ZoneId,
         files: &crate::generation::FileSet,
@@ -915,6 +933,43 @@ impl ConfigManager {
             }
         }
         Ok(changes)
+    }
+
+    /// The first path of `changed` that no person changed, and what to do about it: what is there is
+    /// what this server wrote last, and a write of `revision` did not come through. Each path comes
+    /// with its bytes in the config root, and with whether `revision` holds it. No start corrects it,
+    /// because the files of a frozen zone wait for the thaw. `None` where no record says what this
+    /// server wrote.
+    pub(super) fn left_from_before<'c>(
+        &self,
+        revision: Revision,
+        mut changed: impl Iterator<Item = (&'c Path, Option<&'c [u8]>, bool)>,
+    ) -> Option<(&'c Path, String)> {
+        let record = Record::read(&self.roots.state.path).usable()?;
+        let (path, on_disk, is_held) =
+            changed.find(|(path, on_disk, _)| record.matches(path, *on_disk))?;
+        let source = self.generations.directory(revision).join(path);
+        let (path_is, source) = (path.display(), source.display());
+        let left = match (on_disk, is_held) {
+            // A removal that a person makes counts as one only where the record has the file, and the
+            // thaw records it.
+            (None, _) => format!(
+                "{path_is} is not there, because a write of this server did not come through. If you \
+                 want it gone, remove it after the thaw. Copy {source} there"
+            ),
+            (Some(_), is_held) => {
+                let right = match is_held {
+                    true => format!("Copy {source} there"),
+                    false => String::from("Remove it"),
+                };
+                format!(
+                    "{path_is} is as this server left it before revision {revision}, and a thaw \
+                     takes the changes since then away. {right}, or change it in one place if you \
+                     want it as it is"
+                )
+            }
+        };
+        Some((path, left))
     }
 }
 

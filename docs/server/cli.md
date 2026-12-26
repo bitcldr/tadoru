@@ -1388,6 +1388,12 @@ both serials. With `--serial-bump`, it moves the serial for you instead. The SOA
 as you wrote it. A `records.zone` with an `$INCLUDE` line takes no bump, so raise its serial by
 hand.
 
+The thaw refuses a file that holds an older text of the server itself. A freeze of an older build can
+leave one, and the thaw would take the changes since then away. Do what the refusal says, which is to
+copy the file of the running revision there or to remove the older one, and thaw the zone again. If
+you want the older text, change it in one place, and thaw the zone again. If a file is not there and
+you want it gone, copy it there, thaw the zone, and then remove it.
+
 For a zone with no signing policy, the thaw keeps the serial ahead of the serial witness too. The
 witness holds the last serial that the apex of the zone served. An update or a move of the zone
 while it was frozen can put that serial ahead of the serial of the freeze. So can an earlier zone at
@@ -1528,6 +1534,12 @@ its files. It refuses it on a journal that holds updates past its files. It refu
 that is not the serial at the head of the journal. It refuses it where no thaw from that serial can
 move past the serial witness. It refuses while an update, another command or a thaw of the zone
 waits for the next start.
+
+Where the journal ends in no freeze, `--frozen-at` writes one, and then it also refuses a file of the
+zone in the configuration root that holds an older text of the server itself. Do what the refusal
+says, which is to copy the file of the running revision there or to remove the older one, and run the
+command again. Where a freeze stands already, or where the files do not read, the statement does not
+look for such a file. The thaw does, and refuses it.
 
 If a crash stops the command after its freeze frame, the next start ends the statement from the
 journal. If you run the command again first, that run ends it, and says so. If a start cannot end

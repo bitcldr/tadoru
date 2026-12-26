@@ -208,6 +208,7 @@ crates/config/src/command/signing/walk.rs	%error	1
 crates/config/src/command/stopped/remake.rs	%zone	3
 crates/config/src/command/stopped/statement.rs	%command	2
 crates/config/src/command/stopped/statement.rs	%zone	2
+crates/config/src/command/stopped/statement.rs	.to_string()error	1
 crates/config/src/command/taken.rs	%copy	3
 crates/config/src/command/taken.rs	%error	3
 crates/config/src/command/taken.rs	%file	4

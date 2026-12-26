@@ -1888,6 +1888,14 @@ the zone again. A retry with the same key works. If you edited a file of the zon
 your text is in the directory `overwritten` of the state root. The log names the copy. Edit the
 files again after the freeze.
 
+A thaw is refused with `is as this server left it before revision` where a write of the server into
+the configuration root did not come through before the freeze. The thaw would take the changes since
+then away. A restart does not correct it, because the files of a frozen zone wait for the thaw. Do
+what the refusal says, which is to copy the file of the running revision there or to remove the older
+one, and thaw the zone again. If you want the older text, change it in one place, and thaw the zone
+again. A refusal with `because a write of this server did not come through` names a file that is not
+there. If you want it gone, copy it there, thaw the zone, and then remove it.
+
 A frozen zone
 answers as before, answers REFUSED to an update, and takes no checkpoint until its thaw. `tadoru
 zone thaw` refuses the same zones, with the reason after `takes no thaw:`, and a zone that is not

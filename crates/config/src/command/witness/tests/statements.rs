@@ -72,6 +72,118 @@ fn a_freeze_at_another_serial_is_refused_with_the_head_serial() {
     );
 }
 
+/// A freeze is not stated over an older text of the server in the config root, because its thaw would
+/// take the changes since then away. A start does not correct it. The copy that the refusal names does.
+/// The other statement leaves the zone thawed, so it is taken at once.
+/// Break: no look at the files.
+#[test]
+fn a_freeze_is_not_stated_over_an_older_text_of_the_server() {
+    let dir = in_doubt();
+    let path = std::path::Path::new("zones/example-test/records.zone");
+    leaves_an_older_text(&dir);
+    let frozen = Stated::FrozenAt(Serial::new(2));
+    let refused = refusal(decide(&dir, frozen));
+    assert!(
+        refused.contains("is as this server left it before revision 3, and a thaw"),
+        "{refused}"
+    );
+    let other = decide(&dir, Stated::NotFrozen);
+    assert!(
+        matches!(other, Ok(StatementDecision::Statement(_))),
+        "{other:?}"
+    );
+    drop(started(&dir, NOW + 90, |_| {}));
+    assert_eq!(refusal(decide(&dir, frozen)), refused);
+    let named = refused.split_once("Copy ").unwrap().1;
+    let named = named.split_once(" there").unwrap().0;
+    std::fs::copy(named, dir.path().join("config").join(path)).unwrap();
+    let decided = decide(&dir, frozen);
+    assert!(
+        matches!(decided, Ok(StatementDecision::Statement(_))),
+        "{decided:?}"
+    );
+}
+
+/// The statement looks at the files of its own zone alone. A link and a directory of another zone stop
+/// it at nothing, and an older text of its own zone still does. Where its own files do not read, it is
+/// taken, because the thaw looks again.
+/// Breaks: the look reads the whole root. A look that fails refuses the statement.
+#[test]
+fn a_statement_looks_at_the_files_of_its_own_zone_alone() {
+    let dir = in_doubt();
+    let zones = dir.path().join("config/zones");
+    let stray = |zone: &str| {
+        std::fs::create_dir_all(zones.join(zone).join("old")).unwrap();
+        std::os::unix::fs::symlink("/nowhere", zones.join(zone).join("link.zone")).unwrap();
+    };
+    let frozen = Stated::FrozenAt(Serial::new(2));
+    let is_taken = || {
+        let decided = decide(&dir, frozen);
+        assert!(
+            matches!(decided, Ok(StatementDecision::Statement(_))),
+            "{decided:?}"
+        );
+    };
+    stray("other-test");
+    is_taken();
+    let right = leaves_an_older_text(&dir);
+    let refused = refusal(decide(&dir, frozen));
+    assert!(refused.contains("is as this server left it"), "{refused}");
+    std::fs::write(zones.join("example-test/records.zone"), right).unwrap();
+    stray("example-test");
+    is_taken();
+}
+
+/// A freeze that stands is stated over an older text of the server too, because the statement writes no
+/// freeze. The later thaw refuses that text until the file is right.
+/// Break: the statement looks at the files before it knows of the freeze.
+#[test]
+fn a_freeze_that_stands_is_stated_over_an_older_text_and_the_thaw_refuses_it() {
+    let dir = frozen_in_doubt();
+    let right = leaves_an_older_text(&dir);
+    let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+    let decided = decide(&dir, Stated::FrozenAt(Serial::new(2)));
+    let Ok(StatementDecision::Statement(statement)) = decided else {
+        panic!("{decided:?}");
+    };
+    assert!(!statement.appends());
+    let (states, at) = (crate::command::tests::id("states"), UnixSeconds::new(AT));
+    let made = (manager.stopped()).make_statement(
+        statement,
+        &states,
+        ("uid:1000", &tadoru_core::Acting::socket("uid:1000")),
+        at,
+    );
+    assert!(made.is_ok(), "{made:?}");
+    drop(manager);
+    let (manager, _live, _witness, replayed) = started(&dir, NOW + 90, |_| {});
+    replayed.unwrap();
+    let made = super::thaws::thaw(&manager, "example-test", NOW + 100, false);
+    assert!(matches!(made, Err(CommandError::ZoneState(_))), "{made:?}");
+    let there = dir.path().join("config/zones/example-test/records.zone");
+    std::fs::write(there, right).unwrap();
+    let made = super::thaws::thaw(&manager, "example-test", NOW + 101, false);
+    assert!(
+        matches!(made, Ok(crate::command::Thaw::Made(_))),
+        "{made:?}"
+    );
+}
+
+/// Put an older text in the place of the records of `example-test` in the config root, as the last one
+/// that the server wrote there. Gives the right one.
+fn leaves_an_older_text(dir: &tempfile::TempDir) -> Vec<u8> {
+    use crate::projected::Record;
+    let path = std::path::Path::new("zones/example-test/records.zone");
+    let (state, there) = (state_root(dir), dir.path().join("config").join(path));
+    let right = std::fs::read(&there).unwrap();
+    let old = "; an older text\n";
+    std::fs::write(there, old).unwrap();
+    let mut record = Record::read(&state).usable().unwrap();
+    record.set(path, old.as_bytes());
+    record.write(&state).unwrap();
+    right
+}
+
 /// `--frozen-at H` is refused where no thaw frame from H passes the serial W that the zone served:
 /// W - H of 2^31 - 1, 2^31 and 2^31 + 1, modulo 2^32. The controls: W - H of 2^31 - 2, and W one
 /// behind H, as a crash of a `SerialMove` leaves it, are each taken. Break: the rule of

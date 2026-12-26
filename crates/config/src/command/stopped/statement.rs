@@ -288,6 +288,17 @@ impl StoppedHandle<'_> {
                         "zone {id} holds serial {head} at the head of its journal"
                     ));
                 }
+                // The thaw reads each difference as the edit of a person. It looks again and refuses,
+                // so a root that does not read stops no statement.
+                match self.manager.left_in_root(id, &record) {
+                    Ok(None) => {}
+                    Ok(Some(left)) => return refused(format!("{left}. Then run this again")),
+                    Err(error) => tracing::warn!(
+                        zone = id.as_str(),
+                        error = error.to_string(),
+                        "the statement did not look for an older text in the files of the zone"
+                    ),
+                }
                 self.manager.bound_from_head(id, &read.served, serial)?;
                 let Some(sequence) = last.and_then(|last| last.checked_add(1)) else {
                     return refused(format!(

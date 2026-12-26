@@ -464,3 +464,128 @@ fn a_save_in_the_middle_of_a_freeze_does_not_stay_under_it() {
     }
     assert!(refusals > 0);
 }
+
+/// An older build froze the zone while the root had the text from before its checkpoint, and its record
+/// says so. A thaw then refuses that text in place of taking the updates away, and after a restart too.
+/// The refusal names the file of the revision, and the thaw goes on once that one is there. A person who
+/// edits the old text gets it.
+/// Breaks: the thaw takes the text. An edit is refused too.
+#[test]
+fn a_thaw_takes_no_older_text_of_the_server() {
+    for serial in BOTH {
+        for edits in [false, true] {
+            let (dir, manager, live) = serving();
+            let old = [root_records(&dir), record_path(&dir)];
+            let old = old.map(|path| (std::fs::read(&path).unwrap(), path));
+            update_n(&manager, 0, 200);
+            let made = freeze(&manager, "freeze");
+            assert!(matches!(made, Ok(Freeze::Made(_))), "{made:?}");
+            for (bytes, path) in &old {
+                std::fs::write(path, bytes).unwrap();
+            }
+            let made = thaw(&manager, serial);
+            let Err(CommandError::ZoneState(error)) = made else {
+                panic!("{made:?}");
+            };
+            let named = error.problem.split_once("Copy ").unwrap().1;
+            let named = named.split_once(" there").unwrap().0.to_owned();
+            assert!(serves(&live, "h0"));
+            let manager = match edits {
+                true => {
+                    let edit = records_at(20, "hand IN A 192.0.2.86\n");
+                    std::fs::write(root_records(&dir), edit).unwrap();
+                    manager
+                }
+                false => {
+                    drop(manager);
+                    let manager = restarted(&dir).0;
+                    let made = thaw(&manager, serial);
+                    assert!(matches!(made, Err(CommandError::ZoneState(_))), "{made:?}");
+                    std::fs::copy(&named, root_records(&dir)).unwrap();
+                    manager
+                }
+            };
+            let made = thaw(&manager, serial);
+            assert!(matches!(made, Ok(Thaw::Made(_))), "{edits}: {made:?}");
+            let live = manager.live.as_ref().unwrap();
+            assert_eq!(serves(live, "hand"), edits);
+            assert_eq!(serves(live, "h0"), !edits);
+        }
+    }
+}
+
+/// Thaw the zone by the command `name`.
+fn thawed(manager: &ConfigManager, name: &str) {
+    let by = (
+        operator(),
+        tadoru_core::rights::Authority::Socket,
+        tadoru_core::Acting::server(),
+    );
+    let at = UnixSeconds::new(350);
+    let zones = manager.zones();
+    let made = zones.thaw(&example_test(), id(name), by, at, ThawSerial::Bump);
+    assert!(matches!(made, Ok(Thaw::Made(_))), "{made:?}");
+}
+
+/// A file that a write of the server did not bring into the root, and one that it did not remove there,
+/// is no edit of a person. The thaw refuses each one with its own way out, and that one works. A person
+/// who wants the missing file gone removes it after the thaw, and that removal counts.
+/// Breaks: a file that is not there is an edit. So is a file that the revision does not hold.
+#[test]
+fn a_thaw_takes_no_file_that_the_server_did_not_bring_or_remove() {
+    const MORE: &str = "zones/example-test/more.zone";
+    const TEXT: &str = "more IN A 192.0.2.77\n";
+    for serial in BOTH {
+        for is_missing in [true, false] {
+            let (dir, manager, _live) = serving();
+            let there = dir.path().join("config").join(MORE);
+            let is_frozen = |name| {
+                let made = freeze(&manager, name);
+                assert!(matches!(made, Ok(Freeze::Made(_))), "{made:?}");
+            };
+            is_frozen("adds");
+            let mut before = std::fs::read(record_path(&dir)).unwrap();
+            std::fs::write(&there, TEXT).unwrap();
+            thawed(&manager, "added");
+            if !is_missing {
+                is_frozen("removes");
+                before = std::fs::read(record_path(&dir)).unwrap();
+                std::fs::remove_file(&there).unwrap();
+                thawed(&manager, "removed");
+            }
+            is_frozen("freeze");
+            std::fs::write(record_path(&dir), before).unwrap();
+            match is_missing {
+                true => std::fs::remove_file(&there).unwrap(),
+                false => std::fs::write(&there, TEXT).unwrap(),
+            }
+            let made = thaw(&manager, serial);
+            let Err(CommandError::ZoneState(error)) = made else {
+                panic!("{is_missing}: {made:?}");
+            };
+            let says = error.problem;
+            if is_missing {
+                assert!(says.contains("remove it after the thaw"), "{says}");
+                assert!(!says.contains("change it in one place"), "{says}");
+                let named = says.split_once("Copy ").unwrap().1;
+                std::fs::copy(named.split_once(" there").unwrap().0, &there).unwrap();
+            } else {
+                assert!(says.contains("Remove it, or change it"), "{says}");
+                std::fs::remove_file(&there).unwrap();
+            }
+            let made = thaw(&manager, serial);
+            assert!(matches!(made, Ok(Thaw::Made(_))), "{is_missing}: {made:?}");
+            let holds = || {
+                let running = manager.generations.current().unwrap().unwrap();
+                manager.generations.directory(running).join(MORE).exists()
+            };
+            assert_eq!(holds(), is_missing);
+            if is_missing {
+                is_frozen("removes");
+                std::fs::remove_file(&there).unwrap();
+                thawed(&manager, "removed");
+                assert!(!holds());
+            }
+        }
+    }
+}

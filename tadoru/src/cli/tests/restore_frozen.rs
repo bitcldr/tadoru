@@ -1351,7 +1351,8 @@ fn a_takeover_by_an_archive_of_an_unheld_thaw_names_no_start() {
 /// A restore stopped in its publication over a zone whose thaw waits: the frozen journal stays.
 /// A preview of a takeover over that marker names no thaw. The run with --yes finishes that
 /// publication first, and only then judges the journal; where it refuses, the thaw with the server
-/// stopped works, since no publication waits any more, and the takeover then goes to its end.
+/// stopped works once the file that its own refusal names is copied, since no publication waits any
+/// more, and the takeover then goes to its end.
 /// Break: a thaw named in the preview over the marker.
 #[cfg(debug_assertions)]
 #[test]
@@ -1379,6 +1380,14 @@ fn a_takeover_over_a_publication_names_the_thaw_only_after_it_finished_it() {
         Ok(()) => assert!(!marked(&roots)),
         Err(refused) => {
             assert!(!marker.exists(), "{refused}");
+            // The publication did not write the config root, so the older text there is no edit.
+            let left = thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten).unwrap_err();
+            let named = left
+                .split_once("Copy ")
+                .and_then(|(_, rest)| rest.split_once(" there"));
+            let (named, _) = named.unwrap_or_else(|| panic!("{refused}\n{left}"));
+            let records = roots.config.path.join("zones/home-arpa/records.zone");
+            std::fs::copy(named, records).unwrap();
             thaw_zone(&roots, "home-arpa", config::ThawSerial::AsWritten)
                 .unwrap_or_else(|error| panic!("{refused}\n{error}"));
             let mut report = Vec::new();
