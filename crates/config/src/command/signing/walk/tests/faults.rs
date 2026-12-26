@@ -30,13 +30,13 @@ fn commits() -> u32 {
 
 impl Left {
     /// The names that the store holds.
-    fn holds(&self) -> Vec<Vec<u8>> {
+    pub(super) fn holds(&self) -> Vec<Vec<u8>> {
         let holds = self.store().read_all().unwrap().signing.holds;
         holds.into_iter().map(|hold| hold.apex).collect()
     }
 
     /// The change is open, and nothing of it moved past `at`.
-    fn is_open(&self, manager: &ConfigManager, at: Revision, case: &str) {
+    pub(super) fn is_open(&self, manager: &ConfigManager, at: Revision, case: &str) {
         assert_eq!(ledger(manager), (CommandState::Staged, None), "{case}");
         assert_eq!(manager.generations.current().unwrap(), Some(at), "{case}");
         assert_eq!(held(manager), [(command(), State::Walking)], "{case}");

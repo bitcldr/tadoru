@@ -13,7 +13,7 @@ use crate::command::signing::guard::tests::{META, adopted, at, id, name, wide, w
 use crate::command::signing::guard::{STOP_HELD, STOP_LOST};
 use crate::command::tests::{ZONE_META, ZONE_RECORDS, replace, roots_of};
 use crate::command::witness::tests::{NOW, add_zone, offline, replay, state_root, wire};
-use crate::command::{KeyCommit, KeyFiles, KeyRetirement, KeyStand, RetiredName};
+use crate::command::{KeyCommit, KeyFiles, KeyRetirement, KeyStand, RetiredFiles, RetiredName};
 
 /// The key files of a test: what the head of each `keys.toml` says, or why the list failed.
 #[derive(Debug, Clone, Default)]
@@ -116,7 +116,28 @@ impl KeyFiles for Keys {
     ) -> Result<KeyStand, KeyFileFault> {
         panic!("the rule of the lost facts proves no key")
     }
-    fn next_revision(&self, _: &ZoneId, _: &Name<'_>) -> Result<u64, KeyFileFault> {
+    fn is_retired_name_taken(&self, _: &ZoneId, _: &RetiredName) -> Result<bool, KeyFileFault> {
+        panic!("the rule of the lost facts asks for no retired file")
+    }
+
+    fn retired_as(&self, _: &ZoneId, _: &RetiredName) -> Result<Option<KeyFileId>, KeyFileFault> {
+        panic!("the rule of the lost facts asks for no retired file")
+    }
+
+    fn put_back(&self, _: &ZoneId, _: KeyFileId, _: &RetiredName) -> Result<(), KeyFileFault> {
+        panic!("the rule of the lost facts puts no key file back")
+    }
+
+    fn retired(&self, _: &ZoneId) -> Result<RetiredFiles, KeyFileFault> {
+        panic!("the rule of the lost facts asks for no retired file")
+    }
+
+    fn next_revision(
+        &self,
+        _: &ZoneId,
+        _: &Name<'_>,
+        _: Option<KeyFileId>,
+    ) -> Result<u64, KeyFileFault> {
         panic!("the rule of the lost facts writes no key")
     }
     fn retired_name(

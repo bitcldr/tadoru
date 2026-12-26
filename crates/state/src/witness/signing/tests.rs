@@ -89,6 +89,16 @@ fn leaves(name: &str, base: Option<BaseRow>, hold: Option<RestoreId>) -> Signing
     }
 }
 
+/// Another key file for an apex whose row stays, with the retired name of the old one.
+fn replaces(name: &str, base: Option<BaseRow>) -> SigningTarget {
+    SigningTarget {
+        key_before: Some([5; 32]),
+        key_after: Some([6; 32]),
+        retired_name: Some(String::from("keys.retired-3.toml")),
+        ..stays(name, base)
+    }
+}
+
 fn decision(name: &str, kind: DecisionKind, targets: Vec<SigningTarget>) -> NewDecision {
     NewDecision {
         command: command(name),

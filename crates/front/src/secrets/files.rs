@@ -82,6 +82,7 @@ pub enum Step {
     /// of a directory of the keys.
     CommitKeys,
     RetireKeys,
+    ReturnKeys,
     RenameKeys,
     LookKeys,
     SyncKeys,
@@ -111,6 +112,7 @@ impl Step {
             Self::RootMoved => config::command::KeyFileFault::ROOT_MOVED,
             Self::CommitKeys => "the next key file could not be renamed to keys.toml",
             Self::RetireKeys => "keys.toml could not be renamed to its retired name",
+            Self::ReturnKeys => "a retired key file could not be renamed back to keys.toml",
             Self::RenameKeys => "a key file could not be renamed",
             Self::LookKeys => "the name of a key file could not be looked at",
             Self::SyncKeys => "a key file did not sync in its place",

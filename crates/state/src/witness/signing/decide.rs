@@ -129,14 +129,14 @@ impl SerialWitness {
         })
     }
 
-    /// The signed target of the decision `command` at `apex` failed after the pointer moved, for
-    /// `problem`: it is `failed`, and its row stays. The other targets stay as they are. A target
+    /// The target of the decision `command` at `apex` failed after the pointer moved, for `problem`:
+    /// it is `failed`, and its row, its fact and its hold stay. The other targets stay as they are. A target
     /// that failed already stays as it is.
     ///
     /// # Errors
     ///
-    /// [`StoreError::SigningRefused`] for a target that is not of a signed row, for one that is
-    /// done, and for a decision with no pointer, which fails as a whole.
+    /// [`StoreError::SigningRefused`] for a target that cannot fail alone
+    /// ([`SigningTarget::can_fail_alone`]), for one that is done, and for a decision with no pointer, which fails as a whole.
     /// [`StoreError::SigningStale`] while the pointer does not name the revision of the decision.
     /// The errors of [`SerialWitness::settle`] for the decision itself. Each writes nothing.
     pub fn fail_target(
@@ -156,8 +156,10 @@ impl SerialWitness {
                     "the change moves no pointer, so it fails as a whole",
                 ));
             }
-            if !matches!(target.target.row, TargetRow::Signed(_)) {
-                return Err(refused("only a signed target can fail alone"));
+            if !target.target.can_fail_alone() {
+                return Err(refused(
+                    "only a signed target or another key file can fail alone",
+                ));
             }
             match target.state {
                 TargetState::Done => return Err(refused("the target is done")),
@@ -495,10 +497,18 @@ pub(super) fn parts_fit(kind: DecisionKind, target: &SigningTarget) -> Result<()
     {
         return Err("a change of keys ends no signing");
     }
-    if target.retired_name.is_some()
-        && (target.fact != SignedFact::End || target.key_before.is_none())
-    {
-        return Err("only an end of signing retires a key file, and it names that file");
+    // The walk moves no key file of an unsigned row, and an end of signing brings no other one.
+    let is_replaced = target.key_after.is_some() && target.key_after != target.key_before;
+    let can_retire = target.key_before.is_some()
+        && match target.fact {
+            SignedFact::End => !is_replaced,
+            _ => is_replaced && !matches!(target.row, TargetRow::Unsigned(_)),
+        };
+    if target.retired_name.is_some() && !can_retire {
+        return Err(
+            "only an end of signing or another key file retires a key file, and the target names \
+             the file that goes",
+        );
     }
     if kind == DecisionKind::Leave
         && (target.row != TargetRow::Stays

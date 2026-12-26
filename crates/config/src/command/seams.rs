@@ -18,7 +18,8 @@ use settings::live::Snapshot;
 mod key_files;
 
 pub use key_files::{
-    KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand, OpenKeyFiles, RetiredName,
+    KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand, OpenKeyFiles, RetiredFiles,
+    RetiredName,
 };
 
 /// Why this machine refuses to serve a generation: the stage of its checks that refused, with the

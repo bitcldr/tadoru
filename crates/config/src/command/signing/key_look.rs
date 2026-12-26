@@ -5,6 +5,7 @@ use signer::{KeyFileError, KeyFileId};
 use tadoru_core::SecretFault;
 use zone::ZoneId;
 
+use super::key_swap::KeyChange;
 use crate::command::{KeyFileFault, KeyFiles, KeyStand};
 
 /// What one look at the key file of a target found.
@@ -12,8 +13,12 @@ use crate::command::{KeyFileFault, KeyFiles, KeyStand};
 pub(super) enum KeyLook {
     /// `keys.toml` is the file of after the change, and a power cut keeps it.
     There,
-    /// `keys.toml` is the file of before, and the prepared one is that of after.
+    /// `keys.toml` is the file of before, and the prepared one is that of after. Where the change
+    /// retires the file of before, its retired name is free.
     Fits,
+    /// The file of before has its retired name already, `keys.toml` is missing, and the prepared one
+    /// is that of after: a cut between the two renames of the change.
+    Moved,
     /// It stays so until a person acts, so the target fails.
     Conflict(KeyConflict),
     /// A look or a sync failed. It says nothing of the file, so the caller looks again later.
@@ -29,6 +34,12 @@ pub(super) enum KeyConflict {
     NotPrepared,
     #[error("the prepared key file is not the one of this change")]
     OtherPrepared,
+    /// Nothing is written over, also where the file there has the same octets.
+    #[error("another file has the name for the retired key file")]
+    NameTaken,
+    /// The prepared file was there when the first one moved, so it went in the same cut.
+    #[error("the key file of before has its retired name, and the new one of this change is gone")]
+    HalfMoved,
     /// Another key file that reads.
     #[error("the key file of the zone is not one that this change knows")]
     Another,
@@ -43,14 +54,18 @@ impl KeyConflict {
     pub(super) fn holds(self) -> bool {
         match self {
             Self::Another => true,
-            Self::Missing | Self::NotPrepared | Self::OtherPrepared => false,
+            Self::Missing
+            | Self::NotPrepared
+            | Self::OtherPrepared
+            | Self::NameTaken
+            | Self::HalfMoved => false,
             Self::Refused(fault) => can_be_good(fault),
         }
     }
 }
 
-/// Look at the key file of the zone `id` at `apex`, for a target that takes it from the file
-/// `from` to the file `to`. An unchanged key has the same one twice, and a first key has no `from`.
+/// Look at the key files of the zone `id` at `apex`, for a target with `change`. It moves nothing.
+/// An answer that a change can end on stands over a power cut.
 ///
 /// The identity decides first. It comes from the octets alone, so a file that no side names is then
 /// read whole, which tells a damaged file from another good one.
@@ -58,9 +73,9 @@ pub(super) fn look(
     files: &dyn KeyFiles,
     id: &ZoneId,
     apex: &Name<'_>,
-    from: Option<KeyFileId>,
-    to: KeyFileId,
+    change: &KeyChange,
 ) -> KeyLook {
+    let (from, to) = (change.from, change.to);
     let current = match files.current(id) {
         Ok(current) => current,
         Err(fault) => return of_fault(fault),
@@ -74,24 +89,67 @@ pub(super) fn look(
         };
     }
     if current == from {
-        return match files.next(id) {
-            Ok(Some(next)) if next == to => KeyLook::Fits,
-            Ok(Some(_)) => KeyLook::Conflict(KeyConflict::OtherPrepared),
-            Ok(None) if current.is_none() => KeyLook::Conflict(KeyConflict::Missing),
-            Ok(None) => KeyLook::Conflict(KeyConflict::NotPrepared),
-            Err(fault) if says_nothing(fault) => KeyLook::Failed(fault),
-            // The file of before is in place, so no other keys are the ones of the zone.
-            Err(_) => KeyLook::Conflict(KeyConflict::OtherPrepared),
+        if let Some((_, name)) = change.leaves() {
+            // An earlier walk can have put this file back with no sync that worked. A change that
+            // fails over it forgets the decision, and then nothing puts it back once more.
+            match files.confirm(id, from, to) {
+                Ok(KeyStand::From) => {}
+                Ok(KeyStand::To | KeyStand::Other) => return KeyLook::Failed(KeyFileFault::Other),
+                Err(fault) => return KeyLook::Failed(fault),
+            }
+            match files.is_retired_name_taken(id, name) {
+                Ok(false) => {}
+                Ok(true) => return KeyLook::Conflict(KeyConflict::NameTaken),
+                Err(fault) => return KeyLook::Failed(fault),
+            }
+        }
+        let absent = match current {
+            None => KeyConflict::Missing,
+            Some(_) => KeyConflict::NotPrepared,
+        };
+        return match prepared(files, id, to, absent) {
+            Ok(()) => KeyLook::Fits,
+            Err(look) => look,
         };
     }
     if current.is_none() {
-        return KeyLook::Conflict(KeyConflict::Missing);
+        let Some((from, name)) = change.leaves() else {
+            return KeyLook::Conflict(KeyConflict::Missing);
+        };
+        return match files.retired_as(id, name) {
+            Ok(Some(retired)) if retired == from => {
+                match prepared(files, id, to, KeyConflict::HalfMoved) {
+                    Ok(()) => KeyLook::Moved,
+                    Err(KeyLook::Conflict(_)) => KeyLook::Conflict(KeyConflict::HalfMoved),
+                    Err(look) => look,
+                }
+            }
+            Err(fault) if says_nothing(fault) => KeyLook::Failed(fault),
+            Ok(_) | Err(_) => KeyLook::Conflict(KeyConflict::Missing),
+        };
     }
     match files.read(id, apex) {
         Ok(Some(_)) => KeyLook::Conflict(KeyConflict::Another),
         // It went between the two looks.
         Ok(None) => KeyLook::Failed(KeyFileFault::Other),
         Err(fault) => of_fault(fault),
+    }
+}
+
+/// Whether the prepared key file of `id` is `to`, or what its look says of the change. `absent` is
+/// the conflict of a file that is not there.
+fn prepared(
+    files: &dyn KeyFiles,
+    id: &ZoneId,
+    to: KeyFileId,
+    absent: KeyConflict,
+) -> Result<(), KeyLook> {
+    match files.next(id) {
+        Ok(Some(next)) if next == to => Ok(()),
+        Ok(None) => Err(KeyLook::Conflict(absent)),
+        Err(fault) if says_nothing(fault) => Err(KeyLook::Failed(fault)),
+        // The file of before is not lost, so no other keys are the ones of the zone.
+        Ok(Some(_)) | Err(_) => Err(KeyLook::Conflict(KeyConflict::OtherPrepared)),
     }
 }
 

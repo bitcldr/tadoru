@@ -6,7 +6,7 @@ use state::{RestoreId, ServedSigned, SigningHold, WitnessRow, WitnessState};
 use tadoru_core::UnixSeconds;
 
 use super::*;
-use crate::command::{KeyRetirement, RetiredName};
+use crate::command::{KeyRetirement, RetiredFiles, RetiredName};
 
 /// Key files in a directory of a test, with the calls that a plan makes. A clone is the same directory.
 #[derive(Clone)]
@@ -142,7 +142,28 @@ impl KeyFiles for Files {
         }
     }
 
-    fn next_revision(&self, _: &ZoneId, _: &Name<'_>) -> Result<u64, KeyFileFault> {
+    fn is_retired_name_taken(&self, _: &ZoneId, _: &RetiredName) -> Result<bool, KeyFileFault> {
+        panic!("a restore asks for no retired file")
+    }
+
+    fn retired_as(&self, _: &ZoneId, _: &RetiredName) -> Result<Option<KeyFileId>, KeyFileFault> {
+        panic!("a restore asks for no retired file")
+    }
+
+    fn put_back(&self, _: &ZoneId, _: KeyFileId, _: &RetiredName) -> Result<(), KeyFileFault> {
+        panic!("a restore puts no key file back")
+    }
+
+    fn retired(&self, _: &ZoneId) -> Result<RetiredFiles, KeyFileFault> {
+        panic!("a restore asks for no retired file")
+    }
+
+    fn next_revision(
+        &self,
+        _: &ZoneId,
+        _: &Name<'_>,
+        _: Option<KeyFileId>,
+    ) -> Result<u64, KeyFileFault> {
         panic!("a restore asks for no revision")
     }
 

@@ -16,7 +16,9 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt as _;
 use std::sync::Arc;
 
-use config::command::{KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand, RetiredName};
+use config::command::{
+    KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand, RetiredFiles, RetiredName,
+};
 use dns_proto::Name;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, RenameFlags, Stat};
 use rustix::io::Errno;
@@ -208,7 +210,9 @@ impl DnssecFiles {
     }
 
     /// Open the file `name`. Its kind and the count of its names are known before the open, because
-    /// the open of a device can wait or act. The descriptor must be the file that was looked at, and is judged too.
+    /// the open of a device can wait or act. So are its owner and its mode: the open of a file that
+    /// nobody can read fails as a disk does, and that would never end. The descriptor must be the
+    /// file that was looked at, and is judged too.
     fn open(&self, zone: &File, name: &str) -> Result<Option<File>, KeyFileFault> {
         self.open_with(zone, name, KeyFileFault::Refused(SecretFault::WrongMode))
     }
@@ -229,24 +233,24 @@ impl DnssecFiles {
             FileType::Symlink => return Err(KeyFileFault::Refused(SecretFault::Link)),
             _ => return Err(KeyFileFault::Refused(SecretFault::NotAFile)),
         }
+        let judge = |owner, mode, is_empty| match judge_kept(true, owner, mode, service()) {
+            Err(SecretFault::WrongMode) if is_empty => Err(empty),
+            judged => judged.map_err(KeyFileFault::Refused),
+        };
+        // Its type is narrower on macOS.
+        #[allow(clippy::useless_conversion)]
+        let mode = u32::from(looked.st_mode);
+        judge(looked.st_uid, mode, looked.st_size == 0)?;
         let failed = |error| Failed::io(Step::Read, &error);
         self.files.before(Step::Read)?;
-        let file = match rustix::fs::openat(zone, name, READ_FLAGS, Mode::empty()) {
-            Ok(file) => File::from(file),
-            // A mode that keeps its own owner out leaves the look alone to say that it is empty.
-            Err(Errno::ACCESS) if looked.st_size == 0 && looked.st_uid == service() => {
-                return Err(empty);
-            }
-            Err(errno) => return Err(failed(errno.into()).into()),
-        };
+        let file = rustix::fs::openat(zone, name, READ_FLAGS, Mode::empty())
+            .map(File::from)
+            .map_err(|errno| failed(errno.into()))?;
         let found = file.metadata().map_err(failed)?;
         if identity(&looked) != (found.dev(), found.ino()) {
             return Err(failed(io::ErrorKind::NotFound.into()).into());
         }
-        match judge_kept(found.is_file(), found.uid(), found.mode(), service()) {
-            Err(SecretFault::WrongMode) if found.len() == 0 => return Err(empty),
-            judged => judged.map_err(KeyFileFault::Refused)?,
-        }
+        judge(found.uid(), found.mode(), found.len() == 0)?;
         match found.nlink() {
             1 => Ok(Some(file)),
             _ => Err(KeyFileFault::Linked),
@@ -574,13 +578,31 @@ impl KeyFiles for DnssecFiles {
         Ok(stand)
     }
 
-    fn next_revision(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<u64, KeyFileFault> {
+    fn next_revision(
+        &self,
+        zone: &ZoneId,
+        apex: &Name<'_>,
+        leaves: Option<KeyFileId>,
+    ) -> Result<u64, KeyFileFault> {
         let walk = self.walk(Some(zone), false)?;
         let Some(directory) = walk.zone() else {
             return Ok(1);
         };
         let current = match self.open(directory, KEYS)? {
-            Some(mut file) => KeyFile::revision_of(apex, &mut file)?,
+            Some(mut file) => match KeyFile::revision_of(apex, &mut file) {
+                Ok(revision) => revision,
+                Err(error) => {
+                    let fault = KeyFileFault::from(error);
+                    if leaves.is_none() || fault.verdict() != KeyFileVerdict::Damaged {
+                        return Err(fault);
+                    }
+                    self.step(Step::Read, || file.rewind())?;
+                    if leaves != Some(KeyFileId::read_from(&mut file)?) {
+                        return Err(fault);
+                    }
+                    0
+                }
+            },
             None => 0,
         };
         let revision = |name: &str| RetiredName::new(name)?.revision();
@@ -623,6 +645,63 @@ impl KeyFiles for DnssecFiles {
     fn retire(&self, zone: &ZoneId, identity: KeyFileId, name: &RetiredName) -> KeyRetirement {
         self.try_retire(zone, identity, name)
             .unwrap_or_else(KeyRetirement::Unknown)
+    }
+
+    fn is_retired_name_taken(
+        &self,
+        zone: &ZoneId,
+        name: &RetiredName,
+    ) -> Result<bool, KeyFileFault> {
+        let walk = self.walk(Some(zone), false)?;
+        match walk.zone() {
+            Some(directory) => Ok(self.look(directory, name.as_str())?.is_some()),
+            None => Ok(false),
+        }
+    }
+
+    fn retired_as(
+        &self,
+        zone: &ZoneId,
+        name: &RetiredName,
+    ) -> Result<Option<KeyFileId>, KeyFileFault> {
+        self.identity(zone, name.as_str())
+    }
+
+    fn put_back(
+        &self,
+        zone: &ZoneId,
+        identity: KeyFileId,
+        name: &RetiredName,
+    ) -> Result<(), KeyFileFault> {
+        let walk = self.walk(Some(zone), false)?;
+        let directory = walk.zone().ok_or(KeyFileFault::Other)?;
+        let is_it = |kept: &Kept| kept.identity == identity;
+        let file = match self.identify(directory, KEYS)? {
+            Some(current) if is_it(&current) => current.file,
+            Some(_) => return Err(KeyFileFault::Other),
+            None => {
+                let retired = self.identify(directory, name.as_str())?;
+                let retired = retired.filter(is_it).ok_or(KeyFileFault::Other)?;
+                let names = (name.as_str(), KEYS);
+                match self.rename(Step::ReturnKeys, directory, names, false, &retired.file)? {
+                    Ok(()) => retired.file,
+                    Err(failed) if is(failed, &[Errno::EXIST]) => return Err(KeyFileFault::Other),
+                    Err(failed) => return Err(failed.into()),
+                }
+            }
+        };
+        self.step(Step::SyncKeys, || file.sync_all())?;
+        self.sync_lowest(&walk)?;
+        Ok(())
+    }
+
+    fn retired(&self, zone: &ZoneId) -> Result<RetiredFiles, KeyFileFault> {
+        let walk = self.walk(Some(zone), false)?;
+        let names = match walk.zone() {
+            Some(directory) => self.list(directory, RetiredName::new)?,
+            None => Vec::new(),
+        };
+        Ok(RetiredFiles::of(names))
     }
 
     fn discard(&self, zone: &ZoneId) -> Result<bool, KeyFileFault> {

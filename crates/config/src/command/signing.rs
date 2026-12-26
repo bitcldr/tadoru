@@ -7,6 +7,7 @@ mod decided;
 mod end;
 pub(super) mod guard;
 mod key_look;
+mod key_swap;
 pub(super) mod lost;
 pub(in crate::command) mod next_keys;
 mod owed;

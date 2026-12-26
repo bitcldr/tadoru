@@ -14,6 +14,8 @@ use super::*;
 use crate::secrets::files::hooks::{INJECTED, When};
 use crate::secrets::hold::tests::Task;
 
+mod put_back;
+
 /// A look at a name, and the open of the file that is there.
 const FILE: [Step; 2] = [Step::LookKeys, Step::Read];
 /// What makes a change of a name durable.
@@ -674,10 +676,13 @@ fn each_retired_file_stays() {
     let case = Case::new();
     let mut all = Vec::new();
     for revision in 1..=2 {
-        assert_eq!(case.files.next_revision(&case.zone, &apex()), Ok(revision));
+        assert_eq!(
+            case.files.next_revision(&case.zone, &apex(), None),
+            Ok(revision)
+        );
         let identity = case.put(None, revision);
         assert_eq!(
-            case.files.next_revision(&case.zone, &apex()),
+            case.files.next_revision(&case.zone, &apex(), None),
             Ok(revision + 1)
         );
         let name = case.retired_name(identity).unwrap();
@@ -896,9 +901,79 @@ fn a_file_that_does_not_load_is_retired() {
     let later = Err(KeyFileFault::Content(KeyFileError::Version));
     assert_eq!(case.retired_name(case.current().unwrap()), later);
     assert_eq!(
-        case.files.next_revision(&case.zone, &apex()).err(),
+        case.files.next_revision(&case.zone, &apex(), None).err(),
         later.err()
     );
+}
+
+/// A damaged file that gives no revision stops the next one only where the change does not retire
+/// that very file. The revision of a damaged file that still gives one counts, and so do the retired
+/// files. Break: `leaves` that forgives each fault or each file, or a damaged file as revision 0.
+#[test]
+fn a_damaged_file_that_leaves_stops_no_revision() {
+    let (case, _) = Case::with(3);
+    case.place(retired(5, 1).as_str(), b"x");
+    let good = std::fs::read_to_string(case.at(KEYS)).unwrap();
+    let next = |leaves| case.files.next_revision(&case.zone, &apex(), leaves);
+    let other = keys(1).identity();
+    for text in [
+        String::new(),
+        "\0".repeat(good.len()),
+        good.replacen("version", "varsion", 1),
+        good.replace("revision = 3", "revision = 0"),
+    ] {
+        case.place(KEYS, text.as_bytes());
+        let identity = case.current().unwrap();
+        let fault = next(None).unwrap_err();
+        assert!(matches!(fault, KeyFileFault::Content(_)), "{fault}");
+        assert_eq!(fault.verdict(), KeyFileVerdict::Damaged, "{fault}");
+        assert_eq!(next(Some(other)), Err(fault), "{fault}");
+        assert_eq!(next(Some(identity)), Ok(6), "{fault}");
+    }
+    // Damaged after the head, with a revision above that of each retired file.
+    let cut = good.replace("revision = 3", "revision = 8");
+    case.place(KEYS, &cut.as_bytes()[..cut.find("private").unwrap()]);
+    assert_eq!(next(case.current()), Ok(9));
+
+    for (text, fault) in [
+        (
+            good.replacen("version = 1", "version = 2", 1),
+            KeyFileError::Version,
+        ),
+        (
+            good.replace("example.org.", "example.net."),
+            KeyFileError::OtherApex,
+        ),
+    ] {
+        case.place(KEYS, text.as_bytes());
+        assert_eq!(next(case.current()), Err(fault.into()));
+    }
+    case.place(KEYS, b"");
+    let identity = case.current();
+    set_mode(&case.at(KEYS), 0o644);
+    let refused = Err(KeyFileFault::Refused(SecretFault::WrongMode));
+    assert_eq!(next(identity), refused);
+}
+
+/// The retired files are found by their names, and nothing else is one. Break: open the directory
+/// of a zone that has none, or take each name.
+#[test]
+fn the_retired_files_are_listed() {
+    let case = Case::new();
+    assert_eq!(case.files.retired(&case.zone), Ok(RetiredFiles::default()));
+    let first = case.put(None, 1);
+    assert_eq!(case.files.retired(&case.zone), Ok(RetiredFiles::default()));
+    let name = case.retired_name(first).unwrap();
+    assert_eq!(case.retire(first, &name), KeyRetirement::Done);
+    case.put(None, 2);
+    for other in ["keys.retired-02.toml", "keys.toml.next", "x"] {
+        case.place(other, b"x");
+    }
+    let damaged = RetiredName::of(None, 1).unwrap();
+    case.place(damaged.as_str(), b"");
+    let found = case.files.retired(&case.zone).unwrap();
+    assert_eq!(found.names, [name, damaged]);
+    assert_eq!(found.total, 2);
 }
 
 /// The last revision has none after it, whether a key file or a retired one has it. A name with a
@@ -906,7 +981,7 @@ fn a_file_that_does_not_load_is_retired() {
 #[test]
 fn the_last_revision_has_an_end() {
     let last = KeyFile::MAX_REVISION;
-    let next = |case: &Case| case.files.next_revision(&case.zone, &apex());
+    let next = |case: &Case| case.files.next_revision(&case.zone, &apex(), None);
     let (case, _) = Case::with(last - 1);
     assert_eq!(next(&case), Ok(last));
     case.place(&format!("keys.retired-{}.toml", u64::MAX), b"x");
@@ -1296,7 +1371,7 @@ fn a_directory_has_a_bound_of_names() {
     for n in 1..MOST_NAMES {
         case.place(&format!("other-{n}"), b"");
     }
-    let next = || case.files.next_revision(&case.zone, &apex());
+    let next = || case.files.next_revision(&case.zone, &apex(), None);
     assert_eq!(next(), Ok(2));
     case.place("one-more", b"");
     assert_eq!(next(), Err(KeyFileFault::TooManyNames));

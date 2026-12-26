@@ -502,8 +502,27 @@ pub struct SigningTarget {
     pub key_after: Option<[u8; 32]>,
     pub frames: Option<Frames>,
     pub permission: Option<Permission>,
-    /// The name of the key file after its retirement, or `None` for no key file to retire.
+    /// The name of the key file `key_before` after its retirement, or `None` for no key file to
+    /// retire. An end of signing retires it as its cleanup. A target with another `key_after` moves
+    /// it before that file goes into its place, and has no cleanup.
     pub retired_name: Option<String>,
+}
+
+impl SigningTarget {
+    /// Whether the target can fail alone after the pointer moved. A signed one can. So can one whose
+    /// row and fact stay and whose key file changes: its hold and its files stay as they are. Any
+    /// other one stays owed.
+    pub fn can_fail_alone(&self) -> bool {
+        match self.row {
+            TargetRow::Signed(_) => true,
+            TargetRow::Stays => {
+                self.fact == SignedFact::Keep
+                    && self.key_after.is_some()
+                    && self.key_after != self.key_before
+            }
+            TargetRow::Unsigned(_) => false,
+        }
+    }
 }
 
 /// A target as it stands in the store.

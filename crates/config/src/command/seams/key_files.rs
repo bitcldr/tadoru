@@ -68,7 +68,16 @@ pub trait KeyFiles: Send + Sync {
 
     /// The revision of the next file of `zone`: one more than that of `keys.toml` and of each
     /// retired file, or [`KeyFileFault::LastRevision`].
-    fn next_revision(&self, zone: &ZoneId, apex: &Name<'_>) -> Result<u64, KeyFileFault>;
+    ///
+    /// `leaves` is the identity of a damaged `keys.toml` that this change retires. Where that file
+    /// gives no revision, it counts as 0. So the new file can have the revision that the damaged
+    /// one had. Each fault that does not prove damage is an error as without `leaves`.
+    fn next_revision(
+        &self,
+        zone: &ZoneId,
+        apex: &Name<'_>,
+        leaves: Option<KeyFileId>,
+    ) -> Result<u64, KeyFileFault>;
 
     /// A free name for the retirement of `keys.toml`, which is `identity`. The caller records it
     /// before [`KeyFiles::retire`]. A file above [`KeyFile::MAX_OCTETS`] has no identity, so it
@@ -83,6 +92,35 @@ pub trait KeyFiles: Send + Sync {
     /// Rename `keys.toml`, which is `identity`, to the recorded `name`, and sync the file and the
     /// directory. Where an earlier call did the rename, this one only syncs.
     fn retire(&self, zone: &ZoneId, identity: KeyFileId, name: &RetiredName) -> KeyRetirement;
+
+    /// Whether anything has the retired `name`, of any kind and any mode. Nothing is opened.
+    fn is_retired_name_taken(
+        &self,
+        zone: &ZoneId,
+        name: &RetiredName,
+    ) -> Result<bool, KeyFileFault>;
+
+    /// The identity of the file with the retired `name`, or `None` where nothing has that name. It
+    /// works as [`KeyFiles::current`] does.
+    fn retired_as(
+        &self,
+        zone: &ZoneId,
+        name: &RetiredName,
+    ) -> Result<Option<KeyFileId>, KeyFileFault>;
+
+    /// Rename the file `identity`, which has the retired `name`, to `keys.toml`, where nothing has
+    /// that name, and sync the file and the directory. Where an earlier call did the rename, this one
+    /// only syncs. With [`KeyFileFault::Other`] this call moved nothing: another file is at
+    /// `keys.toml`, or the file is at neither name. After each other error the caller asks again.
+    fn put_back(
+        &self,
+        zone: &ZoneId,
+        identity: KeyFileId,
+        name: &RetiredName,
+    ) -> Result<(), KeyFileFault>;
+
+    /// The retired files of `zone`, by their names alone. No file is opened.
+    fn retired(&self, zone: &ZoneId) -> Result<RetiredFiles, KeyFileFault>;
 
     /// Delete `keys.toml.next`, and say whether one was there. The caller knows that no open
     /// decision names it. `Ok` says that no power cut brings it back.
@@ -182,6 +220,31 @@ impl KeyFileFault {
             Self::Content(error) => KeyFileVerdict::of(&Err(error)),
             _ => KeyFileVerdict::Keep,
         }
+    }
+}
+
+/// What [`KeyFiles::retired`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RetiredFiles {
+    /// The [`Self::SHOWN`] with the highest revision, the highest first. Those with no revision
+    /// come last.
+    pub names: Vec<RetiredName>,
+    /// How many there are.
+    pub total: usize,
+}
+
+impl RetiredFiles {
+    /// The most names that an answer has.
+    pub const SHOWN: usize = 20;
+
+    /// The answer for `names`, in any order.
+    pub fn of(mut names: Vec<RetiredName>) -> Self {
+        // In one revision a longer name has a higher number.
+        let order = |name: &RetiredName| (name.revision(), name.0.len(), name.0.clone());
+        names.sort_by_cached_key(|name| std::cmp::Reverse(order(name)));
+        let total = names.len();
+        names.truncate(Self::SHOWN);
+        Self { names, total }
     }
 }
 
@@ -297,6 +360,38 @@ mod tests {
         ] {
             assert_eq!(RetiredName::new(name), None, "{name:?}");
         }
+    }
+
+    /// Break: sort by the text of the name, or count what is shown.
+    #[test]
+    fn the_highest_retired_files_are_shown_and_all_are_counted() {
+        let name = |revision, n| RetiredName::of(revision, n).unwrap();
+        let few = [
+            name(Some(9), 1),
+            name(None, 2),
+            name(Some(10), 9),
+            name(None, 10),
+            name(Some(10), 1),
+            name(Some(10), 10),
+        ];
+        let found = RetiredFiles::of(few.to_vec());
+        let shown: Vec<_> = found.names.iter().map(RetiredName::as_str).collect();
+        assert_eq!(
+            shown,
+            [
+                "keys.retired-10-10.toml",
+                "keys.retired-10-9.toml",
+                "keys.retired-10.toml",
+                "keys.retired-9.toml",
+                "keys.toml.damaged-10",
+                "keys.toml.damaged-2",
+            ]
+        );
+        assert_eq!(found.total, 6);
+        let many = RetiredFiles::of((1..=25).map(|revision| name(Some(revision), 1)).collect());
+        assert_eq!((many.names.len(), many.total), (RetiredFiles::SHOWN, 25));
+        assert_eq!(many.names.last(), Some(&name(Some(6), 1)));
+        assert_eq!(RetiredFiles::of(Vec::new()), RetiredFiles::default());
     }
 
     /// Only the octets of a file prove that it is damaged. Break: call each fault damage.

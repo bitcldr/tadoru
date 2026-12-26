@@ -13,7 +13,6 @@
 use dns_proto::Name;
 use settings::error::ConfigError;
 use settings::live::Snapshot;
-use signer::KeyFileId;
 use state::{
     BaseRow, DecisionKind, HoldCause, HoldWord, NewHold, SerialWitness, SigningBasis,
     SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState,
@@ -25,10 +24,10 @@ use zone_store::signed_zones::{SignedUnread, Which, read as read_version};
 
 use super::end;
 use super::key_look::{self, KeyConflict, KeyLook};
+use super::key_swap::{self, KeyChange};
 use crate::command::journal::updates::{GenerationReplay, Records, Unreplayed};
 use crate::command::{
-    CommandError, ConfigManager, KeyCommit, KeyFileFault, KeyFiles, Locked, Run, catalog_sync,
-    validate,
+    CommandError, ConfigManager, KeyFileFault, KeyFiles, Locked, Run, catalog_sync, validate,
 };
 use crate::generation::judge::Judged;
 use crate::generation::{ConfigGeneration, Marks};
@@ -62,11 +61,26 @@ fn waits<T>(why: impl Into<String>) -> Result<T, Waits> {
 /// What the inputs of a target say.
 enum Proof {
     /// Each one is there. The key file can still wait for its rename.
-    Fits { key_waits: bool },
-    /// One is proven wrong. `holds`: other keys can be the ones of the zone now.
-    Conflict { problem: String, holds: bool },
+    Fits(KeyStep),
+    /// One is proven wrong. `holds`: other keys can be the ones of the zone now. `moved`: as
+    /// [`KeyStep::Moved`], so the old key file goes back before the change fails.
+    Conflict {
+        problem: String,
+        holds: bool,
+        moved: bool,
+    },
     /// One did not read, so nothing is known.
     Unknown(String),
+}
+
+/// What is left to do for the key file of a target.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum KeyStep {
+    None,
+    /// The prepared file waits for its rename.
+    Waits,
+    /// The same, and the old file has its retired name already, so no key file is in place.
+    Moved,
 }
 
 impl Proof {
@@ -74,6 +88,7 @@ impl Proof {
         Self::Conflict {
             problem: problem.into(),
             holds: false,
+            moved: false,
         }
     }
 }
@@ -215,6 +230,7 @@ impl Locked<'_> {
         let keys = keys.as_deref();
         let mut renames = Vec::new();
         let mut holds = Vec::new();
+        let mut moved = Vec::new();
         for target in owed(decision) {
             let proof = match &side {
                 Some(side) => self.proof(command, target, side, keys),
@@ -225,21 +241,33 @@ impl Locked<'_> {
                 Proof::Conflict {
                     problem,
                     holds: hold,
+                    moved: has_moved,
                 } => {
                     if hold {
                         holds.push(target);
                     }
+                    if has_moved {
+                        moved.push(target);
+                    }
                     wrong.get_or_insert(problem);
                 }
-                Proof::Fits { key_waits: true } => renames.push(target),
-                Proof::Fits { key_waits: false } => {}
+                Proof::Fits(KeyStep::None) => {}
+                Proof::Fits(step) => {
+                    if step == KeyStep::Moved {
+                        moved.push(target);
+                    }
+                    renames.push(target);
+                }
             }
         }
+        // A change that fails leaves each zone the key file that it had.
+        let put_back = || moved.iter().try_for_each(|target| put_back(keys, target));
         let side = match (side, wrong) {
             (Some(side), None) => side,
             (_, wrong) => {
                 // The hold first: after a cut between the two, the zone does not serve on.
                 self.hold(before, &holds, &decision.targets, now)?;
+                put_back()?;
                 return fail(&wrong.unwrap_or_default());
             }
         };
@@ -249,11 +277,12 @@ impl Locked<'_> {
         if let Some(preflight) = &self.preflight
             && let Err(problem) = preflight.preflight_for(&side.served, command)
         {
+            put_back()?;
             return fail(&problem.to_string());
         }
 
         for target in renames {
-            rename_key(keys, target)?;
+            swap_keys(keys, target)?;
         }
         // A target with a frame waits for the frame, which comes after the pointer.
         for target in owed(decision) {
@@ -277,8 +306,8 @@ impl Locked<'_> {
         Ok(())
     }
 
-    /// The steps after the move of the pointer. Each zone goes its own way: a signed one that is
-    /// proven wrong fails alone, and any other one stays owed.
+    /// The steps after the move of the pointer. Each zone goes its own way: one that is
+    /// proven wrong fails alone where it can, and any other one stays owed.
     fn after_pointer(
         &self,
         command: &CommandId,
@@ -305,29 +334,39 @@ impl Locked<'_> {
         let at = Some(revision);
         let mut left = None;
         for target in owed(&decision) {
-            let (problem, holds) = match self.proof(command, target, &side, keys) {
+            let (problem, holds, moved) = match self.proof(command, target, &side, keys) {
                 Proof::Unknown(problem) => {
                     left.get_or_insert(problem);
                     continue;
                 }
-                Proof::Conflict { problem, holds } => (problem, holds),
-                Proof::Fits { key_waits } => {
-                    if key_waits && let Err(Waits(problem)) = rename_key(keys, target) {
+                Proof::Conflict {
+                    problem,
+                    holds,
+                    moved,
+                } => (problem, holds, moved),
+                Proof::Fits(step) => {
+                    if step != KeyStep::None
+                        && let Err(Waits(problem)) = swap_keys(keys, target)
+                    {
                         left.get_or_insert(problem);
                         continue;
                     }
                     match self.settle_target(at, command, target, now)? {
                         Moved::Done => continue,
-                        Moved::Conflict(problem) => (problem, false),
+                        Moved::Conflict(problem) => (problem, false, false),
                     }
                 }
             };
             if holds {
                 self.hold(at, &[target], &decision.targets, now)?;
             }
-            if !matches!(target.row, TargetRow::Signed(_)) {
+            if !target.can_fail_alone() {
                 // Only a change of a file by hand gives this, and only a person ends it.
                 left.get_or_insert(format!("zone {}: {problem}", target.zone_id));
+                continue;
+            }
+            if moved && let Err(Waits(problem)) = put_back(keys, target) {
+                left.get_or_insert(problem);
                 continue;
             }
             self.twice(at, now, &decision.targets, |store, basis| {
@@ -412,7 +451,7 @@ impl Locked<'_> {
     /// The key files, where a target of `targets` that is owed needs them.
     fn open_keys(&self, targets: &[StoredTarget]) -> Result<Option<Box<dyn KeyFiles>>, Waits> {
         let needs = |stored: &StoredTarget| {
-            stored.state == TargetState::Owed && matches!(stored.target.row, TargetRow::Signed(_))
+            stored.state == TargetState::Owed && !matches!(KeyChange::of(&stored.target), Ok(None))
         };
         if !targets.iter().any(needs) {
             return Ok(None);
@@ -472,9 +511,10 @@ impl Locked<'_> {
         })
     }
 
-    /// What the inputs of `target` say. Where the target is signed, its key file is looked at also
-    /// beside another input that is wrong, because the change then ends, and other keys in place
-    /// must hold the zone first. A held zone and one that goes need no signed file and no key.
+    /// What the inputs of `target` say. A key file that the target needs is looked at also beside
+    /// another input that is wrong, because the change then ends, and before that other keys in place
+    /// must hold the zone, and an old key file that moved goes back. A held zone needs no signed
+    /// file, and a key file only where the change brings another one. One that goes needs neither.
     fn proof(
         &self,
         command: &CommandId,
@@ -488,11 +528,19 @@ impl Locked<'_> {
         };
         match self.inputs(command, target, side, (&id, &apex)) {
             Proof::Unknown(problem) => Proof::Unknown(problem),
-            Proof::Fits { .. } => keys_alone(target, keys),
+            Proof::Fits(_) => keys_alone(target, keys),
             Proof::Conflict { problem, .. } => match keys_alone(target, keys) {
                 Proof::Unknown(problem) => Proof::Unknown(problem),
-                Proof::Fits { .. } => Proof::wrong(problem),
-                Proof::Conflict { holds, .. } => Proof::Conflict { problem, holds },
+                Proof::Fits(step) => Proof::Conflict {
+                    problem,
+                    holds: false,
+                    moved: step == KeyStep::Moved,
+                },
+                Proof::Conflict { holds, moved, .. } => Proof::Conflict {
+                    problem,
+                    holds,
+                    moved,
+                },
             },
         }
     }
@@ -535,10 +583,10 @@ impl Locked<'_> {
             }
         }
         if !matches!(target.row, TargetRow::Signed(_)) {
-            return Proof::Fits { key_waits: false };
+            return Proof::Fits(KeyStep::None);
         }
         match self.version_there(command, target, (id, apex)) {
-            Ok(true) => Proof::Fits { key_waits: false },
+            Ok(true) => Proof::Fits(KeyStep::None),
             Ok(false) => Proof::wrong(format!("zone {id}: its signed version is not there")),
             Err(problem) => Proof::Unknown(problem),
         }
@@ -603,10 +651,12 @@ fn zone_of(target: &SigningTarget) -> Result<(ZoneId, Name<'_>), &'static str> {
     }
 }
 
-/// What the key file of `target` says, where the target is signed. Any other one needs none.
+/// What the key file of `target` says, where the target needs one.
 fn keys_alone(target: &SigningTarget, keys: Option<&dyn KeyFiles>) -> Proof {
-    let (TargetRow::Signed(_), Some(to)) = (target.row, target.key_after) else {
-        return Proof::Fits { key_waits: false };
+    let change = match KeyChange::of(target) {
+        Ok(Some(change)) => change,
+        Ok(None) => return Proof::Fits(KeyStep::None),
+        Err(problem) => return Proof::wrong(problem),
     };
     let (id, apex) = match zone_of(target) {
         Ok(zone) => zone,
@@ -615,15 +665,60 @@ fn keys_alone(target: &SigningTarget, keys: Option<&dyn KeyFiles>) -> Proof {
     let Some(keys) = keys else {
         return Proof::Unknown(String::from("the key files are not open"));
     };
-    let from = target.key_before.map(KeyFileId::from_octets);
-    match key_look::look(keys, &id, &apex, from, KeyFileId::from_octets(to)) {
-        KeyLook::There => Proof::Fits { key_waits: false },
-        KeyLook::Fits => Proof::Fits { key_waits: true },
-        KeyLook::Conflict(why) => Proof::Conflict {
-            problem: format!("zone {id}: {why}"),
-            holds: KeyConflict::holds(why),
-        },
+    match key_look::look(keys, &id, &apex, &change) {
+        KeyLook::There => Proof::Fits(KeyStep::None),
+        KeyLook::Fits => Proof::Fits(KeyStep::Waits),
+        KeyLook::Moved => Proof::Fits(KeyStep::Moved),
+        KeyLook::Conflict(why) => {
+            let at = way_out(keys, &id, &change, why);
+            Proof::Conflict {
+                problem: format!("zone {id}: {why}{at}"),
+                holds: KeyConflict::holds(why),
+                moved: false,
+            }
+        }
         KeyLook::Failed(fault) => Proof::Unknown(format!("zone {id}: {fault}")),
+    }
+}
+
+/// What the words of the conflict `why` need after them: the file that is missing, what is known of
+/// the retired one, and the next step of a person. A retired file that was not proven can be the only
+/// copy of the key of the zone, so the text tells a person to keep it.
+fn way_out(keys: &dyn KeyFiles, id: &ZoneId, change: &KeyChange, why: KeyConflict) -> String {
+    let copy = "put keys.toml back from a copy";
+    match (
+        why,
+        change.retires.as_ref().map(|name| (name, name.as_str())),
+    ) {
+        (KeyConflict::NameTaken, Some((_, name))) => format!(" ({name})"),
+        (KeyConflict::HalfMoved, Some((_, name))) => format!(
+            ". keys.toml is missing. To use the old key again, stop the server and rename {name} to \
+             keys.toml"
+        ),
+        (KeyConflict::NotPrepared, _) => String::from(
+            ". keys.toml.next is missing. keys.toml is the key file of before and stays, so make \
+             the change again",
+        ),
+        (KeyConflict::Missing, Some((retired, name))) => {
+            let reason = match keys.retired_as(id, retired) {
+                Ok(None) => {
+                    return format!(
+                        ". keys.toml is missing, and {name} is not there. Stop the server and {copy}"
+                    );
+                }
+                Ok(Some(_)) => String::from("it does not have the octets that this change names"),
+                Err(fault) => fault.to_string(),
+            };
+            format!(
+                ". keys.toml is missing, and {name} was not proven to be the key file of before: \
+                 {reason}. Do not delete {name}. Stop the server, correct what the reason names, and \
+                 rename {name} to keys.toml if it is that file. Only if it is not, {copy}"
+            )
+        }
+        (KeyConflict::Missing, None) => {
+            format!(". If the zone had a key file, stop the server and {copy}")
+        }
+        _ => String::new(),
     }
 }
 
@@ -641,22 +736,29 @@ fn is_version(file: &SignedFile, command: &CommandId, target: &SigningTarget) ->
         && matches!(&made.change, Change::Decision { command: by } if by == command.as_str())
 }
 
-/// Put the prepared key file of `target` in its place.
-fn rename_key(keys: Option<&dyn KeyFiles>, target: &SigningTarget) -> Result<(), Waits> {
-    let (Some(keys), Some(to)) = (keys, target.key_after) else {
+/// Put the prepared key file of `target` in its place. After an error the next walk looks again and
+/// takes what it finds.
+fn swap_keys(keys: Option<&dyn KeyFiles>, target: &SigningTarget) -> Result<(), Waits> {
+    on_keys(keys, target, key_swap::swap_keys)
+}
+
+/// Give the old key file of `target` its place again, because the change fails.
+fn put_back(keys: Option<&dyn KeyFiles>, target: &SigningTarget) -> Result<(), Waits> {
+    on_keys(keys, target, key_swap::put_back)
+}
+
+fn on_keys(
+    keys: Option<&dyn KeyFiles>,
+    target: &SigningTarget,
+    step: impl FnOnce(&dyn KeyFiles, &ZoneId, &KeyChange) -> Result<(), KeyFileFault>,
+) -> Result<(), Waits> {
+    let (Some(keys), Ok(Some(change))) = (keys, KeyChange::of(target)) else {
         return waits("the key files are not open");
     };
     let Ok(id) = ZoneId::new(&target.zone_id) else {
         return waits("the record of the change names no zone");
     };
-    let from = target.key_before.map(KeyFileId::from_octets);
-    match keys.commit(&id, from, KeyFileId::from_octets(to)) {
-        KeyCommit::Written => Ok(()),
-        // The next walk looks again and takes what it finds.
-        KeyCommit::NotWritten(fault) | KeyCommit::Unknown(fault) => {
-            waits(format!("zone {id}: {fault}"))
-        }
-    }
+    step(keys, &id, &change).map_err(|fault| Waits(format!("zone {id}: {fault}")))
 }
 
 fn owed(decision: &SigningDecision) -> impl Iterator<Item = &SigningTarget> {

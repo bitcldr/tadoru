@@ -552,6 +552,54 @@ fn a_decision_that_could_not_settle_is_refused() {
             "only an end of signing",
         ),
         (
+            "retires, no other key",
+            DecisionKind::Keys,
+            vec![SigningTarget {
+                key_after: Some([5; 32]),
+                ..replaces("a.test", held)
+            }],
+            "only an end of signing",
+        ),
+        (
+            "retires, no new key",
+            DecisionKind::Keys,
+            vec![SigningTarget {
+                key_after: None,
+                ..replaces("a.test", held)
+            }],
+            "only an end of signing",
+        ),
+        (
+            "retires, unsigned",
+            GENERATION,
+            vec![
+                SigningTarget {
+                    row: unsigned("a.test", held, 9, SignedFact::Keep).row,
+                    ..replaces("a.test", held)
+                },
+                signed("b.test", None, 8),
+            ],
+            "only an end of signing",
+        ),
+        (
+            "ends, replaces",
+            GENERATION,
+            vec![SigningTarget {
+                key_after: Some([6; 32]),
+                ..leaves("a.test", held, None)
+            }],
+            "only an end of signing",
+        ),
+        (
+            "retires no key",
+            DecisionKind::Keys,
+            vec![SigningTarget {
+                key_before: None,
+                ..replaces("a.test", held)
+            }],
+            "names the file that goes",
+        ),
+        (
             "leave moves",
             DecisionKind::Leave,
             vec![unsigned("a.test", held, 9, SignedFact::End)],
@@ -667,6 +715,81 @@ fn a_decision_at_its_limits_reads_back_as_it_went_in() {
         .unwrap()
         .unwrap();
     assert_eq!(store.decision(&command("none")).unwrap(), None);
+}
+
+/// A target that brings another key file names the retired name of the old one, with a row that stays
+/// and with a signed one, also in a generation. It reads back while it is owed, it ends with its row,
+/// and it has no cleanup. Break: allow the name for an end of signing alone, or give each target with
+/// the name a cleanup.
+#[test]
+fn a_key_file_that_is_replaced_keeps_its_retired_name() {
+    for (kind, target) in [
+        (DecisionKind::Keys, replaces("a.test", None)),
+        (GENERATION, replaces("a.test", None)),
+        (
+            GENERATION,
+            SigningTarget {
+                key_before: Some([5; 32]),
+                key_after: Some([6; 32]),
+                retired_name: Some(String::from("keys.retired-3.toml")),
+                ..signed("a.test", None, 8)
+            },
+        ),
+    ] {
+        let (_dir, store) = store();
+        let id = command("k");
+        store
+            .decides(&decision("k", kind, vec![target.clone()]), AT)
+            .unwrap();
+        let owed = store.decision(&id).unwrap().unwrap().targets.remove(0);
+        assert_eq!((owed.target, owed.state), (target, TargetState::Owed));
+        assert_eq!(owed.cleanup, Cleanup::None);
+        store.settles(&id, &[apex("a.test")], AT).unwrap();
+        let done = store.decision(&id).unwrap().unwrap();
+        assert!(done.head.end.is_some());
+        assert_eq!(done.targets[0].cleanup, Cleanup::None);
+    }
+}
+
+/// A target whose row stays fails alone after the pointer where its key file changes, also a first
+/// one, and its hold and its row stay. Any other one that is not signed stays owed. Breaks: only a
+/// signed target fails alone; each one does; the hold goes with the failure.
+#[test]
+fn a_key_file_that_is_wrong_fails_its_target_alone() {
+    let first = SigningTarget {
+        key_before: None,
+        retired_name: None,
+        ..replaces("a.test", Some(base(5)))
+    };
+    for target in [replaces("a.test", Some(base(5))), first] {
+        let (_dir, store) = store();
+        serve(&store, "a.test", 1, 5);
+        let hold = NewHold {
+            apex: apex("a.test"),
+            word: HoldWord::Node,
+        };
+        store.holds(&[hold], HoldCause::KeyFile, AT).unwrap();
+        let others = [
+            stays("b.test", None),
+            unsigned("c.test", None, 9, SignedFact::Keep),
+        ];
+        let new = decision("g", GENERATION, [vec![target], others.to_vec()].concat());
+        store.decides(&new, AT).unwrap();
+        let before = rows(&store).holds;
+        let (g, after) = (command("g"), basis(&store, AFTER));
+        let fail = |name: &str| store.fail_target(&g, &apex(name), "p", &after, AT);
+        for other in ["b.test", "c.test"] {
+            assert!(refused(fail(other).map(drop)).contains("can fail alone"));
+        }
+        assert_eq!(fail("a.test").unwrap().owed, 2);
+        let settled = store.settle(&g, &[apex("b.test"), apex("c.test")], &after, AT);
+        assert!(settled.unwrap().is_ended());
+        let stored = store.decision(&g).unwrap().unwrap();
+        assert_eq!(stored.targets[0].state, TargetState::Failed);
+        assert_eq!(stored.targets[0].problem.as_deref(), Some("p"));
+        assert_eq!(rows(&store).holds, before);
+        assert_eq!(before.len(), 1);
+    }
 }
 
 /// The end of signing of an apex that is held and gone is one transaction: the hold and the fact go,

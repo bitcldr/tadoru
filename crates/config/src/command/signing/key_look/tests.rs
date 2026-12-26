@@ -6,7 +6,7 @@ use std::sync::Mutex;
 use signer::{KeyFile, KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm, StoredKey};
 
 use super::*;
-use crate::command::{KeyCommit, KeyRetirement, RetiredName};
+use crate::command::{KeyCommit, KeyRetirement, RetiredFiles, RetiredName};
 
 pub(in crate::command::signing) type Look<T> = Result<Option<T>, KeyFileFault>;
 
@@ -136,7 +136,26 @@ impl KeyFiles for Answers {
         COMMITS.with(|commits| commits.set(commits.get() + 1));
         self.commit
     }
-    fn next_revision(&self, _: &ZoneId, _: &Name<'_>) -> Result<u64, KeyFileFault> {
+    fn is_retired_name_taken(&self, _: &ZoneId, _: &RetiredName) -> Result<bool, KeyFileFault> {
+        panic!("no change of these tests retires a file")
+    }
+
+    fn retired_as(&self, _: &ZoneId, _: &RetiredName) -> Look<KeyFileId> {
+        panic!("no change of these tests retires a file")
+    }
+    fn put_back(&self, _: &ZoneId, _: KeyFileId, _: &RetiredName) -> Result<(), KeyFileFault> {
+        panic!("a look puts nothing back")
+    }
+    fn retired(&self, _: &ZoneId) -> Result<RetiredFiles, KeyFileFault> {
+        panic!("a look asks for no retired file")
+    }
+
+    fn next_revision(
+        &self,
+        _: &ZoneId,
+        _: &Name<'_>,
+        _: Option<KeyFileId>,
+    ) -> Result<u64, KeyFileFault> {
         panic!("a look makes no file")
     }
     fn retired_name(
@@ -165,7 +184,12 @@ impl KeyFiles for Answers {
 }
 
 fn seen(files: &Answers, from: Option<KeyFileId>) -> KeyLook {
-    look(files, &ZoneId::new("corp").unwrap(), &apex(), from, TO)
+    let change = KeyChange {
+        from,
+        to: TO,
+        retires: None,
+    };
+    look(files, &ZoneId::new("corp").unwrap(), &apex(), &change)
 }
 
 /// A key that does not change, one that does, and a first one.

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use dns_proto::Serial;
 use settings::live::Live;
+use signer::KeyFileId;
 use state::{DecisionResult, NewDecision, NewRow, SignedFact};
 
 use tadoru_core::CommandState;
@@ -22,12 +23,13 @@ use crate::command::signing::key_look::tests::{
 use crate::command::tests::roots_of;
 use crate::command::witness::tests::generation::{crashed_at, records_at, replaced, running};
 use crate::command::witness::tests::{NOW, state_root, wire};
-use crate::command::{ConfigManager, CrashBefore, KeyFiles};
+use crate::command::{ConfigManager, CrashBefore, KeyCommit, KeyFiles};
 
 mod faults;
 // The keys come from `key_file_for_tests`, which a release build has not.
 #[cfg(debug_assertions)]
 mod real_files;
+mod swaps;
 
 const FROM: [u8; 32] = [6; 32];
 const TO: [u8; 32] = [7; 32];
@@ -126,11 +128,17 @@ impl Left {
 
     /// Prepare the signed version of `example.test` and write the decision with both zones.
     fn decide(&self) {
-        self.decide_with(FROM, TO);
+        self.decide_shaped(FROM, TO, |_| {});
     }
 
     /// The same, with the key files `from` and `to` of `example.test`.
+    #[cfg(debug_assertions)]
     fn decide_with(&self, from: [u8; 32], to: [u8; 32]) {
+        self.decide_shaped(from, to, |_| {});
+    }
+
+    /// The same, with the target of `example.test` as `shape` leaves it.
+    fn decide_shaped(&self, from: [u8; 32], to: [u8; 32], shape: impl FnOnce(&mut SigningTarget)) {
         let base = |apex: &str| {
             let row = self.row(apex);
             Some(BaseRow {
@@ -173,7 +181,7 @@ impl Left {
             ..stays("lab.test", "lab-test")
         };
         let digest = version.version().digest.octets();
-        let signed = SigningTarget {
+        let mut signed = SigningTarget {
             row: TargetRow::Signed(row(Serial::new(served), digest, &example)),
             fact: SignedFact::Set,
             source: Some(example.digest().octets()),
@@ -181,6 +189,7 @@ impl Left {
             key_after: Some(to),
             ..stays("example.test", "example-test")
         };
+        shape(&mut signed);
         let new = NewDecision {
             command: command(),
             kind: DecisionKind::Generation {
