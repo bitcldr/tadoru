@@ -56,6 +56,7 @@ mod forward;
 mod gate;
 mod held_names;
 mod identity;
+mod look;
 mod meters;
 mod notify;
 mod path_text;
@@ -139,6 +140,7 @@ pub use chase::parent::{NoDs, ParentAnswer, ParentDs, ParentRoute, ParentUnknown
 pub use context::{Alpn, QueryContext, Session, TlsVersion};
 pub use forward::{Concurrency, Forwarding, Probed};
 pub use gate::ConnectionGate;
+pub use look::{NoLook, ParentAsked};
 #[cfg(fuzzing)]
 pub use notify::fuzzing::notify_for_fuzzing;
 pub use policy::{BLOCKED_TTL, Blocking, Group, Groups, WalkBase};

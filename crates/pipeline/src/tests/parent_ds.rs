@@ -17,6 +17,10 @@ use super::*;
 #[cfg(debug_assertions)]
 mod at_apex;
 
+/// The looks at a parent that the tasks of the signed zones ask for.
+#[cfg(debug_assertions)]
+mod looks;
+
 type Key = (String, RecordType);
 type Asked = Arc<Mutex<Vec<Key>>>;
 
