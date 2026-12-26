@@ -2097,6 +2097,26 @@ is in place`. A header cut short of a journal that the server never finished mak
 configuration neither marks nor lists then takes updates again. A zone that it marks or lists serves
 its files, and the next update makes its journal again.
 
+### A change of a signed zone that waits for a journal
+
+A change of signed zones can need the journal of a zone, for example where it thaws the zone. If
+somebody changed `updates.jnl` by hand between the change and the next start, the server cannot end
+the change. It cannot take it back either, because the new configuration runs already. The zone
+answers SERVFAIL, each other change of the configuration is refused as `not settled`, and the log
+names the zone, the change and what is wrong with the journal. Until the change ends, the server also
+refuses each DNS UPDATE and each change of records of every zone, and the settled zones still answer.
+
+`tadoru zone journal cut` and `tadoru zone journal remake` are refused then, because each of them
+makes another journal. Do one of these:
+
+1. Stop the server. Put the last good copy of `zones/<zone-id>/updates.jnl` back, from before it was
+   changed. Then start the server, and it ends the change.
+2. Stop the server and restore an archive. The restore ends each change that is open.
+
+If the log names another fault than the journal, such as the row of the serial, only the archive helps.
+
+A disk that fails a write is not this case. The server tries such a change again at the next start.
+
 ### A journal that an update cannot make again
 
 Where the journal of a zone is missing, the next update makes the journal again before the server

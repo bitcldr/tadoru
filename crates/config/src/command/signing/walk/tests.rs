@@ -30,6 +30,9 @@ mod faults;
 #[cfg(debug_assertions)]
 mod real_files;
 mod swaps;
+// The faults of an append come from the hooks of `zone-store`, which a release build has not.
+#[cfg(debug_assertions)]
+mod thaws;
 
 const FROM: [u8; 32] = [6; 32];
 const TO: [u8; 32] = [7; 32];
@@ -99,6 +102,18 @@ impl Left {
         .unwrap()
     }
 
+    /// `example.test` at its files, with the updates of its journal on top.
+    fn example(&self) -> zone::Zone {
+        let files = self.zone(self.revision, "example-test", "example.test");
+        let journal = self.next().with_file_name(zone_store::journal::FILE);
+        let Ok(octets) = std::fs::read(journal) else {
+            return files;
+        };
+        let journal = zone::journal::decode(&octets).unwrap();
+        let updates: Vec<_> = journal.frames().map(|(_, update)| update).collect();
+        files.replay_all(updates).unwrap()
+    }
+
     fn generation(&self, revision: Revision) -> PathBuf {
         state_root(&self.dir)
             .join(crate::generation::DIRECTORY)
@@ -148,7 +163,7 @@ impl Left {
             })
         };
         let lab = self.zone(self.revision, "lab-test", "lab.test");
-        let example = self.zone(self.revision, "example-test", "example.test");
+        let example = self.example();
         let served = self.serial("example.test") + 1;
         let change = Change::Decision {
             command: String::from(COMMAND),

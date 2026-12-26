@@ -342,7 +342,7 @@ pub fn zones(state_root: &Path) -> Result<Vec<ZoneId>, Unread> {
 /// once, and one octet more is read, so a file that grew after its length was looked at is refused
 /// rather than read without an end. A buffer that the memory cannot hold is a refusal of its own,
 /// not an abort.
-fn whole(file: &std::fs::File, path: &Path, length: u64) -> Result<Vec<u8>, Unread> {
+pub(super) fn whole(file: &std::fs::File, path: &Path, length: u64) -> Result<Vec<u8>, Unread> {
     use std::io::Read as _;
     let no_room = || Unread::NoRoom {
         path: path.to_path_buf(),

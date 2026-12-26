@@ -23,6 +23,18 @@ use state::JournalPlace;
 /// The target of the events of these steps: the module of `replay_one`, as before the steps.
 const TARGET: &str = "config::command::journal::updates";
 
+impl OneReplay {
+    /// The id of the journal that the reading read whole, where it read one.
+    pub(in crate::command) fn read_journal(&self) -> Option<[u8; 16]> {
+        self.journal
+    }
+
+    /// Whether the reading has the zone at its files, or leaves a repair of the journal to a start.
+    pub(in crate::command) fn is_at_files(&self) -> bool {
+        self.at_files.is_some() || self.gone || self.repair.is_some()
+    }
+}
+
 /// One zone of `replay_one`: what its steps read, borrowed from the call.
 pub(super) struct OneZone<'a> {
     pub(super) manager: &'a ConfigManager,
@@ -36,6 +48,8 @@ pub(super) struct OneZone<'a> {
     pub(super) thaw: Option<&'a crate::generation::ThawRecord>,
     pub(super) revision: u64,
     pub(super) reader: ReadFor,
+    /// The octets that are read in place of the file: the journal as a writer is to leave it.
+    pub(super) octets: Option<&'a [u8]>,
 }
 
 /// What a step hands back: the value that the next step takes, or the end of the zone.
@@ -150,14 +164,18 @@ impl<'a> OneZone<'a> {
     /// where it is a regular file, so nothing at its place makes the reading wait. `None` where
     /// nothing stands there.
     fn held_read(&self) -> Result<Option<Vec<u8>>, Unread> {
+        if let Some(octets) = self.octets {
+            return Ok(Some(octets.to_vec()));
+        }
         super::super::hooks::updates::journal_read_fails(self.path)?;
         zone_store::journal::held::read_in(self.zones_dir, self.id)
     }
 
     /// Whether the file of the journal is not there.
     pub(super) fn missing(&self) -> bool {
-        std::fs::symlink_metadata(self.path)
-            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        self.octets.is_none()
+            && std::fs::symlink_metadata(self.path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
     }
 
     /// A link to nothing in place of the zones or of the zone can come back with the journal on
@@ -232,7 +250,7 @@ impl<'a> OneZone<'a> {
                     repair: Some("appends the thaw that its revision commits"),
                     ..OneReplay::default()
                 })),
-                ReadFor::Start | ReadFor::Proof => Err(Stop::thaw_not_appended()),
+                ReadFor::Start | ReadFor::Proof | ReadFor::Target => Err(Stop::thaw_not_appended()),
             };
         }
         let short = bytes.as_deref().is_some_and(|bytes| {
@@ -260,14 +278,20 @@ impl<'a> OneZone<'a> {
             ..
         } = self;
         let mut chain_unread = false;
-        let anchored = match self.manager.chain_of_zone(
-            id,
-            Revision::new(revision),
-            marks,
-            listed,
-            header,
-        ) {
+        let revision = Revision::new(revision);
+        let read = super::super::hooks::updates::chain_read_fails(self.reader).and_then(|()| {
+            self.manager
+                .chain_of_zone(id, revision, marks, listed, header)
+        });
+        let anchored = match read {
             Ok(anchored) => anchored,
+            // The marks alone do not say whether another journal took the place of this one, and a
+            // writer goes by the answer.
+            Err(error) if self.reader == ReadFor::Target => {
+                return Err(Stop::Failed(format!(
+                    "the ledger cannot give the chain of the zone: {error}"
+                )));
+            }
             Err(error) => {
                 // A missing file with no ledger stops a zone that had a journal. Any
                 // other zone with a missing file serves its files and takes no update until a
@@ -493,13 +517,14 @@ impl<'a> OneZone<'a> {
         } = self;
         // The start opens the journal for its appends. The check of a generation opens it as the
         // start does, and writes nothing.
-        let opened = match reader {
-            ReadFor::Start | ReadFor::Proof => {
+        let opened = match (reader, self.octets) {
+            (_, Some(octets)) => decoded(octets, self.path, id),
+            (ReadFor::Start | ReadFor::Proof, None) => {
                 Journal::open_decoded(zones_dir, id).map(|(journal, decoded)| {
                     ((journal.sequence(), journal.tail()), decoded, Some(journal))
                 })
             }
-            ReadFor::Generation => read_without_writes(zones_dir, id),
+            (ReadFor::Generation | ReadFor::Target, None) => read_without_writes(zones_dir, id),
         };
         let ((last, tail), decoded, journal) = match opened {
             Ok(opened) => opened,
@@ -800,7 +825,18 @@ fn read_without_writes(
             source,
         })?;
     }
-    let decoded = zone::journal::decode(&bytes).map_err(|source| JournalFileError::Header {
+    decoded(&bytes, path, id)
+}
+
+/// The octets `bytes` as the journal of zone `id`, whose place is `path`, every record with the
+/// outline.
+fn decoded(
+    bytes: &[u8],
+    path: &Path,
+    id: &ZoneId,
+) -> Result<Opened, zone_store::journal::JournalFileError> {
+    use zone_store::journal::JournalFileError;
+    let decoded = zone::journal::decode(bytes).map_err(|source| JournalFileError::Header {
         path: path.to_path_buf(),
         source,
     })?;

@@ -8,6 +8,8 @@
 
 use std::fs::File;
 
+use zone::journal::{Outline, Summary};
+
 use super::{Journal, JournalFileError, Tail, hooks, io};
 
 /// Where a journal stands before an append, or as a start read it ([`Journal::before`]).
@@ -19,6 +21,33 @@ pub struct Before {
     end: u64,
     /// The sequence of the last whole transaction, or the base of the header.
     sequence: u64,
+}
+
+impl Before {
+    /// Where the journal that `reading` read stands after its transaction `sequence`, or at the base
+    /// of its header. `None` where it holds neither.
+    pub fn at(reading: &Outline, sequence: u64) -> Option<Self> {
+        let mut header = Vec::new();
+        reading.header.write(&mut header);
+        let to = match sequence == reading.header.base {
+            true => 0,
+            false => {
+                let place = |frame: &Summary| frame.sequence == sequence;
+                reading.frames.iter().position(place)? + 1
+            }
+        };
+        let frames = reading.frames.iter().take(to).map(|frame| frame.length);
+        Some(Self {
+            journal: reading.header.id.octets(),
+            end: super::offset(header.len()) + frames.sum::<u64>(),
+            sequence,
+        })
+    }
+
+    /// The octets of the header and of the transactions up to this place.
+    pub fn end(&self) -> u64 {
+        self.end
+    }
 }
 
 /// The two calls to the disk that a proof makes. A test puts a disk that forgets in its place.

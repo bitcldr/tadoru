@@ -141,13 +141,17 @@ pub fn frozen_zones(state_root: &Path) -> Result<Vec<(ZoneId, FrozenJournal)>, h
 /// journal that is not there and for a failure of the file system.
 pub fn open_held(zones: &Path, zone: &ZoneId) -> Result<(File, Vec<u8>), JournalFileError> {
     let journal = zones.join(zone.as_str()).join(FILE);
+    open_there(zones, zone)?.ok_or_else(|| {
+        let source = std::io::Error::from(std::io::ErrorKind::NotFound);
+        io(&journal, "open the journal", source)
+    })
+}
+
+/// [`open_held`], or `None` where the open found no journal at the place.
+fn open_there(zones: &Path, zone: &ZoneId) -> Result<Option<(File, Vec<u8>)>, JournalFileError> {
+    let journal = zones.join(zone.as_str()).join(FILE);
     match held::open_writer(zones, zone) {
-        Ok(Some(opened)) => Ok(opened),
-        Ok(None) => Err(io(
-            &journal,
-            "open the journal",
-            std::io::Error::from(std::io::ErrorKind::NotFound),
-        )),
+        Ok(opened) => Ok(opened),
         // The failure names the step that failed: the journal, a directory above it, or the read
         // of the journal once it opened.
         Err(held::WriterFailed::Open(unread)) => Err(unopened(&journal, unread)),
@@ -301,6 +305,9 @@ pub enum JournalFileError {
     /// belongs. Its words end with what the operator does about it.
     #[error("{unread}. {}", .unread.way_out())]
     Place { unread: held::Unread },
+    /// Another file, or none, is at the place of the journal that a writer has open.
+    #[error("{path}: another file took the place of the journal while it was written")]
+    Replaced { path: PathBuf },
     /// The journal changed under the copy of a prune, which gives the copy up: another
     /// journal in place, or a file cut below the end of the copy.
     #[error("{path}: the journal {what}, so the prune gives its copy up")]
@@ -421,7 +428,14 @@ impl Journal {
         fn ends(extent: &Extent) -> (&Header, u64, &End) {
             (&extent.header, extent.sequence, &extent.end)
         }
-        Self::opened(zones, zone, zone::journal::extent, ends).map(|(journal, _)| journal)
+        Self::opened(
+            zones,
+            zone,
+            open_held(zones, zone)?,
+            zone::journal::extent,
+            ends,
+        )
+        .map(|(journal, _)| journal)
     }
 
     /// `Journal::create`, with the file named `name` in the directory of the zone.
@@ -495,7 +509,13 @@ impl Journal {
         fn ends(outline: &Outline) -> (&Header, u64, &End) {
             (&outline.header, outline.sequence(), &outline.end)
         }
-        Self::opened(zones, zone, zone::journal::outline, ends)
+        Self::opened(
+            zones,
+            zone,
+            open_held(zones, zone)?,
+            zone::journal::outline,
+            ends,
+        )
     }
 
     /// [`Journal::open`], with every record of the journal and the outline in one pass: the
@@ -505,20 +525,75 @@ impl Journal {
             let outline = decoded.outline();
             (&outline.header, outline.sequence(), &outline.end)
         }
-        Self::opened(zones, zone, zone::journal::decode, ends)
+        Self::opened(
+            zones,
+            zone,
+            open_held(zones, zone)?,
+            zone::journal::decode,
+            ends,
+        )
     }
 
-    /// [`Journal::open`], where `read` reads the octets of the file, and `ends` gives the header,
-    /// the last sequence and the end of what it read.
+    /// [`Journal::open`], with the octets of the file, for a writer that compares them before it
+    /// changes one. The file is held once more than [`Journal::open`] holds it. `None` where the open
+    /// found no journal: any other name that is not found is an error, which says nothing about it.
+    pub fn open_octets(
+        zones: &Path,
+        zone: &ZoneId,
+    ) -> Result<Option<(Self, Vec<u8>, Outline)>, JournalFileError> {
+        fn ends((outline, _): &(Outline, Vec<u8>)) -> (&Header, u64, &End) {
+            (&outline.header, outline.sequence(), &outline.end)
+        }
+        let read = |bytes: &[u8]| Ok((zone::journal::outline(bytes)?, bytes.to_vec()));
+        let Some(held) = open_there(zones, zone)? else {
+            return Ok(None);
+        };
+        Self::opened(zones, zone, held, read, ends)
+            .map(|(journal, (outline, bytes))| Some((journal, bytes, outline)))
+    }
+
+    /// The octets of the file that this journal has open, read again, where the place of the journal
+    /// of `zone` still stands for that file.
+    ///
+    /// # Errors
+    ///
+    /// A read that fails, and [`JournalFileError::Replaced`] where another file, or none, is at the
+    /// place.
+    pub fn octets_again(&self, zones: &Path, zone: &ZoneId) -> Result<Vec<u8>, JournalFileError> {
+        hooks::before_read_again(&self.path);
+        let doing = |source| io(&self.path, "read the journal again", source);
+        let mut file = &self.file;
+        file.seek(SeekFrom::Start(0)).map_err(doing)?;
+        let length = file.metadata().map_err(doing)?.len();
+        let octets = held::whole(file, &self.path, length)
+            .map_err(|unread| JournalFileError::Place { unread })?;
+        let placed = held::reader(zones, zone, held::Name::Journal)
+            .map_err(|unread| JournalFileError::Place { unread })?;
+        let is_placed = match placed {
+            Some(placed) => same_file(file, &placed.into_file()).map_err(doing)?,
+            None => false,
+        };
+        match is_placed {
+            true => Ok(octets),
+            false => Err(JournalFileError::Replaced {
+                path: self.path.clone(),
+            }),
+        }
+    }
+
+    /// [`Journal::open`] of the open file with its octets, where `read` reads the octets, and `ends`
+    /// gives the header, the last sequence and the end of what it read.
     fn opened<T>(
         zones: &Path,
         zone: &ZoneId,
+        (file, bytes): (File, Vec<u8>),
         read: impl FnOnce(&[u8]) -> Result<T, HeaderError>,
         ends: impl Fn(&T) -> (&Header, u64, &End),
     ) -> Result<(Self, T), JournalFileError> {
         let directory = zones.join(zone.as_str());
         let path = directory.join(FILE);
-        let (file, bytes) = open_held(zones, zone)?;
+        hooks::directory_is_there()
+            .map_err(|source| io(&directory, "sync the directory", source))?;
         sync_directory(&directory)?;
         sync_directory(zones)?;
         sync_directory(parent_of(zones))?;
@@ -841,6 +916,20 @@ fn set_mode(path: &Path, mode: u32) -> Result<(), JournalFileError> {
     Ok(())
 }
 
+/// Whether two open files are one.
+fn same_file(one: &File, other: &File) -> std::io::Result<bool> {
+    let (one, other) = (one.metadata()?, other.metadata()?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        Ok(one.dev() == other.dev() && one.ino() == other.ino())
+    }
+    #[cfg(not(unix))]
+    {
+        Ok(one.len() == other.len())
+    }
+}
+
 /// Flush a directory, so the names in it are on the disk. An error here is an error: a journal
 /// whose name the disk can lose is no promise to the client that an update holds.
 fn sync_directory(directory: &Path) -> Result<(), JournalFileError> {
@@ -893,6 +982,14 @@ mod hooks {
     pub(super) fn retract_fails() -> std::io::Result<()> {
         Ok(())
     }
+
+    #[inline(always)]
+    pub(super) fn directory_is_there() -> std::io::Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
+    pub(super) fn before_read_again(_: &Path) {}
 
     #[inline(always)]
     pub(super) fn append_fails() -> bool {
@@ -960,8 +1057,8 @@ mod hooks {
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
-    FAIL_NEXT_APPEND, FAIL_NEXT_SYNC, KEEP_NEXT_TAIL, RETRACT_FAILS_AT, TEAR_NEXT_APPEND,
-    fail_next_new_journal_for_tests,
+    BEFORE_READ_AGAIN, DIRECTORY_IS_GONE, FAIL_NEXT_APPEND, FAIL_NEXT_SYNC, KEEP_NEXT_TAIL,
+    RETRACT_FAILS_AT, TEAR_NEXT_APPEND, fail_next_new_journal_for_tests,
 };
 
 #[cfg(test)]

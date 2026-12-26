@@ -1042,7 +1042,7 @@ fn an_unsigned_server_reads_no_file_for_the_guard() {
 
 /// Each file that calls an append, the count of its calls, and the guard that stands before them.
 /// A new call fails the test below until its guard is written here.
-const APPENDS: [(&str, usize, &str); 5] = [
+const APPENDS: [(&str, usize, &str); 6] = [
     (
         "command/journal/updates.rs",
         5,
@@ -1052,6 +1052,12 @@ const APPENDS: [(&str, usize, &str); 5] = [
         "command/prune/journal_prune.rs",
         3,
         "`tried_barrier`, before the copy of the journal takes the place of the journal",
+    ),
+    (
+        "command/signing/source.rs",
+        1,
+        "`target_source`, which only the walk of a decided change calls. While that change is open, \
+         no other change is taken",
     ),
     (
         "command/stopped/statement.rs",

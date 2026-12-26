@@ -261,6 +261,63 @@ fn a_damaged_journal_after_the_pointer_fails_a_signed_zone_alone() {
     assert_eq!(left.serial("lab.test"), 1);
 }
 
+/// A change that adds nothing to the journal of a zone is bound to the end that its revision
+/// records. A torn append after it goes, and the zone is signed over its updates. A whole
+/// transaction after it, or no journal, is another source: nobody takes it back. Breaks: the short
+/// frame stays; the end is not compared; the files are read where the journal is gone.
+#[test]
+fn a_change_is_bound_to_the_end_of_a_journal_that_it_leaves() {
+    let decided = || {
+        let left = Left::staged(|manager| {
+            let update = updates::command("u1", updates::add("a", 1));
+            manager.zones().submit_update(update, at(5)).unwrap();
+        });
+        left.decide();
+        let whole = std::fs::read(left.journal("example-test")).unwrap();
+        (left, whole)
+    };
+    let another = |octets: &[u8]| {
+        let reading = zone::journal::outline(octets).unwrap();
+        let (next, serial) = (reading.sequence() + 1, reading.frames[0].serial_after);
+        let mut octets = octets.to_vec();
+        let freeze = zone::journal::Transaction::freeze(next, serial, 78, [8; 16]);
+        freeze.write(&mut octets).unwrap();
+        octets
+    };
+    for moved in [false, true] {
+        let (left, whole) = decided();
+        let more = another(&whole);
+        std::fs::write(left.journal("example-test"), &more[..more.len() - 3]).unwrap();
+        if moved {
+            left.point();
+        }
+        let manager = left.start(there);
+        left.is_made(&manager, "a torn append");
+        let now = std::fs::read(left.journal("example-test")).unwrap();
+        assert_eq!(now, whole, "moved: {moved}");
+
+        for is_there in [true, false] {
+            let case = format!("moved: {moved}, there: {is_there}");
+            let (left, whole) = decided();
+            let journal = left.journal("example-test");
+            match is_there {
+                true => std::fs::write(&journal, another(&whole)).unwrap(),
+                false => std::fs::remove_file(&journal).unwrap(),
+            }
+            if moved {
+                left.point();
+            }
+            let stands = std::fs::read(&journal).ok();
+            let manager = left.start(there);
+            match moved {
+                true => drop(left.is_made_without_example(&manager, &case)),
+                false => left.is_failed(&manager, &case),
+            }
+            assert_eq!(std::fs::read(&journal).ok(), stands, "{case}");
+        }
+    }
+}
+
 /// A start with no memory for the journal of a zone keeps the change open on both sides of the
 /// pointer, and the next start ends it. Break: the journal counts as damaged.
 #[test]

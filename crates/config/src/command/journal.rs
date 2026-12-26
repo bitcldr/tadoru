@@ -233,6 +233,13 @@ mod hooks {
         }
 
         #[inline(always)]
+        pub(in crate::command::journal) fn chain_read_fails(
+            _: super::super::updates::ReadFor,
+        ) -> Result<(), state::StoreError> {
+            Ok(())
+        }
+
+        #[inline(always)]
         pub(in crate::command::journal) fn journal_read_fails(
             _: &Path,
         ) -> Result<(), zone_store::journal::held::Unread> {

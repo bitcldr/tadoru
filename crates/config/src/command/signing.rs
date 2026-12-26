@@ -15,6 +15,7 @@ pub(super) mod published;
 pub(super) mod renew;
 mod retired_keys;
 pub(super) mod show;
+mod source;
 pub(super) mod start;
 pub(super) mod unsettled;
 pub(super) mod version;

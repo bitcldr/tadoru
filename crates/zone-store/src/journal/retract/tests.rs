@@ -243,3 +243,49 @@ fn a_take_back_takes_no_damage_and_no_other_file() {
     empty.retract(&longer.before()).unwrap_err();
     assert_eq!(octets(&others), held);
 }
+
+/// A place in a journal is the one that the writer had there, for the base and each transaction,
+/// and no other number has a place. Break: the header is not counted.
+#[test]
+fn a_place_in_a_journal_is_the_one_of_its_writer() {
+    let (_dir, zones, mut journal) = one_frame();
+    let first = journal.before();
+    journal.append(&transaction(2)).unwrap();
+    let last = journal.before();
+    let (_, octets, reading) = Journal::open_octets(&zones, &zone()).unwrap().unwrap();
+    assert_eq!(Before::at(&reading, 1), Some(first));
+    assert_eq!(Before::at(&reading, 2), Some(last));
+    assert_eq!(usize::try_from(last.end()).unwrap(), octets.len());
+    let base = Before::at(&reading, reading.header.base).unwrap();
+    journal.retract(&base).unwrap();
+    let (_, octets, reading) = Journal::open_octets(&zones, &zone()).unwrap().unwrap();
+    assert_eq!(usize::try_from(base.end()).unwrap(), octets.len());
+    assert_eq!(Before::at(&reading, 1), None);
+}
+
+/// A writer reads its own file again, and only where that file still has the name. Breaks: it
+/// opens the name; it does not ask whose the name is.
+#[test]
+fn the_octets_again_are_of_the_open_file_at_its_name() {
+    let (_dir, zones, mut journal) = one_frame();
+    journal.append(&transaction(2)).unwrap();
+    assert_eq!(
+        journal.octets_again(&zones, &zone()).unwrap(),
+        octets(&zones)
+    );
+    journal.append(&transaction(3)).unwrap();
+    let path = zones.join(zone().as_str()).join(FILE);
+    std::fs::copy(&path, path.with_file_name("copy")).unwrap();
+    std::fs::rename(path.with_file_name("copy"), &path).unwrap();
+    let other = journal.octets_again(&zones, &zone());
+    assert!(
+        matches!(other, Err(JournalFileError::Replaced { .. })),
+        "{other:?}"
+    );
+    std::fs::remove_file(&path).unwrap();
+    let gone = journal.octets_again(&zones, &zone());
+    assert!(
+        matches!(gone, Err(JournalFileError::Replaced { .. })),
+        "{gone:?}"
+    );
+}

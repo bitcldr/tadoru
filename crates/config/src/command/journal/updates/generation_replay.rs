@@ -52,27 +52,7 @@ impl From<Unreplayed> for CommandError {
     }
 }
 
-/// What the replay of a generation says of the records of a zone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::command) enum Records {
-    /// The set holds them: the files, with the journal where one goes on top.
-    Read,
-    /// The journal is proven wrong, so no later reading gives them.
-    Damaged,
-    /// This reading says nothing of them.
-    Unknown,
-}
-
 impl GenerationReplay {
-    /// What the reading says of the records of zone `id`.
-    pub(in crate::command) fn records_of(&self, id: &ZoneId) -> Records {
-        match self.head_of(id).is_some() || self.serves_files_of(id) {
-            true => Records::Read,
-            false if self.damaged.contains(id) => Records::Damaged,
-            false => Records::Unknown,
-        }
-    }
-
     /// The head that the replay of the generation gives zone `id`, where it replayed the zone.
     pub(in crate::command) fn head_of(&self, id: &ZoneId) -> Option<Head> {
         self.heads

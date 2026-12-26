@@ -215,7 +215,7 @@ impl ConfigManager {
         // this refusal does not name it.
         let reading = match reader {
             ReadFor::Start | ReadFor::Proof => self.read_of_start(read),
-            ReadFor::Generation => self.read_of_generation(read),
+            ReadFor::Generation | ReadFor::Target => self.read_of_generation(read),
         };
         // Only a zone that the start does not stop for its journal can be read whole.
         let journal_read = reading.is_ok();

@@ -29,7 +29,7 @@ use replay::Step;
 use settings::live::Snapshot;
 mod aside;
 pub(in crate::command) use aside::move_aside;
-pub(in crate::command) use generation_replay::{GenerationReplay, Records, Unreplayed};
+pub(in crate::command) use generation_replay::{GenerationReplay, Unreplayed};
 pub(in crate::command) use scan::journaled_commands;
 pub(in crate::command) use zone_store::journal::AppendStage;
 use zone_store::journal::chain::{Chain, Standing, chain, named_by, recorded};
@@ -2954,6 +2954,18 @@ impl ConfigManager {
         revision: u64,
         reader: ReadFor,
     ) -> Result<OneReplay, Stop> {
+        self.replay_octets(zones_dir, served, recorded, revision, (reader, None))
+    }
+
+    /// [`ConfigManager::replay_one`], where the octets are read in place of the file.
+    pub(in crate::command) fn replay_octets(
+        &self,
+        zones_dir: &std::path::Path,
+        served: &zone::Zone,
+        recorded: ZoneRecord<'_>,
+        revision: u64,
+        (reader, octets): (ReadFor, Option<&[u8]>),
+    ) -> Result<OneReplay, Stop> {
         let ZoneRecord {
             marks,
             listed,
@@ -2974,6 +2986,7 @@ impl ConfigManager {
             thaw,
             revision,
             reader,
+            octets,
         };
         let missing = one.missing();
         one.no_link_to_nothing(missing)?;
@@ -4243,6 +4256,10 @@ pub(in crate::command) enum ReadFor {
     /// of the journal takes anyway. A header cut short stays, and the ledger takes no base.
     Proof,
     Generation,
+    /// The proof of the source of a decided change (`ConfigManager::target_source`). It answers as a
+    /// start, writes nothing, and does not compare the journal with the head of this process,
+    /// because the change can add transactions of its own to it.
+    Target,
 }
 
 /// The held zones that the check of an update reads ([`ConfigManager::held_replays`]): each one
@@ -4545,11 +4562,6 @@ impl OneReplay {
     /// revision knows that it had one.
     pub(in crate::command) fn journal_gone(&self) -> bool {
         self.gone
-    }
-
-    /// The id of the journal that the reading read whole, where it read one.
-    pub(in crate::command) fn read_journal(&self) -> Option<[u8; 16]> {
-        self.journal
     }
 
     /// The serial of the zone after the replay, where a transaction past the base was replayed.

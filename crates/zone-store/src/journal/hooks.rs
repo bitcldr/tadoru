@@ -16,6 +16,9 @@ use zone::journal::{End, Header};
 
 use super::{FILE, Journal, JournalFileError};
 
+/// What a test runs once at a point, with the path of the journal.
+type Seam = RefCell<Option<Box<dyn FnOnce(&Path)>>>;
+
 thread_local! {
     /// Set by a test to make the next append of this thread fail as a write to the disk fails,
     /// which no test can make the disk do.
@@ -31,8 +34,28 @@ thread_local! {
     /// Set by a test to make one call of a take-back of this thread fail: 0 for the next call. Each
     /// take-back makes three, the two lengths and the sync.
     pub static RETRACT_FAILS_AT: Cell<Option<usize>> = const { Cell::new(None) };
+    /// Set by a test to make the next open of a journal of this thread not find its directory again,
+    /// after the journal opened.
+    pub static DIRECTORY_IS_GONE: Cell<bool> = const { Cell::new(false) };
+    /// Set by a test to run once before a writer reads its journal again after an append.
+    pub static BEFORE_READ_AGAIN: Seam = const { RefCell::new(None) };
     /// Set by a test to make the next new journal of this thread fail at the write of its header.
     static FAIL_NEXT_NEW: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The error of the directory of a journal that just opened, where a test asked for it, once.
+pub(super) fn directory_is_there() -> std::io::Result<()> {
+    match DIRECTORY_IS_GONE.replace(false) {
+        true => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        false => Ok(()),
+    }
+}
+
+/// Run what a test asked for before the next look at the journal at `path` after an append, once.
+pub(super) fn before_read_again(path: &Path) {
+    if let Some(run) = BEFORE_READ_AGAIN.with(|hook| hook.borrow_mut().take()) {
+        run(path);
+    }
 }
 
 /// The error of this call of a take-back, where a test asked it to fail, once.
@@ -111,7 +134,13 @@ impl Journal {
                 last.map_or(reading.header.base, |(transaction, _)| transaction.sequence);
             (&reading.header, sequence, &reading.end)
         }
-        Self::opened(zones, zone, zone::journal::read, ends)
+        Self::opened(
+            zones,
+            zone,
+            super::open_held(zones, zone)?,
+            zone::journal::read,
+            ends,
+        )
     }
 }
 

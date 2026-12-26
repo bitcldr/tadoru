@@ -10,7 +10,7 @@ use settings::live::Snapshot;
 use zone_store::journal::held::Unread;
 
 use crate::command::CommandError;
-use crate::command::journal::updates::Stop;
+use crate::command::journal::updates::{ReadFor, Stop};
 
 thread_local! {
     /// Set by a test to check the next generation of this thread against its files alone. A build
@@ -23,6 +23,21 @@ thread_local! {
     /// memory of the process.
     pub(in crate::command) static NO_ROOM_FOR: RefCell<Option<PathBuf>> =
         const { RefCell::new(None) };
+    /// Set by a test to make the next read of the chain of a zone from the ledger fail for this
+    /// reader.
+    pub(in crate::command) static NO_CHAIN_FOR: Cell<Option<ReadFor>> = const { Cell::new(None) };
+}
+
+/// The failure of the read of a chain for `reader`, where a test asked for it ([`NO_CHAIN_FOR`]).
+pub(in crate::command) fn chain_read_fails(reader: ReadFor) -> Result<(), state::StoreError> {
+    if NO_CHAIN_FOR.get() != Some(reader) {
+        return Ok(());
+    }
+    NO_CHAIN_FOR.set(None);
+    Err(state::StoreError::Failed {
+        operation: "reading the journals of a zone",
+        problem: String::from("a chain that does not read, for a test"),
+    })
 }
 
 /// The failure of the read of the journal at `path`, where a test asked for it ([`NO_ROOM_FOR`]).

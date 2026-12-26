@@ -7,8 +7,9 @@
 //! that did not read, or a step whose end is not known, moves nothing, and the change waits for the
 //! next start.
 //!
-//! The frame of a thaw is not proven here yet, so a target with one waits, and so is the room of the
-//! new versions. No path of this build decides such a change.
+//! The frame of a thaw goes into its journal after the pointer and before the row of the zone, so the
+//! row says that the frame is there. The room of the new versions is not proven here yet. No path of
+//! this build decides such a change.
 
 use dns_proto::Name;
 use settings::error::ConfigError;
@@ -25,7 +26,8 @@ use zone_store::signed_zones::{SignedUnread, Which, read as read_version};
 use super::end;
 use super::key_look::{self, KeyConflict, KeyLook};
 use super::key_swap::{self, KeyChange};
-use crate::command::journal::updates::{GenerationReplay, Records, Unreplayed};
+use super::source::{How, NoSource};
+use crate::command::journal::updates::{Unreplayed, ZoneRecord};
 use crate::command::{
     CommandError, ConfigManager, KeyFileFault, KeyFiles, Locked, Run, catalog_sync, validate,
 };
@@ -54,6 +56,12 @@ waits_for! {
     ConfigError => |error| CommandError::Invalid(error).logged().to_string();
 }
 
+/// What a person does where the journal of a zone keeps its change open.
+const PUT_BACK: &str = "Stop the server. Then put the last good copy of `updates.jnl` of the zone \
+                        back, from before it was changed, or restore an archive";
+/// What a person does where another thing keeps the change of a zone open.
+const RESTORE: &str = "Stop the server. Then restore an archive";
+
 fn waits<T>(why: impl Into<String>) -> Result<T, Waits> {
     Err(Waits(why.into()))
 }
@@ -62,13 +70,8 @@ fn waits<T>(why: impl Into<String>) -> Result<T, Waits> {
 enum Proof {
     /// Each one is there. The key file can still wait for its rename.
     Fits(KeyStep),
-    /// One is proven wrong. `holds`: other keys can be the ones of the zone now. `moved`: as
-    /// [`KeyStep::Moved`], so the old key file goes back before the change fails.
-    Conflict {
-        problem: String,
-        holds: bool,
-        moved: bool,
-    },
+    /// One is proven wrong.
+    Conflict(Conflict),
     /// One did not read, so nothing is known.
     Unknown(String),
 }
@@ -83,22 +86,41 @@ enum KeyStep {
     Moved,
 }
 
-impl Proof {
-    fn wrong(problem: impl Into<String>) -> Self {
-        Self::Conflict {
+/// An input of a target that is proven wrong.
+struct Conflict {
+    problem: String,
+    /// Other keys can be the ones of the zone now.
+    holds: bool,
+    /// As [`KeyStep::Moved`], so the old key file goes back before the change fails.
+    moved: bool,
+    /// The journal of the zone is what is wrong.
+    journal: bool,
+}
+
+impl Conflict {
+    fn new(problem: impl Into<String>) -> Self {
+        Self {
             problem: problem.into(),
             holds: false,
             moved: false,
+            journal: false,
         }
+    }
+}
+
+impl Proof {
+    fn wrong(problem: impl Into<String>) -> Self {
+        Self::Conflict(Conflict::new(problem))
     }
 }
 
 /// The generation of a decision, read again.
 struct Side {
     generation: ConfigGeneration,
-    /// The set that it serves, and what the journals gave for it.
+    /// The set that it serves.
     served: Snapshot,
-    replay: GenerationReplay,
+    /// Each zone of a target with a source, at the files of the generation.
+    at_files: Vec<zone::Zone>,
 }
 
 /// Why the generation of a decision does not give its set.
@@ -221,7 +243,7 @@ impl Locked<'_> {
             })?;
             Ok(())
         };
-        let (side, mut wrong) = match self.side(command, revision) {
+        let (side, mut wrong) = match self.side(decision, revision) {
             Ok(side) => (Some(side), None),
             Err(Unserved::Wrong(problem)) => (None, Some(problem)),
             Err(Unserved::Unknown(problem)) => return waits(problem),
@@ -238,11 +260,12 @@ impl Locked<'_> {
             };
             match proof {
                 Proof::Unknown(problem) => return waits(problem),
-                Proof::Conflict {
+                Proof::Conflict(Conflict {
                     problem,
                     holds: hold,
                     moved: has_moved,
-                } => {
+                    ..
+                }) => {
                     if hold {
                         holds.push(target);
                     }
@@ -286,11 +309,15 @@ impl Locked<'_> {
         }
         // A target with a frame waits for the frame, which comes after the pointer.
         for target in owed(decision) {
-            if matches!(target.row, TargetRow::Unsigned(_))
-                && target.frames.is_none()
-                && let Moved::Conflict(problem) =
-                    self.settle_target(before, command, target, now)?
-            {
+            if !matches!(target.row, TargetRow::Unsigned(_)) || target.frames.is_some() {
+                continue;
+            }
+            let moved = match self.source(target, &side, How::Append) {
+                Ok(()) => self.settle_target(before, command, target, now)?,
+                Err(NoSource::Wrong { problem, .. }) => Moved::Conflict(problem),
+                Err(NoSource::Unknown(problem)) => return waits(problem),
+            };
+            if let Moved::Conflict(problem) = moved {
                 return fail(&problem);
             }
         }
@@ -306,8 +333,10 @@ impl Locked<'_> {
         Ok(())
     }
 
-    /// The steps after the move of the pointer. Each zone goes its own way: one that is
-    /// proven wrong fails alone where it can, and any other one stays owed.
+    /// The steps after the move of the pointer. Each zone goes its own way: one that is proven wrong
+    /// fails alone where it can, and any other one stays owed. The files of a zone that thaws are
+    /// thawed already, and nothing but this decision appends its frame. So it fails only once its
+    /// frame is in the journal, and until then it stays owed too.
     fn after_pointer(
         &self,
         command: &CommandId,
@@ -318,7 +347,7 @@ impl Locked<'_> {
         if decision.head.end.is_some() {
             return Ok(());
         }
-        let side = match self.side(command, revision) {
+        let side = match self.side(&decision, revision) {
             Ok(side) => side,
             Err(Unserved::Unknown(problem)) => return waits(problem),
             // Its words can hold a value of a file, and this one goes to the log. The start itself
@@ -333,17 +362,16 @@ impl Locked<'_> {
         let keys = keys.as_deref();
         let at = Some(revision);
         let mut left = None;
+        let mut by_hand = false;
         for target in owed(&decision) {
-            let (problem, holds, moved) = match self.proof(command, target, &side, keys) {
+            // A frame that went in at this pass is on the disk, and no second write puts it at risk.
+            let mut is_framed = target.frames.is_none();
+            let mut conflict = match self.proof(command, target, &side, keys) {
                 Proof::Unknown(problem) => {
                     left.get_or_insert(problem);
                     continue;
                 }
-                Proof::Conflict {
-                    problem,
-                    holds,
-                    moved,
-                } => (problem, holds, moved),
+                Proof::Conflict(conflict) => conflict,
                 Proof::Fits(step) => {
                     if step != KeyStep::None
                         && let Err(Waits(problem)) = swap_keys(keys, target)
@@ -351,33 +379,78 @@ impl Locked<'_> {
                         left.get_or_insert(problem);
                         continue;
                     }
-                    match self.settle_target(at, command, target, now)? {
-                        Moved::Done => continue,
-                        Moved::Conflict(problem) => (problem, false, false),
+                    // The frame first: the row that is done says that it is synced.
+                    match self.source(target, &side, How::Append) {
+                        Ok(()) => {
+                            is_framed = true;
+                            match self.settle_target(at, command, target, now)? {
+                                Moved::Done => continue,
+                                Moved::Conflict(problem) => {
+                                    Conflict::new(format!("zone {}: {problem}", target.zone_id))
+                                }
+                            }
+                        }
+                        Err(NoSource::Wrong { problem, journal }) => Conflict {
+                            journal,
+                            ..Conflict::new(problem)
+                        },
+                        Err(NoSource::Unknown(problem)) => {
+                            left.get_or_insert(problem);
+                            continue;
+                        }
                     }
                 }
             };
-            if holds {
+            if conflict.holds {
                 self.hold(at, &[target], &decision.targets, now)?;
             }
-            if !target.can_fail_alone() {
-                // Only a change of a file by hand gives this, and only a person ends it.
-                left.get_or_insert(format!("zone {}: {problem}", target.zone_id));
-                continue;
+            if target.can_fail_alone() {
+                let framed = match is_framed {
+                    true => Ok(()),
+                    false => self.source(target, &side, How::Append),
+                };
+                match framed {
+                    Ok(()) => {
+                        if conflict.moved
+                            && let Err(Waits(problem)) = put_back(keys, target)
+                        {
+                            left.get_or_insert(problem);
+                            continue;
+                        }
+                        self.twice(at, now, &decision.targets, |store, basis| {
+                            store
+                                .fail_target(command, &target.apex, &conflict.problem, basis, now)
+                                .map(drop)
+                        })?;
+                        continue;
+                    }
+                    Err(NoSource::Unknown(problem)) => {
+                        left.get_or_insert(problem);
+                        continue;
+                    }
+                    Err(NoSource::Wrong { problem, journal }) => {
+                        conflict = Conflict {
+                            journal,
+                            ..Conflict::new(problem)
+                        };
+                    }
+                }
             }
-            if moved && let Err(Waits(problem)) = put_back(keys, target) {
-                left.get_or_insert(problem);
-                continue;
-            }
-            self.twice(at, now, &decision.targets, |store, basis| {
-                store
-                    .fail_target(command, &target.apex, &problem, basis, now)
-                    .map(drop)
-            })?;
+            // Only a change of a file by hand gives this, and only a person ends it.
+            tracing::error!(
+                %command,
+                zone = target.zone_id,
+                problem = conflict.problem,
+                "a zone keeps its change of signed zones open, and no other change is taken. {}",
+                if conflict.journal { PUT_BACK } else { RESTORE },
+            );
+            by_hand = true;
         }
         match (self.decision(command)?.head.end, left) {
             (Some(_), _) => Ok(()),
-            (None, left) => waits(left.unwrap_or_else(|| String::from("a cleanup is left"))),
+            (None, Some(problem)) => waits(problem),
+            (None, None) if by_hand => waits("a zone waits for a person"),
+            (None, None) => waits("a cleanup is left"),
         }
     }
 
@@ -462,11 +535,11 @@ impl Locked<'_> {
         }
     }
 
-    /// The generation `revision` of `command`, as the ledger recorded it and as the disk holds it,
+    /// The generation `revision` of `decision`, as the ledger recorded it and as the disk holds it,
     /// with the set that it serves.
-    fn side(&self, command: &CommandId, revision: Revision) -> Result<Side, Unserved> {
+    fn side(&self, decision: &SigningDecision, revision: Revision) -> Result<Side, Unserved> {
         let unknown = |Waits(problem)| Unserved::Unknown(problem);
-        let row = self.control.get(command);
+        let row = self.control.get(&decision.head.command);
         let row = row.map_err(|error| unknown(error.into()))?;
         let recorded = row
             .filter(|row| row.revision == Some(revision))
@@ -497,8 +570,13 @@ impl Locked<'_> {
             moves: generation.moves.clone(),
             catalogs: generation.catalogs.clone(),
         };
+        let needs_source = |zone: &&zone::Zone| {
+            owed(decision)
+                .any(|target| target.source.is_some() && target.zone_id == zone.id().as_str())
+        };
+        let at_files = checked.zones.iter().filter(needs_source).cloned().collect();
         // No zone counts as changed, so a journal that the reading stops shows at its target.
-        let (served, replay) = self
+        let (served, _) = self
             .replay_for_generation(checked, &marks, &|_| false, Run::Dry)
             .map_err(|error| match error {
                 Unreplayed::Unread(error) => unknown(error.into()),
@@ -507,7 +585,7 @@ impl Locked<'_> {
         Ok(Side {
             generation,
             served,
-            replay,
+            at_files,
         })
     }
 
@@ -529,18 +607,17 @@ impl Locked<'_> {
         match self.inputs(command, target, side, (&id, &apex)) {
             Proof::Unknown(problem) => Proof::Unknown(problem),
             Proof::Fits(_) => keys_alone(target, keys),
-            Proof::Conflict { problem, .. } => match keys_alone(target, keys) {
+            Proof::Conflict(conflict) => match keys_alone(target, keys) {
                 Proof::Unknown(problem) => Proof::Unknown(problem),
-                Proof::Fits(step) => Proof::Conflict {
-                    problem,
-                    holds: false,
+                Proof::Fits(step) => Proof::Conflict(Conflict {
                     moved: step == KeyStep::Moved,
-                },
-                Proof::Conflict { holds, moved, .. } => Proof::Conflict {
-                    problem,
+                    ..conflict
+                }),
+                Proof::Conflict(Conflict { holds, moved, .. }) => Proof::Conflict(Conflict {
                     holds,
                     moved,
-                },
+                    ..conflict
+                }),
             },
         }
     }
@@ -553,34 +630,20 @@ impl Locked<'_> {
         side: &Side,
         (id, apex): (&ZoneId, &Name<'_>),
     ) -> Proof {
-        if target.frames.is_some() {
-            return Proof::Unknown(format!(
-                "zone {id}: this build does not prove the frame of a thaw"
-            ));
-        }
         if !self.row_fits(target) {
             return Proof::wrong(format!(
                 "zone {id}: the row of its serial is not the one that the change starts from"
             ));
         }
-        if let Some(source) = target.source {
-            let zone = side.served.zones.iter().find(|zone| zone.id() == id);
-            // A set with no such zone does not wait for a journal of it.
-            let records = zone.map_or(Records::Read, |_| side.replay.records_of(id));
-            match records {
-                Records::Read if zone.is_some_and(|zone| zone.digest().octets() == source) => {}
-                Records::Read => {
-                    return Proof::wrong(format!(
-                        "zone {id}: its records are not the ones of the change"
-                    ));
-                }
-                Records::Damaged => {
-                    return Proof::wrong(format!("zone {id}: its journal is damaged or lost"));
-                }
-                Records::Unknown => {
-                    return Proof::Unknown(format!("zone {id}: its journal does not read"));
-                }
+        match self.source(target, side, How::Prove) {
+            Ok(()) => {}
+            Err(NoSource::Wrong { problem, journal }) => {
+                return Proof::Conflict(Conflict {
+                    journal,
+                    ..Conflict::new(problem)
+                });
             }
+            Err(NoSource::Unknown(problem)) => return Proof::Unknown(problem),
         }
         if !matches!(target.row, TargetRow::Signed(_)) {
             return Proof::Fits(KeyStep::None);
@@ -590,6 +653,32 @@ impl Locked<'_> {
             Ok(false) => Proof::wrong(format!("zone {id}: its signed version is not there")),
             Err(problem) => Proof::Unknown(problem),
         }
+    }
+
+    /// Whether the records that `target` makes its zone from are there, or their append. A zone that
+    /// goes has none.
+    fn source(&self, target: &SigningTarget, side: &Side, how: How) -> Result<(), NoSource> {
+        if target.source.is_none() && target.frames.is_none() {
+            return Ok(());
+        }
+        let id = &target.zone_id;
+        let named = |problem: String| format!("zone {id}: {problem}");
+        let Some(files) = side.at_files.iter().find(|zone| zone.id().as_str() == id) else {
+            return Err(NoSource::Wrong {
+                problem: named(String::from("its records are not the ones of the change")),
+                journal: false,
+            });
+        };
+        let recorded = ZoneRecord::in_generation(&side.generation, files.id());
+        let revision = side.generation.revision;
+        self.target_source(target, files, (recorded, revision), how)
+            .map_err(|why| match why {
+                NoSource::Wrong { problem, journal } => NoSource::Wrong {
+                    problem: named(problem),
+                    journal,
+                },
+                NoSource::Unknown(problem) => NoSource::Unknown(named(problem)),
+            })
     }
 
     /// Whether the row at the apex of `target` is the one that it replaces, or has its value.
@@ -671,11 +760,10 @@ fn keys_alone(target: &SigningTarget, keys: Option<&dyn KeyFiles>) -> Proof {
         KeyLook::Moved => Proof::Fits(KeyStep::Moved),
         KeyLook::Conflict(why) => {
             let at = way_out(keys, &id, &change, why);
-            Proof::Conflict {
-                problem: format!("zone {id}: {why}{at}"),
+            Proof::Conflict(Conflict {
                 holds: KeyConflict::holds(why),
-                moved: false,
-            }
+                ..Conflict::new(format!("zone {id}: {why}{at}"))
+            })
         }
         KeyLook::Failed(fault) => Proof::Unknown(format!("zone {id}: {fault}")),
     }
