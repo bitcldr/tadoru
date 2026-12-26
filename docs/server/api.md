@@ -2355,9 +2355,10 @@ curl -s -X POST --unix-socket $S -H "$A" \
 Take one way that the preview showed. The server judges again what stands, and refuses where that
 is not what the preview showed.
 
-The audit keeps what the person saw. A request sent again as it was gets the first outcome once that
-one is known, also after a restart and with no `Idempotency-Key`, because the `ask` then names the
-command. An `ask` that no request used is gone after a restart, and the request is refused.
+The audit keeps what the person saw. A request sent again as it was gets `not-settled` while the
+first one runs, and the first outcome after it, also after a restart. With no `Idempotency-Key` the
+`ask` names the command. An `ask` that no request used is gone after a restart, and the request is
+refused.
 
 In this version `serve` alone can be taken. `leave` and `delete` are closed and answer
 `signing-refused`. `answer` is text for a person.
@@ -2397,7 +2398,7 @@ curl -s -X POST --unix-socket $S -H "$A" \
 ```json
 {
   "action": "serve",
-  "answer": "the zone is served signed from the serial 2026122501",
+  "answer": "the hold ended with the signed version of the serial 2026122501",
   "apex": "example.org.",
   "command": "api:override:000102030405060708090a0b0c0d0e0f"
 }

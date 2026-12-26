@@ -266,9 +266,10 @@ pub async fn check(
 /// Take one way that the preview showed. The server judges again what stands, and refuses where that
 /// is not what the preview showed.
 ///
-/// The audit keeps what the person saw. A request sent again as it was gets the first outcome once that
-/// one is known, also after a restart and with no `Idempotency-Key`, because the `ask` then names the
-/// command. An `ask` that no request used is gone after a restart, and the request is refused.
+/// The audit keeps what the person saw. A request sent again as it was gets `not-settled` while the
+/// first one runs, and the first outcome after it, also after a restart. With no `Idempotency-Key` the
+/// `ask` names the command. An `ask` that no request used is gone after a restart, and the request is
+/// refused.
 ///
 /// In this version `serve` alone can be taken. `leave` and `delete` are closed and answer
 /// `signing-refused`. `answer` is text for a person.
@@ -289,7 +290,7 @@ pub async fn check(
             body = OverrideDone,
             description = "Done, and in the audit",
             headers(("cache-control" = String, description = "`no-store`")),
-            example = json!({"apex": "example.org.", "action": "serve", "command": "api:override:000102030405060708090a0b0c0d0e0f", "answer": "the zone is served signed from the serial 2026122501"}),
+            example = json!({"apex": "example.org.", "action": "serve", "command": "api:override:000102030405060708090a0b0c0d0e0f", "answer": "the hold ended with the signed version of the serial 2026122501"}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, `apex` is no name, `confirm` is not the apex, or the key does not read"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -328,10 +329,11 @@ pub async fn decide(
         return refused(NOT_HERE).into_response();
     }
     let done = {
-        let (command, actor, apex) = (command.clone(), caller.id.clone(), apex.clone());
-        crate::zone_freeze::run_as(&state, deadline, None, move |config| {
+        let (own, actor, apex) = (command.clone(), caller.id.clone(), apex.clone());
+        let named = Some((&command, crate::zone_freeze::SentAgain::AsItWas));
+        crate::zone_freeze::run_as(&state, deadline, named, move |config| {
             let signing = config.zones().signing();
-            signing.release_hold(&command, &actor, &apex, &ask)
+            signing.release_hold(&own, &actor, &apex, &ask)
         })
         .await
     };

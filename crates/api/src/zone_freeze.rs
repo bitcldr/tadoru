@@ -718,13 +718,23 @@ async fn run<T: Send + 'static>(
     run_as(state, deadline, None, work).await
 }
 
+/// What a request sent again does, for the answer of one that ran out of time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SentAgain {
+    /// It asks for the same command where it has the same key.
+    ByKey,
+    /// It is a command of its own.
+    IsNew,
+    /// It asks for the same command, with a key or without one.
+    AsItWas,
+}
+
 /// [`run`] of the work of command `command`, which the answer of a request that ran out of time
-/// names. Where the command has a key, the answer says to ask again with it. Where it has none, it
-/// says where to read whether the command landed.
+/// names, with what a request sent again does.
 pub(crate) async fn run_as<T: Send + 'static>(
     state: &ApiState,
     deadline: tokio::time::Instant,
-    command: Option<(&config::CommandId, bool)>,
+    command: Option<(&config::CommandId, SentAgain)>,
     work: impl FnOnce(&config::ConfigManager) -> T + Send + 'static,
 ) -> Result<T, axum::response::Response> {
     if tokio::time::Instant::now() >= deadline {
@@ -757,13 +767,19 @@ pub(crate) async fn run_as<T: Send + 'static>(
                      refused yet. Read the zone again to see where it stands",
                     WRITE_TIMEOUT.as_secs()
                 ),
-                Some((command, true)) => format!(
+                Some((command, SentAgain::ByKey)) => format!(
                     "the write path has held this for {} seconds, so it is neither applied nor \
                      refused yet. It runs as command {command}. Send the request again with the \
                      same Idempotency-Key, which answers what that command did",
                     WRITE_TIMEOUT.as_secs()
                 ),
-                Some((command, false)) => format!(
+                Some((command, SentAgain::AsItWas)) => format!(
+                    "the write path has held this for {} seconds, so it is neither applied nor \
+                     refused yet. It runs as command {command}. Send the same request again, which \
+                     answers what that command did",
+                    WRITE_TIMEOUT.as_secs()
+                ),
+                Some((command, SentAgain::IsNew)) => format!(
                     "the write path has held this for {} seconds, so it is neither applied nor \
                      refused yet. It runs as command {command}. The revisions and the audit say \
                      whether it landed. A request sent again with no key is a command of its \

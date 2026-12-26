@@ -221,8 +221,12 @@ async fn checkpointed(
     let zone = id.clone();
     let named = command.clone();
     let is_keyed = keyed.is_some();
+    let again = match is_keyed {
+        true => crate::zone_freeze::SentAgain::ByKey,
+        false => crate::zone_freeze::SentAgain::IsNew,
+    };
     let done =
-        crate::zone_freeze::run_as(state, deadline, Some((&command, is_keyed)), move |config| {
+        crate::zone_freeze::run_as(state, deadline, Some((&command, again)), move |config| {
             if is_keyed {
                 config.zones().checkpoint_keyed(
                     &zone,

@@ -170,6 +170,32 @@ async fn a_body_that_says_no_way_does_nothing() {
     assert_eq!(code(&text), "signing-refused");
 }
 
+/// The answer of an override that takes too long names its command and says that the same request can go
+/// again. Break: it says that a request with no key is a command of its own.
+#[tokio::test]
+async fn an_answer_that_comes_late_names_the_command() {
+    let (_dir, state, _manager, _) = crate::testing::served();
+    let command = config::CommandId::new("api:override:one").unwrap();
+    let named = Some((&command, crate::zone_freeze::SentAgain::AsItWas));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(50);
+    let (ends, end) = std::sync::mpsc::channel::<()>();
+    let work = move |_: &config::ConfigManager| end.recv().is_ok();
+    let late = crate::zone_freeze::run_as(&state, deadline, named, work).await;
+    ends.send(()).unwrap();
+    let late = late.unwrap_err();
+    assert_eq!(late.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let text = axum::body::to_bytes(late.into_body(), 1 << 16)
+        .await
+        .unwrap();
+    let text = String::from_utf8(text.to_vec()).unwrap();
+    assert_eq!(code(&text), "still-writing");
+    assert!(
+        text.contains("It runs as command api:override:one"),
+        "{text}"
+    );
+    assert!(text.contains("Send the same request again"), "{text}");
+}
+
 /// A way that this build cannot carry out shows as closed and gives no `ask`, and the open one keeps
 /// its own. Break: the end of a signing shows as open.
 #[test]
