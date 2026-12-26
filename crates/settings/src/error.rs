@@ -66,6 +66,9 @@ pub enum Rule {
     /// A convert of a secondary that holds no copy into a primary, which has no records to take.
     /// The API answers it with `409`.
     ZoneUnloaded,
+    /// A convert of a secondary with a signed copy into a primary, which would have no signature. The
+    /// API answers it with `409`.
+    ZoneSigned,
 }
 
 impl Rule {
@@ -79,6 +82,7 @@ impl Rule {
             Self::ZoneJournal => "zone-journal",
             Self::ZoneKind => "zone-kind",
             Self::ZoneUnloaded => "zone-unloaded",
+            Self::ZoneSigned => "zone-signed",
         }
     }
 }

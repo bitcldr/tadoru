@@ -181,6 +181,11 @@ fn the_zones_of_other_signers_load() {
         assert_eq!(forms(copy.received()), forms(&records));
         assert_eq!(read_back(&copy), copy);
         assert!(copy.zone().is_copy());
+        assert_eq!(copy.zone().copy_denial(), Some(kind));
+        // The chain is gone in a stopped zone, and its form is not.
+        let stopped = copy.zone().stopped_from(Arc::from("expired"));
+        assert_eq!(stopped.copy_denial(), Some(kind));
+        assert_eq!(stopped.signed().unwrap().denial(), None);
         let apex = copy.zone().apex().clone();
         assert!(matches!(
             Copy::whole(id(), apex, records),

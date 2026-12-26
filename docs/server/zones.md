@@ -2319,6 +2319,13 @@ These refusals are particular to a secondary:
 
 - A secondary that holds no copy yet, converted to a primary, is refused with `409
   zone-unloaded`. Wait for its first transfer, or delete it and make a primary.
+- A secondary that holds a copy which its primary signs, converted to a primary, is refused with
+  `409 zone-signed`. A primary made of it has no signature, and validators refuse such a zone while
+  its parent has a DS record. Delete the DS record at the parent and wait for its TTL. Then turn
+  signing off at the primary with a newer serial. When `secondary.copy` has that serial and no
+  `denial`, convert again. If the first request had an `Idempotency-Key`, send a new one, because the
+  old one gets `already-refused`. A primary that takes the signatures out and keeps its serial does
+  not help: this server refuses other records at one serial.
 - A secondary converted to a secondary is `422 same-kind`. Change its primaries with `PATCH
   /api/zones/{id}`.
 - The body of a primary made of a secondary takes no `name_server` and no `addresses`, because

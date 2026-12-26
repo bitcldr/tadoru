@@ -255,6 +255,10 @@ impl Problem {
                 status = StatusCode::CONFLICT;
                 (rule.token(), UNLOADED_TITLE)
             }
+            Some(rule @ settings::Rule::ZoneSigned) => {
+                status = StatusCode::CONFLICT;
+                (rule.token(), "The secondary zone holds a signed copy")
+            }
         };
         Self {
             file: Some(error.file.display().to_string()),
@@ -936,6 +940,9 @@ mod tests {
         assert_eq!(unloaded.status, 409);
         assert_eq!(unloaded.kind, "/problems/zone-unloaded");
         assert_eq!(unloaded.setting, None);
+        let signed = refused(settings::Rule::ZoneSigned, None);
+        assert_eq!(signed.status, 409);
+        assert_eq!(signed.kind, "/problems/zone-signed");
         assert_eq!(refused(settings::Rule::SameKind, Some("kind")).status, 422);
     }
 

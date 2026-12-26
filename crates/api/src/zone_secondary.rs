@@ -321,6 +321,12 @@ pub struct CopyRow {
     #[serde(with = "settings::serial_number")]
     #[schema(value_type = u32)]
     pub serial: Serial,
+    /// The form of the chain that proves in the answers of a signed copy that a name or a type does
+    /// not exist. Absent for a copy with no signature and for the local root. A stopped zone shows it
+    /// too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub denial: Option<CopyDenial>,
     /// The primary that sent the copy, as an address and a port. A later check of another
     /// primary does not change it: `last_try` names the primary of the last try.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -343,6 +349,25 @@ pub struct CopyRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<u64>, nullable = false)]
     pub expires: Option<UnixSeconds>,
+}
+
+/// The form of the denial of existence of a signed copy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyDenial {
+    /// NSEC records (RFC 4034).
+    Nsec,
+    /// NSEC3 records (RFC 5155).
+    Nsec3,
+}
+
+impl From<zone::signed_file::Denial> for CopyDenial {
+    fn from(denial: zone::signed_file::Denial) -> Self {
+        match denial {
+            zone::signed_file::Denial::Nsec => Self::Nsec,
+            zone::signed_file::Denial::Nsec3 => Self::Nsec3,
+        }
+    }
 }
 
 /// The timers of the copy of a secondary zone, in seconds.
@@ -511,6 +536,7 @@ pub(crate) fn row_of(
             .map(|deadline| UnixSeconds::of(deadline.at()));
         CopyRow {
             serial: soa.serial,
+            denial: zone.copy_denial().map(CopyDenial::from),
             from: stamp.map(|stamp| stamp.from().to_string()),
             transferred: stamp.map(|stamp| UnixSeconds::of(stamp.transferred())),
             checked,

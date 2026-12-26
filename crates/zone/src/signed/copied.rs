@@ -23,6 +23,7 @@ use super::proof::{Chain, Hashes, Names};
 use super::{Owners, Signed, apex_any, name_of, settle};
 use crate::copy::{ChainFault, ChainReason, Copy, CopyError};
 use crate::sign::nsec3::hash_by;
+use crate::signed_file::Denial;
 use crate::{Found, Zone, ZoneWarning, canonical_order, key_of};
 
 /// A name that needs a record in the chain.
@@ -106,6 +107,12 @@ impl Zone {
         self.copied && self.signed.is_some()
     }
 
+    /// The form of the chain that the answers of a signed copy use, also of a stopped one. `None` for
+    /// each other zone.
+    pub fn copy_denial(&self) -> Option<Denial> {
+        self.signed.as_ref().and_then(|signed| signed.kind)
+    }
+
     /// The lifetime in an answer of `set`, an NSEC or NSEC3 set of the zone, and of `signatures`, the
     /// signatures over it: the smallest of theirs and of the lifetime of a negative answer (RFC 9077
     /// section 3). A zone that this server signs has them equal.
@@ -151,6 +158,7 @@ impl Zone {
             soa,
             owners,
             chain: Chain::default(),
+            kind: None,
         });
         self.asks_signatures(&signed, &apex_key)?;
         // The zone answers from the overlay from here on, so the warnings can ask it.
@@ -161,7 +169,9 @@ impl Zone {
         drop((needed, named));
         drop(signed);
         if let Some(signed) = &mut self.signed {
-            Arc::make_mut(signed).chain = chain;
+            let signed = Arc::make_mut(signed);
+            signed.chain = chain;
+            signed.kind = signed.denial();
         }
         Ok((self, warnings))
     }

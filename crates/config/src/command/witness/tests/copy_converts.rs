@@ -690,3 +690,68 @@ fn a_member_of_a_produced_catalog_made_a_secondary_keeps_the_serial_of_its_catal
     assert_eq!(standing(&manager, &live).0, Some((11, None)));
     assert_eq!(listings(&live), before, "after the first copy");
 }
+
+/// A secondary with a signed copy is made no primary, whatever its chain, and also where it is
+/// stopped or turned off: the convert is `zone-signed`, and no file changes. A copy with no
+/// signature at a later serial permits it. Breaks: a convert that does not ask, and one that asks
+/// the zone of the set, which holds nothing where the zone is off.
+#[test]
+fn a_signed_copy_is_not_promoted() {
+    use zone::fixtures::{CopyChain, signed_copy};
+    let nsec3 = CopyChain::Nsec3 {
+        salt: Vec::new(),
+        iterations: 0,
+        named: true,
+    };
+    for (chain, state) in [
+        (CopyChain::Nsec, "serves"),
+        (nsec3.clone(), "serves"),
+        (nsec3, "expired"),
+        (CopyChain::Nsec, "off"),
+    ] {
+        let (_dir, manager, live) = secondary();
+        let plain = copy_of(7, "");
+        let records = signed_copy(plain.zone(), &[chain], 1);
+        let signed = zone::copy::Copy::whole_signed(copy_id(), copy_apex(), records).unwrap();
+        load(&manager, signed, NOW + 200).unwrap();
+        match state {
+            "expired" => {
+                let held = manager.zones().held_copy(&copy_id()).unwrap();
+                let expired = manager
+                    .zones()
+                    .expire_copy(&copy_id(), held.deadline().at());
+                assert_eq!(expired, CopyExpired::Stopped);
+            }
+            "off" => generation(
+                &manager,
+                "off",
+                meta_with("name = \"copy.test\"\nprimaries = [\"192.0.2.53\"]\nenabled = false\n"),
+                NOW + 250,
+            ),
+            _ => {}
+        }
+        let before = manager.generations.current().unwrap();
+        let promote = || convert_of(&manager, to_primary(), None);
+        let refused = submitted(&manager, "promote", promote(), NOW + 300).unwrap_err();
+        match refused {
+            CommandError::Invalid(error) => {
+                assert_eq!(error.rule, Some(settings::Rule::ZoneSigned), "{error}");
+                assert_eq!(error.setting, None, "{error}");
+            }
+            other => panic!("{state}: {other}"),
+        }
+        assert_eq!(manager.generations.current().unwrap(), before, "{state}");
+        assert!(is_secondary(&live, "copy-test"), "{state}");
+        if state == "off" {
+            continue;
+        }
+
+        // The primary took its signatures out and kept its serial: the signed copy stays.
+        assert!(load(&manager, copy_of(7, ""), NOW + 400).is_err());
+        assert!(submitted(&manager, "again", promote(), NOW + 500).is_err());
+        load(&manager, copy_of(8, ""), NOW + 600).unwrap();
+        submitted(&manager, "unsigned", promote(), NOW + 700).unwrap();
+        assert_eq!(served(&live, "copy-test").0, 8);
+        assert!(!is_secondary(&live, "copy-test"));
+    }
+}

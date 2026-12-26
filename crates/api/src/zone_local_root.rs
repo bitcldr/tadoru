@@ -533,6 +533,7 @@ fn secondary_row(
         let checked = UnixSeconds::of(stamp.checked());
         CopyRow {
             serial: held.serial(),
+            denial: None,
             from: Some(stamp.from().to_string()),
             transferred: Some(UnixSeconds::of(stamp.transferred())),
             checked: Some(checked),

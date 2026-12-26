@@ -1,5 +1,6 @@
 //! A convert with a secondary through both routes: each pair, the `409 zone-unloaded` of a
-//! secondary with no copy, the `422 same-kind` of a secondary to a secondary, the keys of a primary
+//! secondary with no copy, the `409 zone-signed` of one with a signed copy, the `422 same-kind` of a
+//! secondary to a secondary, the keys of a primary
 //! on a promotion, `zonemd`, the roles, a member of a catalog zone of this server, and the `409
 //! zone-kind` of each kind that takes no convert, which the old `zone.toml` of the record names
 //! before any refusal of a secondary.
@@ -143,6 +144,30 @@ async fn each_pair_with_a_secondary_converts_through_the_route() {
     let row = row_of(&router, "copy-test").await;
     assert_eq!(row["kind"], "primary", "{row}");
     assert_eq!(row["serial"], 7, "{row}");
+}
+
+/// A secondary with a copy that its primary signs, converted to a primary, is `409 zone-signed` on
+/// the convert and on its check, with the order that turns signing off and no setting. The control:
+/// a later copy with no signature is made a primary. Break: a convert that does not ask the copy.
+#[tokio::test]
+async fn a_secondary_with_a_signed_copy_is_409_zone_signed() {
+    let served = operator();
+    served.load_signed(6, zone::fixtures::CopyChain::Nsec);
+    let router = served.router();
+    let body = json!({"kind": "primary"});
+    for route in ["convert/check", "convert"] {
+        let (status, answer) = post(&router, "copy-test", route, &body, None).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{route}: {answer}");
+        assert_eq!(answer["type"], "/problems/zone-signed", "{answer}");
+        assert!(answer.get("setting").is_none_or(Value::is_null), "{answer}");
+        let detail = answer["detail"].as_str().unwrap();
+        let order =
+            "Remove the DS record at the parent and wait for its TTL. Then turn signing off";
+        assert!(detail.contains(order), "{detail}");
+    }
+    served.load(7, "");
+    let (status, answer) = post(&router, "copy-test", "convert", &body, None).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
 /// A secondary that holds no copy, converted to a primary, is `409 zone-unloaded` on the convert

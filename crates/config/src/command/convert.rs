@@ -481,8 +481,8 @@ impl ConfigManager {
     /// the copy that `book` holds at `id`: the records of the zone that the copy serves, one
     /// lifetime for each set, the SOA of the copy as it is, and no ZONEMD at the apex. No copy, or a
     /// copy of another apex than the `name` of `table`, the old `zone.toml` at `meta`, is
-    /// `zone-unloaded`, with no setting. Records that do not read name the new `records.zone`,
-    /// under `at`.
+    /// `zone-unloaded`, and a copy that its primary signs is `zone-signed`, each with no setting.
+    /// Records that do not read name the new `records.zone`, under `at`.
     fn promoted_records(
         &self,
         id: &zone::ZoneId,
@@ -513,6 +513,22 @@ impl ConfigManager {
             error.setting = None;
             return Err(CommandError::Invalid(error));
         };
+        // An export has the records of the zone alone, and a parent with a DS set then has no zone that
+        // a validator takes.
+        if held.copy().zone().is_signed_copy() {
+            let mut error = ConfigError::invalid(
+                &file,
+                "kind",
+                format!(
+                    "zone {id} holds a signed copy, and a primary made of it has no signature. \
+                     Remove the DS record at the parent and wait for its TTL. Then turn signing off \
+                     at the primary with a newer serial, wait for that copy here, and convert again"
+                ),
+            )
+            .with_rule(Rule::ZoneSigned);
+            error.setting = None;
+            return Err(CommandError::Invalid(error));
+        }
         let records = Path::new(crate::ZONES_DIR)
             .join(at.as_str())
             .join(settings::zones::RECORDS);

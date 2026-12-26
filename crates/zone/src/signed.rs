@@ -57,6 +57,8 @@ pub struct Signed {
     pub(crate) count: usize,
     /// The chain in its order. A proof searches it.
     chain: Chain,
+    /// The form of `chain` in a copy. It stays where the zone is stopped and the chain is gone.
+    kind: Option<Denial>,
 }
 
 impl Signed {
@@ -70,6 +72,7 @@ impl Signed {
             apex_any: Vec::new(),
             count: 0,
             chain: Chain::default(),
+            kind: self.kind,
         }
     }
 
@@ -492,6 +495,7 @@ impl Zone {
             apex_any,
             count,
             chain,
+            kind: None,
         }));
         Ok(self)
     }

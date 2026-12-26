@@ -1255,6 +1255,8 @@ only pairs that this server cannot check loads, and logs `a copy holds only ZONE
 server cannot verify` once for each serial. `loaded a copy of a zone` holds `zonemd`: `verified
 sha384`, `verified sha512`, `absent`, `unsupported` or `off`. It also holds `transport`, how the
 primary gave the copy. This build takes copies over plain DNS alone, so it is `tcp`.
+Its field `denial` names the chain that proves which names do not exist in a signed copy: `nsec`,
+`nsec3`, or `none` for a copy with no signature.
 
 The checks of a start count in the same metrics. Two lines at the level `warn` come from a start:
 

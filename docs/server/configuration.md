@@ -3399,15 +3399,17 @@ of this file. A primary and a stub refuse the four keys.
 serial of the copy. `from` is the primary that sent it, and `transferred` is the end of its
 transfer. `checked` is the last check of the primaries that found the copy current, or the transfer
 where no check came after it. `expires` is the deadline of the copy. Each time is in seconds since
-1970.
+1970. `denial` is `nsec` or `nsec3` for a copy that its primary signs. It is the kind of the records
+that prove in an answer that a name or a type does not exist. A copy with no signature has no
+`denial`.
 
 - A check of another primary moves `checked` and `expires`, and `from` stays. `last_try` names the
   primary of the last try.
 - A whole transfer of the serial and the records that the zone serves keeps the copy. So `from` and
   `transferred` stay, and `checked` moves. After a restart, the read shows the `from` and
   `transferred` of that later transfer, because the copy on the disk holds them.
-- A copy that stopped, such as one that expired, keeps `serial`, `from`, `transferred` and
-  `checked`, and shows no `expires`.
+- A copy that stopped, such as one that expired, keeps `serial`, `denial`, `from`, `transferred`
+  and `checked`, and shows no `expires`.
 - A check moves `expires` first and `checked` next, with no lock. So a read while a check ends can
   show the `expires` of that check beside the `checked` of the check before it.
 

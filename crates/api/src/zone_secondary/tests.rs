@@ -195,8 +195,18 @@ impl Served {
         now: u64,
         transfer: config::CopyTransfer,
     ) -> config::CopyLoaded {
+        self.load_copy(copy_of(serial, lines), from, now, transfer)
+    }
+
+    /// [`Served::load_with`] of `copy`.
+    fn load_copy(
+        &self,
+        copy: zone::copy::Copy,
+        from: SocketAddr,
+        now: u64,
+        transfer: config::CopyTransfer,
+    ) -> config::CopyLoaded {
         let expires = now + WEEK;
-        let copy = copy_of(serial, lines);
         let snapshot = Arc::clone(&self.manager.zones().zone_view().unwrap().snapshot);
         let zonemd = self
             .manager
@@ -1023,5 +1033,6 @@ fn the_values_of_a_secondary_are_named_by_literal() {
 
 mod encrypted;
 mod forward;
+mod signed;
 mod stamp;
 mod zonemd;

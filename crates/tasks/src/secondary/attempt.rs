@@ -63,6 +63,7 @@ use zone::copy::{
     Copy, CopyMark, CopyOutcome, CopyTimers, CopyTransferKind, CopyVerification,
     VerificationOutcome,
 };
+use zone::signed_file::Denial;
 use zone::zonemd::{REASON_PARENT_UNKNOWN, ZonemdOutcome};
 use zone_store::secondary_copies::PlaceError;
 
@@ -246,6 +247,8 @@ pub(super) struct Tried {
     pub(super) transport: Option<&'static str>,
     /// The serial that loaded or was found current.
     pub(super) serial: Option<Serial>,
+    /// The form of the chain of that copy, where its primary signs the zone.
+    pub(super) denial: Option<Denial>,
     /// The warnings of the copy that loaded.
     pub(super) warnings: usize,
     pub(super) failures: Vec<Failure>,
@@ -283,6 +286,7 @@ impl Tried {
             primary: None,
             transport: None,
             serial: None,
+            denial: None,
             warnings: 0,
             failures,
             book: None,
@@ -791,6 +795,7 @@ pub(super) async fn attempt_linked(
                     }
                 };
                 tried.committed = Some(Seen::of(&held));
+                tried.denial = held.copy().zone().copy_denial();
                 if mark.is_some() {
                     tried.mark = mark;
                     tried.marked_under = Some(definition.zonemd);

@@ -2473,7 +2473,12 @@ fn logged(id: &ZoneId, followed: &mut Followed, tried: &Tried, detail: &str) {
     match tried.outcome {
         CopyOutcome::Loaded => {
             let zonemd = tried.mark.map_or("off", zonemd::mark_word);
-            tracing::info!(target: TARGET, zone = %id, %apex, serial = ?tried.serial.map(dns_proto::Serial::value), primary = ?tried.primary, transport = tried.transport, transfer = ?tried.transfer, zonemd, "loaded a copy of a zone");
+            let denial = match tried.denial {
+                None => "none",
+                Some(zone::signed_file::Denial::Nsec) => "nsec",
+                Some(zone::signed_file::Denial::Nsec3) => "nsec3",
+            };
+            tracing::info!(target: TARGET, zone = %id, %apex, serial = ?tried.serial.map(dns_proto::Serial::value), denial, primary = ?tried.primary, transport = tried.transport, transfer = ?tried.transfer, zonemd, "loaded a copy of a zone");
             if tried.warnings > 0 {
                 tracing::warn!(target: TARGET, zone = %id, %apex, warnings = tried.warnings, "a copy of a zone loads with warnings");
             }
