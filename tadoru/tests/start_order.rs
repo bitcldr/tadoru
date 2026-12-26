@@ -1,6 +1,6 @@
 //! The order of the steps of a start: the open of the state file comes first, before the serial
 //! witness, the store of the accounts and every task, then the recovery settles what the last run
-//! left, the pass over the config root follows, the replay publishes the revision, the moves of the
+//! left, the names that were served signed get their holds, the pass over the config root follows, the replay publishes the revision, the moves of the
 //! serial witness run, then the prunes run one batch of each arm, the ledger among them, then the
 //! updates are answered, then the timer of the checkpoints starts. The start names each step in a
 //! line at debug of target `tadoru::start`, and this test reads their order from a real start of
@@ -16,10 +16,11 @@ use std::process::{Command, Stdio};
 const BINARY: &str = env!("CARGO_BIN_EXE_tadoru");
 
 /// The steps, in the order the start must reach them.
-const STEPS: [&str; 9] = [
+const STEPS: [&str; 10] = [
     "state",
     "witness",
     "recovered",
+    "held",
     "reconciled",
     "published",
     "moved",

@@ -258,6 +258,8 @@ fn each_code_has_its_word() {
         SignWarning::FactsUnknown,
         SignWarning::NoProofOfTime,
         SignWarning::RetiredKeys,
+        SignWarning::OtherKeyFile,
+        SignWarning::OtherPolicy,
         SignWarning::ExpireTooLong {
             expire: 9,
             at_most: 8,
@@ -272,7 +274,7 @@ fn each_code_has_its_word() {
     assert_eq!(
         answer["warnings"],
         serde_json::json!([{"code": "facts_unknown"}, {"code": "no_proof_of_time"},
-                           {"code": "retired_keys"},
+                           {"code": "retired_keys"}, {"code": "other_key_file"}, {"code": "other_policy"},
                            {"code": "expire_too_long", "expire": 9, "at_most": 8}])
     );
 }

@@ -205,6 +205,12 @@ pub enum SigningWarningCode {
     ExpireTooLong,
     /// Old key files stay on the disk of the server with no end, and no backup has them.
     RetiredKeys,
+    /// The key file is not there or is not the one that signed last, so the server makes no new signed
+    /// version.
+    OtherKeyFile,
+    /// The table `[signing]` asks for other keys than the key file has, so the server makes no new
+    /// signed version.
+    OtherPolicy,
 }
 
 impl ZoneSigning {
@@ -286,6 +292,8 @@ fn warning_row(warning: &SignWarning) -> SigningWarningRow {
         SignWarning::FactsUnknown => plain(SigningWarningCode::FactsUnknown),
         SignWarning::NoProofOfTime => plain(SigningWarningCode::NoProofOfTime),
         SignWarning::RetiredKeys => plain(SigningWarningCode::RetiredKeys),
+        SignWarning::OtherKeyFile => plain(SigningWarningCode::OtherKeyFile),
+        SignWarning::OtherPolicy => plain(SigningWarningCode::OtherPolicy),
         SignWarning::ExpireTooLong { expire, at_most } => SigningWarningRow {
             code: SigningWarningCode::ExpireTooLong,
             expire: Some(expire),

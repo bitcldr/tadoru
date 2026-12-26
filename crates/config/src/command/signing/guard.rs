@@ -251,7 +251,10 @@ impl Protected {
     }
 
     /// These names, and each of `apexes` as one that is held.
-    pub(super) fn with_held(mut self, apexes: impl IntoIterator<Item = Vec<u8>>) -> Self {
+    pub(in crate::command) fn with_held(
+        mut self,
+        apexes: impl IntoIterator<Item = Vec<u8>>,
+    ) -> Self {
         self.names
             .extend(apexes.into_iter().map(|apex| (apex, Cause::Held)));
         self
@@ -300,6 +303,14 @@ impl Protected {
     /// Whether `name` is not held and has no change of its signing that did not end.
     pub(super) fn is_settled(&self, name: &Name<'_>) -> bool {
         !self.is_changing(name) && !matches!(self.cause(name), Some(Cause::Held | Cause::Owed))
+    }
+
+    /// Each name that is served signed, is not held, and has no change of its signing that did not end.
+    pub(super) fn served_names(&self) -> impl Iterator<Item = &[u8]> {
+        self.names
+            .iter()
+            .filter(|(apex, cause)| **cause == Cause::Served && !self.changing.contains(*apex))
+            .map(|(apex, _)| apex.as_slice())
     }
 
     /// The key file with which `name` was last served signed.

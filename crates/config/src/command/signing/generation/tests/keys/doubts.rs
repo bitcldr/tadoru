@@ -249,40 +249,95 @@ fn a_key_file_that_does_not_read_holds_only_where_it_can_be_good() {
     }
 }
 
-/// The key file is damaged after the decision, and a person puts the prepared one in its place. The
-/// zone serves its old version over two starts with no hold, and no renewal and no other change takes
-/// that file. With the file of before back, the next renewal signs.
-/// Breaks: the start holds the zone. A renewal takes the file.
+/// The key file is damaged after the decision, and a person puts the prepared one in its place. That
+/// file reads and is not the one that signed last, so each start holds the name. No renewal and no other
+/// change signs with the file. The name stays held with the file of before back, until a person ends the
+/// hold. Where the prepared file is damaged too, or is not there, the start does as with each key file
+/// that does not read: it holds nothing, and the zone serves its old version.
+/// Breaks: the start holds no name beside such a file. A renewal does not ask for the
+/// hold. A start ends the hold. A file that does not read holds the name.
 #[test]
 fn a_file_that_a_person_puts_in_place_is_not_taken() {
-    let zone = Zoned::new();
-    let old = zone.keys.octets(CURRENT).unwrap();
-    let server = zone.start();
-    zone.keys.fail("commit", STEP, usize::MAX);
-    assert!(is_open(&server.change("k")));
-    zone.keys.put(CURRENT, b"no key file".to_vec());
-    zone.keys.heal();
-    server.settle();
-    assert_eq!(server.state("k"), CommandState::Failed);
-    drop(server);
-    zone.keys.rename(NEXT, CURRENT);
-    for _ in 0..2 {
+    for (case, holds) in [
+        ("it reads", true),
+        ("it is damaged", false),
+        ("it is not there", false),
+    ] {
+        let zone = Zoned::new();
+        let old = zone.keys.octets(CURRENT).unwrap();
         let server = zone.start();
-        assert_eq!(server.serves(), Ok(zone.serial));
-        assert!(!is_held(&server));
+        zone.keys.fail("commit", STEP, usize::MAX);
+        assert!(is_open(&server.change("k")), "{case}");
+        zone.keys.put(CURRENT, b"no key file".to_vec());
+        zone.keys.heal();
+        server.settle();
+        assert_eq!(server.state("k"), CommandState::Failed, "{case}");
+        drop(server);
+        zone.keys.rename(NEXT, CURRENT);
+        match case {
+            "it is damaged" => zone.keys.put(CURRENT, b"no key file".to_vec()),
+            "it is not there" => drop(zone.keys.take(CURRENT)),
+            _ => {}
+        }
+        let put = zone.keys.octets(CURRENT);
+        let words = || -> Vec<_> {
+            let rows = start_holds::holds(&zone.disk).into_iter();
+            rows.map(|(apex, word, _)| (apex, word)).collect()
+        };
+        let expected = match holds {
+            true => vec![(wire(APEX), state::HoldWord::Archive)],
+            false => Vec::new(),
+        };
+        let is_as_held = |server: &Server| {
+            let says = server.serves();
+            match holds {
+                true => assert_eq!(says, Err(String::from("signing-held")), "{case}"),
+                false => assert_eq!(says, Ok(zone.serial), "{case}"),
+            }
+            assert_eq!(is_held(server), holds, "{case}");
+            assert_eq!(words(), expected, "{case}");
+            assert_eq!(zone.served_key(), Some(zone.from), "{case}");
+        };
+        for _ in 0..2 {
+            let server = zone.start();
+            is_as_held(&server);
+            let renewed = server.renew(T0 + 12 * DAY);
+            let is_refused = match case {
+                "it reads" => matches!(renewed, Renewed::Refused(NotRenewed::Stopped(_))),
+                "it is damaged" => matches!(renewed, Renewed::Refused(NotRenewed::Keys(_))),
+                _ => matches!(renewed, Renewed::Refused(NotRenewed::NoKeys)),
+            };
+            assert!(is_refused, "{case}: {renewed:?}");
+            // In a hold, a change that names no file puts a new one in place and makes no version, so
+            // this asks for one that goes on from the file of the last version.
+            let done = server.change_of("k2", "a new key", Some(zone.from));
+            assert!(done.is_err(), "{case}: {done:?}");
+            assert!(!server.has_row("k2"), "{case}");
+            if !holds {
+                assert!(server.change("k3").is_err(), "{case}");
+                assert!(!server.has_row("k3"), "{case}");
+            }
+            is_as_held(&server);
+            assert_eq!(zone.keys.octets(CURRENT), put, "{case}");
+        }
+        zone.keys.put(CURRENT, old);
+        let server = zone.start();
+        is_as_held(&server);
         let renewed = server.renew(T0 + 12 * DAY);
-        assert!(
-            matches!(renewed, Renewed::Refused(NotRenewed::KeyChanged)),
-            "{renewed:?}"
-        );
-        assert!(server.change("k2").is_err());
-        assert!(!server.has_row("k2"));
+        match holds {
+            true => assert!(
+                matches!(renewed, Renewed::Refused(NotRenewed::Stopped(_))),
+                "{case}: {renewed:?}"
+            ),
+            false => {
+                assert!(
+                    matches!(renewed, Renewed::Moved { .. }),
+                    "{case}: {renewed:?}"
+                );
+                zone.is_clean(case);
+            }
+        }
     }
-    zone.keys.put(CURRENT, old);
-    let server = zone.start();
-    let renewed = server.renew(T0 + 12 * DAY);
-    assert!(matches!(renewed, Renewed::Moved { .. }), "{renewed:?}");
-    zone.is_clean("back");
 }
 
 /// The version of an open change keeps its room: an update and a save of other zones that need it are

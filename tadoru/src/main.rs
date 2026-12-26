@@ -1558,6 +1558,12 @@ fn recover_last_run(
             "recovered commands the last run did not finish"
         );
     }
+    // Before the adoption and the pass over the files, because each of them can publish a set.
+    manager
+        .zones()
+        .signing()
+        .hold_at_start(UnixSeconds::new(unix_time()))?;
+    tracing::debug!(target: "tadoru::start", step = "held", "the start reached a step");
     Ok(())
 }
 

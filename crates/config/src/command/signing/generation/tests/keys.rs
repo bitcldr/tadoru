@@ -297,7 +297,10 @@ impl KeyFiles for Store {
     }
 
     fn retired(&self, _: &ZoneId) -> Result<RetiredFiles, KeyFileFault> {
-        panic!("a change of keys lists no retired file")
+        // A start with no key file in place asks for them, and no test here has one then.
+        let names = self.names();
+        assert!(!names.iter().any(|name| name.starts_with("keys.retired")));
+        Ok(RetiredFiles::default())
     }
 
     fn discard(&self, zone: &ZoneId) -> Result<bool, KeyFileFault> {

@@ -27,7 +27,7 @@ pub(super) struct Reads {
 }
 
 impl Reads {
-    fn of(file: &KeyFile) -> Self {
+    pub(super) fn of(file: &KeyFile) -> Self {
         Self {
             identity: file.identity(),
             algorithm: file.algorithm(),

@@ -90,6 +90,20 @@ impl DsSet {
     pub fn records(&self) -> &[Ds<'static>] {
         &self.0
     }
+
+    /// Whether each record is the DS of a key of `file` that a DS can name
+    /// ([`StoredKey::can_have_a_ds`]). A digest that this server cannot compute is of no key.
+    ///
+    /// # Errors
+    ///
+    /// [`DsError`] where a key gives no DS.
+    pub fn is_of(&self, file: &KeyFile) -> Result<bool, DsError> {
+        let mut own = Vec::new();
+        for key in file.keys().iter().filter(|key| key.can_have_a_ds()) {
+            own.extend(key.key().ds_of_each_type(file.apex())?);
+        }
+        Ok(self.0.iter().all(|ds| own.contains(ds)))
+    }
 }
 
 fn order<'a>(ds: &'a Ds<'static>) -> (u16, u8, u8, &'a [u8]) {

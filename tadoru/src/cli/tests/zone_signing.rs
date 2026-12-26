@@ -170,6 +170,7 @@ fn a_running_server_is_asked() {
         "ds": [{"tag": 1, "record": "1 13 2 AB", "state": "later_state"}],
         "serial": 9, "source_serial": 7,
         "warnings": [{"code": "expire_too_long", "expire": 604800, "at_most": 561600},
+                     {"code": "other_key_file"}, {"code": "other_policy"},
                      {"code": "later_warning"}]}"#;
     let seen = fake_server(dir.path(), |_| {
         http("200 OK", "Content-Type: application/json\r\n", BODY)
@@ -187,6 +188,10 @@ fn a_running_server_is_asked() {
          WAIT\n\
          warning: the EXPIRE of the SOA record is 7 days. A secondary with no contact can then serve \
          signatures that ended. Use at most 6.5 days\n\
+         warning: the key file of the zone is not there or is not the one that signed last, so the \
+         server makes no new signed version. Put back that key file before the signatures end\n\
+         warning: the table [signing] of the zone asks for other keys than its key file has, so the \
+         server makes no new signed version. Put the table back before the signatures end\n\
          warning: later_warning\n"
     );
     let asked = seen.lock().unwrap()[0].clone();

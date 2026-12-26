@@ -10251,7 +10251,7 @@ One of `signing_held`, `signed_before`, `signing_lost`, `signing_owed`, `signing
 What a warning is about. A later server can add a value, so a client accepts one that it does not
 know.
 
-One of `facts_unknown`, `no_proof_of_time`, `expire_too_long`, `retired_keys`.
+One of `facts_unknown`, `no_proof_of_time`, `expire_too_long`, `retired_keys`, `other_key_file`, `other_policy`.
 
 <a id="schema-signingwarningrow"></a>
 

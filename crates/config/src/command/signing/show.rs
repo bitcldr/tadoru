@@ -10,6 +10,7 @@ use tadoru_core::Clock;
 use zone::{Origin, ZoneId};
 
 use super::guard::{Kind, Named, STOP_HELD, STOP_LOST, STOP_OWED, STOP_UNSIGNED, kind_of};
+use super::key_read::Reads;
 use super::start::STOP_FILES;
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
@@ -227,6 +228,10 @@ pub enum SignWarning {
     ExpireTooLong { expire: u32, at_most: u32 },
     /// A retired key file stays on the disk with no end, and no backup has it.
     RetiredKeys,
+    /// The key file is not there or is not the one that signed last, so no new version is made.
+    OtherKeyFile,
+    /// The table of the zone asks for other keys than its key file has, so no new version is made.
+    OtherPolicy,
 }
 
 /// Why the signing of a zone is not shown.
@@ -315,6 +320,13 @@ impl SigningHandle<'_> {
         let is_known = protected
             .as_ref()
             .is_some_and(|names| names.knows_each_name());
+        let protected_key = protected
+            .as_ref()
+            .and_then(|names| names.served_key(&facts.apex));
+        // A hold that the store did not take has no row, and the name is held all the same.
+        let is_held = protected
+            .as_ref()
+            .is_some_and(|names| names.is_held(&facts.apex));
         let hold = protected.and_then(|names| names.hold(&facts.apex));
         let keys = file.as_ref().map(KeyFile::keys).unwrap_or_default();
         let ds = keys
@@ -322,7 +334,16 @@ impl SigningHandle<'_> {
             .filter(|key| key.can_have_a_ds())
             .map(|key| Ok((key.key().ds(&facts.apex)?, DsState::Wait)))
             .collect::<Result<_, DsError>>()?;
-        let state = state_of(&facts, hold.is_some(), !keys.is_empty());
+        // Nothing of a file that does not read says that it is another one, and the fault has a field
+        // of its own.
+        let signed = protected_key.filter(|_| key_fault.is_none() && facts.policy.is_some());
+        let is_own = signed.map(|key| file.as_ref().map(KeyFile::identity) == Some(key));
+        let is_other = is_own == Some(false);
+        // The table is wrong only where the keys are those that signed last.
+        let differs = file.as_ref().zip(facts.policy.as_ref());
+        let differs = is_own == Some(true)
+            && differs.is_some_and(|(file, policy)| !Reads::of(file).agrees(policy));
+        let state = state_of(&facts, is_held, !keys.is_empty());
         let served = facts.served.as_ref();
         Ok(SigningShown {
             serials: served
@@ -337,7 +358,11 @@ impl SigningHandle<'_> {
                     state: key.state(),
                 })
                 .collect(),
-            warnings: warnings(&facts, is_known, &retired, gate),
+            warnings: warnings(&facts, is_known, &retired, gate)
+                .into_iter()
+                .chain(is_other.then_some(SignWarning::OtherKeyFile))
+                .chain(differs.then_some(SignWarning::OtherPolicy))
+                .collect(),
             apex: facts.apex,
             state,
             key_fault,

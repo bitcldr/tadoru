@@ -131,6 +131,10 @@ pub(super) struct Held {
     /// Whether a write of a change of signed zones can be on the disk and not in what is held here,
     /// because no read worked after it.
     behind: bool,
+    /// Each name that the start of this process held and that no read of the store showed as held
+    /// since. The write of the hold failed, or its end is not known, so only this keeps the name from
+    /// an answer.
+    run_holds: std::collections::BTreeSet<Vec<u8>>,
     /// The copy of the first and the last serial of every row, past the bound included, with the
     /// row as the judgment reads it, that a reader takes with no lock of the witness
     /// ([`WitnessHandle::witness_serials`], and the build of a catalog zone). Each change of the
@@ -554,10 +558,20 @@ impl Held {
         self.rekey_pending = rows.rekey_pending.into_iter().collect();
         // What this start could not read stays so for the life of the process.
         let open = self.signing.open();
-        self.signing = Arc::new(Protected::of(&rows.signing).with_open(open));
+        let signing = Protected::of(&rows.signing).with_open(open);
+        self.run_holds
+            .retain(|apex| !rows.signing.holds.iter().any(|hold| hold.apex == *apex));
+        self.signing = Arc::new(signing.with_held(self.run_holds.iter().cloned()));
         self.publish_serials();
         self.behind = false;
         Ok(())
+    }
+
+    /// Hold `apexes` in this process, until a read of the store shows the hold of each.
+    pub(super) fn hold_for_this_run(&mut self, apexes: impl IntoIterator<Item = Vec<u8>>) {
+        self.run_holds.extend(apexes);
+        let signing = Protected::clone(&self.signing);
+        self.signing = Arc::new(signing.with_held(self.run_holds.iter().cloned()));
     }
 
     /// Run `call` on the store, with the restore and the loss that the last read of it gave and the
@@ -930,6 +944,7 @@ impl WitnessHandle<'_> {
             at: now,
             waits_published: false,
             behind: false,
+            run_holds: std::collections::BTreeSet::new(),
             serials: Arc::clone(&self.manager.witness_serials),
             hooks: hooks::seed(),
         };

@@ -19,7 +19,7 @@ use crate::command::witness::lists::DifferenceLists;
 use crate::command::witness::restore_keys::tests::{Files, key};
 use crate::command::witness::tests::generation::records_at;
 use crate::command::witness::tests::sweeps::clock_that;
-use crate::command::witness::tests::{NOW, replay, started, state_root, wire};
+use crate::command::witness::tests::{NOW, started, state_root, wire};
 use crate::generation::pointer_sync::fail_pointer_sync_for_tests;
 use crate::generation::{BEFORE_POINTER, FAIL_DISCARD};
 
@@ -33,6 +33,7 @@ mod measure;
 mod property;
 mod room;
 mod rounds;
+mod start_holds;
 mod starts;
 mod tables;
 mod thaws;
@@ -189,7 +190,10 @@ impl Disk {
         };
         let (dir, clock) = clock_that(gate, wall, reads);
         let own = Arc::clone(&hands);
-        let commit = move |_: &Snapshot| {
+        let root = state_root(&self.dir);
+        let at_commit = root.clone();
+        let commit = move |snapshot: &Snapshot| {
+            start_holds::published(&at_commit, snapshot);
             let left = own.panics.load(Ordering::SeqCst);
             if left > 0 {
                 own.panics.store(left - 1, Ordering::SeqCst);
@@ -212,7 +216,23 @@ impl Disk {
         STARTING.with(|starting| *starting.borrow_mut() = Arc::downgrade(&manager));
         manager.witness().open_witness(at(10)).unwrap();
         manager.recover(at(10)).unwrap();
-        replay(&manager, &live, true).unwrap();
+        manager.zones().signing().hold_at_start(at(10)).unwrap();
+        match start_holds::FIRST_SAVE.take() {
+            false => drop(manager.adopt(at(10)).unwrap()),
+            true => {
+                let note = crate::command::journal::updates::tests::note();
+                manager.submit(command("first", note), at(10)).unwrap();
+            }
+        }
+        let running = manager.generations.current().unwrap().unwrap();
+        let snapshot = manager.snapshot_of(running).unwrap();
+        let publish = |snapshot: Snapshot| {
+            start_holds::published(&root, &snapshot);
+            live.publish(snapshot);
+            Ok::<(), CommandError>(())
+        };
+        let zones = manager.zones();
+        zones.replay_and_publish(snapshot, publish).unwrap();
         manager.zones().sign_by(Arc::new(clock));
         Server {
             manager,

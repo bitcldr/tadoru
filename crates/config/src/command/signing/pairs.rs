@@ -321,7 +321,7 @@ impl Locked<'_> {
 
     /// What the `zone.toml` `meta` of `files` says, or `None` where it does not read, which the check
     /// of the set refuses.
-    fn named_in(&self, files: &FileSet, meta: &Path) -> Option<Named> {
+    pub(super) fn named_in(&self, files: &FileSet, meta: &Path) -> Option<Named> {
         let text = std::str::from_utf8(&files.get(meta)?.0).ok()?;
         settings::zones::signing_in(text, &self.roots.config.path.join(meta)).ok()
     }

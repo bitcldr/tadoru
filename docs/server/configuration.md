@@ -4561,6 +4561,20 @@ key file for one takes the change. If a change is refused for this cause, start 
 and make the change again. If the change is refused again, the log of that start names the file to
 correct.
 
+A start looks at each name that the server served signed. If the files no longer have a signed zone there, or if
+the key file of the zone is not the one that signed last, the server holds the name. A held name answers
+SERVFAIL, because the parent can still have the DS record of the old key. Put back the files and the key
+file, and leave the name held until a later version can end the hold.
+
+If the key file is the right one and the table `[signing]` asks for another algorithm or another `split_keys`,
+the zone goes on with its last signed version. The log and `tadoru zone signing show` name the difference, with
+the warning `other_policy`. The server then makes no new signed version, so put the table back before the
+signatures end. You can put back these values and the denial in one change only while the zone serves a signed
+version with that denial and with the same records. If the records changed too, or if that version is gone, the
+zone answers SERVFAIL. Then put back the algorithm and `split_keys` alone, and the server signs the zone. If the
+key file is not there, the warning is `other_key_file`. The zone then goes on with its last signed version, if
+that version is there and has the same records. Put the key file back before the signatures end.
+
 You can turn off a signed zone with `enabled = false` at the top of its `zone.toml`. Every name of the
 zone then answers SERVFAIL at once, because a resolver that validates takes no unsigned answer. Each edit
 is taken with no signature while the zone is off. When you turn the zone on again, the server signs it.

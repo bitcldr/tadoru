@@ -2703,6 +2703,10 @@ impl crate::command::Locked<'_> {
         {
             return Err(self.hook_refusal(&problem));
         }
+        // An adoption and a first generation pass over the guard, and they serve inside this call.
+        if current.is_none() || matches!(command.payload, Payload::Adopt) {
+            self.hold_for_adoption(&files, current, UnixSeconds::new(now));
+        }
         self.left_copy_removed(&command.payload)?;
         // Before anything is staged: a start can finish what is staged, and the change then has its
         // values. A refusal from here on takes them away with the write of its state.

@@ -208,6 +208,14 @@ fn warning_words(code: &str, warning: &Value, answer: &Value) -> String {
             "old key files of the zone stay on the disk with no end: {}. No backup has them",
             answer.get("retired_keys").unwrap_or(&Value::Null)
         ),
+        "other_key_file" => String::from(
+            "the key file of the zone is not there or is not the one that signed last, so the server \
+             makes no new signed version. Put back that key file before the signatures end",
+        ),
+        "other_policy" => String::from(
+            "the table [signing] of the zone asks for other keys than its key file has, so the server \
+             makes no new signed version. Put the table back before the signatures end",
+        ),
         other => other.to_owned(),
     }
 }
