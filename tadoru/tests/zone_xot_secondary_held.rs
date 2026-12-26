@@ -457,11 +457,9 @@ fn two_nodes_through_relays_show_no_name_in_clear() {
         );
         Primary::start_in(dir)
     };
-    let (tls, quic) = (
-        TcpRelay::start(p.tls, None),
-        UdpRelay::start(p.quic, usize::MAX),
-    );
-    let traps = [Trap::udp(tls.port), Trap::tcp(quic.port)];
+    let (tls, udp) = Trap::udp(|| TcpRelay::start(p.tls, None));
+    let (quic, tcp) = Trap::tcp(|| UdpRelay::start(p.quic, usize::MAX));
+    let traps = [udp, tcp];
     let mut s = Secondary::new();
     s.zone(
         "lab-test",

@@ -115,8 +115,7 @@ fn a_catalog_over_tls_brings_its_members_over_tls() {
     let pin = s.pin();
     s.stop();
     let p = primary(&pinned(&pin));
-    let relay = TcpRelay::start(p.tls, None);
-    let trap = Trap::udp(relay.port);
+    let (relay, trap) = Trap::udp(|| TcpRelay::start(p.tls, None));
     let entry = format!("tls://127.0.0.1:{}", relay.port);
     s.zone("catalog", &consumer(&entry, &p));
     s.start(&[]);

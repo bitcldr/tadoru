@@ -673,18 +673,36 @@ pub enum Trap {
 }
 
 impl Trap {
-    /// A socket of UDP on the TCP port `port`.
-    pub fn udp(port: u16) -> Self {
-        let socket = std::net::UdpSocket::bind(("127.0.0.1", port)).expect("a trap of UDP");
-        socket.set_nonblocking(true).expect("no block");
-        Self::Udp(socket)
+    /// A relay of TCP that `start` gives, with a socket of UDP on its port.
+    pub fn udp(start: impl Fn() -> TcpRelay) -> (TcpRelay, Self) {
+        Self::beside(start, |relay| {
+            let socket = std::net::UdpSocket::bind(("127.0.0.1", relay.port))?;
+            socket.set_nonblocking(true)?;
+            Ok(Self::Udp(socket))
+        })
     }
 
-    /// A listener of TCP on the UDP port `port`.
-    pub fn tcp(port: u16) -> Self {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).expect("a trap of TCP");
-        listener.set_nonblocking(true).expect("no block");
-        Self::Tcp(listener)
+    /// A relay of UDP that `start` gives, with a listener of TCP on its port.
+    pub fn tcp(start: impl Fn() -> UdpRelay) -> (UdpRelay, Self) {
+        Self::beside(start, |relay| {
+            let listener = std::net::TcpListener::bind(("127.0.0.1", relay.port))?;
+            listener.set_nonblocking(true)?;
+            Ok(Self::Tcp(listener))
+        })
+    }
+
+    /// The system gives a relay a port that is free for its own protocol alone. Another test can hold
+    /// it for the other one, and then a new relay gets a new port.
+    fn beside<R>(start: impl Fn() -> R, trap: impl Fn(&R) -> std::io::Result<Self>) -> (R, Self) {
+        for _ in 0..50 {
+            let relay = start();
+            match trap(&relay) {
+                Ok(trap) => return (relay, trap),
+                Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {}
+                Err(error) => panic!("a trap: {error}"),
+            }
+        }
+        panic!("no port of loopback is free for both protocols");
     }
 
     /// Whether anything reached the trap.
