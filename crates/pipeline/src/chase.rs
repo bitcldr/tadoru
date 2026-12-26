@@ -11,6 +11,7 @@ use crate::stop::Clock;
 mod copy_tests;
 #[cfg(test)]
 mod holds_tests;
+pub(crate) mod parent;
 use crate::answer::{Answer, Cost};
 use crate::cached::{bypassed, from_cache};
 use crate::reply::Asked;
@@ -742,8 +743,9 @@ impl Forwarder {
         // question. Declared after `_ended`, so the flights are gone before a test hears that the
         // chase ended.
         let mut open: Vec<resolver::Answered<resolver::Heard>> = Vec::new();
+        let read_at = Instant::now();
         let system_time = std::time::SystemTime::now();
-        let wall = validator.wall(&request.question.name, system_time, Instant::now());
+        let wall = validator.wall(&request.question.name, system_time, read_at);
         let anchors = validator.anchors.load();
         // One reading of the list for the whole answer, as of the anchors.
         let negative = validator.negative.load_full();
@@ -772,6 +774,7 @@ impl Forwarder {
                     wall,
                     negative: &negative,
                     system_time,
+                    read_at,
                     support: validator.support,
                     failure_ttl: validator.failure_ttl,
                 };

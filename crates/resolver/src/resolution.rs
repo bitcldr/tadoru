@@ -945,6 +945,7 @@ mod dnssec_transports {
             wall: Wall::Checked(SerialTime::from_unix(u64::from(NOW))),
             negative: &negative,
             system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
+            read_at: std::time::Instant::now(),
             support: Support::default(),
             failure_ttl: Duration::from_secs(60),
             seen: None,

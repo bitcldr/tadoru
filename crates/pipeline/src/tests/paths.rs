@@ -265,6 +265,7 @@ async fn a_link_from_a_count_read_during_a_flush_is_not_stored() {
             let grounds = resolver::chain::Grounds {
                 fence: &resolver::chain::Fence::EMPTY,
                 seen: Some((service.flushes().seen(), service.flushes())),
+                decider: None,
             };
             let link = resolver::Link::Insecure(tadoru_core::Unsigned::Proved);
             let lives = Duration::from_secs(3600);

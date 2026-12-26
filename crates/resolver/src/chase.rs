@@ -68,12 +68,17 @@ pub struct Trust<'a> {
     pub chains: &'a dyn Fn(&Name<'_>) -> &'a Chain,
     /// The walk's cuts, with the DS evidence of each. `None` in the forwarding mode.
     pub cuts: Option<&'a Delegations>,
-    /// The time signatures are judged against.
+    /// The time signatures are judged against, as it was at `read_at`.
     pub wall: Wall,
     /// The negative trust anchors that stand.
     pub negative: &'a NegativeAnchors,
     /// The system time `wall` was read at, which the negative anchors end by.
     pub system_time: SystemTime,
+    /// The monotonic instant of that reading, or one before it. A step that runs later adds what
+    /// passed since, so no wait for a reply makes the life of a signature longer. The gap between
+    /// the two readings can only take a signature that much before its inception, and never makes a
+    /// life longer.
+    pub read_at: Instant,
     /// What this server takes as supported.
     pub support: Support,
     /// How long a Bogus link lives, 1 to 300 seconds.
@@ -109,7 +114,7 @@ pub struct Validator {
 
 impl Validator {
     /// The time the signatures of one answer to `name` are judged against, read once for the
-    /// answer.
+    /// answer. [`Trust::read_at`] says when.
     pub fn wall(&self, name: &Name<'_>, system_time: SystemTime, now: Instant) -> Wall {
         let clock = self.clock.clock(system_time, now);
         Wall::of(clock, system_time, grace_name(&self.grace_names, name))
@@ -189,6 +194,24 @@ pub struct Judged {
     /// clock the proof was checked against. `proof` holds none of these, and a denial leaves it
     /// empty. `None` for every other set.
     pub spans: Option<Arc<DenialSets>>,
+    /// What decided the state, where the chase says it ([`Chase::with_decider`]). `None` where no
+    /// zone did: a negative trust anchor, a clock or an anchor that judges nothing, or a zone that
+    /// this server holds.
+    pub by: Option<Box<DecidedBy>>,
+}
+
+/// What decided the state of a set or of a denial.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecidedBy {
+    /// The keys of this Secure zone, which checked the signatures.
+    Keys(Name<'static>),
+    /// The state of this zone, which holds the data and is not Secure, or owes a signature that the
+    /// reply lacks. A zone that inherited its state gives the zone above it that decided it.
+    /// `until` is when the proof of that state ends, also for a state that a chain store gave.
+    Zone {
+        name: Name<'static>,
+        until: Option<Instant>,
+    },
 }
 
 /// The sets a `Proven` or `OptOut` denial used, with their signatures, for `cache::Spans`. Only a
@@ -273,6 +296,10 @@ pub struct Chase {
     /// The proof that decides the item under judgement. It counts when `judge` stores the item.
     /// A Need before that drops it, so a chase that goes on counts each item once.
     tally: Option<Tally>,
+    /// What decided the item under judgement, which `judge_anew` takes.
+    by: Option<Box<DecidedBy>>,
+    /// Whether the chase says what decided each item ([`Chase::with_decider`]).
+    names_decider: bool,
     /// The local copy of the root that gave the reply under judgement, where one gave it.
     copy: Option<Arc<Installed>>,
     /// The first set that the root signs which failed from a copy, where one did.
@@ -335,7 +362,7 @@ impl Kept {
             zone,
             basis: Basis {
                 ends: Some(now),
-                fence: Fence::default(),
+                ..Basis::default()
             },
         }
     }
@@ -351,6 +378,8 @@ struct Basis {
     /// The epochs of the evidence, each read before that evidence was read. A zone proved from
     /// this state is not stored where a flush of one of those stores came since.
     fence: Fence,
+    /// The unsigned or failed zone above this one that decided the state, where the zone took it.
+    decider: Option<Arc<Name<'static>>>,
 }
 
 /// A zone just established.
@@ -373,6 +402,8 @@ struct Established {
     root_signed: bool,
     /// Whether the state is the failure of the keys of the zone, under DS evidence that passed.
     keys_failed: bool,
+    /// The zone that decided the state, where it is that of `parent` ([`Established::inherited`]).
+    decider: Option<Arc<Name<'static>>>,
 }
 
 impl Established {
@@ -386,6 +417,7 @@ impl Established {
             copy: None,
             root_signed: false,
             keys_failed: false,
+            decider: None,
         }
     }
 
@@ -393,7 +425,10 @@ impl Established {
     /// no zone. It rests on `fence`, the fence of what says so, and on no parent.
     fn across(fence: Fence) -> Self {
         Self {
-            above: Basis { ends: None, fence },
+            above: Basis {
+                fence,
+                ..Basis::default()
+            },
             ..Self::alone(Zone::Bogus(Fault::SignerOutside), None)
         }
     }
@@ -413,6 +448,15 @@ impl Established {
         self
     }
 
+    /// The state of `parent`, which `zone` takes because no chain goes on below it.
+    fn inherited(zone: Zone, lives: Option<Duration>, parent: Name<'static>, above: Basis) -> Self {
+        let decider = above.decider.clone();
+        Self {
+            decider: Some(decider.unwrap_or_else(|| Arc::new(parent.clone()))),
+            ..Self::under(zone, lives, parent, above)
+        }
+    }
+
     /// A state proved from `parent`, whose state the chase holds as `above`.
     fn under(zone: Zone, lives: Option<Duration>, parent: Name<'static>, above: Basis) -> Self {
         Self {
@@ -423,6 +467,7 @@ impl Established {
             copy: None,
             root_signed: false,
             keys_failed: false,
+            decider: None,
         }
     }
 
@@ -548,6 +593,8 @@ impl Chase {
             pending: None,
             budget: CryptoBudget::default(),
             tally: None,
+            by: None,
+            names_decider: false,
             copy: None,
             failed_copy: None,
             own_keys: None,
@@ -584,6 +631,20 @@ impl Chase {
     #[must_use]
     pub fn with_copy(self, copy: Option<Arc<Installed>>) -> Self {
         Self { copy, ..self }
+    }
+
+    /// The same chase, which also says what decided each item, in [`Judged::by`]. A chase for a
+    /// client has no use for it and does not pay for the names.
+    #[must_use]
+    pub fn with_decider(self) -> Self {
+        Self {
+            names_decider: true,
+            ..self
+        }
+    }
+
+    fn decided(&mut self, by: impl FnOnce() -> DecidedBy) {
+        self.by = self.names_decider.then(|| Box::new(by()));
     }
 
     /// The first set that the root signs which failed from a copy in this chase, where one did.
@@ -653,6 +714,11 @@ impl Chase {
 
     /// What the machine needs next: a question, or the verdict.
     pub fn next(&mut self, trust: &Trust<'_>, now: Instant) -> Chased {
+        let gone = now.saturating_duration_since(trust.read_at);
+        let trust = &Trust {
+            wall: trust.wall.after(trust.system_time, gone),
+            ..*trust
+        };
         let mut sets = Vec::with_capacity(self.items.len());
         for index in 0..self.items.len() {
             match self.judge(index, trust, now) {
@@ -803,6 +869,7 @@ impl Chase {
         let negative = trust.negative.covering(&owner, trust.system_time).cloned();
         let none = Evidence::default;
         let mut spans = None;
+        self.by = None;
         let (validation, ttl, proof) = if negative.is_some() {
             (Validation::Insecure(Unsigned::Operator), None, none())
         } else if trust.wall == Wall::Implausible {
@@ -850,6 +917,7 @@ impl Chase {
             negative,
             proof,
             spans,
+            by: self.by.take(),
         };
         self.judged[index] = Some((judged.clone(), now));
         Ok(judged)
@@ -880,21 +948,21 @@ impl Chase {
         let mut first = None;
         for signer in &signers {
             let state = self.judge_signed(set, signer, trust, now)?;
-            let tally = self.tally.take();
+            let (tally, by) = (self.tally.take(), self.by.take());
             if state.0 == Validation::Secure {
-                self.tally = tally;
+                (self.tally, self.by) = (tally, by);
                 return Ok(state);
             }
-            first.get_or_insert((state, tally));
+            first.get_or_insert((state, tally, by));
         }
-        let Some((state, tally)) = first else {
+        let Some((state, tally, by)) = first else {
             return Ok((
                 Validation::Bogus(Fault::RrsigsMissing),
                 None,
                 Evidence::default(),
             ));
         };
-        self.tally = tally;
+        (self.tally, self.by) = (tally, by);
         Ok(state)
     }
 
@@ -911,7 +979,7 @@ impl Chase {
         if !self.holds(signer, set, trust, now) {
             return Ok(alone(Validation::Bogus(Fault::SignerOutside)));
         }
-        let (keys, expires_at) = match self.establish(signer, trust, now)? {
+        let (keys, expires_at) = match self.deciding(signer, trust, now)? {
             Zone::Secure { keys, expires_at } => (keys, expires_at),
             Zone::Inside(_) => return Ok(alone(Validation::Bogus(Fault::SignerOutside))),
             other => return Ok(alone(unsigned_state(&other))),
@@ -940,6 +1008,9 @@ impl Chase {
                 Ok((checked, _, _, used)) => (checked, used),
                 Err(state) => return Ok(alone(state)),
             };
+            // The proof can be of a zone below the signer, and the keys of the signer decide the
+            // set.
+            self.decided(|| DecidedBy::Keys(signer.clone()));
             // The sets are NSEC and NSEC3 sets of the evidence, so `Evidence::new` takes them. An
             // empty proof here would send the answer with AD set and no proof, as before this rule.
             proof =
@@ -972,6 +1043,7 @@ impl Chase {
             && let Some(dname) = self.explaining(set)
         {
             let judged = self.judge(dname, trust, now)?;
+            self.by = judged.by;
             return Ok((judged.validation, judged.ttl));
         }
         let ds = set.rtype() == RecordType::DS;
@@ -1027,7 +1099,7 @@ impl Chase {
         };
         if let Some(soa) = soa.filter(|soa| at.is_subdomain_of(soa.name()) && inside(soa.name())) {
             let apex = soa.name().clone();
-            return Ok(self.establish_apex(&apex, trust, now)?.1.zone);
+            return self.deciding_above(&apex, trust, now);
         }
         let asked = match &self.speaker {
             Speaker::Zone(asked) => asked.clone(),
@@ -1036,20 +1108,24 @@ impl Chase {
                     Ok(found) => found?.ok_or(Need::Unresolvable)?,
                     Err(decided) => return decided,
                 };
-                return Ok(self.establish_apex(&apex, trust, now)?.1.zone);
+                return self.deciding_above(&apex, trust, now);
             }
         };
-        let (apex, Kept { zone: state, .. }) = self.establish_apex(&asked, trust, now)?;
+        let (apex, Kept { zone: state, basis }) = self.establish_apex(&asked, trust, now)?;
+        self.decided_by_state(&apex, &state, &basis, trust, now);
         if !matches!(state, Zone::Secure { .. }) || at == apex {
             return Ok(state);
         }
         let found = match local(self.soa_apex(&at)) {
             Ok(found) => found?,
-            Err(decided) => return decided,
+            Err(decided) => {
+                self.by = None;
+                return decided;
+            }
         };
         match found {
             Some(found) if found != apex && found.is_subdomain_of(&apex) => {
-                Ok(self.establish_apex(&found, trust, now)?.1.zone)
+                self.deciding_above(&found, trust, now)
             }
             _ => Ok(state),
         }
@@ -1162,7 +1238,7 @@ impl Chase {
         };
         let spans = trust
             .wall
-            .checked_seconds(trust.system_time)
+            .checked_seconds(trust.system_time + now.saturating_duration_since(trust.read_at))
             .map(|wall| DenialSets {
                 apex: keys.zone().clone(),
                 sets: used.into_iter().cloned().collect(),
@@ -1193,7 +1269,7 @@ impl Chase {
         {
             return Ok(Err(Validation::Bogus(Fault::SignerOutside)));
         }
-        let (keys, expires_at) = match self.establish(&zone, trust, now)? {
+        let (keys, expires_at) = match self.deciding(&zone, trust, now)? {
             Zone::Secure { keys, expires_at } => (keys, expires_at),
             Zone::Inside(_) => return Ok(Err(Validation::Bogus(Fault::SignerOutside))),
             other => return Ok(Err(unsigned_state(&other))),
@@ -1326,14 +1402,67 @@ impl Chase {
         }
     }
 
-    /// The state of one zone, by [`Chase::establish_kept`].
-    fn establish(
+    /// The state of the zone `signer`, by [`Chase::establish_kept`], which decides the item under
+    /// judgement: by its keys where it is Secure, and by its state else.
+    fn deciding(
         &mut self,
-        zone: &Name<'static>,
+        signer: &Name<'static>,
         trust: &Trust<'_>,
         now: Instant,
     ) -> Result<Zone, Need> {
-        self.establish_kept(zone, trust, now).map(|kept| kept.zone)
+        let Kept { zone, basis } = self.establish_kept(signer, trust, now)?;
+        match &zone {
+            Zone::Secure { .. } => self.decided(|| DecidedBy::Keys(signer.clone())),
+            _ => self.decided_by_state(signer, &zone, &basis, trust, now),
+        }
+        Ok(zone)
+    }
+
+    /// Say that the state `zone` of `name` decides the item under judgement. A state that `name`
+    /// inherited names the zone above it that decided it, and lives no longer than the proof there.
+    /// Where neither this chase nor the store knows that proof any more, nothing decides.
+    fn decided_by_state(
+        &mut self,
+        name: &Name<'static>,
+        zone: &Zone,
+        basis: &Basis,
+        trust: &Trust<'_>,
+        now: Instant,
+    ) {
+        self.by = None;
+        if !self.names_decider {
+            return;
+        }
+        let decided = match &basis.decider {
+            None => Some((name, basis.ends)),
+            Some(above) => self
+                .known(above, trust, now)
+                .filter(|(kept, _)| {
+                    kept.basis.decider.is_none()
+                        && unsigned_state(&kept.zone) == unsigned_state(zone)
+                })
+                .map(|(kept, _)| {
+                    let ends = basis.ends.into_iter().chain(kept.basis.ends);
+                    (above.as_ref(), ends.min())
+                }),
+        };
+        self.by = decided.map(|(name, until)| {
+            let name = name.clone();
+            Box::new(DecidedBy::Zone { name, until })
+        });
+    }
+
+    /// The state of the zone that holds `name`, by [`Chase::establish_apex`], which decides the item
+    /// under judgement.
+    fn deciding_above(
+        &mut self,
+        name: &Name<'static>,
+        trust: &Trust<'_>,
+        now: Instant,
+    ) -> Result<Zone, Need> {
+        let (name, Kept { zone, basis }) = self.establish_apex(name, trust, now)?;
+        self.decided_by_state(&name, &zone, &basis, trust, now);
+        Ok(zone)
     }
 
     /// Establish one zone by the five steps: the store, an anchor, the parent's evidence, the reply
@@ -1380,6 +1509,7 @@ impl Chase {
             copy,
             root_signed,
             keys_failed: _,
+            decider,
         } = match established {
             Err(Need::Local) => return Ok(Kept::unproved(Zone::Insecure(Unsigned::Operator), now)),
             other => other?,
@@ -1450,6 +1580,7 @@ impl Chase {
         let grounds = Grounds {
             fence: &fence,
             seen: trust.seen,
+            decider: decider.as_ref(),
         };
         // The link keeps the copy of the root that gave its evidence: the DS evidence of the cut, or
         // its own replies. The earliest, where two copies gave it, as the walk keeps it.
@@ -1499,6 +1630,7 @@ impl Chase {
                 basis: Basis {
                     ends: Some(now + lives),
                     fence,
+                    decider,
                 },
             },
         };
@@ -1591,14 +1723,7 @@ impl Chase {
         while let Some(name) = at {
             // A state this chase keeps has no lifetime of its own here, which is `failure_ttl`. One
             // that the store holds lives as long as its link. Both end by the proof above them.
-            let known = match self.zones.get(&name) {
-                Some(kept) => Some((kept.clone(), None)),
-                None => (trust.chains)(&name).get(&name, now).map(|proved| {
-                    let left = proved.expires_at().saturating_duration_since(now);
-                    (kept_of(&proved, trust), Some(left))
-                }),
-            };
-            match known {
+            match self.known(&name, trust, now) {
                 Some((
                     Kept {
                         zone: Zone::Inside(_),
@@ -1614,7 +1739,7 @@ impl Chase {
                     },
                     left,
                 )) => {
-                    return Some(Established::under(
+                    return Some(Established::inherited(
                         Zone::Insecure(reason),
                         left,
                         name,
@@ -1625,6 +1750,23 @@ impl Chase {
             }
         }
         None
+    }
+
+    /// The live state of `name` that this chase keeps, or that the store holds with what is left of
+    /// its life.
+    fn known(
+        &self,
+        name: &Name<'static>,
+        trust: &Trust<'_>,
+        now: Instant,
+    ) -> Option<(Kept, Option<Duration>)> {
+        match self.zones.get(name) {
+            Some(kept) => Some((kept.clone(), None)),
+            None => (trust.chains)(name).get(name, now).map(|proved| {
+                let left = proved.expires_at().saturating_duration_since(now);
+                (kept_of(&proved, trust), Some(left))
+            }),
+        }
     }
 
     fn by_evidence(
@@ -1669,10 +1811,9 @@ impl Chase {
                 Zone::Secure { .. } => (Zone::Bogus(Fault::SignerOutside), true),
                 other => (other, false),
             };
-            let established = Established::under(state, None, apex.clone(), kept.basis);
             return Ok(match failed {
-                true => established.signed_by(&apex),
-                false => established,
+                true => Established::under(state, None, apex.clone(), kept.basis).signed_by(&apex),
+                false => Established::inherited(state, None, apex, kept.basis),
             });
         };
         if let Some(fence) = self.crosses_a_cut(zone, &parent, trust, now) {
@@ -1684,7 +1825,7 @@ impl Chase {
             // No child hangs under a name that is no zone, but the Bogus rests on the state that
             // says so.
             Zone::Inside(_) => return Ok(Established::across(basis.fence)),
-            other => return Ok(Established::under(other, None, parent, basis)),
+            other => return Ok(Established::inherited(other, None, parent, basis)),
         };
         // A DS set of this zone in which no record has a supported algorithm and digest type makes
         // the zone Insecure once the keys of P check it (RFC 4035 section 5.2, RFC 6840 section
@@ -1799,10 +1940,9 @@ impl Chase {
                 Zone::Secure { .. } => (Zone::Bogus(Fault::RrsigsMissing), true),
                 other => (other, false),
             };
-            let established = Established::under(state, None, apex.clone(), basis);
             return Ok(match failed {
-                true => established.signed_by(&apex),
-                false => established,
+                true => Established::under(state, None, apex.clone(), basis).signed_by(&apex),
+                false => Established::inherited(state, None, apex, basis),
             });
         };
         if let Some(fence) = self.crosses_a_cut(zone, &parent, trust, now) {
@@ -1814,7 +1954,7 @@ impl Chase {
             // No child hangs under a name that is no zone, but the Bogus rests on the state that
             // says so.
             Zone::Inside(_) => return Ok(Established::across(basis.fence)),
-            other => return Ok(Established::under(other, None, parent, basis)),
+            other => return Ok(Established::inherited(other, None, parent, basis)),
         };
         let proved = |proof: Proof, parent: Name<'static>| -> Established {
             let (state, ttl) = match proof {
@@ -1983,6 +2123,7 @@ fn kept_of(proved: &Proved, trust: &Trust<'_>) -> Kept {
         basis: Basis {
             ends: Some(proved.expires_at()),
             fence: fence_of(proved.epoch()),
+            decider: proved.decider().cloned(),
         },
     }
 }

@@ -141,6 +141,7 @@ fn a_flush_between_the_check_and_the_write_stores_nothing() {
             let grounds = Grounds {
                 fence: &fence,
                 seen: (case == "count").then(|| (flushes.seen(), &flushes)),
+                decider: None,
             };
             std::thread::scope(|scope| {
                 let pause = pause::Pause::before_write(&store, &zone);
@@ -245,6 +246,7 @@ fn an_epoch_read_while_a_flush_runs_holds_nothing() {
             let grounds = Grounds {
                 fence: &fence,
                 seen: None,
+                decider: None,
             };
             let written = store.insert(zone.clone(), insecure(), HOUR, Above::Anchor, grounds, now);
             assert!(!written, "{count}: the write while the flushes run");
@@ -258,6 +260,7 @@ fn an_epoch_read_while_a_flush_runs_holds_nothing() {
         let grounds = Grounds {
             fence: &fence,
             seen: None,
+            decider: None,
         };
         assert!(
             store.insert(zone.clone(), insecure(), HOUR, Above::Anchor, grounds, now),
@@ -306,6 +309,7 @@ fn a_flush_of_every_store_fences_a_parent_of_a_store_not_reached_yet() {
         let grounds = Grounds {
             fence: &fence,
             seen: None,
+            decider: None,
         };
         let under = Above::Held(&parent, &held);
         let written = first.insert(child.clone(), insecure(), HOUR, under, grounds, now);
@@ -325,6 +329,7 @@ fn a_flush_of_every_store_fences_a_parent_of_a_store_not_reached_yet() {
     let grounds = Grounds {
         fence: &fence,
         seen: None,
+        decider: None,
     };
     let under = Above::Held(&parent, &held);
     assert!(

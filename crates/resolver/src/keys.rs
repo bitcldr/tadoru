@@ -64,7 +64,7 @@ impl Support {
     /// where that is unsupported, and its digest type otherwise. Such a set leaves its zone
     /// Insecure, whatever the DNSKEY set holds (RFC 4035 section 5.2, RFC 6840 section 5.2). `None`
     /// where one record can name a key, and for a set that holds no DS record.
-    pub(crate) fn unsupported_ds(self, ds: &RecordSet) -> Option<UnsupportedWhy> {
+    pub fn unsupported_ds(self, ds: &RecordSet) -> Option<UnsupportedWhy> {
         let mut records = ds.rdata().iter().filter_map(|rdata| match rdata {
             RData::Ds(ds) => Some(ds),
             _ => None,

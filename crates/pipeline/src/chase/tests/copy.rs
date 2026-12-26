@@ -422,16 +422,11 @@ async fn a_walk_that_waits_on_a_flight_of_a_chase_of_the_pipeline_hears_the_tag(
     assert_eq!(answer.validation(), Validation::Secure);
 }
 
-/// A chase of a forwarded answer whose chain question `com DS` reads a copy with a broken signature
-/// over the DS set of `com` withdraws that copy through the walk of the root, which read it. The
-/// answer stays Bogus, because the chase of a forward asks nothing again. The withdraw flushes the
-/// chain store of the forward too, so the next name under `com` rebuilds its chain from the root
-/// server, and is Secure. Breaks: withdraw nothing from the chase of the pipeline. Flush the chain
-/// store of the walk of the root alone.
-#[tokio::test]
-async fn a_chase_of_a_forwarded_answer_withdraws_a_copy_whose_ds_set_fails() {
-    let broken = |records: Vec<Record<'static>>| {
-        let broken = records.into_iter().map(|record| match &record.rdata {
+/// `records` with each signature over a DS set broken.
+fn broken_ds(records: Vec<Record<'static>>) -> Vec<Record<'static>> {
+    records
+        .into_iter()
+        .map(|record| match &record.rdata {
             RData::Rrsig(rrsig) if rrsig.type_covered() == RecordType::DS => {
                 let mut signature = rrsig.signature().to_vec();
                 signature[0] ^= 0xff;
@@ -449,10 +444,19 @@ async fn a_chase_of_a_forwarded_answer_withdraws_a_copy_whose_ds_set_fails() {
                 Record { rdata, ..record }
             }
             _ => record,
-        });
-        broken.collect()
-    };
-    let scratch = Scratch::copied(false, broken).await;
+        })
+        .collect()
+}
+
+/// A chase of a forwarded answer whose chain question `com DS` reads a copy with a broken signature
+/// over the DS set of `com` withdraws that copy through the walk of the root, which read it. The
+/// answer stays Bogus, because the chase of a forward asks nothing again. The withdraw flushes the
+/// chain store of the forward too, so the next name under `com` rebuilds its chain from the root
+/// server, and is Secure. Breaks: withdraw nothing from the chase of the pipeline. Flush the chain
+/// store of the walk of the root alone.
+#[tokio::test]
+async fn a_chase_of_a_forwarded_answer_withdraws_a_copy_whose_ds_set_fails() {
+    let scratch = Scratch::copied(false, broken_ds).await;
     let mut withdraws = scratch.slot.withdraws();
     let answer = crate::tests::answer_inside(&scratch.service, &www_com()).await;
     assert!(matches!(answer.validation(), Validation::Bogus(_)));
@@ -464,6 +468,27 @@ async fn a_chase_of_a_forwarded_answer_withdraws_a_copy_whose_ds_set_fails() {
 
     let next = crate::tests::answer_inside(&scratch.service, &query_of("ftp.com")).await;
     assert_eq!(next.validation(), Validation::Secure);
+    assert_eq!(scratch.root.heard("com.", RecordType::DS), 1);
+}
+
+/// The question for the DS set of a zone is work of the server, and it withdraws a copy whose DS set
+/// fails, as the question of a client does: such a copy is wrong for every client. The next question
+/// goes to the root server and gives the set. Break: the chase of that question withdraws nothing.
+#[tokio::test]
+async fn a_question_for_a_ds_set_withdraws_a_copy_that_fails() {
+    let scratch = Scratch::copied(false, broken_ds).await;
+    let com = name("com");
+    let deadline = || tokio::time::Instant::now() + Duration::from_secs(5);
+    let first = scratch.service.parent_ds(&com, deadline()).await;
+    assert!(matches!(
+        first.unwrap_err(),
+        crate::ParentUnknown::State(Validation::Bogus(_))
+    ));
+    let report = scratch.slot.report(std::time::SystemTime::now(), None);
+    let withdrawn = report.withdrawn.expect("the question withdrew the copy");
+    assert_eq!(withdrawn.detail(), "com. DS failed validation: signature");
+    let next = scratch.service.parent_ds(&com, deadline()).await.unwrap();
+    assert!(matches!(next.answer, crate::ParentAnswer::Ds(_)));
     assert_eq!(scratch.root.heard("com.", RecordType::DS), 1);
 }
 

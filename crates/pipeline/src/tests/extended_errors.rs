@@ -773,6 +773,7 @@ fn a_secure_yxdomain_sets_ad_and_a_servfail_does_not() {
 fn proved_set(state: tadoru_core::Validation) -> resolver::Judged {
     let nsec = RecordSet::new(vec![wildcard_proof()]).expect("a set");
     resolver::Judged {
+        by: None,
         owner: Name::from_text("www.example").expect("a name"),
         class: Class::IN,
         rtype: Some(RecordType::A),
@@ -878,6 +879,7 @@ async fn a_verdict_the_gate_did_not_act_on_says_nothing_of_the_clock() {
     answer.source = Source::Forwarded;
     answer.authoritative = false;
     let judged = |state| resolver::Judged {
+        by: None,
         owner: Name::from_text("www.example").expect("a name"),
         class: Class::IN,
         rtype: Some(RecordType::A),
@@ -1029,6 +1031,7 @@ fn a_resolution_names_the_anchor_it_passed_once() {
     ]);
     let entry = standing("example", None);
     let set = |validation, negative: Option<tadoru_core::NegativeAnchor>| resolver::Judged {
+        by: None,
         owner: Name::from_text("www.example").unwrap(),
         class: Class::IN,
         rtype: Some(RecordType::A),

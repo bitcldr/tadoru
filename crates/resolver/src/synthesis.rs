@@ -1252,6 +1252,7 @@ mod tests {
         use crate::chase::{DenialSets, Judged};
 
         let judged = |validation: Validation, spans: Option<Arc<DenialSets>>| Judged {
+            by: None,
             owner: name("nope.example.com"),
             class: Class::IN,
             rtype: None,

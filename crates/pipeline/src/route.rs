@@ -2,6 +2,7 @@
 //! route that reads the answer of another.
 
 use crate::answer::{Answer, Note, WalkedChain};
+use crate::chase::parent::ParentUnknown;
 use crate::chase::{
     AliasExit, ChaseState, LeadsTo, Rewrites, alias_step, alias_target, chain_failure,
     dname_rewrites, held_within, joined_chain, joined_path, joined_upstream, kept_before,
@@ -892,8 +893,9 @@ enum Asks {
     Upstreams(Vec<Upstream>),
     /// The walk from the root.
     Root,
-    /// The walk of a stub, with the route of each of its servers named outside it.
-    Stub(Vec<(Name<'static>, ServerMark)>),
+    /// The walk of a stub, with the route of each of its servers named outside it, and whether the
+    /// servers that it learned expired.
+    Stub(Vec<(Name<'static>, ServerMark)>, bool),
 }
 
 /// The route of one server of a stub named outside it ([`Policy::server_mark`]).
@@ -1683,14 +1685,48 @@ impl Policy {
             .validator
             .as_ref()
             .or(self.settings.dnssec.as_ref())?;
-        let trust = ProbeTrust {
+        let trust = self.trust_in(forwarder, validator, &question.name, clock);
+        Some((forwarder, validator, trust))
+    }
+
+    /// The route of `question`, the DS question of a zone, with the validator that judges its reply
+    /// and what the answer rests on, as [`Policy::probed_route`] gives them for a probe
+    /// ([`DnsService::parent_ds`]). It is the route of a chain question, so the DS question at the
+    /// suffix of a `[[forward]]` goes to the route above it.
+    pub(crate) fn parent_route(
+        &self,
+        question: &Question<'_>,
+        clock: &Clock,
+    ) -> Result<(&Arc<Forwarder>, &Arc<resolver::Validator>, ProbeTrust), ParentUnknown> {
+        let forwarder = match self.chain_route(question, clock) {
+            ChainRoute::Ask(forwarder) => forwarder,
+            ChainRoute::Local => return Err(ParentUnknown::Local),
+            ChainRoute::Unreachable => return Err(ParentUnknown::NoRoute),
+        };
+        let validator = forwarder
+            .validator
+            .as_ref()
+            .or(self.settings.dnssec.as_ref())
+            .ok_or(ParentUnknown::ValidationOff)?;
+        let trust = self.trust_in(forwarder, validator, &question.name, clock);
+        Ok((forwarder, validator, trust))
+    }
+
+    /// What a judgement at `name` rests on, where `forwarder` is asked and `validator` judges.
+    fn trust_in(
+        &self,
+        forwarder: &Forwarder,
+        validator: &resolver::Validator,
+        name: &Name<'_>,
+        clock: &Clock,
+    ) -> ProbeTrust {
+        ProbeTrust {
             data: self.route_mark(forwarder, clock),
             judge: Arc::clone(&validator.chain),
             anchors: Arc::clone(&validator.anchors),
             changes: validator.anchors.changes(),
-            chain: self.chain_marks(&question.name, clock),
-        };
-        Some((forwarder, validator, trust))
+            chain: self.chain_marks(name, clock),
+        }
     }
 
     /// What the probe reads of `forwarder`: where it is, how it asks, with the route of each server
@@ -1717,6 +1753,7 @@ impl Policy {
                         .into_iter()
                         .map(|(_, server, mark)| (server, mark))
                         .collect(),
+                    walk.is_expired(),
                 )
             }
             None => Asks::Upstreams(forwarder.upstreams.clone()),

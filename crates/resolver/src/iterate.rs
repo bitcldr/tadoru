@@ -380,6 +380,8 @@ struct Judging {
     /// Read once for the answer, so every signature of it is judged against one moment.
     wall: Wall,
     system_time: std::time::SystemTime,
+    /// The monotonic instant before that reading.
+    read_at: StdInstant,
     validator: Arc<Validator>,
     /// The state of each set judged so far, in the order the walk took them.
     sets: Vec<Judged>,
@@ -405,11 +407,13 @@ struct Judging {
 impl Judging {
     /// The judging of one answer to `name`, with the wall clock read once for it.
     fn new(validator: &Arc<Validator>, name: &Name<'_>, seen: Option<tadoru_core::Seen>) -> Self {
+        let read_at = StdInstant::now();
         let system_time = std::time::SystemTime::now();
         Self {
             seen,
-            wall: validator.wall(name, system_time, StdInstant::now()),
+            wall: validator.wall(name, system_time, read_at),
             system_time,
+            read_at,
             epoch: validator.chain.epoch(),
             validator: Arc::clone(validator),
             sets: Vec::new(),
@@ -3055,6 +3059,7 @@ impl Iteration {
             let delegations = Arc::clone(&self.delegations);
             let flushes = self.flushes.clone();
             let (wall, system_time, seen) = (judging.wall, judging.system_time, judging.seen);
+            let read_at = judging.read_at;
             chase.next_blocking(deadline, move |chase| {
                 let chains = |_: &Name<'_>| &*validator.chain;
                 let trust = Trust {
@@ -3064,6 +3069,7 @@ impl Iteration {
                     wall,
                     negative: &negative,
                     system_time,
+                    read_at,
                     support: validator.support,
                     failure_ttl: validator.failure_ttl,
                     // A link this resolution proves is dropped where a flush ran since it started,

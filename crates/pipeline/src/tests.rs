@@ -2827,6 +2827,7 @@ mod forward_replies;
 mod races;
 
 /// Flushes and probes, the flights of a chase, and the path and the upstream of a row.
+mod parent_ds;
 mod paths;
 
 /// Spans, the probe of a route, the root keys, wildcard proofs and the clock gate.

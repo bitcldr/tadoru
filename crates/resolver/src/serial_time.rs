@@ -31,6 +31,11 @@ impl SerialTime {
         Self(seconds as u32)
     }
 
+    /// The time `seconds` later.
+    pub const fn after(self, seconds: u64) -> Self {
+        Self(self.0.wrapping_add(seconds as u32))
+    }
+
     /// The serial order of the two times. `None` where the two are exactly 2 to the power 31 apart,
     /// which RFC 1982 leaves undefined. A caller that needs an order there has none, and a check of
     /// a signature at that distance fails.

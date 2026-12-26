@@ -94,6 +94,7 @@ pub struct Proved {
     expires_at: Instant,
     epoch: Epoch,
     copy: Option<CopyGeneration>,
+    decider: Option<Arc<Name<'static>>>,
 }
 
 impl Proved {
@@ -116,6 +117,12 @@ impl Proved {
     /// keys of the root, or the DS evidence of a zone. `None` where servers gave all of it.
     pub fn copy(&self) -> Option<CopyGeneration> {
         self.copy
+    }
+
+    /// The unsigned or failed zone above this one that decided the state, where nothing about the
+    /// zone of the link itself was proved.
+    pub fn decider(&self) -> Option<&Arc<Name<'static>>> {
+        self.decider.as_ref()
     }
 }
 
@@ -194,6 +201,9 @@ impl Fence {
 pub struct Grounds<'a> {
     pub fence: &'a Fence,
     pub seen: Option<(Seen, &'a tadoru_core::Flushes)>,
+    /// The zone above that decided the state ([`Proved::decider`]), which the store keeps with the
+    /// link.
+    pub decider: Option<&'a Arc<Name<'static>>>,
 }
 
 impl Grounds<'static> {
@@ -201,6 +211,7 @@ impl Grounds<'static> {
     pub const NONE: Self = Self {
         fence: &Fence::EMPTY,
         seen: None,
+        decider: None,
     };
 }
 
@@ -682,7 +693,8 @@ impl Chain {
         if !(own.holds() && read.is_none_or(|read| read.holds()) && grounds.holds()) {
             return false;
         }
-        shard.put(apex, link, copy, expires_at, now, tick)
+        let from = (copy, grounds.decider.cloned());
+        shard.put(apex, link, from, expires_at, now, tick)
     }
 
     /// The live link at `apex`, where the store holds one, with the epoch of the store read before
@@ -875,6 +887,8 @@ struct Held {
     expires_at: Instant,
     /// The generation of the local copy of the root whose evidence proved or failed the link.
     copy: Option<CopyGeneration>,
+    /// [`Proved::decider`].
+    decider: Option<Arc<Name<'static>>>,
     slot: usize,
     /// What this entry accounts for, so replacing it gives back the right number.
     bytes: usize,
@@ -917,22 +931,29 @@ impl Shard {
             expires_at: held.expires_at,
             epoch,
             copy: held.copy,
+            decider: held.decider.clone(),
         })
     }
 
-    /// Store `link`, with the generation of the copy of the root that gave its evidence.
+    /// Store `link`, with the generation of the copy of the root that gave its evidence, and the
+    /// zone above that decided its state.
     fn put(
         &mut self,
         apex: Name<'static>,
         link: Link,
-        copy: Option<CopyGeneration>,
+        (copy, decider): (Option<CopyGeneration>, Option<Arc<Name<'static>>>),
         expires_at: Instant,
         now: Instant,
         tick: u64,
     ) -> bool {
         // The key and the link each sit in an allocation of their own, with the two counts of an
-        // `Arc`. The map and the sample list share the key, and their slots are in the tables.
+        // `Arc`. The map and the sample list share the key, and their slots are in the tables. The
+        // name of the decider counts whole here, although links can share it.
+        let decider_bytes = decider.as_ref().map_or(0, |decider| {
+            decider.wire_len() + size_of::<Name<'static>>() + 2 * size_of::<usize>()
+        });
         let bytes = link.heap_size()
+            + decider_bytes
             + apex.wire_len()
             + size_of::<Link>()
             + size_of::<Name<'static>>()
@@ -949,6 +970,7 @@ impl Shard {
                 self.bytes = self.bytes - held.bytes + bytes;
                 held.link = Arc::new(link);
                 held.copy = copy;
+                held.decider = decider;
                 held.expires_at = expires_at;
                 held.bytes = bytes;
                 held.used.store(tick, Ordering::Relaxed);
@@ -963,6 +985,7 @@ impl Shard {
                         link: Arc::new(link),
                         expires_at,
                         copy,
+                        decider,
                         slot,
                         bytes,
                         used: AtomicU64::new(tick),

@@ -1597,6 +1597,7 @@ fn only_a_bogus_set_of_the_answer_from_the_copy_asks_again() {
     use crate::chase::Judged;
     use tadoru_core::Fault;
     let judged = |owner: &str, validation| Judged {
+        by: None,
         owner: name(owner),
         class: Class::IN,
         rtype: Some(RecordType::A),

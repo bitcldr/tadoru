@@ -199,6 +199,7 @@ impl World {
             wall: self.wall,
             negative: &self.negative,
             system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
+            read_at: std::time::Instant::now(),
             support: Support::default(),
             failure_ttl: Duration::from_secs(60),
             seen: None,
@@ -250,6 +251,7 @@ impl World {
             wall: self.wall,
             negative: &self.negative,
             system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
+            read_at: std::time::Instant::now(),
             support: Support::default(),
             failure_ttl: Duration::from_secs(60),
             seen: None,
@@ -297,6 +299,7 @@ impl World {
             wall,
             negative: &self.negative,
             system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
+            read_at: std::time::Instant::now(),
             support: Support::default(),
             failure_ttl: Duration::from_secs(60),
             seen: None,
@@ -1048,6 +1051,7 @@ fn a_flush_since_the_start_keeps_the_links_out() {
         wall: world.wall,
         negative: &world.negative,
         system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
+        read_at: std::time::Instant::now(),
         support: Support::default(),
         failure_ttl: Duration::from_secs(60),
         seen: Some((seen, &flushes)),
@@ -2865,6 +2869,7 @@ fn the_question_budget_holds() {
         wall: world.wall,
         negative: &world.negative,
         system_time: UNIX_EPOCH + Duration::from_secs(u64::from(NOW)),
+        read_at: std::time::Instant::now(),
         support: Support::default(),
         failure_ttl: Duration::from_secs(60),
         seen: None,
@@ -3487,4 +3492,239 @@ async fn a_late_step_leaves_a_spent_budget() {
     let budget = (*late).into_budget();
     assert_eq!(budget.stopped(), Some(tadoru_core::CryptoLimit::Calls));
     assert_eq!(budget.calls(), 0);
+}
+
+/// Each state names what decided it: the keys that checked a set or a denial, and an unsigned zone
+/// with the end of its proof, also where the chain store gave that zone. A local zone and a negative
+/// trust anchor name none. Breaks: the zone of the first signer kept for a second one, and the end
+/// left out for a stored zone.
+#[test]
+fn each_state_names_what_decided_it() {
+    let keys = |apex: &str| Some(DecidedBy::Keys(name(apex)));
+    let mut world = World::new();
+    let by = |world: &World, reply: &Message<'static>| {
+        let chase = Chase::new(reply, &reply.questions[0], Speaker::Resolver);
+        match world.run(&mut chase.with_decider(), None).0 {
+            Chased::Done(verdict) => verdict.sets[0].by.as_deref().cloned(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let signed = www(&world);
+    assert_eq!(by(&world, &signed), keys("example"));
+
+    let mut twice = signed.clone();
+    let mut outside = world.root.sign(vec![a("www.example")]).split_off(1);
+    outside.append(&mut twice.answers.split_off(1));
+    twice.answers.append(&mut outside);
+    assert_eq!(by(&world, &twice), keys("example"));
+
+    let mut authority = world.example.sign(vec![soa("example")]);
+    let types = [RecordType::NS, RecordType::RRSIG, RecordType::NSEC];
+    let cut = nsec("sub.example", "example", &types);
+    authority.extend(world.example.sign(vec![cut]));
+    let denial = message(
+        "sub.example",
+        RecordType::DS,
+        Rcode::NOERROR,
+        vec![],
+        authority,
+    );
+    assert_eq!(by(&world, &denial), keys("example"));
+
+    let mut authority = world.root.sign(vec![soa(".")]);
+    let cut = nsec("example", ".", &types);
+    authority.extend(world.root.sign(vec![cut]));
+    let none = message("example", RecordType::DS, Rcode::NOERROR, vec![], authority);
+    world.reply("example", RecordType::DS, none);
+    world.chain = Chain::default();
+    let found = message(
+        "www.example",
+        RecordType::SOA,
+        Rcode::NOERROR,
+        vec![],
+        vec![soa("example")],
+    );
+    world.reply("www.example", RecordType::SOA, found);
+    let bare = message(
+        "www.example",
+        RecordType::A,
+        Rcode::NOERROR,
+        vec![a("www.example")],
+        vec![],
+    );
+    let first = by(&world, &bare);
+    assert!(
+        matches!(&first, Some(DecidedBy::Zone { name: zone, until: Some(until) })
+            if *zone == name("example") && *until > Instant::now()),
+        "{first:?}"
+    );
+    world.replies.remove(&(name("example"), RecordType::DS));
+    assert_eq!(by(&world, &bare), first, "the stored zone");
+
+    world.chain = Chain::default();
+    world.local = Some(name("example"));
+    assert_eq!(by(&world, &bare), None);
+}
+
+/// A zone that inherited its state gives the zone above it that decided it, and the end of the proof
+/// there: with an empty store, with the zone above in the store, and with both links in it. Where
+/// the store lost that zone, nothing decided, also where a zone above that one has the same state.
+/// The same for a set under a DNAME of the zone. Breaks: the zone itself named, the decider not kept
+/// with the link, and the nearest known zone above named where the decider is not known.
+#[test]
+fn an_inherited_state_names_the_zone_that_decided_it() {
+    let mut world = World::new();
+    let sub = Signed::new("sub.example");
+    let types = [RecordType::NS, RecordType::RRSIG, RecordType::NSEC];
+    let mut authority = world.root.sign(vec![soa(".")]);
+    authority.extend(world.root.sign(vec![nsec("example", ".", &types)]));
+    let none = message("example", RecordType::DS, Rcode::NOERROR, vec![], authority);
+    world.reply("example", RecordType::DS, none);
+    let bare = vec![soa("example")];
+    let none = message("sub.example", RecordType::DS, Rcode::NOERROR, vec![], bare);
+    world.reply("sub.example", RecordType::DS, none);
+    let set = |owner: &str, record| {
+        let answers = sub.sign(vec![record]);
+        message(owner, RecordType::A, Rcode::NOERROR, answers, vec![])
+    };
+    let mut alias = set("a.d.sub.example", dname("d.sub.example", "t.example"));
+    alias
+        .answers
+        .push(record("a.d.sub.example", RData::Cname(name("a.t.example"))));
+    alias.questions[0].qtype = RecordType::CNAME;
+    let by = |world: &World, reply: &Message<'static>| {
+        let chase = Chase::new(reply, &reply.questions[0], Speaker::Resolver);
+        match world.run(&mut chase.with_decider(), None).0 {
+            Chased::Done(verdict) => {
+                let state = Validation::Insecure(Unsigned::Proved);
+                assert!(verdict.sets.iter().all(|set| set.validation == state));
+                let sets = verdict.sets.iter();
+                sets.map(|set| set.by.as_deref().cloned()).collect()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let decided = |by: &Vec<Option<DecidedBy>>| {
+        let ends = |by: &Option<DecidedBy>| match by {
+            Some(DecidedBy::Zone { name: zone, until }) if *zone == name("example") => *until,
+            other => panic!("{other:?}"),
+        };
+        by.iter().map(ends).collect::<Vec<_>>()
+    };
+    let www = set("www.sub.example", a("www.sub.example"));
+    let cold: Vec<_> = by(&world, &www);
+    let end = |world: &World, apex: &str| {
+        let link = world.chain.get(&name(apex), Instant::now());
+        link.map(|link| link.expires_at())
+    };
+    assert_eq!(decided(&cold), [end(&world, "sub.example")]);
+    assert_eq!(by(&world, &www), cold, "both links in the store");
+    assert_eq!(
+        decided(&by(&world, &alias)),
+        [end(&world, "sub.example"); 2]
+    );
+
+    world.chain = Chain::default();
+    let owner = "www.example";
+    let found = message(
+        owner,
+        RecordType::SOA,
+        Rcode::NOERROR,
+        vec![],
+        vec![soa("example")],
+    );
+    world.reply(owner, RecordType::SOA, found);
+    let direct = message(
+        "www.example",
+        RecordType::A,
+        Rcode::NOERROR,
+        vec![],
+        vec![soa("example")],
+    );
+    let _: Vec<Option<DecidedBy>> = by(&world, &direct);
+    assert!(end(&world, "example").is_some() && end(&world, "sub.example").is_none());
+    decided(&by(&world, &www));
+
+    let above = Arc::new(name("example"));
+    let grounds = Grounds {
+        decider: Some(&above),
+        ..Grounds::NONE
+    };
+    let link = || Link::Insecure(Unsigned::Proved);
+    let now = Instant::now();
+    for root in [false, true] {
+        world.chain = Chain::default();
+        let store = &world.chain;
+        if root {
+            let above = (Above::Anchor, Grounds::NONE);
+            assert!(store.insert(Name::root(), link(), HOUR, above.0, above.1, now));
+        }
+        let apex = name("sub.example");
+        assert!(store.insert(apex, link(), HOUR, Above::Anchor, grounds, now));
+        assert_eq!(by(&world, &www), [None], "{root}");
+    }
+}
+
+/// The life of a signature counts from the reading of the wall clock, however late the step that
+/// checks it: the link of a denial, and the TTL of a set, both with a signature that ends 10 seconds
+/// after that reading. A step past that end finds it expired. Break: the time left at the reading
+/// counted from the step.
+#[test]
+fn a_late_step_gives_a_signature_no_longer_life() {
+    let at = Instant::now();
+    let window = (NOW - 3_600, NOW + 10);
+    let late = |world: &World, reply: &Message<'static>, wait: u64| {
+        let lookup = |_: &Name<'_>| &world.chain;
+        let trust = Trust {
+            read_at: at,
+            ..world.trust(&lookup, world.wall)
+        };
+        let mut chase = Chase::new(reply, &reply.questions[0], Speaker::Resolver);
+        let first = chase.next(&trust, at);
+        let Chased::Ask(asked) = first else {
+            panic!("{first:?}");
+        };
+        chase.hear(
+            &asked,
+            world.replies.get(&(asked.name.clone(), asked.qtype)),
+            None,
+        );
+        let now = at + Duration::from_secs(wait);
+        match world.drive(&mut chase, &trust, now, |_| None, |_| {}) {
+            Chased::Done(verdict) => (verdict.sets[0].validation, verdict.sets[0].ttl),
+            other => panic!("{other:?}"),
+        }
+    };
+    let expired = Validation::Bogus(Fault::Expired);
+    for (wait, left) in [(0, Some(10)), (6, Some(4)), (11, None)] {
+        let mut world = World::new();
+        let short = world.example.sign_within(vec![a("www.example")], window);
+        let reply = message("www.example", RecordType::A, Rcode::NOERROR, short, vec![]);
+        let (state, ttl) = late(&world, &reply, wait);
+        assert_eq!(
+            state,
+            left.map_or(expired, |_| Validation::Secure),
+            "{wait}"
+        );
+        assert_eq!(ttl.map(Ttl::seconds), left, "{wait}");
+
+        let types = [RecordType::NS, RecordType::RRSIG, RecordType::NSEC];
+        let mut authority = world.root.sign(vec![soa(".")]);
+        let cut = Record {
+            ttl: Ttl::new(3_600).unwrap(),
+            ..nsec("example", ".", &types)
+        };
+        authority.extend(world.root.sign_within(vec![cut], window));
+        let none = message("example", RecordType::DS, Rcode::NOERROR, vec![], authority);
+        world.reply("example", RecordType::DS, none);
+        world.chain = Chain::default();
+        let (state, _) = late(&world, &www(&world), wait);
+        let unsigned = Validation::Insecure(Unsigned::Proved);
+        assert_eq!(state, left.map_or(expired, |_| unsigned), "{wait}");
+        let link = world.chain.get(&name("example"), at);
+        let ends = link
+            .filter(|_| left.is_some())
+            .map(|link| link.expires_at());
+        assert_eq!(ends, left.map(|_| at + Duration::from_secs(10)), "{wait}");
+    }
 }

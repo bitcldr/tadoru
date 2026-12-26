@@ -348,6 +348,7 @@ async fn the_link_of_a_key_set_ends_with_its_answer() {
         wall: judging.wall,
         negative: &negative,
         system_time: judging.system_time,
+        read_at: judging.read_at,
         support: validator.support,
         failure_ttl: validator.failure_ttl,
         seen: None,

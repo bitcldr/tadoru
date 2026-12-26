@@ -716,8 +716,9 @@ impl Iteration {
         deadline: Deadline,
     ) -> (Chase, Result<RootVerdict, PrimingError>) {
         let root = Name::root();
+        let read_at = Instant::now();
         let system_time = std::time::SystemTime::now();
-        let wall = validator.wall(&root, system_time, Instant::now());
+        let wall = validator.wall(&root, system_time, read_at);
         let anchors = validator.anchors.load();
         let negative = validator.negative.load_full();
         let scratch = Arc::new(Chain::default());
@@ -742,6 +743,7 @@ impl Iteration {
                         wall,
                         negative: &negative,
                         system_time,
+                        read_at,
                         support: validator.support,
                         failure_ttl: validator.failure_ttl,
                         // The chase of a priming reply keeps its links in a store of its own,

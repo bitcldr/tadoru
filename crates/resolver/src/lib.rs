@@ -97,8 +97,8 @@ pub use cacheable::{Cacheable, cacheable};
 pub use case::CaseMarks;
 pub use chain::{Above, Chain, ChainReply, Epoch, Heard, KeptBytes, Link, Proved, ReplyBound};
 pub use chase::{
-    Chase, Chased, CopyFailure, DenialSets, Judged, MOST_QUESTIONS, Share, Speaker, Trust,
-    Validator, Verdict,
+    Chase, Chased, CopyFailure, DecidedBy, DenialSets, Judged, MOST_QUESTIONS, Share, Speaker,
+    Trust, Validator, Verdict,
 };
 pub use check_soa::{CheckFailed, Checked};
 pub use client::{Ask, Encrypted, Exchange, UpstreamClient};

@@ -1240,6 +1240,7 @@ fn an_answer_refuses_a_second_copy_of_a_set() {
         wall: Wall::Implausible,
         epoch: crate::chain::Chain::default().epoch(),
         system_time: std::time::SystemTime::now(),
+        read_at: std::time::Instant::now(),
         validator: validator(crate::anchors::TrustAnchors::built_in(
             std::time::SystemTime::now(),
         )),

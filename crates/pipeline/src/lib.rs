@@ -89,6 +89,7 @@ pub use update::{
 };
 
 use answer::{Answer, Cost};
+use arc_swap::ArcSwap;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 use chase::upstream_of;
 use chase::{ChainFlush, ChaseHolds, chain_exit_outside};
@@ -103,10 +104,8 @@ use route::{
 };
 use row::row_for;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
-use steps::{Composed, Taken, asker_of, message_refusal, response_of, stranger_decision};
-
-use arc_swap::ArcSwap;
 use std::time::{Duration, Instant};
+use steps::{Composed, Taken, asker_of, message_refusal, response_of, stranger_decision};
 
 use cache::{Cache, TtlLimits};
 use metrics::{counter, gauge};
@@ -134,6 +133,7 @@ pub use tadoru_core::Transport;
 // meet an address in the mapped form.
 pub use tadoru_core::PeerAddress;
 
+pub use chase::parent::{NoDs, ParentAnswer, ParentDs, ParentRoute, ParentUnknown};
 pub use context::{Alpn, QueryContext, Session, TlsVersion};
 pub use forward::{Concurrency, Forwarding, Probed};
 pub use gate::ConnectionGate;

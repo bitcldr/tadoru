@@ -1,6 +1,6 @@
 //! The time a signature is judged against, from the verdict of the clock gate.
 
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dns_proto::Name;
 use tadoru_core::Clock;
@@ -30,8 +30,8 @@ impl Wall {
     /// | `Unconfirmed`               | `Implausible` | `Unconfirmed`  |
     /// | `Synchronized` or `Assumed` | `Checked`     | `Checked`      |
     ///
-    /// The time is read from `wall` once, so every signature of one answer is judged against one
-    /// moment.
+    /// The time is read from `wall` once for an answer. A step that runs later judges by
+    /// [`Wall::after`], so a second reading of a clock that moved changes no verdict.
     pub fn of(clock: Clock, wall: SystemTime, grace_name: bool) -> Self {
         // A wall time before 1970 is no time a signature can be judged against.
         let Ok(since) = wall.duration_since(UNIX_EPOCH) else {
@@ -42,6 +42,25 @@ impl Wall {
             (Clock::Wrong, _) | (Clock::Unconfirmed, true) => Self::Implausible,
             (Clock::Unconfirmed, false) => Self::Unconfirmed(now),
             (Clock::Synchronized | Clock::Assumed, _) => Self::Checked(now),
+        }
+    }
+
+    /// This time once `gone` passed on the monotonic clock since `wall`, the reading that it was made
+    /// of. A lifetime that a signature has left at this time then counts from now.
+    #[must_use]
+    pub fn after(self, wall: SystemTime, gone: Duration) -> Self {
+        let whole = |of: SystemTime| {
+            of.duration_since(UNIX_EPOCH)
+                .ok()
+                .map(|since| since.as_secs())
+        };
+        let seconds = whole(wall)
+            .zip(wall.checked_add(gone).and_then(whole))
+            .map_or(0, |(before, now)| now.saturating_sub(before));
+        match self {
+            Self::Checked(time) => Self::Checked(time.after(seconds)),
+            Self::Unconfirmed(time) => Self::Unconfirmed(time.after(seconds)),
+            Self::Implausible => Self::Implausible,
         }
     }
 
@@ -90,6 +109,23 @@ mod tests {
         let unconfirmed = Wall::of(Clock::Unconfirmed, wall, false);
         assert_eq!(unconfirmed.checked_seconds(wall), None);
         assert_eq!(Wall::Implausible.checked_seconds(wall), None);
+    }
+
+    /// The time moves by the whole seconds that passed on both clocks: the part of a second that the
+    /// reading held counts. Break: the whole seconds of the wait alone.
+    #[test]
+    fn a_later_time_counts_the_part_of_the_second() {
+        let wall = UNIX_EPOCH + Duration::from_millis(1_790_000_000_600);
+        let of = |seconds: u64| SerialTime::from_unix(1_790_000_000 + seconds);
+        for (millis, seconds) in [(0, 0), (399, 0), (400, 1), (5_000, 5), (5_400, 6)] {
+            let gone = Duration::from_millis(millis);
+            let checked = Wall::Checked(of(0)).after(wall, gone);
+            assert_eq!(checked, Wall::Checked(of(seconds)), "{millis}");
+            let unconfirmed = Wall::Unconfirmed(of(0)).after(wall, gone);
+            assert_eq!(unconfirmed, Wall::Unconfirmed(of(seconds)), "{millis}");
+        }
+        let gone = Duration::from_secs(9);
+        assert_eq!(Wall::Implausible.after(wall, gone), Wall::Implausible);
     }
 
     /// Each cell of the table.

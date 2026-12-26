@@ -558,12 +558,15 @@ impl StubWalk {
         self
     }
 
+    /// Whether the servers expired, so the walk asks nobody.
+    pub fn is_expired(&self) -> bool {
+        self.expires
+            .is_some_and(|expires| std::time::SystemTime::now() >= expires)
+    }
+
     /// The refusal of a walk past the expire of the servers, or `Ok` before it.
     fn unexpired(&self) -> Result<(), IterationError> {
-        match self
-            .expires
-            .is_some_and(|expires| std::time::SystemTime::now() >= expires)
-        {
+        match self.is_expired() {
             true => Err(IterationError::StubExpired {
                 apex: self.start.apex.clone(),
             }),
