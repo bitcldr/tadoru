@@ -565,7 +565,11 @@ fn a_zone_that_failed_goes_on_with_the_key_file_in_place() {
             .unwrap();
     };
     let lab_is_signed: Fault = |left| left.serves_signed("lab.test");
-    let cases: [(&str, Fault, Keys, bool, [u8; 32]); 8] = [
+    let no_records: Fault = |left| {
+        let files = left.generation(left.revision);
+        std::fs::write(files.join("zones/lab-test/records.zone"), "").unwrap();
+    };
+    let cases: [(&str, Fault, Keys, bool, [u8; 32]); 10] = [
         ("no version", no_version, there, false, TO),
         ("no version", no_version, there, true, TO),
         (
@@ -582,6 +586,9 @@ fn a_zone_that_failed_goes_on_with_the_key_file_in_place() {
             true,
             FROM,
         ),
+        // The fault is not of the zone, whose new file has its place already.
+        ("a file of the revision", no_records, there, false, TO),
+        ("a file of the revision", no_records, waits, false, FROM),
         ("another key file", |_| {}, another, true, FROM),
         (
             "the other zone is served signed",
