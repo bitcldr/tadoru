@@ -1574,6 +1574,8 @@ fn a_run_with_no_question_for_a_change_signs_the_soa_alone() {
     assert_eq!(other.unwrap_err(), DraftError::Keys(KeysProblem::Changed));
 }
 
+/// The signed zone has the size that was worked out, and it keeps the count of all that it serves. Break:
+/// the count leaves out what the signer made.
 #[test]
 fn the_size_worked_out_before_a_run_is_the_size_of_the_signed_zone() {
     let source = read(
@@ -1615,6 +1617,7 @@ fn the_size_worked_out_before_a_run_is_the_size_of_the_signed_zone() {
                 octets: zone.transferable().iter().map(Vec::len).sum(),
             };
             assert_eq!(size, expected, "{denial:?}");
+            assert_eq!(zone.served_count(), expected.records);
         }
     }
 }

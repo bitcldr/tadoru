@@ -76,8 +76,14 @@ impl Swap {
                 octets.pop();
                 std::fs::write(path, octets).unwrap();
             }
+            // It reads, and it is of another key.
             Self::OtherHeader => {
-                octets[40] ^= 1;
+                let other = Made {
+                    key: [8; 32],
+                    ..made()
+                };
+                let (_, header) = encoded(5, 100).bodied().header(&other).unwrap();
+                octets[..header.len()].copy_from_slice(&header);
                 std::fs::write(path, octets).unwrap();
             }
             Self::OtherDirectory => {
@@ -233,6 +239,9 @@ fn a_stop_ends_the_write_of_a_body() {
     };
     let whole = run(usize::MAX).unwrap();
     let questions = asked.get();
+    // Before each piece, and at the end.
+    let length = whole.file.metadata().unwrap().len() as usize;
+    assert_eq!(questions, length.div_ceil(100) + 1);
     assert!(questions > 5, "{questions}");
     drop(whole);
     for after in 0..questions {
@@ -297,7 +306,8 @@ fn a_placed_file_is_settled_and_no_body_is_read() {
 }
 
 /// A file that is not as it was placed is not committed, at either name, and the full settle judges
-/// what is there. Breaks: the name alone; no look at the length, the header or the directory.
+/// what is there. Breaks: the name alone; no look at the length, the header or the directory; no look
+/// after the rename.
 #[test]
 fn a_placed_file_that_changed_is_not_settled() {
     for swap in SWAPS {
@@ -316,6 +326,20 @@ fn a_placed_file_that_changed_is_not_settled() {
             );
             assert!(file(root, name).exists(), "{swap:?} at {name}");
         }
+        // It changes after the last sync of the rename.
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let placed = placed(root, 100);
+        let committed = file(root, COMMITTED);
+        after_sync_of(root.to_owned(), move || swap.run(&committed));
+        let refused = settle_placed(&placed).unwrap_err();
+        no_hook();
+        // The rename itself finds another file at the name, as a step, and the next call says it.
+        let again = settle_placed(&placed).unwrap_err();
+        assert!(
+            matches!(again, PlacedError::NotThisFile),
+            "{swap:?}: {refused}, then {again}"
+        );
     }
     // Another version came to the first name after the rename.
     let dir = tempfile::tempdir().unwrap();

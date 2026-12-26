@@ -134,6 +134,20 @@ fn the_publish_of_a_run_walks_no_zone() {
     }
 }
 
+/// A run that waits for its turn holds no difference that the publish would drop. Break: leave the
+/// budget to the publish.
+#[test]
+fn a_run_drops_a_difference_past_the_budget() {
+    let run = |budget| {
+        let versions = [zone(1, 0..20), zone(2, 0..21)].map(Arc::new);
+        let [before, after] = versions;
+        Compared::of_under(before, after, budget).difference
+    };
+    let cost = Differences::cost(&run(usize::MAX).unwrap());
+    assert!(run(cost).is_ok());
+    assert_eq!(run(cost - 1).unwrap_err(), Emptied::Budget);
+}
+
 /// A run of other versions than those of the publish counts as a generation: an equal zone that is
 /// not the same one, before and after. Break: leave out one of the two looks.
 #[test]
