@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::thread;
 
 use dns_proto::Name;
@@ -143,6 +144,39 @@ fn the_first_one_starts_alone_after_its_time() {
     assert_empty(&of);
 }
 
+/// The deadline and the time of the first one are looked at with one instant. Here the clock passes
+/// both between that look and the grant, so the grant gives nothing, and the next look is late.
+/// Break: the grant reads the clock again.
+#[test]
+fn the_time_alone_that_comes_after_the_look_at_the_deadline_gives_nothing() {
+    // Long, so a slow host does the first look before it ends.
+    let time = Duration::from_secs(3);
+    let of = small(100, time);
+    let read = version();
+    drop(of.retire(Arc::clone(&read), 90, Instant::now()));
+    let asked = Instant::now();
+    let number = of.0.enter(|state, number| {
+        state.queue.push_back((number, asked));
+        number
+    });
+    let until = Until {
+        deadline: Some(asked + time),
+    };
+    let mut looks = 0;
+    let taken = of.0.wait(until, |state, now| {
+        looks += 1;
+        thread::sleep(time);
+        of.grant(state, number, wants(200, 0), now)
+    });
+    assert_eq!((taken, looks), (Err(NoPass::Late), 1));
+    // The same one gets it at an instant after its time.
+    let mut state = of.0.state();
+    assert!(
+        of.grant(&mut state, number, wants(200, 0), asked + time)
+            .is_some()
+    );
+}
+
 /// The ninth caller is refused at once where it is a command, and waits where it is an update. Updates
 /// have at most four tickets, so four commands find one beside six updates. An update that waits comes
 /// before a later command. Breaks: an update counts as a command; no bound for updates; a command
@@ -221,6 +255,35 @@ fn one_run_has_the_place_and_the_oldest_pass_is_next() {
     assert_empty(&of);
 }
 
+/// The place is free, and the first one is still busy with a version that it frees, with no lock held.
+/// A later one that looks then takes nothing. Break: nobody looks at who is first.
+#[test]
+fn a_free_place_waits_for_the_first_one() {
+    let of = small(100, LONG);
+    let [mut first, mut second] = [(); 2].map(|()| pass(&of, Asker::Renewal, 1, soon()).unwrap());
+    drop(of.retire(version(), 1, Instant::now() - LIMITS.kept_for));
+    let (frees, is_freeing) = mpsc::channel();
+    let (goes_on, may_go_on) = mpsc::channel();
+    thread::scope(|scope| {
+        let head = scope.spawn(|| {
+            FREED.set(Some(Box::new(move || {
+                frees.send(()).unwrap();
+                may_go_on.recv_timeout(LONG).unwrap();
+            })));
+            first.place(long()).map(drop)
+        });
+        is_freeing.recv_timeout(LONG).unwrap();
+        assert!(!of.0.state().placed);
+        let refused = second.place(soon()).map(drop);
+        goes_on.send(()).unwrap();
+        assert_eq!(refused, Err(NoPass::Late));
+        assert_eq!(head.join().unwrap(), Ok(()));
+    });
+    drop(second.place(soon()).unwrap());
+    drop((first, second));
+    assert_empty(&of);
+}
+
 /// A pass whose first zone is done goes behind one that waits already, so a generation gives the
 /// place away after each zone. A first turn that ended with its deadline stays the first. Breaks: each
 /// turn with the number of the pass; a new number after a wait that gave nothing.
@@ -286,7 +349,7 @@ fn a_deadline_that_passed_takes_nothing_that_is_free() {
 }
 
 /// A stop or a deadline that comes while a waiter frees a version ends its wait, with all that it
-/// waits for free. Break: take what is free with no new look.
+/// waits for free. Break: look at the stop and the deadline before the free.
 #[test]
 fn a_stop_or_a_deadline_during_the_free_of_a_version_is_seen() {
     for asker in [Asker::Renewal, Asker::Update] {

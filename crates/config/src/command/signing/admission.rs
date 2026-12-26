@@ -177,28 +177,29 @@ impl Shared {
     }
 
     /// Wait until `take` gives something. It looks at each change and after [`LOOK`]. A waiter holds
-    /// no applier ([`waits_with_no_applier`]), so it frees the versions whose time ended.
+    /// no applier ([`waits_with_no_applier`]), so it frees the versions whose time ended. That takes
+    /// time, so the stop and the deadline come after it. `take` gets the instant of that look, and
+    /// reads no other one.
     fn wait<T>(
         &self,
         until: Until,
-        mut take: impl FnMut(&mut State) -> Option<T>,
+        mut take: impl FnMut(&mut State, Instant) -> Option<T>,
     ) -> Result<T, NoPass> {
         let mut state = self.state();
         loop {
-            let now = Instant::now();
-            Self::end(&state, until, now)?;
-            let gone = state.let_go(|_, until| until <= now);
+            let start = Instant::now();
+            let gone = state.let_go(|_, until| until <= start);
             if !gone.is_empty() {
                 drop(state);
                 drop(gone);
                 #[cfg(test)]
                 tests::freed();
-                // That took time, so the stop and the deadline come first again.
                 state = self.state();
-                continue;
             }
             state.forget_unread();
-            if let Some(taken) = take(&mut state) {
+            let now = Instant::now();
+            Self::end(&state, until, now)?;
+            if let Some(taken) = take(&mut state, now) {
                 return Ok(taken);
             }
             let left = match until.deadline {
@@ -332,7 +333,7 @@ impl Pass {
             turn
         });
         let waiting = Waiting(shared, turn);
-        shared.wait(until, |state| {
+        shared.wait(until, |state, _| {
             (!state.placed && state.for_place.first() == Some(&turn)).then(|| state.placed = true)
         })?;
         drop(waiting);
@@ -418,7 +419,7 @@ impl Admission {
                     number
                 });
                 let _waiting = Waiting(shared, number);
-                shared.wait(until, |state| {
+                shared.wait(until, |state, _| {
                     let is_first = state.for_ticket.first() == Some(&number);
                     is_first.then(|| self.ticket_in(state, asker)).flatten()
                 })?
@@ -430,23 +431,24 @@ impl Admission {
                 self.ticket_in(&mut state, asker).ok_or(NoPass::Busy)?
             }
         };
-        let asked = Instant::now();
         let number = shared.enter(|state, number| {
-            state.queue.push_back((number, asked));
+            state.queue.push_back((number, Instant::now()));
             number
         });
         let _waiting = Waiting(shared, number);
         shared
-            .wait(until, |state| {
-                let is_first = state
-                    .queue
-                    .front()
-                    .is_some_and(|(first, _)| *first == number);
-                let is_alone = state.passes == 0 && asked.elapsed() >= shared.limits.alone_after;
-                (is_first && (self.fits(state, wants) || is_alone))
-                    .then(|| self.take_in(state, wants))
-            })
+            .wait(until, |state, now| self.grant(state, number, wants, now))
             .map(|taken| self.pass_of(taken, ticket, wants))
+    }
+
+    /// The room of `wants` at `now`, where `number` is the first one in the queue: one that fits, or
+    /// one that asked long enough ago and finds no other pass.
+    fn grant(&self, state: &mut State, number: u64, wants: RunRoom, now: Instant) -> Option<u64> {
+        let (first, asked) = *state.queue.front()?;
+        let is_alone =
+            state.passes == 0 && now.saturating_duration_since(asked) >= self.0.limits.alone_after;
+        (first == number && (self.fits(state, wants) || is_alone))
+            .then(|| self.take_in(state, wants))
     }
 
     /// Whether `wants` fits beside what is taken. Where nothing is, a wait would bring no more room.
