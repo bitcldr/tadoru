@@ -48,31 +48,102 @@ fn is_stale<T: std::fmt::Debug>(written: Result<T, StoreError>) -> bool {
     matches!(written, Err(StoreError::SigningStale { .. }))
 }
 
+/// The only wait, as a caller reads it.
+fn held_wait(store: &SerialWitness) -> SigningWait {
+    let mut waits = rows(store).waits;
+    assert_eq!(waits.len(), 1);
+    waits.remove(0)
+}
+
 /// Break: write over the row of a newer look, or end a wait that another look wrote.
 #[test]
-fn a_wait_is_written_only_over_the_revision_that_was_read() {
+fn a_wait_is_written_only_over_the_row_that_was_read() {
     let (_dir, store) = store();
     sign(&store, "a.test");
     let now = basis(&store, AFTER);
     let wait = a_wait("a.test");
-    assert_eq!(store.put_wait(&now, &wait, None).unwrap(), 1);
-    assert!(is_stale(store.put_wait(&now, &wait, None)));
+    let first = store.put_wait(&now, &wait, None, None).unwrap();
+    assert!(is_stale(store.put_wait(&now, &wait, None, None)));
+    let read = held_wait(&store);
     let later = SigningWait {
         proved_ms: 500,
         ..wait.clone()
     };
-    assert_eq!(store.put_wait(&now, &later, Some(1)).unwrap(), 2);
-    assert!(is_stale(store.put_wait(&now, &wait, Some(1))));
-    let held = rows(&store).waits;
-    assert_eq!(held.len(), 1);
-    assert_eq!(
-        (held[0].proved_ms, held[0].goal, held[0].revision),
-        (500, 3, 2)
-    );
-    let key = (wait.apex.as_slice(), WaitKind::Ds);
-    assert!(is_stale(store.end_wait(&now, key, 1, None, AT)));
-    store.end_wait(&now, key, 2, None, AT).unwrap();
+    let second = store.put_wait(&now, &later, Some(&read), None).unwrap();
+    assert!(second > first);
+    assert!(is_stale(store.put_wait(&now, &wait, Some(&read), None)));
+    assert!(is_stale(store.end_wait(&now, &read, None, AT)));
+    let read = held_wait(&store);
+    assert_eq!((read.proved_ms, read.goal, read.revision), (500, 3, second));
+    store.end_wait(&now, &read, None, AT).unwrap();
     assert!(rows(&store).waits.is_empty());
+}
+
+/// Break: compare the number of the writes alone, or give a number twice.
+#[test]
+fn a_row_that_replaces_another_is_not_the_one_that_was_read() {
+    let (_dir, store) = store();
+    sign(&store, "a.test");
+    let now = basis(&store, AFTER);
+    let wait = a_wait("a.test");
+    store.put_wait(&now, &wait, None, None).unwrap();
+    let read = held_wait(&store);
+    store.end_wait(&now, &read, None, AT).unwrap();
+    store.put_wait(&now, &wait, None, None).unwrap();
+    assert!(is_stale(store.put_wait(&now, &wait, Some(&read), None)));
+    assert!(is_stale(store.end_wait(&now, &read, None, AT)));
+    let read = held_wait(&store);
+    for other in [
+        SigningWait {
+            goal: 4,
+            ..read.clone()
+        },
+        SigningWait {
+            key_identity: Some([6; 32]),
+            ..read.clone()
+        },
+        SigningWait {
+            serial: Some(7),
+            ..read.clone()
+        },
+        SigningWait {
+            restore: Some(ID),
+            ..read.clone()
+        },
+        SigningWait {
+            kind: WaitKind::Dnskey,
+            ..read.clone()
+        },
+    ] {
+        assert!(
+            is_stale(store.end_wait(&now, &other, None, AT)),
+            "{other:?}"
+        );
+    }
+    store.end_wait(&now, &read, None, AT).unwrap();
+}
+
+/// Break: keep the TTL in a write of its own, so a cut keeps the reset and loses the TTL.
+#[test]
+fn a_wait_and_the_ttl_that_reset_it_are_one_write() {
+    let (_dir, store) = store();
+    sign(&store, "a.test");
+    let now = basis(&store, AFTER);
+    let wait = a_wait("a.test");
+    store.put_wait(&now, &wait, None, Some(60)).unwrap();
+    assert_eq!(rows(&store).parents[0].largest_ds_ttl, Some(60));
+    let before = dump(&store.lock());
+    let read = held_wait(&store);
+    store.fail_next_write();
+    store
+        .put_wait(&now, &wait, Some(&read), Some(864_000))
+        .unwrap_err();
+    assert_eq!(dump(&store.lock()), before);
+    store
+        .put_wait(&now, &wait, Some(&read), Some(864_000))
+        .unwrap();
+    assert_eq!(rows(&store).parents[0].largest_ds_ttl, Some(864_000));
+    assert!(held_wait(&store).revision > read.revision);
 }
 
 /// Break: take no look at what stands when a look writes.
@@ -80,45 +151,90 @@ fn a_wait_is_written_only_over_the_revision_that_was_read() {
 fn a_look_after_a_restore_writes_nothing() {
     let (_dir, store) = store();
     sign(&store, "a.test");
-    let old = basis(&store, AFTER);
+    let name = apex("a.test");
+    let at = [server("192.0.2.1:53")];
+    let before_restore = basis(&store, AFTER);
+    store
+        .put_wait(&before_restore, &a_wait("a.test"), None, None)
+        .unwrap();
+    let read = held_wait(&store);
     let none = |_: &[u8], _: Option<&[u8; 32]>| HoldWord::None;
     store
         .restore_signing(&restore_of(ID, true, &none), AT)
         .unwrap();
-    let name = apex("a.test");
-    let at = [server("192.0.2.1:53")];
+    each_write_is_stale(&store, &before_restore, &name, &read, &at);
+}
+
+/// Each write of a look with `basis` is refused, and no row changes.
+fn each_write_is_stale(
+    store: &SerialWitness,
+    basis: &SigningBasis,
+    name: &[u8],
+    read: &SigningWait,
+    at: &[SocketAddr],
+) {
     let before = dump(&store.lock());
-    assert!(is_stale(store.put_wait(&old, &a_wait("a.test"), None)));
-    assert!(is_stale(
-        store.saw_parent(&old, &look(&name, Some(60), &at))
-    ));
-    assert!(is_stale(store.keep_server(&old, &name, at[0], None)));
-    assert!(is_stale(store.keep_lost(&old, &name, None)));
+    assert!(is_stale(store.put_wait(
+        basis,
+        &a_wait("a.test"),
+        None,
+        None
+    )));
+    assert!(is_stale(store.put_wait(basis, read, Some(read), Some(60))));
+    assert!(is_stale(store.end_wait(basis, read, None, AT)));
+    assert!(is_stale(store.saw_parent(basis, &look(name, Some(60), at))));
+    let held = begun(None);
+    assert!(is_stale(store.keep_server(basis, name, at[0], held, None)));
+    assert!(is_stale(store.keep_lost(basis, name, held, None)));
     assert_eq!(dump(&store.lock()), before);
 }
 
-/// Break: mark a zone that is not served signed, or mark at the end of another wait.
+/// Break: let a look that began before the end of the signing write rows that nothing deletes.
+#[test]
+fn a_look_after_the_end_of_signing_writes_nothing() {
+    let (_dir, store) = store();
+    sign(&store, "a.test");
+    let now = basis(&store, AFTER);
+    let name = apex("a.test");
+    let at = [server("192.0.2.1:53")];
+    store.saw_parent(&now, &look(&name, Some(60), &at)).unwrap();
+    store.put_wait(&now, &a_wait("a.test"), None, None).unwrap();
+    let read = held_wait(&store);
+    leave(&store, "a.test");
+    assert!(rows(&store).parents.is_empty());
+    each_write_is_stale(&store, &basis(&store, AFTER), &name, &read, &at);
+}
+
+/// Break: mark at the end of a wait of another kind.
 #[test]
 fn the_end_of_the_first_ds_wait_marks_the_key_of_a_signed_zone() {
     let (_dir, store) = store();
     sign(&store, "a.test");
     let now = basis(&store, AFTER);
-    store.put_wait(&now, &a_wait("a.test"), None).unwrap();
-    store.put_wait(&now, &a_wait("b.test"), None).unwrap();
     let ready = Some([8; 32]);
-    let unsigned = apex("b.test");
-    let refused = store.end_wait(&now, (&unsigned, WaitKind::Ds), 1, ready, AT);
-    assert!(is_stale(refused));
-    assert_eq!(rows(&store).waits.len(), 2, "the refusal keeps the wait");
-    let name = apex("a.test");
-    store
-        .end_wait(&now, (&name, WaitKind::Ds), 1, ready, AT)
-        .unwrap();
+    for kind in [WaitKind::Ds, WaitKind::Signature, WaitKind::Unsigned] {
+        let wait = SigningWait {
+            kind,
+            ..a_wait("a.test")
+        };
+        store.put_wait(&now, &wait, None, None).unwrap();
+        let read = held_wait(&store);
+        assert!(is_stale(store.end_wait(&now, &read, ready, AT)), "{kind:?}");
+        store.end_wait(&now, &read, None, AT).unwrap();
+        assert_eq!(rows(&store).served_signed[0].ds_ready, None, "{kind:?}");
+    }
+    let wait = SigningWait {
+        kind: WaitKind::Dnskey,
+        ..a_wait("a.test")
+    };
+    store.put_wait(&now, &wait, None, None).unwrap();
+    store.end_wait(&now, &held_wait(&store), ready, AT).unwrap();
     let marked = rows(&store).served_signed[0].ds_ready.unwrap();
     assert_eq!((marked.key, marked.at), ([8; 32], AT));
 }
 
-/// Break: take the smaller TTL, drop an address, or bring a row back that a wait ended.
+/// Break: take the smaller TTL, drop an address, or take a row away that another look sighted
+/// again.
 #[test]
 fn a_look_keeps_the_largest_ttl_and_each_server() {
     let (_dir, store) = store();
@@ -140,15 +256,44 @@ fn a_look_keeps_the_largest_ttl_and_each_server() {
         proved_ms: 40,
         ..begun(None)
     };
-    store.keep_server(&now, &name, one, Some(proved)).unwrap();
-    store.keep_server(&now, &name, two, None).unwrap();
-    store.keep_server(&now, &name, two, Some(proved)).unwrap();
+    let read = begun(None);
+    store
+        .keep_server(&now, &name, one, read, Some(proved))
+        .unwrap();
+    // The look that read the wait before is older than the write.
+    assert!(is_stale(store.keep_server(&now, &name, one, read, None)));
+    for other in [
+        RunningWait {
+            boot_ms: 101,
+            ..proved
+        },
+        RunningWait {
+            boot_id: [6; 16],
+            ..proved
+        },
+        RunningWait {
+            restore: Some(ID),
+            ..proved
+        },
+    ] {
+        assert!(is_stale(store.keep_server(&now, &name, one, other, None)));
+    }
+    store.keep_server(&now, &name, two, read, None).unwrap();
+    // A row that is gone stays gone.
+    assert!(is_stale(store.keep_server(
+        &now,
+        &name,
+        two,
+        read,
+        Some(proved)
+    )));
     let held = rows(&store).servers;
     assert_eq!(held.len(), 1);
     assert_eq!((held[0].server, held[0].wait), (one, proved));
 }
 
-/// Break: keep any number of servers, or lose one with no mark.
+/// Break: keep any number of servers, lose one with no mark, or take a mark away that a newer look
+/// began again.
 #[test]
 fn a_server_past_the_limit_marks_the_list_as_not_whole() {
     let (_dir, store) = store();
@@ -165,8 +310,45 @@ fn a_server_past_the_limit_marks_the_list_as_not_whole() {
     let held = rows(&store);
     assert_eq!(held.servers.len(), MAX_SERVERS_OF_APEX);
     assert_eq!(held.parents[0].lost, Some(begun(None)));
-    store.keep_lost(&now, &name, None).unwrap();
+    let older = RunningWait {
+        boot_ms: 99,
+        ..begun(None)
+    };
+    assert!(is_stale(store.keep_lost(&now, &name, older, None)));
+    store.keep_lost(&now, &name, begun(None), None).unwrap();
     assert_eq!(rows(&store).parents[0].lost, None);
+    assert!(is_stale(store.keep_lost(&now, &name, begun(None), None)));
+}
+
+/// Break: make a row of a parent for a mark that is not there.
+#[test]
+fn the_wait_of_a_mark_makes_no_row_of_a_parent() {
+    let (_dir, store) = store();
+    sign(&store, "a.test");
+    let now = basis(&store, AFTER);
+    let name = apex("a.test");
+    assert!(is_stale(store.keep_lost(&now, &name, begun(None), None)));
+    assert!(rows(&store).parents.is_empty());
+}
+
+/// The end of signing of `name`, whose zone was signed at serial 6 by [`sign`].
+fn leave(store: &SerialWitness, name: &str) {
+    let (_ledger_dir, ledger) = ledger();
+    super::restore::asks(
+        &ledger,
+        "leave",
+        &apex(name),
+        crate::OverrideWay::Leave,
+        [name.as_bytes()[0]; 16],
+    );
+    let on = BaseRow {
+        digest: Some([2; 32]),
+        ..base(6)
+    };
+    let leave = leaves(name, Some(on), None);
+    store
+        .decides(&decision("leave", DecisionKind::Leave, vec![leave]), AT)
+        .unwrap();
 }
 
 /// Break: keep what a parent showed after the zone leaves.
@@ -183,22 +365,7 @@ fn the_end_of_signing_deletes_what_the_parent_showed() {
             .saw_parent(&now, &look(&name, Some(60), &named))
             .unwrap();
     }
-    let (_ledger_dir, ledger) = ledger();
-    super::restore::asks(
-        &ledger,
-        "leave",
-        &apex("a.test"),
-        crate::OverrideWay::Leave,
-        [b'a'; 16],
-    );
-    let on = BaseRow {
-        digest: Some([2; 32]),
-        ..base(6)
-    };
-    let leave = leaves("a.test", Some(on), None);
-    store
-        .decides(&decision("leave", DecisionKind::Leave, vec![leave]), AT)
-        .unwrap();
+    leave(&store, "a.test");
     let held = rows(&store);
     assert_eq!(held.parents.len(), 1);
     assert_eq!(held.parents[0].apex, apex("b.test"));

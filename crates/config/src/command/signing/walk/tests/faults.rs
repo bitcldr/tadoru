@@ -210,7 +210,8 @@ fn a_hold_that_did_not_read_back_stops_the_start() {
         left.sql(
             "CREATE TRIGGER no_read AFTER INSERT ON signing_holds
              BEGIN INSERT INTO signing_waits
-                 VALUES (x'ff', 'x', 'ds', NULL, NULL, NULL, 0, 0, zeroblob(16), 0); END",
+                 (apex, name, kind, needed_ms, proved_ms, boot_id, boot_ms)
+                 VALUES (x'ff', 'x', 'ds', 0, 0, zeroblob(16), 0); END",
         );
     });
     let words = refused.err().expect("the start refuses").to_string();

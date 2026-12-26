@@ -68,6 +68,8 @@ const TABLES: [(Part, &[&str]); 5] = [
             "signing_targets",
             "signing_decisions",
             "signing_waits",
+            "signing_servers",
+            "signing_parent",
             "signing_holds",
             "served_signed",
         ],
@@ -78,6 +80,19 @@ const TABLES: [(Part, &[&str]); 5] = [
         &["query_log_store", "query_log_ids", "query_log_redactions"],
     ),
 ];
+
+/// Break: leave a table of a part out of the list above, so no test of the authorizer tries it.
+#[test]
+fn the_list_holds_the_tables_of_each_part() {
+    for part in Part::ALL {
+        let sorted = |tables: &[&'static str]| {
+            let mut tables = tables.to_vec();
+            tables.sort_unstable();
+            tables
+        };
+        assert_eq!(sorted(tables(part)), sorted(part.tables()), "{part:?}");
+    }
+}
 
 /// The tables of `part`, as the list above writes them.
 fn tables(part: Part) -> &'static [&'static str] {

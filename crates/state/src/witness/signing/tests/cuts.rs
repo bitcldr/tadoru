@@ -139,6 +139,45 @@ fn older_part(connection: &Connection, path: &Path, version: u32) {
             rusqlite::params![apex("a.test"), [1_u8; 32]],
         )
         .unwrap();
+    if version == 8 {
+        connection
+            .execute(
+                "INSERT INTO served_signed (apex, name, since) VALUES (?1, 'a.test.', 7)",
+                rusqlite::params![apex("a.test")],
+            )
+            .unwrap();
+        connection
+            .execute(
+                "INSERT INTO signing_waits (apex, name, kind, serial, needed_ms, proved_ms,
+                                            boot_id, boot_ms)
+                 VALUES (?1, 'a.test.', 'ds', 5, 9, 8, zeroblob(16), 7)",
+                rusqlite::params![apex("a.test")],
+            )
+            .unwrap();
+    }
+}
+
+/// What a part of `version` holds of the signing once it is at this version: nothing before
+/// version 8, and at version 8 the zone and the wait of [`older_part`] with the defaults of the new
+/// columns.
+fn is_migrated(store: &SerialWitness, version: u32) {
+    let signing = rows(store);
+    if version != 8 {
+        assert_eq!(signing, SigningRows::default(), "{version}");
+        return;
+    }
+    let [served] = signing.served_signed.as_slice() else {
+        panic!("{signing:?}");
+    };
+    assert_eq!((served.since, served.ds_ready), (UnixSeconds::new(7), None));
+    let [wait] = signing.waits.as_slice() else {
+        panic!("{signing:?}");
+    };
+    assert_eq!(
+        (wait.serial, wait.needed_ms, wait.proved_ms, wait.boot_ms),
+        (Some(5), 9, 8, 7)
+    );
+    assert_eq!((wait.goal, wait.revision), (0, 1));
 }
 
 /// A part of every older version comes to this one at a start, in place, with its row as it was and
@@ -160,7 +199,7 @@ fn every_older_version_migrates_with_its_rows_and_no_fact_of_a_signing() {
             "{version}: {:?}",
             started.found
         );
-        assert_eq!(*started.rows.signing, SigningRows::default(), "{version}");
+        is_migrated(&started.store, version);
         assert_eq!(at(&started.store, "a.test"), Some((1, 5, 1)), "{version}");
         started
             .store
@@ -183,7 +222,7 @@ fn every_older_version_migrates_with_its_rows_and_no_fact_of_a_signing() {
         std::fs::create_dir(&opened).unwrap();
         let copy = SerialWitness::open_copy(&archived, &opened).unwrap();
         assert_eq!(at(&copy, "a.test"), Some((1, 5, 1)), "{version}");
-        assert_eq!(rows(&copy), SigningRows::default(), "{version}");
+        is_migrated(&copy, version);
     }
 }
 
@@ -193,7 +232,12 @@ fn every_older_version_migrates_with_its_rows_and_no_fact_of_a_signing() {
 /// its own.
 #[test]
 fn a_cut_of_the_step_leaves_a_whole_version() {
-    let root = older_root(7);
+    cut_of_the_steps(7);
+    cut_of_the_steps(8);
+}
+
+fn cut_of_the_steps(from: u32) {
+    let root = older_root(from);
     let path = root.path().join(FILE);
     let connection = Connection::open(&path).unwrap();
     connection
@@ -225,9 +269,10 @@ fn a_cut_of_the_step_leaves_a_whole_version() {
         drop(read);
         let store = SerialWitness::open(image.path()).unwrap();
         assert_eq!(at(&store, "a.test"), Some((1, 5, 1)));
-        assert_eq!(rows(&store), SigningRows::default());
+        is_migrated(&store, from);
     }
-    assert_eq!(found.into_iter().collect::<Vec<_>>(), [7, 8, 9]);
+    let expected: Vec<i64> = (i64::from(from)..=9).collect();
+    assert_eq!(found.into_iter().collect::<Vec<_>>(), expected);
 }
 
 /// A build that knows the steps up to 8 refuses the part and changes no octet of the file. Break:
@@ -493,6 +538,21 @@ fn a_value_that_does_not_hold_loses_the_part_and_marks_the_facts_lost() {
             "UPDATE signing_targets SET zone_id = printf('%256s', '')",
         ),
         ("signing_targets", long),
+        ("signing_waits", "UPDATE signing_waits SET goal = -1"),
+        ("signing_waits", "UPDATE signing_waits SET revision = 0"),
+        (
+            "served_signed",
+            "UPDATE served_signed SET ds_ready = zeroblob(33) WHERE ds_ready IS NOT NULL",
+        ),
+        (
+            "signing_parent",
+            "UPDATE signing_parent SET largest_ds_ttl = 4294967296",
+        ),
+        (
+            "signing_servers",
+            "UPDATE signing_servers SET proved_ms = -1",
+        ),
+        ("store", "UPDATE store SET wait_revision = 0"),
     ];
     for (table, damage) in damages {
         let (dir, store) = store();

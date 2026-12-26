@@ -788,41 +788,142 @@ fn a_row_of_an_archive_brings_no_key() {
     assert_eq!(keys, [Some([5; 32]), None]);
 }
 
-/// Break: take the parents of one side alone, or the smaller TTL.
+/// Break: take the parents of one side alone, take the TTL of one side always, write the mark of
+/// the archive over that of the node, or take the key of the archive.
 #[test]
 fn a_restore_keeps_what_either_side_saw_of_the_parents() {
     let (_dir, local) = store();
     let (_copy_dir, copy) = store();
+    let [first, second] = [apex("a.test"), apex("b.test")];
+    let [one, two, both] =
+        ["192.0.2.1:53", "192.0.2.2:53", "192.0.2.3:53"].map(|at| at.parse().unwrap());
+    let begun = |boot_ms| RunningWait {
+        restore: None,
+        proved_ms: 0,
+        boot_id: [7; 16],
+        boot_ms,
+    };
+    for (store, ttls, at, key, boot) in [
+        (&local, [60, 7_200], [one, both], 1, 100),
+        (&copy, [3_600, 30], [two, both], 2, 200),
+    ] {
+        for (name, ttl) in [("a.test", ttls[0]), ("b.test", ttls[1])] {
+            sign(store, name);
+            let name = apex(name);
+            let look = ParentLook {
+                apex: &name,
+                ds_ttl: Some(ttl),
+                named: &at,
+                begun: begun(boot),
+            };
+            store.saw_parent(&basis(store, AFTER), &look).unwrap();
+        }
+        let wait = SigningWait {
+            apex: apex("a.test"),
+            kind: WaitKind::Dnskey,
+            restore: None,
+            key_identity: None,
+            serial: None,
+            needed_ms: 1,
+            proved_ms: 0,
+            boot_id: [7; 16],
+            boot_ms: 1,
+            goal: 0,
+            revision: 0,
+        };
+        store
+            .put_wait(&basis(store, AFTER), &wait, None, None)
+            .unwrap();
+        let wait = rows(store).waits.remove(0);
+        store
+            .end_wait(&basis(store, AFTER), &wait, Some([key; 32]), AT)
+            .unwrap();
+        // Both sides mark the list of the first apex.
+        by_hand_lost(store, &first, begun(boot));
+    }
+    by_hand_lost(&copy, &second, begun(200));
+    // The archive alone holds a key of the second apex, and it does not come in.
+    let wait = SigningWait {
+        apex: second.clone(),
+        kind: WaitKind::Dnskey,
+        restore: None,
+        key_identity: None,
+        serial: None,
+        needed_ms: 1,
+        proved_ms: 0,
+        boot_id: [7; 16],
+        boot_ms: 1,
+        goal: 0,
+        revision: 0,
+    };
+    copy.put_wait(&basis(&copy, AFTER), &wait, None, None)
+        .unwrap();
+    let wait = rows(&copy).waits.remove(0);
+    copy.end_wait(&basis(&copy, AFTER), &wait, Some([3; 32]), AT)
+        .unwrap();
+    let none = |_: &[u8], _: Option<&[u8; 32]>| HoldWord::None;
+    merged(&local, &copy, &restore_of(ID, true, &none), LATER);
+    let held = rows(&local);
+    let ttls: Vec<_> = held.parents.iter().map(|row| row.largest_ds_ttl).collect();
+    assert_eq!(ttls, [Some(3_600), Some(7_200)]);
+    let marks: Vec<_> = held
+        .parents
+        .iter()
+        .map(|row| row.lost.map(|wait| wait.boot_ms))
+        .collect();
+    assert_eq!(marks, [Some(100), Some(200)]);
+    let listed: Vec<_> = held
+        .servers
+        .iter()
+        .filter(|row| row.apex == first)
+        .map(|row| (row.server, row.wait.boot_ms))
+        .collect();
+    assert_eq!(listed, [(one, 100), (two, 200), (both, 200)]);
+    let keys: Vec<_> = held
+        .served_signed
+        .iter()
+        .map(|row| row.ds_ready.map(|ready| ready.key))
+        .collect();
+    assert_eq!(keys, [Some([1; 32]), None]);
+}
+
+/// Mark the list of `apex` as not whole, as a look with one server too many leaves it.
+fn by_hand_lost(store: &SerialWitness, apex: &[u8], wait: RunningWait) {
+    store
+        .signing_write(crate::witness::Length::Short, |transaction| {
+            crate::witness::signing::looks::set_lost(transaction, apex, Some(wait))
+        })
+        .unwrap();
+}
+
+/// Break: keep more addresses than an apex has places for, or leave one out with no mark.
+#[test]
+fn a_restore_past_the_servers_of_an_apex_marks_the_list() {
+    let (_dir, local) = store();
+    let (_copy_dir, copy) = store();
     let name = apex("a.test");
-    let [one, two] = ["192.0.2.1:53", "192.0.2.2:53"].map(|at| at.parse().unwrap());
     let begun = RunningWait {
         restore: None,
         proved_ms: 0,
         boot_id: [7; 16],
         boot_ms: 100,
     };
-    for (store, ttl, at) in [(&local, 60, one), (&copy, 3_600, two)] {
+    for (store, net) in [(&local, 1), (&copy, 2)] {
         sign(store, "a.test");
-        let named = [at];
+        let named: Vec<std::net::SocketAddr> = (0..40)
+            .map(|at| std::net::SocketAddr::from(([192, 0, net, at], 53)))
+            .collect();
         let look = ParentLook {
             apex: &name,
-            ds_ttl: Some(ttl),
+            ds_ttl: None,
             named: &named,
             begun,
         };
         store.saw_parent(&basis(store, AFTER), &look).unwrap();
     }
-    let lost = apex("b.test");
-    sign(&copy, "b.test");
-    copy.keep_lost(&basis(&copy, AFTER), &lost, Some(begun))
-        .unwrap();
     let none = |_: &[u8], _: Option<&[u8; 32]>| HoldWord::None;
     merged(&local, &copy, &restore_of(ID, true, &none), LATER);
     let held = rows(&local);
-    let ttls: Vec<_> = held.parents.iter().map(|row| row.largest_ds_ttl).collect();
-    assert_eq!(ttls, [Some(3_600), None]);
-    let marks: Vec<_> = held.parents.iter().map(|row| row.lost.is_some()).collect();
-    assert_eq!(marks, [false, true]);
-    let listed: Vec<_> = held.servers.iter().map(|row| row.server).collect();
-    assert_eq!(listed, [one, two]);
+    assert_eq!(held.servers.len(), MAX_SERVERS_OF_APEX);
+    assert!(held.parents[0].lost.is_some());
 }

@@ -167,12 +167,19 @@ fn a_stopped_checkpoint_waits_for_a_store_that_reads() {
 }
 
 /// A witness of a build before the decisions holds none, so that checkpoint goes on, and it does
-/// not bring the witness up. One of a later build can hold one, so it refuses. Breaks: each older
-/// version refuses; a version that this build does not know names no decision.
+/// not bring the witness up. One of an older build with the decisions, and one of a later build,
+/// can hold one, so it refuses. Breaks: each older version refuses; each older version goes on; a
+/// version that this build does not know names no decision.
 #[test]
 fn a_stopped_checkpoint_goes_on_beside_a_witness_before_the_decisions() {
     use crate::command::journal::updates::tests::{add, command, serving};
-    for version in [state::DECISIONS_SINCE - 1, state::DECISIONS_SINCE + 1] {
+    // Far past the newest step of the part, so a new step leaves it a later build.
+    const LATER_BUILD: u32 = 1_000;
+    for version in [
+        state::DECISIONS_SINCE - 1,
+        state::DECISIONS_SINCE,
+        LATER_BUILD,
+    ] {
         let (dir, manager, _live) = serving();
         drop(manager);
         let (manager, _live, _witness, replayed) = started(&dir, NOW, |_| {});
@@ -186,6 +193,18 @@ fn a_stopped_checkpoint_goes_on_beside_a_witness_before_the_decisions() {
         drop(manager);
         let file = state_root(&dir).join(state::STATE_FILE);
         let sql = rusqlite::Connection::open(&file).unwrap();
+        if version <= state::DECISIONS_SINCE {
+            // What the step after the decisions added.
+            sql.execute_batch(
+                "DROP TABLE signing_parent; DROP TABLE signing_servers;
+                 ALTER TABLE signing_waits DROP COLUMN goal;
+                 ALTER TABLE signing_waits DROP COLUMN revision;
+                 ALTER TABLE served_signed DROP COLUMN ds_ready_at;
+                 ALTER TABLE served_signed DROP COLUMN ds_ready;
+                 ALTER TABLE store DROP COLUMN wait_revision",
+            )
+            .unwrap();
+        }
         if version < state::DECISIONS_SINCE {
             sql.execute_batch(
                 "DROP TABLE signing_targets; DROP TABLE signing_decisions;

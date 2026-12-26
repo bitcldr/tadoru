@@ -313,28 +313,22 @@ pub(in crate::witness) fn restored(
     // The larger TTL and each address of either side stay. Their waits begin again, because they
     // are of another restore.
     for parent in archive.iter().flat_map(|archive| &archive.rows.parents) {
-        looks::parent_row(transaction, &parent.apex)?;
-        transaction
-            .prepare_cached(
-                "UPDATE signing_parent SET largest_ds_ttl =
-                     MAX(COALESCE(largest_ds_ttl, ?2), COALESCE(?2, largest_ds_ttl))
-                 WHERE apex = ?1",
-            )
-            .and_then(|mut statement| {
-                statement.execute(params![parent.apex, parent.largest_ds_ttl])
-            })
-            .map_err(failed)?;
-        let marked_here = here
-            .parents
-            .iter()
-            .any(|own| own.apex == parent.apex && own.lost.is_some());
+        looks::larger_ttl(transaction, &parent.apex, parent.largest_ds_ttl)?;
+        // The rows of this node are in the order of the apex.
+        let marked_here = parent.lost.is_some()
+            && here
+                .parents
+                .binary_search_by(|own| own.apex.cmp(&parent.apex))
+                .is_ok_and(|at| here.parents[at].lost.is_some());
         if parent.lost.is_some() && !marked_here {
             looks::set_lost(transaction, &parent.apex, parent.lost)?;
         }
     }
+    let mut total = looks::server_rows(transaction)?;
     for server in archive.iter().flat_map(|archive| &archive.rows.servers) {
-        if !looks::sighted(transaction, &server.apex, server.server, server.wait)? {
-            looks::set_lost(transaction, &server.apex, Some(server.wait))?;
+        let apex = &server.apex;
+        if !looks::sighted(transaction, apex, server.server, server.wait, &mut total)? {
+            looks::set_lost(transaction, apex, Some(server.wait))?;
         }
     }
     let own = |apex: &[u8]| {

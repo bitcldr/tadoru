@@ -46,8 +46,8 @@ pub use serve::SignedServe;
 /// How many apexes "served signed" holds, and how many holds stand: one for each row that the
 /// witness can hold.
 pub const MAX_SIGNED_ROWS: usize = MAX_WITNESS_ROWS;
-/// How many waits stand: a zone has two at once at most in each step of a change of keys.
-pub const MAX_WAITS: usize = 2 * MAX_WITNESS_ROWS;
+/// How many waits stand: one of each kind for each zone that the witness can hold.
+pub const MAX_WAITS: usize = 4 * MAX_WITNESS_ROWS;
 /// How many addresses of the parent of one apex are kept, and of all of them together.
 pub const MAX_SERVERS_OF_APEX: usize = 64;
 pub const MAX_SERVER_ROWS: usize = MAX_WITNESS_ROWS;
@@ -205,7 +205,7 @@ pub(super) const MIGRATION_8: &str = "
 
 /// The tables of the signing with their columns, for the check of the schema at a start.
 pub(super) const SCHEMA: [(&str, &str); 8] = [
-    ("store", "last_restore, signing_lost"),
+    ("store", "last_restore, signing_lost, wait_revision"),
     ("served_signed", read::SERVED),
     ("signing_holds", read::HOLDS),
     ("signing_waits", read::WAITS),
@@ -394,9 +394,9 @@ pub struct SigningWait {
     /// The boot of the last proof, and the monotonic time in it.
     pub boot_id: [u8; 16],
     pub boot_ms: u64,
-    /// The number of what the wait is for, which its maker counts.
+    /// The number of what the wait is for, which its maker counts from 1. 0 means no goal.
     pub goal: u64,
-    /// The number of the writes of the row, which the store counts.
+    /// The number of the write of the row, which the store gives. It gives no number twice.
     pub revision: u64,
 }
 

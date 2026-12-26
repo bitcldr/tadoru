@@ -17,10 +17,16 @@ use crate::witness::{Length, SerialWitness, apex_text};
 /// The ninth migration of the part `serials`: the goal and the revision of a wait, that a first DS
 /// wait ended, and what the parent of an apex showed.
 pub(in crate::witness) const MIGRATION_9: &str = "
-    -- The number of what the wait is for, and the number of the writes of the row.
+    -- The number of what the wait is for, 0 where it has none, and the number of the last write
+    -- of the row.
     ALTER TABLE signing_waits ADD COLUMN goal INTEGER NOT NULL DEFAULT 0 CHECK (goal >= 0);
     ALTER TABLE signing_waits
         ADD COLUMN revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1);
+
+    -- The last number that a write of a wait took, so no row that replaces one that is gone has
+    -- its number.
+    ALTER TABLE store ADD COLUMN wait_revision INTEGER NOT NULL DEFAULT 1
+        CHECK (wait_revision >= 1);
 
     -- The SHA-256 digest of the DNSKEY data of the key with which the first DS wait ended, and
     -- when, or both NULL while none ended.
@@ -111,24 +117,28 @@ pub(super) fn octets_of(address: IpAddr) -> Vec<u8> {
 }
 
 impl SerialWitness {
-    /// Write `wait` where its row has the revision `expect`, or where there is no row and `expect`
-    /// is `None`, and give the revision of the row after the write. The revision of `wait` is not
-    /// read.
+    /// Write `wait` where its row is still `expect`, the row that the caller read, or where there
+    /// is no row and `expect` is `None`, and give the revision of the row after the write. The
+    /// revision of `wait` is not read. With `ds_ttl`, the same transaction keeps the larger TTL of
+    /// a DS set of the apex, so a reset that a DS set causes is never kept without its TTL.
     ///
     /// # Errors
     ///
-    /// [`StoreError::SigningStale`] where the basis or the row is another one, and
-    /// [`StoreError::SigningFull`] past [`super::MAX_WAITS`]. Each writes nothing.
+    /// [`StoreError::SigningStale`] where the basis or the row is another one, or where the apex is
+    /// not served signed, and [`StoreError::SigningFull`] past [`super::MAX_WAITS`] or the rows of
+    /// the parents. Each writes nothing.
     pub fn put_wait(
         &self,
         basis: &SigningBasis,
         wait: &SigningWait,
-        expect: Option<u64>,
+        expect: Option<&SigningWait>,
+        ds_ttl: Option<u32>,
     ) -> Result<u64, StoreError> {
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
+            served(transaction, &wait.apex)?;
             standing(transaction, &wait.apex, wait.kind, expect)?;
-            let revision = expect.map_or(1, |revision| revision.saturating_add(1));
+            let revision = next_revision(transaction)?;
             transaction
                 .prepare_cached(
                     "INSERT OR REPLACE INTO signing_waits (apex, name, kind, restore_id,
@@ -154,47 +164,53 @@ impl SerialWitness {
                 })
                 .map_err(|error| StoreError::failed("writing a wait", &error))?;
             counted(transaction, "signing_waits", "waits", super::MAX_WAITS)?;
+            if let Some(ttl) = ds_ttl {
+                larger_ttl(transaction, &wait.apex, Some(ttl))?;
+                counted_parents(transaction)?;
+            }
             Ok(revision)
         })
     }
 
-    /// Take away the wait of `apex` and `kind` with the revision `expect`. With `ready`, the same
-    /// transaction writes that the first DS wait of the apex ended at `now` with that key, which is
-    /// the SHA-256 digest of its DNSKEY data.
+    /// Take away the wait that is still `expect`, the row that the caller read. With `ready`, the
+    /// same transaction writes that the first DS wait of the apex ended at `now` with that key,
+    /// which is the SHA-256 digest of its DNSKEY data. The first DS wait has the kind
+    /// [`WaitKind::Dnskey`].
     ///
     /// # Errors
     ///
-    /// [`StoreError::SigningStale`] where the basis or the row is another one, or where `ready` is
-    /// given for an apex that is not served signed. Each writes nothing.
+    /// [`StoreError::SigningStale`] where the basis or the row is another one, where the apex is
+    /// not served signed, or where `ready` is given for a wait of another kind. Each writes
+    /// nothing.
     pub fn end_wait(
         &self,
         basis: &SigningBasis,
-        (apex, kind): (&[u8], WaitKind),
-        expect: u64,
+        expect: &SigningWait,
         ready: Option<[u8; 32]>,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
-            standing(transaction, apex, kind, Some(expect))?;
+            served(transaction, &expect.apex)?;
+            standing(transaction, &expect.apex, expect.kind, Some(expect))?;
+            if ready.is_some() && expect.kind != WaitKind::Dnskey {
+                return Err(StoreError::SigningStale {
+                    what: "kind of the wait",
+                });
+            }
             transaction
                 .execute(
                     "DELETE FROM signing_waits WHERE apex = ?1 AND kind = ?2",
-                    params![apex, kind.word()],
+                    params![expect.apex, expect.kind.word()],
                 )
                 .map_err(|error| StoreError::failed("ending a wait", &error))?;
             if let Some(key) = ready {
-                let written = transaction
+                transaction
                     .execute(
                         "UPDATE served_signed SET ds_ready = ?2, ds_ready_at = ?3 WHERE apex = ?1",
-                        params![apex, key, now.value()],
+                        params![expect.apex, key, now.value()],
                     )
                     .map_err(|error| StoreError::failed("ending a wait", &error))?;
-                if written == 0 {
-                    return Err(StoreError::SigningStale {
-                        what: "zone that is served signed",
-                    });
-                }
             }
             Ok(())
         })
@@ -207,8 +223,8 @@ impl SerialWitness {
     ///
     /// # Errors
     ///
-    /// [`StoreError::SigningStale`] where `basis` is not what stands, and
-    /// [`StoreError::SigningFull`] past the rows of the parents. Each writes nothing.
+    /// [`StoreError::SigningStale`] where `basis` is not what stands or the apex is not served
+    /// signed, and [`StoreError::SigningFull`] past the rows of the parents. Each writes nothing.
     pub fn saw_parent(
         &self,
         basis: &SigningBasis,
@@ -216,57 +232,52 @@ impl SerialWitness {
     ) -> Result<(), StoreError> {
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
-            let failed = |error: rusqlite::Error| StoreError::failed("keeping a look", &error);
-            parent_row(transaction, look.apex)?;
-            transaction
-                .execute(
-                    "UPDATE signing_parent SET largest_ds_ttl =
-                         MAX(COALESCE(largest_ds_ttl, ?2), COALESCE(?2, largest_ds_ttl))
-                     WHERE apex = ?1",
-                    params![look.apex, look.ds_ttl],
-                )
-                .map_err(failed)?;
+            served(transaction, look.apex)?;
+            larger_ttl(transaction, look.apex, look.ds_ttl)?;
+            let mut total = server_rows(transaction)?;
             let mut lost = false;
             for server in look.named {
-                lost |= !sighted(transaction, look.apex, *server, look.begun)?;
+                lost |= !sighted(transaction, look.apex, *server, look.begun, &mut total)?;
             }
             if lost {
                 set_lost(transaction, look.apex, Some(look.begun))?;
             }
-            counted(
-                transaction,
-                "signing_parent",
-                "parents",
-                super::MAX_SIGNED_ROWS,
-            )?;
-            Ok(())
+            counted_parents(transaction)
         })
     }
 
     /// Keep the wait of one address of `apex` after a look, or take the row away with `None` where
-    /// its wait ended. A row that is gone stays gone.
+    /// its wait ended. `read` is the wait that the caller read.
     ///
     /// # Errors
     ///
-    /// [`StoreError::SigningStale`] where `basis` is not what stands.
+    /// [`StoreError::SigningStale`] where `basis` is not what stands, the apex is not served
+    /// signed, or the row is gone or has another wait. Each writes nothing.
     pub fn keep_server(
         &self,
         basis: &SigningBasis,
         apex: &[u8],
         server: SocketAddr,
+        read: RunningWait,
         wait: Option<RunningWait>,
     ) -> Result<(), StoreError> {
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
-            let key = params![apex, octets_of(server.ip()), server.port()];
+            served(transaction, apex)?;
             let written = match wait {
                 Some(wait) => transaction.execute(
-                    "UPDATE signing_servers SET restore_id = ?4, proved_ms = ?5, boot_id = ?6,
-                         boot_ms = ?7 WHERE apex = ?1 AND address = ?2 AND port = ?3",
+                    "UPDATE signing_servers SET restore_id = ?8, proved_ms = ?9, boot_id = ?10,
+                         boot_ms = ?11
+                     WHERE apex = ?1 AND address = ?2 AND port = ?3 AND restore_id IS ?4
+                         AND proved_ms = ?5 AND boot_id = ?6 AND boot_ms = ?7",
                     params![
                         apex,
                         octets_of(server.ip()),
                         server.port(),
+                        read.restore.map(RestoreId::octets),
+                        column(read.proved_ms),
+                        read.boot_id,
+                        column(read.boot_ms),
                         wait.restore.map(RestoreId::octets),
                         column(wait.proved_ms),
                         wait.boot_id,
@@ -274,31 +285,74 @@ impl SerialWitness {
                     ],
                 ),
                 None => transaction.execute(
-                    "DELETE FROM signing_servers WHERE apex = ?1 AND address = ?2 AND port = ?3",
-                    key,
+                    "DELETE FROM signing_servers
+                     WHERE apex = ?1 AND address = ?2 AND port = ?3 AND restore_id IS ?4
+                         AND proved_ms = ?5 AND boot_id = ?6 AND boot_ms = ?7",
+                    params![
+                        apex,
+                        octets_of(server.ip()),
+                        server.port(),
+                        read.restore.map(RestoreId::octets),
+                        column(read.proved_ms),
+                        read.boot_id,
+                        column(read.boot_ms),
+                    ],
                 ),
             };
-            written
-                .map(drop)
-                .map_err(|error| StoreError::failed("keeping the wait of a server", &error))
+            let written = written
+                .map_err(|error| StoreError::failed("keeping the wait of a server", &error))?;
+            match written {
+                0 => Err(StoreError::SigningStale {
+                    what: "wait of a server",
+                }),
+                _ => Ok(()),
+            }
         })
     }
 
     /// Keep the wait of the mark that says the list of `apex` is not whole, or take the mark away
-    /// with `None` where its wait ended.
+    /// with `None` where its wait ended. `read` is the wait that the caller read. It writes no row
+    /// of a parent.
     ///
     /// # Errors
     ///
-    /// [`StoreError::SigningStale`] where `basis` is not what stands.
+    /// [`StoreError::SigningStale`] where `basis` is not what stands, the apex is not served
+    /// signed, or the mark is gone or has another wait. Each writes nothing.
     pub fn keep_lost(
         &self,
         basis: &SigningBasis,
         apex: &[u8],
+        read: RunningWait,
         wait: Option<RunningWait>,
     ) -> Result<(), StoreError> {
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
-            set_lost(transaction, apex, wait)
+            served(transaction, apex)?;
+            let written = transaction
+                .execute(
+                    "UPDATE signing_parent SET lost_restore_id = ?6, lost_proved_ms = ?7,
+                         lost_boot_id = ?8, lost_boot_ms = ?9
+                     WHERE apex = ?1 AND lost_restore_id IS ?2 AND lost_proved_ms = ?3
+                         AND lost_boot_id = ?4 AND lost_boot_ms = ?5",
+                    params![
+                        apex,
+                        read.restore.map(RestoreId::octets),
+                        column(read.proved_ms),
+                        read.boot_id,
+                        column(read.boot_ms),
+                        wait.and_then(|wait| wait.restore.map(RestoreId::octets)),
+                        wait.map(|wait| column(wait.proved_ms)),
+                        wait.map(|wait| wait.boot_id),
+                        wait.map(|wait| column(wait.boot_ms)),
+                    ],
+                )
+                .map_err(|error| StoreError::failed("marking a list of servers", &error))?;
+            match written {
+                0 => Err(StoreError::SigningStale {
+                    what: "mark of a list of servers",
+                }),
+                _ => Ok(()),
+            }
         })
     }
 }
@@ -308,25 +362,114 @@ fn column(number: u64) -> i64 {
     i64::try_from(number).unwrap_or(i64::MAX)
 }
 
-/// Refuse where the row of the wait of `apex` and `kind` does not have the revision `expect`.
+/// Refuse an apex that is not served signed: the end of its signing deleted what a look keeps, and
+/// a look that began before it writes nothing back.
+fn served(transaction: &Transaction<'_>, apex: &[u8]) -> Result<(), StoreError> {
+    let found: bool = transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM served_signed WHERE apex = ?1)",
+            params![apex],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading what is served signed", &error))?;
+    match found {
+        true => Ok(()),
+        false => Err(StoreError::SigningStale {
+            what: "zone that is served signed",
+        }),
+    }
+}
+
+/// A number for a write of a wait, which no write took before.
+fn next_revision(transaction: &Transaction<'_>) -> Result<u64, StoreError> {
+    let next: i64 = transaction
+        .query_row(
+            "UPDATE store SET wait_revision = wait_revision + 1 WHERE one = 1
+             RETURNING wait_revision",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("writing a wait", &error))?;
+    Ok(u64::try_from(next).unwrap_or(u64::MAX))
+}
+
+/// What of the row of a wait says that it is still the row that a caller read.
+type Held = (i64, i64, Option<Vec<u8>>, Option<u32>, Option<Vec<u8>>);
+
+/// Refuse where the row of the wait of `apex` and `kind` is not `expect`: another write of it,
+/// another goal, key, serial or restore, a row that is gone, or a row where none was read.
 fn standing(
     transaction: &Transaction<'_>,
     apex: &[u8],
     kind: WaitKind,
-    expect: Option<u64>,
+    expect: Option<&SigningWait>,
 ) -> Result<(), StoreError> {
-    let found: Option<i64> = transaction
+    let found: Option<Held> = transaction
         .query_row(
-            "SELECT revision FROM signing_waits WHERE apex = ?1 AND kind = ?2",
+            "SELECT revision, goal, key_identity, serial, restore_id FROM signing_waits
+             WHERE apex = ?1 AND kind = ?2",
             params![apex, kind.word()],
-            |row| row.get(0),
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
         )
         .optional()
         .map_err(|error| StoreError::failed("reading a wait", &error))?;
-    match found == expect.map(column) {
+    let held = |wait: &SigningWait| -> Held {
+        (
+            column(wait.revision),
+            column(wait.goal),
+            wait.key_identity.map(Vec::from),
+            wait.serial,
+            wait.restore.map(|id| id.octets().to_vec()),
+        )
+    };
+    let same_row = expect.is_none_or(|wait| wait.apex == apex && wait.kind == kind);
+    match same_row && found == expect.map(held) {
         true => Ok(()),
         false => Err(StoreError::SigningStale { what: "wait" }),
     }
+}
+
+/// Keep the larger TTL of a DS set of `apex`, in its row of the parent.
+pub(super) fn larger_ttl(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+    ttl: Option<u32>,
+) -> Result<(), StoreError> {
+    parent_row(transaction, apex)?;
+    transaction
+        .prepare_cached(
+            "UPDATE signing_parent SET largest_ds_ttl =
+                 MAX(COALESCE(largest_ds_ttl, ?2), COALESCE(?2, largest_ds_ttl))
+             WHERE apex = ?1",
+        )
+        .and_then(|mut statement| statement.execute(params![apex, ttl]))
+        .map(drop)
+        .map_err(|error| StoreError::failed("keeping a look", &error))
+}
+
+/// How many addresses of all parents are kept.
+pub(super) fn server_rows(transaction: &Transaction<'_>) -> Result<usize, StoreError> {
+    let count: i64 = transaction
+        .query_row("SELECT COUNT(*) FROM signing_servers", [], |row| row.get(0))
+        .map_err(|error| StoreError::failed("counting the tables of the signing", &error))?;
+    Ok(usize::try_from(count).unwrap_or(usize::MAX))
+}
+
+fn counted_parents(transaction: &Transaction<'_>) -> Result<(), StoreError> {
+    counted(
+        transaction,
+        "signing_parent",
+        "parents",
+        super::MAX_SIGNED_ROWS,
+    )
 }
 
 fn counted(
@@ -382,38 +525,42 @@ pub(super) fn set_lost(
 }
 
 /// Write that `server` was seen for `apex`, with its wait, or say that there is no room for it.
+/// `total` is the number of the addresses of all parents, which [`server_rows`] counted and each
+/// new row raises.
 pub(super) fn sighted(
     transaction: &Transaction<'_>,
     apex: &[u8],
     server: SocketAddr,
     wait: RunningWait,
+    total: &mut usize,
 ) -> Result<bool, StoreError> {
     let failed = |error: rusqlite::Error| StoreError::failed("keeping a look", &error);
-    let room: bool = transaction
-        .query_row(
+    let (held, of_apex): (bool, i64) = transaction
+        .prepare_cached(
             "SELECT EXISTS (SELECT 1 FROM signing_servers WHERE apex = ?1 AND address = ?2
-                 AND port = ?3)
-             OR ((SELECT COUNT(*) FROM signing_servers WHERE apex = ?1) < ?4
-                 AND (SELECT COUNT(*) FROM signing_servers) < ?5)",
-            params![
-                apex,
-                octets_of(server.ip()),
-                server.port(),
-                MAX_SERVERS_OF_APEX,
-                MAX_SERVER_ROWS
-            ],
-            |row| row.get(0),
+                 AND port = ?3),
+             (SELECT COUNT(*) FROM signing_servers WHERE apex = ?1)",
         )
+        .and_then(|mut statement| {
+            statement.query_row(
+                params![apex, octets_of(server.ip()), server.port()],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+        })
         .map_err(failed)?;
-    if !room {
+    let full = usize::try_from(of_apex).unwrap_or(usize::MAX) >= MAX_SERVERS_OF_APEX
+        || *total >= MAX_SERVER_ROWS;
+    if !held && full {
         return Ok(false);
     }
     transaction
-        .execute(
+        .prepare_cached(
             "INSERT OR REPLACE INTO signing_servers
                  (apex, address, port, restore_id, proved_ms, boot_id, boot_ms)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
+        )
+        .and_then(|mut statement| {
+            statement.execute(params![
                 apex,
                 octets_of(server.ip()),
                 server.port(),
@@ -421,8 +568,11 @@ pub(super) fn sighted(
                 column(wait.proved_ms),
                 wait.boot_id,
                 column(wait.boot_ms),
-            ],
-        )
+            ])
+        })
         .map_err(failed)?;
+    if !held {
+        *total = total.saturating_add(1);
+    }
     Ok(true)
 }
