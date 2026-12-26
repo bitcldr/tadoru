@@ -38,6 +38,7 @@ pub use hooks::{LostTable, OnOpen};
 use hooks::{Durability, open};
 mod freeze_statements;
 mod journal_history;
+mod keys_row;
 mod ledger_prune;
 pub mod node_copy;
 pub use node_copy::{NodeCopy, NodeLedger, NodeMark};
@@ -50,6 +51,7 @@ use write::{Ending, Length, ended, kept_nothing};
 
 pub use freeze_statements::{FreezeStatement, FreezeStating, Stated, StatedOn};
 pub use journal_history::UnmatchedJournal;
+pub use keys_row::{ApexText, KeysKind, KeysRow};
 
 pub use ledger_prune::{
     LEDGER_BATCH, LEDGER_DELETES, LEDGER_HOLD, LEDGER_KEEP_SECONDS, LEDGER_MARGIN_SECONDS,
@@ -95,7 +97,50 @@ pub const MAX_CHANGES_BYTES: usize = 64 * 1024;
 /// holding the writer's lock. Found by review.
 pub const MAX_AUDIT_ROWS: usize = 10_000;
 
-/// Cut text to a length, on a character boundary.
+/// What a row of a change with no revision takes in its transaction.
+#[derive(Clone, Copy)]
+enum Beside<'a> {
+    Nothing,
+    Acme(&'a AcmeEntry, &'a AcmeTxt),
+    /// The text of [`ControlStore::set_changes`].
+    Changes(&'a str),
+}
+
+fn changes_fit(text: &str) -> Result<(), StoreError> {
+    match text.len() > MAX_CHANGES_BYTES {
+        true => Err(StoreError::Failed {
+            operation: "writing down what a command changed",
+            problem: format!(
+                "the text is {} bytes, over the {MAX_CHANGES_BYTES} allowed",
+                text.len()
+            ),
+        }),
+        false => Ok(()),
+    }
+}
+
+/// Refuse an origin whose rows are recorded by another call.
+fn makes_no_revision(origin: &ChangeOrigin) -> Result<(), StoreError> {
+    // An ACME record goes through record_acme, with its entry: the prune of the ledger trusts
+    // that a row of origin `acme` has one. The match names every origin, so a new one does not
+    // compile until it is placed.
+    match origin {
+        ChangeOrigin::Acme { .. } => Err(StoreError::refused(
+            &"an ACME record is recorded with its entry, through record_acme",
+        )),
+        // A sync of a catalog zone makes a revision, so its row always has one.
+        ChangeOrigin::Catalog { .. } => Err(StoreError::refused(
+            &"a sync of a catalog zone makes a revision, so it is recorded with one",
+        )),
+        ChangeOrigin::Api { .. }
+        | ChangeOrigin::Filesystem
+        | ChangeOrigin::Cluster { .. }
+        | ChangeOrigin::DynamicUpdate { .. }
+        | ChangeOrigin::Witness { .. }
+        | ChangeOrigin::Expiry { .. } => Ok(()),
+    }
+}
+
 /// Refuse the id of a command of a record change to every writer but the start of a record change,
 /// which writes its own: the prefix `records:` is the audit of record changes,
 /// and migration 12 holds it too.
@@ -108,6 +153,7 @@ fn not_a_record_change(id: &CommandId) -> Result<(), StoreError> {
     }
 }
 
+/// Cut text to a length, on a character boundary.
 fn truncated(text: &str, limit: usize) -> String {
     if text.len() <= limit {
         return text.to_string();
@@ -880,29 +926,8 @@ impl ControlStore {
         zones: &[&str],
         now: UnixSeconds,
     ) -> Result<Outcome<()>, StoreError> {
-        // An ACME record goes through record_acme, with its entry: the prune of the ledger trusts
-        // that a row of origin `acme` has one. The match names every origin, so a new one does not
-        // compile until it is placed.
-        match origin {
-            ChangeOrigin::Acme { .. } => {
-                return Err(StoreError::refused(
-                    &"an ACME record is recorded with its entry, through record_acme",
-                ));
-            }
-            // A sync of a catalog zone makes a revision, so its row always has one.
-            ChangeOrigin::Catalog { .. } => {
-                return Err(StoreError::refused(
-                    &"a sync of a catalog zone makes a revision, so it is recorded with one",
-                ));
-            }
-            ChangeOrigin::Api { .. }
-            | ChangeOrigin::Filesystem
-            | ChangeOrigin::Cluster { .. }
-            | ChangeOrigin::DynamicUpdate { .. }
-            | ChangeOrigin::Witness { .. }
-            | ChangeOrigin::Expiry { .. } => {}
-        }
-        self.record_change(id, origin, summary, zones, None, now)
+        makes_no_revision(origin)?;
+        self.record_change(id, origin, summary, zones, Beside::Nothing, now)
     }
 
     /// Record the command of the record of an ACME challenge, as
@@ -925,7 +950,14 @@ impl ControlStore {
             ));
         }
         let zone = record.zone.as_str();
-        self.record_change(id, origin, summary, &[zone], Some((entry, record)), now)
+        self.record_change(
+            id,
+            origin,
+            summary,
+            &[zone],
+            Beside::Acme(entry, record),
+            now,
+        )
     }
 
     /// Each add of an ACME record that is held, in the order of its row, whatever its state: a
@@ -986,7 +1018,7 @@ impl ControlStore {
         origin: &ChangeOrigin,
         summary: &str,
         zones: &[&str],
-        entry: Option<(&AcmeEntry, &AcmeTxt)>,
+        beside: Beside<'_>,
         now: UnixSeconds,
     ) -> Result<Outcome<()>, StoreError> {
         if zones.is_empty() || zones.iter().any(|zone| zone.is_empty()) {
@@ -1002,8 +1034,8 @@ impl ControlStore {
             }
             transaction
                 .execute(
-                    "INSERT INTO commands (id, origin, actor, summary, state, received_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO commands (id, origin, actor, summary, state, received_at, changes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
                         id.as_str(),
                         origin.label(),
@@ -1011,6 +1043,10 @@ impl ControlStore {
                         truncated(summary, MAX_TEXT),
                         CommandState::Received.label(),
                         now.value(),
+                        match beside {
+                            Beside::Changes(text) => Some(text),
+                            Beside::Nothing | Beside::Acme(..) => None,
+                        },
                     ],
                 )
                 .map_err(|error| StoreError::failed("recording a command", &error))?;
@@ -1025,7 +1061,7 @@ impl ControlStore {
                         StoreError::failed("recording the zones of a command", &error)
                     })?;
             }
-            if let Some((entry, record)) = entry {
+            if let Beside::Acme(entry, record) = beside {
                 let (action, removes) = match &entry.action {
                     AcmeAction::Add => ("add", None),
                     AcmeAction::Remove { add } => ("remove", Some(add.as_str())),
@@ -1241,15 +1277,7 @@ impl ControlStore {
     /// change, whose row the triggers of `record_changes` hold.
     pub fn set_changes(&self, id: &CommandId, text: &str) -> Result<(), StoreError> {
         not_a_record_change(id)?;
-        if text.len() > MAX_CHANGES_BYTES {
-            return Err(StoreError::Failed {
-                operation: "writing down what a command changed",
-                problem: format!(
-                    "the text is {} bytes, over the {MAX_CHANGES_BYTES} allowed",
-                    text.len()
-                ),
-            });
-        }
+        changes_fit(text)?;
         let changed = self.queued(Length::Short, |transaction| {
             transaction
                 .execute(

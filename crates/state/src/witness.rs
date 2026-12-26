@@ -77,7 +77,7 @@ pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
 pub use restore::WitnessHere;
 pub use signing::{
     BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, DecisionSide,
-    EndedDecision, Frames, FramesOf, HoldCause, HoldWord, MAX_ALL_FRAMES, MAX_DECISIONS,
+    EndedDecision, Frames, FramesOf, HoldCause, HoldWord, KeyStood, MAX_ALL_FRAMES, MAX_DECISIONS,
     MAX_EVIDENCE, MAX_FRAMES, MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SIGNED_ROWS, MAX_TARGETS,
     MAX_WAITS, MAX_ZONE_ID, NewDecision, NewHold, NewRow, Permission, RestoreId, RestoreSigning,
     RestoredSigning, ServedKey, ServedSigned, Settled, SignedFact, SignedServe, SigningBasis,

@@ -125,6 +125,15 @@ fn basis(store: &SerialWitness, active: Option<u64>) -> SigningBasis {
     }
 }
 
+/// No target of `command` has its new key file in place.
+fn each_not_after(store: &SerialWitness, command: &CommandId) -> Vec<(Vec<u8>, KeyStood)> {
+    let decision = store.decision(command).unwrap();
+    let targets = decision.into_iter().flat_map(|decision| decision.targets);
+    targets
+        .map(|stored| (stored.target.apex, KeyStood::NotAfter))
+        .collect()
+}
+
 /// Each write with what stands and with the pointer in its phase. The tests of a basis that is not
 /// what stands call the writes themselves.
 trait InPhase {
@@ -180,7 +189,13 @@ impl InPhase for SerialWitness {
         problem: &str,
         now: UnixSeconds,
     ) -> Result<Settled, StoreError> {
-        self.fail_target(command, apex, problem, &basis(self, AFTER), now)
+        self.fail_target(
+            command,
+            apex,
+            (problem, Some(KeyStood::NotAfter)),
+            &basis(self, AFTER),
+            now,
+        )
     }
 
     fn fails(
@@ -189,7 +204,8 @@ impl InPhase for SerialWitness {
         problem: &str,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
-        self.fail_decision(command, problem, &basis(self, BEFORE), now)
+        let stood = each_not_after(self, command);
+        self.fail_decision(command, (problem, &stood), &basis(self, BEFORE), now)
     }
 
     fn cleans(

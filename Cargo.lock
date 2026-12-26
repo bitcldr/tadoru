@@ -2952,6 +2952,7 @@ dependencies = [
  "tadoru-core",
  "tar",
  "tempfile",
+ "toml",
  "tracing",
  "tracing-subscriber",
  "zeroize",

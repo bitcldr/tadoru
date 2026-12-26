@@ -502,6 +502,39 @@ pub(super) fn target(
         .map(|(_, target)| target))
 }
 
+/// An apex, and the identity of a key file of its zone.
+type ApexKey = (Vec<u8>, Vec<u8>);
+
+/// The apex and the key file of after of each owed target of `command` that signs its zone with
+/// another key file than before, or of the one at `only`. A zone can hold a frame of many octets, and
+/// this reads none.
+pub(super) fn changed_keys(
+    connection: &Connection,
+    command: &CommandId,
+    only: Option<&[u8]>,
+) -> Result<Vec<ApexKey>, StoreError> {
+    let changed = "SELECT apex, key_after FROM signing_targets
+                   WHERE command = ?1 AND state = 'owed' AND row = 'signed'
+                   AND key_after IS NOT key_before";
+    let read = |row: &Row<'_>| {
+        let both = row.get(0).and_then(|apex| Ok((apex, row.get(1)?)));
+        both.map_err(|error| read_failed(READING, "signing_targets", &error))
+    };
+    let most = ("signing_targets", MAX_TARGETS);
+    match only {
+        None => every_of(connection, most, (changed, [command.as_str()]), read),
+        Some(apex) => {
+            let one = format!("{changed} AND apex = ?2");
+            every_of(
+                connection,
+                most,
+                (&one, params![command.as_str(), apex]),
+                read,
+            )
+        }
+    }
+}
+
 /// The decision `command` whole, or `None`.
 pub(super) fn decision(
     connection: &Connection,

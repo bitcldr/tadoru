@@ -1,6 +1,6 @@
 //! The decisions: one goes in, its targets settle or fail, and it goes once its receipt is durable.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, Transaction, params};
 use tadoru_core::{CommandId, UnixSeconds};
@@ -8,9 +8,9 @@ use tadoru_core::{CommandId, UnixSeconds};
 use super::read::{self, frame_octets};
 use super::{
     BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, Frames, FramesOf,
-    MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES, MAX_RETIRED_NAME, MAX_SIGNED_ROWS,
-    MAX_TARGETS, MAX_ZONE_ID, NewDecision, NewRow, Permission, SignedFact, SigningBasis,
-    SigningDecision, SigningTarget, StoredTarget, TargetRow, TargetState, cut,
+    KeyStood, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES, MAX_RETIRED_NAME,
+    MAX_SIGNED_ROWS, MAX_TARGETS, MAX_ZONE_ID, NewDecision, NewRow, Permission, SignedFact,
+    SigningBasis, SigningDecision, SigningTarget, StoredTarget, TargetRow, TargetState, cut,
 };
 use crate::error::StoreError;
 use crate::witness::{
@@ -131,19 +131,22 @@ impl SerialWitness {
 
     /// The target of the decision `command` at `apex` failed after the pointer moved, for `problem`:
     /// it is `failed`, and its row, its fact and its hold stay. The other targets stay as they are. A target
-    /// that failed already stays as it is.
+    /// that failed already stays as it is. `stood` says which key file of the zone is in place, for a
+    /// signed target that changes it: with the one of after, the zone goes on with that one, or no
+    /// renewal could sign it again.
     ///
     /// # Errors
     ///
     /// [`StoreError::SigningRefused`] for a target that cannot fail alone
-    /// ([`SigningTarget::can_fail_alone`]), for one that is done, and for a decision with no pointer, which fails as a whole.
+    /// ([`SigningTarget::can_fail_alone`]), for one that is done, for one with no `stood` that needs
+    /// it, and for a decision with no pointer, which fails as a whole.
     /// [`StoreError::SigningStale`] while the pointer does not name the revision of the decision.
     /// The errors of [`SerialWitness::settle`] for the decision itself. Each writes nothing.
     pub fn fail_target(
         &self,
         command: &CommandId,
         apex: &[u8],
-        problem: &str,
+        (problem, stood): (&str, Option<KeyStood>),
         basis: &SigningBasis,
         now: UnixSeconds,
     ) -> Result<Settled, StoreError> {
@@ -166,6 +169,7 @@ impl SerialWitness {
                 TargetState::Failed => {}
                 TargetState::Owed if !is_after(&head, basis) => return Err(REVISION),
                 TargetState::Owed => {
+                    go_on_with_keys(transaction, command, Some(apex), |_| stood)?;
                     transaction
                         .execute(
                             "UPDATE signing_targets SET state = 'failed', problem = ?3
@@ -181,21 +185,27 @@ impl SerialWitness {
 
     /// The whole decision `command` failed for `problem`, before its pointer moved or with none:
     /// each owed target is `failed`, no cleanup is left, and the decision ends. The rows of the
-    /// unsigned zones that moved before the pointer stay. A decision that ended stays as it is.
+    /// unsigned zones that moved before the pointer stay. A decision that ended stays as it is. `stood`
+    /// has the key file in place of each signed target that changes it, as
+    /// [`SerialWitness::fail_target`] takes it.
     ///
     /// # Errors
     ///
     /// [`StoreError::SigningRefused`] for a decision with a target that settled or failed after its
-    /// pointer. [`StoreError::SigningStale`] where the active revision is not the one that the
+    /// pointer, and for one that needs a `stood` that is not there. [`StoreError::SigningStale`] where the active revision is not the one that the
     /// decision replaces. The errors of [`SerialWitness::settle`] for the decision itself. Each
     /// writes nothing.
     pub fn fail_decision(
         &self,
         command: &CommandId,
-        problem: &str,
+        (problem, stood): (&str, &[(Vec<u8>, KeyStood)]),
         basis: &SigningBasis,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
+        let stood: BTreeMap<&[u8], KeyStood> = stood
+            .iter()
+            .map(|(apex, stood)| (apex.as_slice(), *stood))
+            .collect();
         self.signing_write(Length::Long, |transaction| {
             let head = executable(transaction, command, basis)?;
             if head.end.is_some() {
@@ -222,6 +232,7 @@ impl SerialWitness {
             if !is_before(&head, basis) {
                 return Err(REVISION);
             }
+            go_on_with_keys(transaction, command, None, |apex| stood.get(apex).copied())?;
             drop_what_is_left(transaction, command)?;
             end(
                 transaction,
@@ -1022,6 +1033,38 @@ pub(super) fn end(
         )
         .map(drop)
         .map_err(|error| StoreError::failed("ending a decision", &error))
+}
+
+/// Name the key file with which each zone goes on whose change of keys in `command` fails, or that of
+/// `only`. A zone that is served signed is signed again only with the key file that its row names. A
+/// target whose row stays changes no key of a served version. `stood` gives the file in place.
+fn go_on_with_keys(
+    transaction: &Transaction<'_>,
+    command: &CommandId,
+    only: Option<&[u8]>,
+    stood: impl Fn(&[u8]) -> Option<KeyStood>,
+) -> Result<(), StoreError> {
+    for (apex, after) in read::changed_keys(transaction, command, only)? {
+        match stood(&apex) {
+            // The row names the file of before already.
+            Some(KeyStood::NotAfter) => {}
+            Some(KeyStood::After) => transaction
+                .execute(
+                    "UPDATE served_signed SET key = ?2 WHERE apex = ?1",
+                    params![apex, after],
+                )
+                .map(drop)
+                .map_err(|error| StoreError::failed("writing the key file of a zone", &error))?,
+            None => {
+                return Err(refusal(
+                    command,
+                    &apex,
+                    "nothing says which key file of the zone is in place",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Take away all that is left of `command`: each owed target is failed, and no cleanup is left.

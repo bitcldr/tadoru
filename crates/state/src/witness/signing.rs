@@ -525,6 +525,15 @@ impl SigningTarget {
     }
 }
 
+/// The key file that is in place where the change of a zone fails. The caller read it and synced it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyStood {
+    /// The one of after the change.
+    After,
+    /// Another one, or none.
+    NotAfter,
+}
+
 /// A target as it stands in the store.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredTarget {

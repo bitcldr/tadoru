@@ -17,8 +17,8 @@ use dns_proto::Name;
 use settings::error::ConfigError;
 use settings::live::Snapshot;
 use state::{
-    BaseRow, DecisionKind, HoldCause, HoldWord, NewHold, SerialWitness, SignedFact, SigningBasis,
-    SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState,
+    BaseRow, DecisionKind, HoldCause, HoldWord, KeyStood, NewHold, SerialWitness, SignedFact,
+    SigningBasis, SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState,
 };
 use tadoru_core::{CommandId, Revision, UnixSeconds};
 use zone::ZoneId;
@@ -82,6 +82,7 @@ enum Proof {
 /// What is left to do for the key file of a target.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum KeyStep {
+    /// The target needs none, or the one of after is in place.
     None,
     /// The prepared file waits for its rename.
     Waits,
@@ -98,22 +99,20 @@ struct Conflict {
     moved: bool,
     /// The journal of the zone is what is wrong.
     journal: bool,
+    /// Which key file of the zone is in place. The zone goes on with that one.
+    stood: KeyStood,
 }
 
 impl Conflict {
-    fn new(problem: impl Into<String>) -> Self {
+    /// `stood` is what a look at the key file or a rename of this walk proved.
+    fn new(problem: impl Into<String>, stood: KeyStood) -> Self {
         Self {
             problem: problem.into(),
             holds: false,
             moved: false,
             journal: false,
+            stood,
         }
-    }
-}
-
-impl Proof {
-    fn wrong(problem: impl Into<String>) -> Self {
-        Self::Conflict(Conflict::new(problem))
     }
 }
 
@@ -250,9 +249,9 @@ impl Locked<'_> {
         now: UnixSeconds,
     ) -> Result<(), Waits> {
         let command = &decision.head.command;
-        let fail = |problem: &str| -> Result<(), Waits> {
+        let fail = |problem: &str, stood: &[(Vec<u8>, KeyStood)]| -> Result<(), Waits> {
             self.twice(before, now, &decision.targets, |store, basis| {
-                store.fail_decision(command, problem, basis, now)
+                store.fail_decision(command, (problem, stood), basis, now)
             })?;
             Ok(())
         };
@@ -266,6 +265,7 @@ impl Locked<'_> {
         let mut renames = Vec::new();
         let mut holds = Vec::new();
         let mut moved = Vec::new();
+        let mut stood = Vec::new();
         for target in owed(decision) {
             let proof = match &side {
                 Some(side) => self.proof(command, target, side, keys),
@@ -277,8 +277,10 @@ impl Locked<'_> {
                     problem,
                     holds: hold,
                     moved: has_moved,
+                    stood: is,
                     ..
                 }) => {
+                    stood.push((target.apex.clone(), is));
                     if hold {
                         holds.push(target);
                     }
@@ -287,8 +289,9 @@ impl Locked<'_> {
                     }
                     wrong.get_or_insert(problem);
                 }
-                Proof::Fits(KeyStep::None) => {}
+                Proof::Fits(KeyStep::None) => stood.push((target.apex.clone(), KeyStood::After)),
                 Proof::Fits(step) => {
+                    stood.push((target.apex.clone(), KeyStood::NotAfter));
                     if step == KeyStep::Moved {
                         moved.push(target);
                     }
@@ -304,7 +307,7 @@ impl Locked<'_> {
                 // The hold first: after a cut between the two, the zone does not serve on.
                 self.hold(before, &holds, &decision.targets, now)?;
                 put_back()?;
-                return fail(&wrong.unwrap_or_default());
+                return fail(&wrong.unwrap_or_default(), &stood);
             }
         };
         // A failure here ends the change also where a new key file is in place already: that file
@@ -314,11 +317,15 @@ impl Locked<'_> {
             && let Err(problem) = preflight.preflight_for(&side.served, command)
         {
             put_back()?;
-            return fail(&problem.to_string());
+            return fail(&problem.to_string(), &stood);
         }
 
         for target in renames {
             swap_keys(keys, target)?;
+        }
+        // Each new key file is in place now, so a zone goes on with it whatever comes.
+        for (_, stood) in &mut stood {
+            *stood = KeyStood::After;
         }
         // A target with a frame waits for the frame, which comes after the pointer. So does the end
         // of signing of a zone, whose signed version serves until then.
@@ -335,7 +342,7 @@ impl Locked<'_> {
                 Err(NoSource::Unknown(problem)) => return waits(problem),
             };
             if let Moved::Conflict(problem) = moved {
-                return fail(&problem);
+                return fail(&problem, &stood);
             }
         }
         if let Some(row) = self.control.get(command)?
@@ -402,14 +409,15 @@ impl Locked<'_> {
                             is_framed = true;
                             match self.settle_target(at, command, target, now)? {
                                 Moved::Done => continue,
-                                Moved::Conflict(problem) => {
-                                    Conflict::new(format!("zone {}: {problem}", target.zone_id))
-                                }
+                                Moved::Conflict(problem) => Conflict::new(
+                                    format!("zone {}: {problem}", target.zone_id),
+                                    KeyStood::After,
+                                ),
                             }
                         }
                         Err(NoSource::Wrong { problem, journal }) => Conflict {
                             journal,
-                            ..Conflict::new(problem)
+                            ..Conflict::new(problem, KeyStood::After)
                         },
                         Err(NoSource::Unknown(problem)) => {
                             left.get_or_insert(problem);
@@ -434,9 +442,10 @@ impl Locked<'_> {
                             left.get_or_insert(problem);
                             continue;
                         }
+                        let failure = (conflict.problem.as_str(), Some(conflict.stood));
                         self.twice(at, now, &decision.targets, |store, basis| {
                             store
-                                .fail_target(command, &target.apex, &conflict.problem, basis, now)
+                                .fail_target(command, &target.apex, failure, basis, now)
                                 .map(drop)
                         })?;
                         continue;
@@ -448,7 +457,7 @@ impl Locked<'_> {
                     Err(NoSource::Wrong { problem, journal }) => {
                         conflict = Conflict {
                             journal,
-                            ..Conflict::new(problem)
+                            ..Conflict::new(problem, conflict.stood)
                         };
                     }
                 }
@@ -693,23 +702,31 @@ impl Locked<'_> {
     ) -> Proof {
         let (id, apex) = match zone_of(target) {
             Ok(zone) => zone,
-            Err(problem) => return Proof::wrong(problem),
+            Err(problem) => return Proof::Unknown(problem.to_owned()),
         };
-        match self.inputs(command, target, side, (&id, &apex)) {
+        let (problem, journal) = match self.inputs(command, target, side, (&id, &apex)) {
+            Ok(()) => return keys_alone(target, keys),
+            Err(NoSource::Unknown(problem)) => return Proof::Unknown(problem),
+            Err(NoSource::Wrong { problem, journal }) => (problem, journal),
+        };
+        match keys_alone(target, keys) {
             Proof::Unknown(problem) => Proof::Unknown(problem),
-            Proof::Fits(_) => keys_alone(target, keys),
-            Proof::Conflict(conflict) => match keys_alone(target, keys) {
-                Proof::Unknown(problem) => Proof::Unknown(problem),
-                Proof::Fits(step) => Proof::Conflict(Conflict {
+            Proof::Fits(step) => {
+                let stood = match step {
+                    KeyStep::None => KeyStood::After,
+                    KeyStep::Waits | KeyStep::Moved => KeyStood::NotAfter,
+                };
+                Proof::Conflict(Conflict {
                     moved: step == KeyStep::Moved,
-                    ..conflict
-                }),
-                Proof::Conflict(Conflict { holds, moved, .. }) => Proof::Conflict(Conflict {
-                    holds,
-                    moved,
-                    ..conflict
-                }),
-            },
+                    journal,
+                    ..Conflict::new(problem, stood)
+                })
+            }
+            Proof::Conflict(of_keys) => Proof::Conflict(Conflict {
+                problem,
+                journal,
+                ..of_keys
+            }),
         }
     }
 
@@ -720,29 +737,24 @@ impl Locked<'_> {
         target: &SigningTarget,
         side: &Side,
         (id, apex): (&ZoneId, &Name<'_>),
-    ) -> Proof {
+    ) -> Result<(), NoSource> {
+        let wrong = |problem: &str| NoSource::Wrong {
+            problem: format!("zone {id}: {problem}"),
+            journal: false,
+        };
         if !self.row_fits(target) {
-            return Proof::wrong(format!(
-                "zone {id}: the row of its serial is not the one that the change starts from"
+            return Err(wrong(
+                "the row of its serial is not the one that the change starts from",
             ));
         }
-        match self.source(target, side, How::Prove) {
-            Ok(()) => {}
-            Err(NoSource::Wrong { problem, journal }) => {
-                return Proof::Conflict(Conflict {
-                    journal,
-                    ..Conflict::new(problem)
-                });
-            }
-            Err(NoSource::Unknown(problem)) => return Proof::Unknown(problem),
-        }
+        self.source(target, side, How::Prove)?;
         if !matches!(target.row, TargetRow::Signed(_)) {
-            return Proof::Fits(KeyStep::None);
+            return Ok(());
         }
         match self.version_there(command, target, (id, apex)) {
-            Ok(true) => Proof::Fits(KeyStep::None),
-            Ok(false) => Proof::wrong(format!("zone {id}: its signed version is not there")),
-            Err(problem) => Proof::Unknown(problem),
+            Ok(true) => Ok(()),
+            Ok(false) => Err(wrong("its signed version is not there")),
+            Err(problem) => Err(NoSource::Unknown(problem)),
         }
     }
 
@@ -831,29 +843,44 @@ pub(super) fn zone_of(target: &SigningTarget) -> Result<(ZoneId, Name<'_>), &'st
     }
 }
 
-/// What the key file of `target` says, where the target needs one.
+/// What the key file of `target` says, where the target needs one. A record that names no zone has
+/// no place to look at, so nothing is known. One with a retired name that does not read fails, but
+/// only after the look says which key file is in place.
 fn keys_alone(target: &SigningTarget, keys: Option<&dyn KeyFiles>) -> Proof {
-    let change = match KeyChange::of(target) {
-        Ok(Some(change)) => change,
+    let (change, no_name) = match KeyChange::of(target) {
+        Ok(Some(change)) => (change, None),
         Ok(None) => return Proof::Fits(KeyStep::None),
-        Err(problem) => return Proof::wrong(problem),
+        Err((change, problem)) => (change, Some(problem)),
     };
     let (id, apex) = match zone_of(target) {
         Ok(zone) => zone,
-        Err(problem) => return Proof::wrong(problem),
+        Err(problem) => return Proof::Unknown(problem.to_owned()),
     };
     let Some(keys) = keys else {
         return Proof::Unknown(String::from("the key files are not open"));
     };
-    match key_look::look(keys, &id, &apex, &change) {
+    let look = key_look::look(keys, &id, &apex, &change);
+    if let Some(problem) = no_name {
+        let (stood, holds) = match look {
+            KeyLook::Failed(fault) => return Proof::Unknown(format!("zone {id}: {fault}")),
+            KeyLook::There => (KeyStood::After, false),
+            KeyLook::Fits | KeyLook::Moved => (KeyStood::NotAfter, false),
+            KeyLook::Conflict(why) => (KeyStood::NotAfter, why.holds()),
+        };
+        return Proof::Conflict(Conflict {
+            holds,
+            ..Conflict::new(format!("zone {id}: {problem}"), stood)
+        });
+    }
+    match look {
         KeyLook::There => Proof::Fits(KeyStep::None),
         KeyLook::Fits => Proof::Fits(KeyStep::Waits),
         KeyLook::Moved => Proof::Fits(KeyStep::Moved),
         KeyLook::Conflict(why) => {
             let at = way_out(keys, &id, &change, why);
             Proof::Conflict(Conflict {
-                holds: KeyConflict::holds(why),
-                ..Conflict::new(format!("zone {id}: {why}{at}"))
+                holds: why.holds(),
+                ..Conflict::new(format!("zone {id}: {why}{at}"), KeyStood::NotAfter)
             })
         }
         KeyLook::Failed(fault) => Proof::Unknown(format!("zone {id}: {fault}")),

@@ -178,7 +178,9 @@ fn each_decision_ends(dir: &std::path::Path, model: &Model, moves: bool) {
         if !open.is_after(active) && !open.made {
             if !moves {
                 let now = basis(&store, Some(active));
-                store.fail_decision(&command, "p", &now, AT).unwrap();
+                store
+                    .fail_decision(&command, ("p", &each_not_after(&store, &command)), &now, AT)
+                    .unwrap();
                 continue;
             }
             if let DecisionKind::Generation { revision, .. } = open.kind {
@@ -193,10 +195,19 @@ fn each_decision_ends(dir: &std::path::Path, model: &Model, moves: bool) {
                 match (settled, stored.target.row, open.kind) {
                     (Ok(_), ..) => {}
                     (Err(_), TargetRow::Signed(_), DecisionKind::Generation { .. }) => {
-                        store.fail_target(&command, &at, "p", &now, AT).unwrap();
+                        store
+                            .fail_target(&command, &at, ("p", Some(KeyStood::NotAfter)), &now, AT)
+                            .unwrap();
                     }
                     (Err(_), _, DecisionKind::Keys) => {
-                        store.fail_decision(&command, "p", &now, AT).unwrap();
+                        store
+                            .fail_decision(
+                                &command,
+                                ("p", &each_not_after(&store, &command)),
+                                &now,
+                                AT,
+                            )
+                            .unwrap();
                     }
                     (Err(error), ..) => panic!("{name}: no call ends {stored:?}: {error}"),
                 }
@@ -384,8 +395,13 @@ fn random_calls_leave_the_store_as_the_model() {
                     let fails = matches!(target.row, TargetRow::Signed(_))
                         && matches!(open.kind, DecisionKind::Generation { .. })
                         && open.is_after(model.active);
-                    let result =
-                        store.fail_target(&super::command(&command), &apex(name), "p", &now, AT);
+                    let result = store.fail_target(
+                        &super::command(&command),
+                        &apex(name),
+                        ("p", Some(KeyStood::NotAfter)),
+                        &now,
+                        AT,
+                    );
                     assert_eq!(result.is_ok(), fails, "{seed} {step}: {result:?}");
                     if fails {
                         open.owed.remove(name);
@@ -577,7 +593,9 @@ fn random_calls_leave_the_store_as_the_model() {
                     if let Some(command) = model.open.keys().next().cloned() {
                         let open = &model.open[&command];
                         failed = !open.made && open.is_before(model.active);
-                        let result = store.fail_decision(&super::command(&command), "p", &now, AT);
+                        let id = super::command(&command);
+                        let stood = each_not_after(&store, &id);
+                        let result = store.fail_decision(&id, ("p", &stood), &now, AT);
                         assert_eq!(result.is_ok(), failed, "{seed} {step}: {result:?}");
                         if failed {
                             model.open.remove(&command);

@@ -1,0 +1,307 @@
+//! What the row of a change of the keys of a zone says: what was asked for, and which key came. It
+//! names no octet of a key.
+
+use serde::{Deserialize, Serialize};
+use tadoru_core::{ChangeOrigin, CommandId, UnixSeconds};
+
+use super::{Beside, ControlStore, Outcome, Recorded, changes_fit, makes_no_revision};
+use crate::error::StoreError;
+use crate::witness::apex_text;
+
+/// What a person asked for, of the changes that bring a key file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum KeysKind {
+    /// The key of another server.
+    Import,
+    /// A key that this server made.
+    NewKey,
+}
+
+/// The text of an apex, in the one form of this ledger: with its root dot, and with no capital letter.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ApexText(String);
+
+impl ApexText {
+    /// The text of `apex`, a name in lowercased wire form, or `None` for other octets.
+    pub fn of(apex: &[u8]) -> Option<Self> {
+        apex_text(apex).map(Self)
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+/// A change of the keys of one zone, as the row of its command keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeysRow {
+    pub kind: KeysKind,
+    pub zone: String,
+    /// The request in words, so a repeat of the id that asks for something else is told apart.
+    pub what: String,
+    /// The apex of the zone at the time of the change.
+    pub apex: ApexText,
+    /// The identity of the whole new key file. It is for the recovery, and no answer shows it.
+    pub key: [u8; 32],
+    /// The serial of the first version of the new key, or `None` where the change makes none.
+    pub serial: Option<u32>,
+    /// The tag of the new key that a DS record can name.
+    pub tag: u16,
+    /// The DNSSEC algorithm of that key.
+    pub algorithm: u8,
+    /// The name of the key file that leaves, or `None` where none leaves.
+    pub retired: Option<String>,
+}
+
+/// The text of the row, as TOML with this one table. A row of another change has another table.
+#[derive(Serialize, Deserialize)]
+struct Text {
+    signing_keys: Table,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Table {
+    kind: KeysKind,
+    zone: String,
+    what: String,
+    apex: ApexText,
+    key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    serial: Option<u32>,
+    tag: u16,
+    algorithm: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retired: Option<String>,
+}
+
+impl KeysRow {
+    /// What `row` says, or `None` where it is the row of another change or does not read.
+    pub fn of(row: &Recorded) -> Option<Self> {
+        let Text { signing_keys: read } = toml::from_str(row.changes.as_deref()?).ok()?;
+        Some(Self {
+            kind: read.kind,
+            zone: read.zone,
+            what: read.what,
+            apex: read.apex,
+            key: octets_of(&read.key)?,
+            serial: read.serial,
+            tag: read.tag,
+            algorithm: read.algorithm,
+            retired: read.retired,
+        })
+    }
+
+    fn text(&self) -> Result<String, StoreError> {
+        let text = Text {
+            signing_keys: Table {
+                kind: self.kind,
+                zone: self.zone.clone(),
+                what: self.what.clone(),
+                apex: self.apex.clone(),
+                key: self
+                    .key
+                    .iter()
+                    .map(|octet| format!("{octet:02x}"))
+                    .collect(),
+                serial: self.serial,
+                tag: self.tag,
+                algorithm: self.algorithm,
+                retired: self.retired.clone(),
+            },
+        };
+        toml::to_string(&text)
+            .map_err(|error| StoreError::failed("writing down a change of keys", &error))
+    }
+}
+
+impl ControlStore {
+    /// Record a change of the keys of the zone of `row`, as
+    /// [`ControlStore::record_without_revision`] does. `row` lands in the same transaction, so a cut
+    /// leaves no row that does not say what its command asked for, and a list can name the key also
+    /// once the zone is gone.
+    ///
+    /// # Errors
+    ///
+    /// Those of a row with no revision, and a text over the limit of one row. Each writes nothing.
+    pub fn record_keys(
+        &self,
+        id: &CommandId,
+        origin: &ChangeOrigin,
+        summary: &str,
+        row: &KeysRow,
+        now: UnixSeconds,
+    ) -> Result<Outcome<()>, StoreError> {
+        makes_no_revision(origin)?;
+        let text = row.text()?;
+        changes_fit(&text)?;
+        let zones = [row.zone.as_str()];
+        self.record_change(id, origin, summary, &zones, Beside::Changes(&text), now)
+    }
+}
+
+/// The octets of 64 hexadecimal digits.
+fn octets_of(digits: &str) -> Option<[u8; 32]> {
+    let mut octets = [0; 32];
+    if digits.len() != 64 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+        return None;
+    }
+    for (at, octet) in octets.iter_mut().enumerate() {
+        *octet = u8::from_str_radix(digits.get(2 * at..2 * at + 2)?, 16).ok()?;
+    }
+    Some(octets)
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::panic)]
+mod tests {
+    use tadoru_core::CommandState;
+
+    use super::*;
+
+    fn row() -> KeysRow {
+        KeysRow {
+            kind: KeysKind::Import,
+            zone: String::from("a-test"),
+            what: String::from("import \"one\"\nand more"),
+            apex: ApexText::of(b"\x01a\x04test\x00").unwrap(),
+            key: [0xa5; 32],
+            serial: Some(7),
+            tag: 65_535,
+            algorithm: 13,
+            retired: Some(String::from("keys.retired-1.toml")),
+        }
+    }
+
+    /// The row of a change of keys has its zone and each fact from the first moment. A repeat of the
+    /// id gives that row and writes nothing, and nothing is written later. A text over the limit and
+    /// a change with no zone write no row.
+    /// Breaks: the text comes in a second write; the repeat takes the new text; a fact is left out.
+    #[test]
+    fn a_change_of_keys_lands_with_what_it_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let id = |name: &str| CommandId::new(name).unwrap();
+        let api = ChangeOrigin::Api {
+            user: String::from("a"),
+        };
+        let record = |name: &str, row: &KeysRow| {
+            store.record_keys(&id(name), &api, "keys", row, UnixSeconds::new(5))
+        };
+        let long = KeysRow {
+            what: "x".repeat(super::super::MAX_CHANGES_BYTES),
+            ..row()
+        };
+        let nowhere = KeysRow {
+            zone: String::new(),
+            ..row()
+        };
+        for (case, bad) in [("long", &long), ("nowhere", &nowhere)] {
+            assert!(record(case, bad).is_err(), "{case}");
+            assert!(store.get(&id(case)).unwrap().is_none(), "{case}");
+        }
+
+        let other = KeysRow {
+            zone: String::from("b-test"),
+            what: String::from("import \"two\""),
+            apex: ApexText::of(b"\x01b\x04test\x00").unwrap(),
+            ..row()
+        };
+        let made = KeysRow {
+            kind: KeysKind::NewKey,
+            serial: None,
+            retired: None,
+            ..row()
+        };
+        for (name, first) in [("import", row()), ("new-key", made)] {
+            let recorded = record(name, &first).unwrap();
+            assert!(matches!(recorded, Outcome::Recorded(())), "{name}");
+            let kept = store.get(&id(name)).unwrap().unwrap();
+            assert_eq!(KeysRow::of(&kept), Some(first), "{name}");
+            assert_eq!((kept.state, kept.revision), (CommandState::Received, None));
+            assert_eq!(store.zones_of(&id(name)).unwrap(), ["a-test"]);
+            let text = kept.changes.clone().unwrap();
+            assert!(text.contains(&format!("kind = \"{name}\"")), "{text}");
+            let Outcome::AlreadyRecorded(again) = record(name, &other).unwrap() else {
+                panic!("a repeat");
+            };
+            assert_eq!(again, kept);
+            assert_eq!(store.get(&id(name)).unwrap(), Some(kept));
+            assert_eq!(store.zones_of(&id(name)).unwrap(), ["a-test"]);
+            assert!(store.set_changes(&id(name), "third").is_err());
+        }
+    }
+
+    /// A fault leaves no row that does not say what its command asked for: the row and its text are
+    /// one write, and a fault at its zone takes both back.
+    /// Break: the text comes in a second transaction.
+    #[test]
+    fn a_fault_leaves_no_row_without_its_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = ControlStore::open(dir.path()).unwrap();
+        let faults = [
+            ("text", "UPDATE OF changes ON commands", true),
+            ("zone", "INSERT ON command_zones", false),
+        ];
+        for (name, write, lands) in faults {
+            store
+                .lock()
+                .execute_batch(&format!(
+                    "CREATE TRIGGER fault_{name} BEFORE {write}
+                     BEGIN SELECT RAISE(ABORT, 'a fault, for a test'); END"
+                ))
+                .unwrap();
+            let id = CommandId::new(name).unwrap();
+            let done = store.record_keys(
+                &id,
+                &ChangeOrigin::Filesystem,
+                "keys",
+                &row(),
+                UnixSeconds::new(5),
+            );
+            assert_eq!(done.is_ok(), lands, "{name}");
+            let kept = store.get(&id).unwrap();
+            assert_eq!(kept.is_some(), lands, "{name}");
+            assert_eq!(
+                kept.map(|kept| KeysRow::of(&kept)),
+                lands.then(|| Some(row()))
+            );
+        }
+    }
+
+    /// Only a row with this table and each of its facts reads.
+    /// Break: an identity of another length is taken.
+    #[test]
+    fn a_row_of_another_change_is_no_change_of_keys() {
+        let text = row().text().unwrap();
+        let with = |text: String| Recorded {
+            id: CommandId::new("k").unwrap(),
+            revision: None,
+            origin: ChangeOrigin::Filesystem,
+            summary: String::new(),
+            state: CommandState::Received,
+            problem: None,
+            generation: None,
+            received_at: UnixSeconds::new(1),
+            finished_at: None,
+            changes: Some(text),
+        };
+        assert_eq!(KeysRow::of(&with(text.clone())), Some(row()));
+        for other in [
+            String::from("not toml ["),
+            text.replace("signing_keys", "signing_leave"),
+            text.replace("\"import\"", "\"leave\""),
+            text.replace("a5a5a5", "a5a5"),
+            text.replace("a5a5a5", "a5a5zz"),
+            text.replace("key = \"", "key = \"00"),
+            text.replace("a5\"", "a500\""),
+            text.replace("tag = 65535", "tag = 65536"),
+        ] {
+            assert_ne!(other, text);
+            assert_eq!(KeysRow::of(&with(other.clone())), None, "{other}");
+        }
+        assert_eq!(ApexText::of(b"\x01A\x04test\x00"), None);
+        assert_eq!(row().apex.as_str(), "a.test.");
+    }
+}

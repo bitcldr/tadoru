@@ -28,7 +28,33 @@ fn commits() -> u32 {
     COMMITS.with(std::cell::Cell::take)
 }
 
+/// The old key file is in place, and the new one waits for a rename that nobody makes.
+fn waits() -> Answers {
+    answers(
+        Ok(Some(KeyFileId::from_octets(FROM))),
+        Ok(Some(KeyFileId::from_octets(TO))),
+    )
+}
+
 impl Left {
+    /// `apex` is served signed with the old key file.
+    fn serves_signed(&self, apex: &str) {
+        let hex = |octets: &[u8]| -> String { octets.iter().map(|o| format!("{o:02x}")).collect() };
+        self.sql(&format!(
+            "INSERT INTO served_signed (apex, name, since, key)
+             VALUES (x'{}', '{apex}.', 1, x'{}')",
+            hex(&wire(apex)),
+            hex(&FROM),
+        ));
+    }
+
+    /// The key file that the store names for `example.test`.
+    fn key(&self) -> Option<[u8; 32]> {
+        let signed = self.store().read_all().unwrap().signing.served_signed;
+        let own = signed.iter().find(|row| row.apex == wire("example.test"));
+        own.unwrap().key
+    }
+
     /// The names that the store holds.
     pub(super) fn holds(&self) -> Vec<Vec<u8>> {
         let holds = self.store().read_all().unwrap().signing.holds;
@@ -513,5 +539,144 @@ fn the_end_of_a_void_change_keeps_a_revision_of_another_history() {
         let row = row(&manager).map(|row| row.state);
         assert_eq!(row, stays.then_some(CommandState::Activated), "{case}");
         left.is_over(&manager, case);
+    }
+}
+
+/// A zone whose change failed goes on with the key file that is in place, so the next renewal signs
+/// it with that one. It is the new one where the rename came first, and also where the row does not
+/// move after a rename of this walk. Breaks: the failure keeps the key of before; a rename of this
+/// walk counts as the file of before.
+#[test]
+fn a_zone_that_failed_goes_on_with_the_key_file_in_place() {
+    type Fault = fn(&Left);
+    let no_version: Fault = |left| std::fs::remove_file(left.next()).unwrap();
+    let is_held: Fault = |left| {
+        let hold = NewHold {
+            apex: wire("example.test"),
+            word: HoldWord::Node,
+        };
+        left.store()
+            .hold(
+                &[hold],
+                HoldCause::KeyFile,
+                &Left::basis(left.revision),
+                at(12),
+            )
+            .unwrap();
+    };
+    let lab_is_signed: Fault = |left| left.serves_signed("lab.test");
+    let cases: [(&str, Fault, Keys, bool, [u8; 32]); 8] = [
+        ("no version", no_version, there, false, TO),
+        ("no version", no_version, there, true, TO),
+        (
+            "no version, before the rename",
+            no_version,
+            waits,
+            false,
+            FROM,
+        ),
+        (
+            "no version, before the rename",
+            no_version,
+            waits,
+            true,
+            FROM,
+        ),
+        ("another key file", |_| {}, another, true, FROM),
+        (
+            "the other zone is served signed",
+            lab_is_signed,
+            waits_and_goes,
+            false,
+            TO,
+        ),
+        ("a hold after the rename", is_held, there, true, TO),
+        (
+            "a hold beside the rename",
+            is_held,
+            waits_and_goes,
+            true,
+            TO,
+        ),
+    ];
+    for (case, fault, keys, moved, key) in cases {
+        let case = format!("{case}, moved: {moved}");
+        let left = Left::decided();
+        left.serves_signed("example.test");
+        if moved {
+            left.point();
+        }
+        fault(&left);
+        let manager = left.start(keys);
+        match moved {
+            true => drop(left.is_made_without_example(&manager, &case)),
+            false => left.is_failed(&manager, &case),
+        }
+        assert_eq!(left.key(), Some(key), "{case}");
+    }
+}
+
+/// A record whose retired name does not read fails its zone, and the look at the key file comes first
+/// all the same: the zone goes on with the file in place, other keys hold it, and a look that failed
+/// keeps the change open. Break: the name ends the look.
+#[test]
+fn a_retired_name_that_does_not_read_ends_no_look_at_the_key_file() {
+    let unread: Keys = || answers(Err(disk_fault()), Ok(None));
+    /// The key files, and the key and the hold of the zone after its failure, or `None` for a change
+    /// that stays open.
+    type Case = (&'static str, Keys, Option<([u8; 32], bool)>);
+    let cases: [Case; 4] = [
+        ("the new file", there, Some((TO, false))),
+        ("the old file", waits, Some((FROM, false))),
+        ("another file", another, Some((FROM, true))),
+        ("a disk that fails", unread, None),
+    ];
+    for (case, keys, ends) in cases {
+        for moved in [false, true] {
+            let case = format!("{case}, moved: {moved}");
+            let left = Left::staged(|_| {});
+            left.decide_shaped(FROM, TO, |target| {
+                target.retired_name = Some(String::from("keys.old.toml"));
+            });
+            left.serves_signed("example.test");
+            if moved {
+                left.point();
+            }
+            commits();
+            let manager = left.start(keys);
+            assert_eq!(commits(), 0, "{case}");
+            let Some((key, holds)) = ends else {
+                let at = if moved { left.revision } else { left.before };
+                left.is_open(&manager, at, &case);
+                assert_eq!(left.key(), Some(FROM), "{case}");
+                continue;
+            };
+            match moved {
+                true => drop(left.is_made_without_example(&manager, &case)),
+                false => left.is_failed(&manager, &case),
+            }
+            assert_eq!(left.key(), Some(key), "{case}");
+            assert_eq!(!left.holds().is_empty(), holds, "{case}");
+        }
+    }
+}
+
+/// A record that names no zone keeps the change open, because nobody can say which key file is in
+/// place. Break: it fails the zone with the old file.
+#[test]
+fn a_record_that_names_no_zone_keeps_the_change_open() {
+    for moved in [false, true] {
+        let left = Left::staged(|_| {});
+        left.decide_shaped(FROM, TO, |target| {
+            target.zone_id = String::from("No Zone");
+        });
+        left.serves_signed("example.test");
+        if moved {
+            left.point();
+        }
+        let manager = left.start(there);
+        let at = if moved { left.revision } else { left.before };
+        left.is_open(&manager, at, &format!("moved: {moved}"));
+        assert_eq!(left.key(), Some(FROM), "moved: {moved}");
     }
 }

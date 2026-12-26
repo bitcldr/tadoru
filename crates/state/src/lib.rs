@@ -89,6 +89,7 @@ pub use control::{
     RecordSettled, RecordSettlement, RecordStart, RecordStarted, RecordsVersion, RefusedLine,
     SettledRecordChange,
 };
+pub use control::{ApexText, KeysKind, KeysRow};
 pub use error::StoreError;
 pub use open::DATABASE_MODE;
 pub use open::descriptors_of;
@@ -109,8 +110,9 @@ pub use witness::{
 };
 pub use witness::{
     BaseRow, Cleanup, DECISIONS_SINCE, DecisionEnd, DecisionHead, DecisionKind, DecisionResult,
-    DecisionSide, EndedDecision, Frames, FramesOf, HoldCause, HoldWord, NewDecision, NewHold,
-    NewRow, Permission, RestoreId, RestoreSigning, RestoredSigning, ServedKey, ServedSigned,
-    Settled, SignedFact, SignedServe, SigningBasis, SigningDecision, SigningHold, SigningRelease,
-    SigningRows, SigningTarget, SigningWait, StoredTarget, TargetRow, TargetState, WaitKind,
+    DecisionSide, EndedDecision, Frames, FramesOf, HoldCause, HoldWord, KeyStood, NewDecision,
+    NewHold, NewRow, Permission, RestoreId, RestoreSigning, RestoredSigning, ServedKey,
+    ServedSigned, Settled, SignedFact, SignedServe, SigningBasis, SigningDecision, SigningHold,
+    SigningRelease, SigningRows, SigningTarget, SigningWait, StoredTarget, TargetRow, TargetState,
+    WaitKind,
 };

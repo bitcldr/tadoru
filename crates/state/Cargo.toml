@@ -31,6 +31,8 @@ zeroize.workspace = true
 rand.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+# The text of a change of keys in its row of the ledger, whose column holds TOML.
+toml.workspace = true
 # A backup stages into a temporary directory, and a restore unpacks into one, so
 # a failure leaves the state root untouched.
 tempfile.workspace = true

@@ -777,7 +777,9 @@ fn a_key_file_that_is_wrong_fails_its_target_alone() {
         store.decides(&new, AT).unwrap();
         let before = rows(&store).holds;
         let (g, after) = (command("g"), basis(&store, AFTER));
-        let fail = |name: &str| store.fail_target(&g, &apex(name), "p", &after, AT);
+        let fail = |name: &str| {
+            store.fail_target(&g, &apex(name), ("p", Some(KeyStood::NotAfter)), &after, AT)
+        };
         for other in ["b.test", "c.test"] {
             assert!(refused(fail(other).map(drop)).contains("can fail alone"));
         }
@@ -790,6 +792,150 @@ fn a_key_file_that_is_wrong_fails_its_target_alone() {
         assert_eq!(rows(&store).holds, before);
         assert_eq!(before.len(), 1);
     }
+}
+
+/// A signed zone goes on with the key file that is in place when its change fails, alone or as a
+/// whole: with the one of before, no renewal takes the one of after. A failure that does not say
+/// which one stands changes nothing. An apex that was never served signed gets no fact, and one whose
+/// row stays keeps the key of the version that served. Breaks: the key of before stays; the failure
+/// needs no word; the fact is added.
+#[test]
+fn a_change_that_failed_names_the_key_file_in_place() {
+    const FROM: [u8; 32] = [5; 32];
+    const TO: [u8; 32] = [6; 32];
+    let key_of = |store: &SerialWitness| {
+        let signed = rows(store).served_signed;
+        signed.first().map(|signed| signed.key)
+    };
+    type Of = fn(Option<BaseRow>) -> SigningTarget;
+    /// The target, whether the zone was served, the word, and the key that the zone then has.
+    type Case = (Of, bool, KeyStood, Option<Option<[u8; 32]>>);
+    let changed: Of = |base| SigningTarget {
+        key_before: Some(FROM),
+        key_after: Some(TO),
+        retired_name: None,
+        ..signed("a.test", base, 7)
+    };
+    let stays: Of = |base| replaces("a.test", base);
+    let cases: [Case; 4] = [
+        (changed, true, KeyStood::After, Some(Some(TO))),
+        (changed, true, KeyStood::NotAfter, Some(Some(FROM))),
+        (changed, false, KeyStood::After, None),
+        (stays, true, KeyStood::After, Some(Some(FROM))),
+    ];
+    for (of, served, stood, key) in cases {
+        for alone in [true, false] {
+            let (_dir, store) = store();
+            let mut on = None;
+            if served {
+                let first = decision("s", GENERATION, vec![signed("a.test", None, 6)]);
+                store.decides(&first, AT).unwrap();
+                store.settles(&command("s"), &[apex("a.test")], AT).unwrap();
+                on = Some(BaseRow {
+                    digest: Some([2; 32]),
+                    ..base(6)
+                });
+            }
+            let target = of(on);
+            store
+                .decides(&decision("k", GENERATION, vec![target.clone()]), AT)
+                .unwrap();
+            let (k, is) = (command("k"), apex("a.test"));
+            let fail = |stood: Option<KeyStood>| match alone {
+                true => {
+                    let after = basis(&store, AFTER);
+                    store
+                        .fail_target(&k, &is, ("p", stood), &after, AT)
+                        .map(drop)
+                }
+                false => {
+                    let stood: Vec<_> =
+                        stood.map(|stood| (is.clone(), stood)).into_iter().collect();
+                    store.fail_decision(&k, ("p", &stood), &basis(&store, BEFORE), AT)
+                }
+            };
+            let case = format!("{stood:?}, served: {served}, alone: {alone}");
+            if matches!(target.row, TargetRow::Signed(_)) {
+                let before = key_of(&store);
+                assert!(refused(fail(None)).contains("which key file"), "{case}");
+                assert_eq!(key_of(&store), before, "{case}");
+                assert!(
+                    store.decision(&k).unwrap().unwrap().head.end.is_none(),
+                    "{case}"
+                );
+            }
+            for _ in 0..2 {
+                fail(Some(stood)).unwrap();
+                assert_eq!(key_of(&store), key, "{case}");
+            }
+        }
+    }
+}
+
+/// A change that fails as a whole gives each zone the word at its own apex, whatever the order of the
+/// words. One word that is missing refuses the whole failure. A zone that was never signed needs a
+/// word where its change brings a first key file, and an unsigned one with a frame needs none.
+/// Breaks: the words are taken in their order; a target with no key file of before needs no word.
+#[test]
+fn a_change_that_failed_takes_each_word_at_its_apex() {
+    const FROM: [u8; 32] = [5; 32];
+    const TO: [u8; 32] = [6; 32];
+    let names = ["a.test", "b.test", "c.test"];
+    let (_dir, store) = store();
+    let first = names.map(|name| signed(name, None, 6)).to_vec();
+    store
+        .decides(&decision("s", GENERATION, first), AT)
+        .unwrap();
+    store.settles(&command("s"), &names.map(apex), AT).unwrap();
+    let on = Some(BaseRow {
+        digest: Some([2; 32]),
+        ..base(6)
+    });
+    let changed = names.map(|name| SigningTarget {
+        key_before: Some(FROM),
+        key_after: Some(TO),
+        ..signed(name, on, 7)
+    });
+    let mut targets = changed.to_vec();
+    targets.push(signed("d.test", None, 7));
+    targets.push(SigningTarget {
+        frames: Some(Frames {
+            journal: [1; 16],
+            first_sequence: 1,
+            what: FramesOf::Octets(vec![0; 8]),
+        }),
+        ..unsigned("e.test", None, 7, SignedFact::Keep)
+    });
+    store
+        .decides(&decision("k", GENERATION, targets), AT)
+        .unwrap();
+    let (after, not) = (KeyStood::After, KeyStood::NotAfter);
+    let words = [
+        ("d.test", after),
+        ("c.test", after),
+        ("b.test", not),
+        ("a.test", after),
+    ]
+    .map(|(name, stood)| (apex(name), stood));
+    let k = command("k");
+    let fail = |words: &[(Vec<u8>, KeyStood)]| {
+        store.fail_decision(&k, ("p", words), &basis(&store, BEFORE), AT)
+    };
+    let stands = dump(&store.lock());
+    for missing in 0..words.len() {
+        let mut some = words.to_vec();
+        let (gone, _) = some.remove(missing);
+        assert!(refused(fail(&some)).contains("which key file"), "{gone:?}");
+        assert_eq!(dump(&store.lock()), stands, "{gone:?}");
+    }
+    fail(&words).unwrap();
+    let keys: Vec<_> = rows(&store)
+        .served_signed
+        .into_iter()
+        .map(|signed| (signed.apex, signed.key))
+        .collect();
+    let expected = [("a.test", TO), ("b.test", FROM), ("c.test", TO)];
+    assert_eq!(keys, expected.map(|(name, key)| (apex(name), Some(key))));
 }
 
 /// The end of signing of an apex that is held and gone is one transaction: the hold and the fact go,
@@ -988,8 +1134,15 @@ fn a_write_with_an_older_basis_is_refused() {
             store
                 .settle(&this, std::slice::from_ref(&at_a), old, AT)
                 .map(drop),
-            store.fail_target(&this, &at_a, "p", old, AT).map(drop),
-            store.fail_decision(&this, "p", old, AT),
+            store
+                .fail_target(&this, &at_a, ("p", Some(KeyStood::NotAfter)), old, AT)
+                .map(drop),
+            store.fail_decision(
+                &this,
+                ("p", &[(apex("a.test"), KeyStood::NotAfter)]),
+                old,
+                AT,
+            ),
             store.clean(&this, &at_a, None, old, AT).map(drop),
             store.forget_decision(&this, old),
             store.hold(&[], HoldCause::LostFacts, old, AT),
@@ -1074,27 +1227,63 @@ fn each_write_on_a_generation_needs_its_phase() {
         }
         stale(
             store
-                .fail_target(&g, &apex("a.test"), "p", &other, AT)
+                .fail_target(
+                    &g,
+                    &apex("a.test"),
+                    ("p", Some(KeyStood::NotAfter)),
+                    &other,
+                    AT,
+                )
                 .map(drop),
         );
-        stale(store.fail_decision(&g, "p", &other, AT));
+        stale(store.fail_decision(
+            &g,
+            ("p", &[(apex("a.test"), KeyStood::NotAfter)]),
+            &other,
+            AT,
+        ));
     }
     stale(settle("a.test", &before));
     stale(settle("c.test", &before));
     stale(
         store
-            .fail_target(&g, &apex("a.test"), "p", &before, AT)
+            .fail_target(
+                &g,
+                &apex("a.test"),
+                ("p", Some(KeyStood::NotAfter)),
+                &before,
+                AT,
+            )
             .map(drop),
     );
-    stale(store.fail_decision(&g, "p", &after, AT));
+    stale(store.fail_decision(
+        &g,
+        ("p", &[(apex("a.test"), KeyStood::NotAfter)]),
+        &after,
+        AT,
+    ));
     settle("b.test", &before).unwrap();
 
     store
-        .fail_target(&g, &apex("a.test"), "p", &after, AT)
+        .fail_target(
+            &g,
+            &apex("a.test"),
+            ("p", Some(KeyStood::NotAfter)),
+            &after,
+            AT,
+        )
         .unwrap();
     let stands = dump(&store.lock());
     for with in [&before, &after] {
-        assert!(refused(store.fail_decision(&g, "p", with, AT)).contains("change is made"));
+        assert!(
+            refused(store.fail_decision(
+                &g,
+                ("p", &[(apex("a.test"), KeyStood::NotAfter)]),
+                with,
+                AT
+            ))
+            .contains("change is made")
+        );
     }
     assert_eq!(dump(&store.lock()), stands);
     settle("c.test", &after).unwrap();

@@ -29,8 +29,9 @@ impl KeyChange {
     ///
     /// # Errors
     ///
-    /// Words for a retired name that no build of this form writes.
-    pub(super) fn of(target: &SigningTarget) -> Result<Option<Self>, &'static str> {
+    /// Words for a retired name that no build of this form writes, and the change with no name, for a
+    /// look that says which file is in place.
+    pub(super) fn of(target: &SigningTarget) -> Result<Option<Self>, (Self, &'static str)> {
         let Some(to) = target.key_after else {
             return Ok(None);
         };
@@ -42,18 +43,18 @@ impl KeyChange {
         if !needs {
             return Ok(None);
         }
-        let retires = match &target.retired_name {
-            None => None,
-            Some(name) => Some(
-                RetiredName::new(name)
-                    .ok_or("the record of the change names no retired key file")?,
-            ),
-        };
-        Ok(Some(Self {
+        let mut change = Self {
             from: target.key_before.map(KeyFileId::from_octets),
             to: KeyFileId::from_octets(to),
-            retires,
-        }))
+            retires: None,
+        };
+        if let Some(name) = &target.retired_name {
+            change.retires = RetiredName::new(name);
+            if change.retires.is_none() {
+                return Err((change, "the record of the change names no retired key file"));
+            }
+        }
+        Ok(Some(change))
     }
 
     /// The file that gets a retired name, with that name.
