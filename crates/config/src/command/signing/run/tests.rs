@@ -577,7 +577,10 @@ fn a_wait_for_the_applier_can_end() {
         let deadline = Some(Instant::now() + Duration::from_millis(60));
         assert_eq!(ends(Until { deadline }), Err(NoPass::Late));
         let stopper = threads.spawn(|| {
-            std::thread::sleep(Duration::from_millis(60));
+            let end = Instant::now() + Duration::from_secs(20);
+            while gate.waiting() == 0 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             lab.admission.stop();
             gate.wake();
         });

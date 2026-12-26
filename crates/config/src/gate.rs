@@ -92,6 +92,20 @@
 //! drop(guard);
 //! let _ = turn.state();
 //! ```
+//!
+//! A guard stays on the thread that took the gate:
+//!
+//! ```compile_fail,E0277
+//! use std::sync::Mutex;
+//!
+//! use config::gate::Gate;
+//!
+//! let gate = Gate::new(Mutex::new(0_u32));
+//! let guard = gate.lock();
+//! std::thread::scope(|threads| {
+//!     threads.spawn(move || drop(guard));
+//! });
+//! ```
 
 use std::collections::VecDeque;
 use std::marker::PhantomData;
@@ -180,7 +194,8 @@ impl<W> Gate<W> {
     }
 
     /// Take the gate as [`Self::lock`] does, or give up at `deadline`, or once `ends` says so. It asks
-    /// `ends` first and after each [`Self::wake`], with no lock held.
+    /// `ends` first and after each [`Self::wake`], with no lock held. `ends` must not wait for anything:
+    /// such a wait can take the wake of the gate.
     pub(crate) fn lock_until(
         &self,
         deadline: Option<Instant>,
@@ -188,8 +203,11 @@ impl<W> Gate<W> {
     ) -> Option<GateGuard<'_, W>> {
         let mut place: Option<Place<'_>> = None;
         loop {
+            if ends() {
+                return None;
+            }
             let left = deadline.map(|end| end.saturating_duration_since(Instant::now()));
-            if ends() || left.is_some_and(|left| left.is_zero()) {
+            if left.is_some_and(|left| left.is_zero()) {
                 return None;
             }
             let mut line = lines(&self.line);
@@ -361,7 +379,7 @@ pub(crate) mod reads {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
 
     use super::*;
@@ -417,8 +435,10 @@ mod tests {
         let calls = std::cell::Cell::new(0);
         let ends = || {
             calls.set(calls.get() + 1);
+            let is_first = calls.get() == 1;
+            assert_eq!(gate.waiting(), usize::from(!is_first));
             gate.wake();
-            calls.get() > 1
+            !is_first
         };
         let end = Instant::now() + Duration::from_secs(20);
         assert!(gate.lock_until(Some(end), ends).is_none());
@@ -426,32 +446,53 @@ mod tests {
         assert_eq!(gate.waiting(), 0);
     }
 
-    /// Writers that follow each other without a pause do not keep another caller out: it has its turn
-    /// after those that stood before it.
+    /// Writers that follow each other without a pause do not keep another caller out: once it stands in
+    /// the line, each writer has one turn at most before it.
     /// Break: a free gate goes to whoever asks first.
     #[test]
     fn steady_writers_keep_nobody_out() {
         const WRITERS: usize = 4;
-        let gate = Gate::new(Mutex::new(Vec::new()));
-        let ended = AtomicBool::new(false);
+        /// It ends the writers also where the test fails.
+        struct Ends<'a>(&'a AtomicBool);
+        impl Drop for Ends<'_> {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+        let gate = Gate::new(());
+        let (ended, turns) = (AtomicBool::new(false), AtomicUsize::new(0));
         std::thread::scope(|threads| {
+            let _ends = Ends(&ended);
             for _ in 0..WRITERS {
                 threads.spawn(|| {
                     while !ended.load(Ordering::SeqCst) {
-                        let guard = gate.lock();
-                        guard.turn().state().lock().unwrap().push(0);
+                        let _held = gate.lock();
+                        turns.fetch_add(1, Ordering::SeqCst);
                         std::thread::sleep(Duration::from_millis(1));
                     }
                 });
             }
-            for _ in 0..50 {
-                let before = gate.lock().turn().state().lock().unwrap().len();
-                let guard = gate.lock_until(None, || false).unwrap();
-                let after = guard.turn().state().lock().unwrap().len();
-                // Each writer stands in the line once, and one can have come before this caller did.
-                assert!(after - before <= 2 * WRITERS, "{}", after - before);
+            let mut waits = 0;
+            let end = Instant::now() + Duration::from_secs(20);
+            while waits < 50 {
+                // The second question is the first one with a place in the line.
+                let (asked, before) = (std::cell::Cell::new(0), std::cell::Cell::new(None));
+                let ends = || {
+                    asked.set(asked.get() + 1);
+                    if asked.get() == 2 {
+                        before.set(Some(turns.load(Ordering::SeqCst)));
+                    }
+                    false
+                };
+                let held = gate.lock_until(Some(end), ends);
+                let after = turns.load(Ordering::SeqCst);
+                assert!(held.is_some(), "no turn came");
+                let Some(before) = before.get() else {
+                    continue;
+                };
+                waits += 1;
+                assert!(after - before <= WRITERS, "{}", after - before);
             }
-            ended.store(true, Ordering::SeqCst);
         });
     }
 }

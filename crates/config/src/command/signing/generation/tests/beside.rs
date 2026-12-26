@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use super::turns::{Hooked, outside};
 use super::*;
 use crate::command::hooks::TURN_BEFORE;
-use crate::command::signing::admission::{Asker, Until};
+use crate::command::signing::admission::{Asker, NoPass, Until};
 use crate::command::signing::renew::hooks::BEFORE_SETTLE;
 use crate::command::signing::run::{TurnBudget, hooks as parts};
 use crate::command::signing::turn::hooks;
@@ -192,6 +192,33 @@ fn a_small_zone_waits_for_the_large_one_beside_it() {
             }
         }
     }
+}
+
+/// The stop of the server wakes a caller that waits for its next turn, while another writer still has
+/// the applier.
+/// Break: the stop wakes nobody.
+#[test]
+fn a_stop_wakes_a_caller_that_waits_for_its_turn() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let manager = &server.manager;
+    let end = Instant::now() + Duration::from_secs(20);
+    std::thread::scope(|threads| {
+        let held = manager.applier.lock();
+        let waits = threads.spawn(|| {
+            let runner = manager.runner(TurnBudget::RENEWAL);
+            let until = Until {
+                deadline: Some(end),
+            };
+            runner.hold_until(until, &manager.applier).map(drop)
+        });
+        while manager.applier.waiting() == 0 && !waits.is_finished() {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        manager.stop_runs();
+        assert_eq!(waits.join().unwrap(), Err(NoPass::Stopping));
+        drop(held);
+    });
 }
 
 /// The stop of the server ends a save that waits for its version, with no row and no file. A change

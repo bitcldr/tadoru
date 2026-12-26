@@ -175,71 +175,122 @@ fn measure_the_holds_of_the_lock() {
     }
 }
 
-/// How long a caller with a version waits for the lock while other writers come back to back.
+/// How many updates a second the server takes from writers that send them back to back, and how long
+/// one waits. Beside them a caller with a finished version asks for the lock each 5 ms, or nobody does.
+/// `TMPDIR` says on which disk.
 #[test]
 #[ignore = "a measure for the benchmark page, run by hand"]
 fn measure_the_wait_beside_steady_writers() {
+    for asks in [true, false] {
+        for writers in [1_u8, 4, 8, 16] {
+            beside_writers(writers, asks);
+        }
+    }
+}
+
+/// An update that gives `w<writer>.lab.test` the one address `192.0.2.<host>`, so each one changes a
+/// record where the host is another one than before.
+fn moves_one(writer: u8, host: u8) -> dns_proto::Update<'static> {
+    let name = [b"\x02w", &[b'a' + writer][..], b"\x03lab\x04test\x00"].concat();
+    let mut octets = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 2, 0, 0];
+    octets.extend_from_slice(b"\x03lab\x04test\x00\x00\x06\x00\x01");
+    octets.extend_from_slice(&name);
+    octets.extend_from_slice(&[0, 1, 0, 255, 0, 0, 0, 0, 0, 0]);
+    octets.extend_from_slice(&name);
+    octets.extend_from_slice(&[0, 1, 0, 1, 0, 0, 1, 0x2c, 0, 4, 192, 0, 2, host]);
+    dns_proto::Update::parse(&octets).unwrap().into_owned()
+}
+
+fn beside_writers(writers: u8, asks: bool) {
     use std::sync::atomic::AtomicBool;
+    use std::time::{Duration, Instant};
 
     use crate::command::signing::admission::Until;
     use crate::command::signing::run::TurnBudget;
 
-    for writers in [1_u8, 4, 16] {
-        let disk = Disk::new();
-        let server = disk.start(T0);
-        let ends = AtomicBool::new(false);
-        let mut waits = Vec::new();
-        let updates = std::sync::Mutex::new(Vec::new());
-        let began = std::time::Instant::now();
-        std::thread::scope(|scope| {
-            for writer in 0..writers {
-                let (server, ends, updates) = (&server, &ends, &updates);
-                scope.spawn(move || {
-                    for round in 0_u32.. {
-                        if ends.load(Ordering::SeqCst) {
-                            break;
-                        }
-                        let host = u8::try_from(round % 200).unwrap();
-                        let began = std::time::Instant::now();
-                        server.update(&format!("w{writer}-{round}"), host).unwrap();
-                        updates.lock().unwrap().push(began.elapsed());
+    const TIME: Duration = Duration::from_secs(5);
+    let serial = |server: &Server| {
+        let zones = server.live.snapshot().zones.clone();
+        let lab = zones.iter().find(|zone| zone.id().as_str() == "lab-test");
+        lab.unwrap().soa().serial.value()
+    };
+    let disk = Disk::new();
+    let server = disk.start(T0);
+    let first = serial(&server);
+    let ends = AtomicBool::new(false);
+    let (mut waits, mut ended) = (Vec::new(), 0);
+    let updates = std::sync::Mutex::new(Vec::new());
+    let began = Instant::now();
+    let end = began + TIME;
+    std::thread::scope(|scope| {
+        for writer in 0..writers {
+            let (server, ends, updates) = (&server, &ends, &updates);
+            scope.spawn(move || {
+                let mut own = Vec::new();
+                for round in 0_u32.. {
+                    if ends.load(Ordering::SeqCst) {
+                        break;
                     }
-                });
-            }
-            let runner = server.manager.runner(TurnBudget::RENEWAL);
-            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+                    let host = u8::try_from(round % 200 + 1).unwrap();
+                    let update = moves_one(writer, host);
+                    let update = command_in("lab", &format!("w{writer}-{round}"), update);
+                    let began = Instant::now();
+                    let zones = server.manager.zones();
+                    zones.submit_update(update, at(30)).unwrap();
+                    own.push(began.elapsed());
+                }
+                updates.lock().unwrap().append(&mut own);
+            });
+        }
+        let runner = server.manager.runner(TurnBudget::RENEWAL);
+        while asks && Instant::now() < end {
+            let began = Instant::now();
             // A caller that never gets the lock shows the time of all that is left.
             let until = Until {
                 deadline: Some(end),
             };
-            while waits.len() < 200 && std::time::Instant::now() < end {
-                let began = std::time::Instant::now();
-                let applier = &server.manager.applier;
-                let guard = runner.hold_until(until, applier);
-                waits.push(began.elapsed());
-                drop(guard.ok());
-                std::thread::sleep(std::time::Duration::from_millis(5));
+            let applier = &server.manager.applier;
+            match runner.hold_until(until, applier) {
+                Ok(guard) => {
+                    waits.push(began.elapsed());
+                    drop(guard);
+                }
+                Err(_) => {
+                    ended += 1;
+                    println!("MEASURE an ended wait: {:?}", began.elapsed());
+                }
             }
-            ends.store(true, Ordering::SeqCst);
-        });
-        let took = began.elapsed().as_secs_f64();
-        waits.sort();
-        let mut updates = updates.into_inner().unwrap();
-        updates.sort();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(end.saturating_duration_since(Instant::now()));
+        ends.store(true, Ordering::SeqCst);
+    });
+    let took = began.elapsed().as_secs_f64();
+    let mut updates = updates.into_inner().unwrap();
+    // Each update moved a record, so each one moved the serial.
+    let moved = serial(&server).wrapping_sub(first);
+    let shown = |times: &mut Vec<Duration>| {
+        times.sort();
+        let at = |of: usize| times.get(times.len() * of / 100).or(times.last()).copied();
+        format!(
+            "half {:?}, 99 of 100 {:?}, longest {:?}",
+            at(50),
+            at(99),
+            times.last()
+        )
+    };
+    println!(
+        "MEASURE {writers} writers, a caller {asks}: {:.0} updates in a second ({} updates, {moved} \
+         serials): {}",
+        updates.len() as f64 / took,
+        updates.len(),
+        shown(&mut updates),
+    );
+    if asks {
         println!(
-            "MEASURE {writers} writers, {} waits: mean {:?}, half {:?}, 99 of 100 {:?}, longest {:?}",
+            "MEASURE {writers} writers, the caller: {} turns, {ended} ended: {}",
             waits.len(),
-            waits.iter().sum::<std::time::Duration>() / u32::try_from(waits.len()).unwrap(),
-            waits[waits.len() / 2],
-            waits[waits.len() * 99 / 100],
-            waits[waits.len() - 1]
-        );
-        println!(
-            "MEASURE {writers} writers, {:.0} updates in a second: half {:?}, 99 of 100 {:?}, longest {:?}",
-            updates.len() as f64 / took,
-            updates[updates.len() / 2],
-            updates[updates.len() * 99 / 100],
-            updates[updates.len() - 1]
+            shown(&mut waits),
         );
     }
 }

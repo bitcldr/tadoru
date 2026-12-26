@@ -1,7 +1,7 @@
 //! The cases of the gate of the command applier (`config::gate`), each compiled from a file of its
 //! own in `tests/gate_cases/` against the built crate.
 //!
-//! Two cases must compile. Each of the other four must fail with its own error code, and with no
+//! Two cases must compile. Each of the other five must fail with its own error code, and with no
 //! other: stable rustdoc does not check the code of a `compile_fail` doctest, so the doctests of
 //! the module cannot tell one refusal from another, or a refusal from a typo.
 //!
@@ -251,6 +251,11 @@ fn a_turn_does_not_outlive_its_guard() {
 #[test]
 fn a_guard_does_not_go_while_its_turn_is_used() {
     fails_with("guard_dropped.rs", "E0505");
+}
+
+#[test]
+fn a_guard_does_not_go_to_another_thread() {
+    fails_with("guard_moved.rs", "E0277");
 }
 
 #[test]
