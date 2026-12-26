@@ -90,8 +90,12 @@ pub enum Step {
     /// store it under that name and the fixed type.
     StopShortening(Intermediate),
     /// A DNAME rewrites the name into one past 255 octets. The answer is YXDOMAIN, with the DNAME
-    /// and the aliases that led to it (RFC 6672 section 2.2).
-    TooLong { records: Vec<Record<'static>> },
+    /// and the aliases that led to it (RFC 6672 section 2.2). `evidence` is the NSEC and NSEC3
+    /// sets of the reply, which prove an alias that a wildcard made.
+    TooLong {
+        records: Vec<Record<'static>>,
+        evidence: Evidence,
+    },
     /// This server said nothing about the name. Ask the next one.
     Useless(Useless),
 }
@@ -302,8 +306,9 @@ impl Step {
                 denial,
                 records: with_signatures(reply, records),
             },
-            Self::TooLong { records } => Self::TooLong {
+            Self::TooLong { records, evidence } => Self::TooLong {
                 records: with_signatures(reply, records),
+                evidence,
             },
             Self::StopShortening(Intermediate::Records(records)) => {
                 Self::StopShortening(Intermediate::Records(with_signatures(reply, records)))
@@ -371,7 +376,10 @@ fn authoritative(
                 // its rewrite is longer still. Found by review.
                 *followed += 1;
                 push_new(&mut records, dname);
-                return Step::TooLong { records };
+                return Step::TooLong {
+                    records,
+                    evidence: evidence_in(reply, asked.zone),
+                };
             }
             // A plain alias at the name, for a question that asks for the alias. The answer below
             // takes it, and the checks on the way hold it as they hold any other record. An ANY

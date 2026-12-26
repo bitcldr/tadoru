@@ -2477,13 +2477,7 @@ impl Forwarder {
                     (RouteWalk::Stub(_), Some(validator))
                         if !resolver::is_failure_code(walked.reply.rcode()) =>
                     {
-                        let speaker = resolver::Speaker::Resolver;
-                        let chase = match leaves {
-                            true => resolver::Chase::aliases(&walked.reply, speaker),
-                            false => {
-                                resolver::Chase::new(&walked.reply, &request.question, speaker)
-                            }
-                        };
+                        let chase = chase::of_stub(&walked, &request.question, leaves);
                         match self
                             .chase(
                                 validator, chase, request, policy, seen, deadline, spend, offered,
@@ -2527,6 +2521,10 @@ impl Forwarder {
                     .and_then(Edns::client_subnet)
                     .and_then(Result::ok)
                     .map_or(0, |option| option.scope());
+                let chosen = !failed && matches!(walk, RouteWalk::Stub(_));
+                let hops = walked.hops;
+                let hops =
+                    answer::walked_hops(hops, &reply, verdict.as_ref(), chosen, walked.arrived);
                 Answer {
                     exit,
                     spent: false,
@@ -2559,7 +2557,7 @@ impl Forwarder {
                     timed_out: false,
                     touched: false,
                     unproven: false,
-                    hops: None,
+                    hops,
                     note: None,
                     costly: None,
                 }

@@ -54,6 +54,21 @@ pub(crate) fn chain_exit_outside(
     .then(|| name.clone())
 }
 
+/// The chase of the reply of the walk of a stub. A chain that `leaves` the stub is judged as its
+/// aliases alone. An alias from an earlier step is judged on the sets of the reply of that step.
+pub(crate) fn of_stub(
+    walked: &resolver::Walked,
+    question: &Question<'_>,
+    leaves: bool,
+) -> resolver::Chase {
+    let speaker = resolver::Speaker::Resolver;
+    let chase = match leaves {
+        true => resolver::Chase::aliases(&walked.reply, speaker),
+        false => resolver::Chase::new(&walked.reply, question, speaker),
+    };
+    chase.with_earlier(walked.hops.as_deref())
+}
+
 /// The walk from the root that stopped at an alias into a name of a `[[forward]]`, with the name
 /// that the chase goes on from, as `Forwarder::judge` marks a chain that leaves its route. A
 /// question for every type, and one for RRSIG, gets the aliases alone, as a cut forwarded answer
@@ -457,13 +472,7 @@ pub(crate) fn joined_chain<'a>(mut prefix: Answer<'a>, chased: Answer<'a>) -> An
         authorities: chased.authorities,
         // Still true about the question's name, whoever answered for the target.
         authoritative: prefix.authoritative,
-        hops: match (prefix.hops, chased.hops) {
-            (Some(mut held), Some(more)) => {
-                held.merge(*more);
-                Some(held)
-            }
-            (held, more) => held.or(more),
-        },
+        hops: crate::answer::merged(prefix.hops, chased.hops),
         verdict,
         held,
         // The upstream that each half named itself, and not one read again from the joined path,
@@ -2225,6 +2234,7 @@ impl DnsService {
                 chain_judged: true,
                 timed_out: false,
                 touched: aliased.touched,
+                hops: aliased.hops,
                 ..blocked
             };
         }
@@ -2352,7 +2362,7 @@ impl DnsService {
                         touched: ended.touched || touched,
                         ..ended
                     }
-                    .with_hops(hops)
+                    .with_hops_before(hops)
                 }
                 _ => {
                     self.chase_outside(request, aliased, target, state, policy, deciding, true)

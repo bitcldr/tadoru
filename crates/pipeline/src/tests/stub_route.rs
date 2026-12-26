@@ -94,7 +94,7 @@ fn stub_served_by(apex: &str, server: &str, enabled: bool) -> zone::StubZone {
 
 /// A server on loopback that answers each query by `answer`, with AA set, and counts the
 /// queries.
-async fn answering(
+pub(super) async fn answering(
     answer: impl Fn(&Message<'_>, &mut Message<'static>) + Send + Sync + 'static,
 ) -> (SocketAddr, Arc<AtomicUsize>) {
     let socket = tokio::net::UdpSocket::bind(("127.0.0.1", 0)).await.unwrap();
@@ -2049,6 +2049,10 @@ mod dnssec {
     /// The walk from the root under validation into a name of a `[[forward]]`, with the fixtures
     /// of this module, in `src/tests/stub_route/dnssec/recursed.rs`.
     mod recursed;
+
+    /// The NSEC3 proof of a wildcard alias in the answer of a validating stub or forward, with
+    /// the fixtures of this module, in `src/tests/stub_route/dnssec/wildcards.rs`.
+    mod wildcards;
 
     type Table = std::collections::HashMap<(Name<'static>, RecordType), Vec<Record<'static>>>;
 

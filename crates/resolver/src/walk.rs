@@ -10,8 +10,12 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use dns_proto::{Class, Name, Question, Record, RecordType};
+use tadoru_core::Evidence;
+use tadoru_core::hops::HopProofs;
 
 use crate::allowance::{Allowance, Budget, Used};
+use crate::chase::Judged;
+use crate::hop_proofs::proofs_from;
 use crate::local_root::Installed;
 use crate::offer::Offer;
 use crate::path::{Path, Purpose};
@@ -89,6 +93,8 @@ pub struct Spent {
 /// answer. Sharing one collection leaks them into what the client reads.
 #[derive(Debug)]
 pub struct Walk {
+    /// The proofs of the aliases of the records that the last walk ended with.
+    hops: Option<Box<HopProofs>>,
     limits: Limits,
     spent: Spent,
     /// The queries of this resolution, counted before each one leaves, by every exchange of it and
@@ -153,8 +159,14 @@ pub struct Walk {
 }
 
 impl Walk {
+    /// Take the proofs of the walk.
+    pub(crate) fn take_hops(&mut self) -> Option<Box<HopProofs>> {
+        self.hops.take()
+    }
+
     pub fn new(limits: Limits) -> Self {
         Self {
+            hops: None,
             limits,
             spent: Spent::default(),
             budget: Budget::new(limits.queries),
@@ -502,11 +514,29 @@ impl Sent {
 /// Not in [`Walk`]. A nested lookup has a collection of its own, so its aliases never reach the
 /// client's answer.
 #[derive(Debug, Default)]
-pub(crate) struct Collected(Vec<Record<'static>>);
+pub(crate) struct Collected {
+    records: Vec<Record<'static>>,
+    /// The proofs of the aliases that a wildcard made, from each step.
+    hops: Option<Box<HopProofs>>,
+}
 
 impl Collected {
     pub(crate) fn extend(&mut self, records: Vec<Record<'static>>) {
-        self.0.extend(records);
+        self.records.extend(records);
+    }
+
+    /// [`Self::extend`] with a step whose NSEC and NSEC3 sets are `evidence`, and whose sets
+    /// `judged` holds where the walk validates.
+    pub(crate) fn extend_proved(
+        &mut self,
+        records: Vec<Record<'static>>,
+        evidence: &Evidence,
+        judged: &[Judged],
+    ) {
+        if let Some(proofs) = proofs_from(&records, || evidence.clone(), judged) {
+            self.hops.get_or_insert_default().merge(proofs);
+        }
+        self.records.extend(records);
     }
 
     /// Whether the chain collected so far already passed through `name`. A restart at such a name
@@ -515,13 +545,15 @@ impl Collected {
     /// The names passed through are the owners of the CNAME records. A DNAME's owner is not one of
     /// them, because a DNAME does not rewrite its owner. Found by review.
     pub(crate) fn passed(&self, name: &Name<'_>) -> bool {
-        self.0
+        self.records
             .iter()
             .any(|record| record.record_type() == RecordType::CNAME && record.name == *name)
     }
 
-    pub(crate) fn into_records(self) -> Vec<Record<'static>> {
-        self.0
+    /// The records, for an end of `walk`, which keeps the proofs.
+    pub(crate) fn into_records(self, walk: &mut Walk) -> Vec<Record<'static>> {
+        walk.hops = self.hops;
+        self.records
     }
 }
 

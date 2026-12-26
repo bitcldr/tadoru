@@ -75,7 +75,7 @@ pub(super) fn chase_of_step(
         Step::Restart {
             records, evidence, ..
         } => Some(chase_of_sets(records, Some(evidence), zone)),
-        Step::TooLong { records } => Some(chase_of_sets(records, None, zone)),
+        Step::TooLong { records, evidence } => Some(chase_of_sets(records, Some(evidence), zone)),
         Step::Referred(_) | Step::StopShortening(_) | Step::Useless(_) => None,
     }
 }
@@ -124,7 +124,7 @@ pub(super) fn step_records(step: &Step) -> &[Record<'static>] {
         Step::Answered { records, .. }
         | Step::Denied { records, .. }
         | Step::Restart { records, .. }
-        | Step::TooLong { records } => records,
+        | Step::TooLong { records, .. } => records,
         Step::Referred(_) | Step::StopShortening(_) | Step::Useless(_) => &[],
     }
 }

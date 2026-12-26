@@ -34,6 +34,7 @@ use crate::signature::{CryptoBudget, Expansion, Unverified, Verified};
 use crate::step::dname_target;
 use crate::telemetry;
 use crate::wall::{Wall, grace_name};
+use tadoru_core::hops::HopProofs;
 
 /// The most chain questions one chase asks. A chain from the root to a zone twelve cuts deep fits
 /// cold. The reverse tree of IPv6 is the deepest real case, at about seven cuts.
@@ -279,6 +280,9 @@ pub struct Chase {
     speaker: Speaker,
     /// The NSEC and NSEC3 sets of the reply, which prove a wildcard answer.
     evidence: Evidence,
+    /// The sets that prove each alias of an earlier reply, one list for each alias, which stand in
+    /// place of `evidence` for that alias.
+    earlier: Option<Box<HopProofs>>,
     /// The replies to the chain questions, by owner and type, each with its bound where a driver
     /// gave one. `None` where no reply came.
     heard: HashMap<(Name<'static>, RecordType), Option<HeardReply>>,
@@ -593,12 +597,21 @@ impl Chase {
         Self::sets(&reply.answers, evidence, speaker)
     }
 
+    /// The same chase, where the aliases of the reply came from earlier replies too: `proofs`
+    /// holds the NSEC and NSEC3 sets of those, so each alias is judged on the sets of its own reply.
+    #[must_use]
+    pub fn with_earlier(mut self, proofs: Option<&HopProofs>) -> Self {
+        self.earlier = proofs.cloned().map(Box::new);
+        self
+    }
+
     fn of(items: Vec<Item>, evidence: Evidence, speaker: Speaker) -> Self {
         Self {
             judged: vec![None; items.len()],
             items,
             speaker,
             evidence,
+            earlier: None,
             heard: HashMap::new(),
             local: HashSet::new(),
             zones: HashMap::new(),
@@ -1029,7 +1042,10 @@ impl Chase {
                 name: set.name(),
                 closest_encloser,
             };
-            let evidence = self.evidence.clone();
+            let evidence = (self.earlier.as_deref())
+                .and_then(|proofs| proofs.of(set.name(), set.class(), set.rtype()))
+                .unwrap_or(&self.evidence)
+                .clone();
             // The zone that signed the answer proves it, with the keys that verified it. The
             // evidence picks no zone here: a foreign signature on it could name an unsigned zone
             // below, and the answer would then read Insecure with no proof at all.

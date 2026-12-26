@@ -697,10 +697,18 @@ impl Forwarder {
             Some(_) => Rcode::NOERROR,
             None => reply.rcode(),
         };
-        let (records, authorities) = match &exit {
-            Some(exit) => (kept_before(&reply.answers, &exit.used), Vec::new()),
-            None => (reply.answers, reply.authorities),
+        // A chain that leaves drops the authority section, so the proof of an alias that stays
+        // is taken from it first.
+        let (records, authorities, hops) = match &exit {
+            Some(exit) => {
+                let records = kept_before(&reply.answers, &exit.used);
+                let judged = verdict.as_ref().map_or(&[][..], |verdict| &verdict.sets);
+                let hops = resolver::hop_proofs(&records, &reply.authorities, judged);
+                (records, Vec::new(), hops.map(Box::new))
+            }
+            None => (reply.answers, reply.authorities, None),
         };
+        let hops = crate::answer::read_by(hops, Some(arrived));
         let failure = match (failed, bogus(verdict.as_ref())) {
             (true, _) => Some(Failure::Code),
             (false, true) => Some(Failure::Bogus),
@@ -740,7 +748,7 @@ impl Forwarder {
             timed_out: false,
             touched: false,
             unproven: false,
-            hops: None,
+            hops,
             note: None,
             costly: None,
             scope: 0,

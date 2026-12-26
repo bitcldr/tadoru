@@ -2254,6 +2254,10 @@ impl DnsService {
                         ..chain_failure()
                     };
                 }
+                // The authority section of this route goes, and with it the proof of an alias
+                // that it keeps.
+                let mut segment = segment.proven();
+                segment.authorities = Vec::new();
                 let source = segment.source;
                 // The verdict of each route so far, so the part of this route counts.
                 let aliased = match prefix {
@@ -2269,7 +2273,8 @@ impl DnsService {
                         // A route so far that read a cell makes the chain an answer of its clock.
                         touched: prefix.touched || segment.touched,
                         ..prefix
-                    },
+                    }
+                    .with_hops(segment.hops.take()),
                     None => Answer {
                         records: kept,
                         held: None,
@@ -2729,7 +2734,7 @@ impl DnsService {
             // this server could not answer, which is true and is what an operator can act on.
             Answer::code(Rcode::SERVFAIL)
         };
-        with_chain(ended, links, &name, question).with_hops(hops)
+        with_chain(ended, links, &name, question).with_hops_before(hops)
     }
 }
 

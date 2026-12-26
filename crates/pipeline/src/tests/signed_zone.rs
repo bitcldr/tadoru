@@ -485,6 +485,7 @@ fn with_hop(judged: bool, authorities: Vec<Record<'static>>) -> Answer<'static> 
         covered: RecordType::CNAME,
         judged,
         sets: tadoru_core::Evidence::new(vec![set.expect("a set")], Vec::new()).expect("evidence"),
+        read: std::time::Instant::now(),
     });
     let mut answer = Answer::authoritative(vec![
         lasting("x.home.test", RData::Cname(target)),
@@ -497,6 +498,513 @@ fn with_hop(judged: bool, authorities: Vec<Record<'static>>) -> Answer<'static> 
     });
     answer.hops = Some(Box::new(hops));
     answer
+}
+
+/// The records of the reply of an upstream for `asked`, an alias that a wildcard of `zone` made to
+/// `target`: the alias with its signature, and the NSEC record that shows `asked` is not there.
+fn wildcard_alias(asked: &str, target: &str, zone: &str) -> Vec<Record<'static>> {
+    let name = |text: &str| Name::from_text(text).expect("a name");
+    let labels = |owner: &str| u8::try_from(name(owner).label_count()).expect("a count");
+    let signature = |owner: &str, covered: RecordType, count: u8| {
+        let rrsig = dns_proto::Rrsig::new(
+            covered,
+            dns_proto::Algorithm::ED25519,
+            count,
+            60,
+            2,
+            1,
+            7,
+            name(zone),
+            vec![1; 64],
+        );
+        lasting(owner, RData::Rrsig(rrsig))
+    };
+    // The alias has one label more than `*` stands for, and the NSEC record is at `*`.
+    let closest = labels(asked) - 1;
+    let wildcard = format!("*.{}", name(asked).rightmost(usize::from(closest)));
+    vec![
+        lasting(asked, RData::Cname(name(target))),
+        signature(asked, RecordType::CNAME, closest),
+        denial(&wildcard, &format!("zz.{zone}")),
+        signature(&wildcard, RecordType::NSEC, closest),
+    ]
+}
+
+/// The owners of the NSEC records of `reply`.
+fn denial_owners(reply: &Message<'_>) -> Vec<String> {
+    reply
+        .authorities
+        .iter()
+        .filter(|record| record.record_type() == RecordType::NSEC)
+        .map(|record| record.name.to_string())
+        .collect()
+}
+
+/// An alias of a wildcard of an upstream keeps its proof where the chain goes on to a zone here or to
+/// another route, and each proof of the chain stays. A client with DO clear gets none, and AD stays
+/// clear.
+#[tokio::test]
+async fn an_alias_of_an_upstream_wildcard_keeps_its_proof_across_routes() {
+    use RecordType as T;
+    let first = wildcard_alias("x.w.up.test", "y.w.other.test", "up.test");
+    let second = wildcard_alias("y.w.other.test", "z.w.third.test", "other.test");
+    let mut third = wildcard_alias("z.w.third.test", "t.third.test", "third.test");
+    third.insert(
+        2,
+        lasting(
+            "t.third.test",
+            RData::A(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+        ),
+    );
+    let mut forwards = Vec::new();
+    for (suffix, asked, records) in [
+        ("up.test", "x.w.up.test.", first),
+        ("other.test", "y.w.other.test.", second),
+        ("third.test", "z.w.third.test.", third),
+    ] {
+        let mut table = std::collections::HashMap::new();
+        table.insert((asked.to_owned(), T::A), records);
+        let (upstream, _) = crate::tests::scripted_denying(table, Vec::new()).await;
+        forwards.push(crate::tests::forward_to(suffix, upstream));
+    }
+    let service = crate::tests::forwarding_suffixes(only(home()), forwards, Vec::new());
+    let asked = b"\x01x\x01w\x02up\x04test\x00";
+    for _ in 0..2 {
+        let reply = answer_from(&service, &query_with_dnssec(asked, T::A)).await;
+        assert_eq!(
+            types(&reply.answers),
+            [
+                T::CNAME,
+                T::RRSIG,
+                T::CNAME,
+                T::RRSIG,
+                T::CNAME,
+                T::RRSIG,
+                T::A
+            ],
+            "{:?}",
+            reply.rcode()
+        );
+        // The end of the chain holds its authority section, and the proofs of the aliases before
+        // it come behind, in the order of the chain.
+        assert_eq!(
+            denial_owners(&reply),
+            ["*.w.third.test.", "*.w.up.test.", "*.w.other.test."]
+        );
+        assert!(!reply.flags.authentic_data());
+        let reply = answer_from(&service, &query_for(asked, T::A)).await;
+        assert!(denial_owners(&reply).is_empty());
+    }
+}
+
+/// The walk of a stub keeps the proof of its alias where the chain leaves for a zone here, and a
+/// reply from the cache holds it too.
+// The walk reaches its server through a hook that a build without debug assertions does not hold.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn an_alias_of_a_stub_wildcard_keeps_its_proof_into_a_zone_here() {
+    use RecordType as T;
+    // The walk of the stub follows the first alias itself, and the second one leaves the stub.
+    let first = wildcard_alias("x.w.up.test", "y.v.up.test", "up.test");
+    let second = wildcard_alias("y.v.up.test", "nas.home.test", "up.test");
+    let (server, _) = crate::tests::stub_route::answering(move |query, reply| {
+        let records = match query.questions[0].name.to_string().starts_with("x.") {
+            true => &first,
+            false => &second,
+        };
+        reply.answers = records[..2].to_vec();
+        reply.authorities = records[2..].to_vec();
+    })
+    .await;
+    let service = DnsService::new().built_with(crate::tests::stub_route::with_stubs(
+        server,
+        vec![crate::tests::stub_route::stub("up.test")],
+        only(home()),
+    ));
+    let asked = b"\x01x\x01w\x02up\x04test\x00";
+    for _ in 0..2 {
+        let reply = answer_from(&service, &query_with_dnssec(asked, T::A)).await;
+        assert_eq!(
+            types(&reply.answers),
+            [T::CNAME, T::RRSIG, T::CNAME, T::RRSIG, T::A, T::RRSIG],
+            "{:?}",
+            reply.rcode()
+        );
+        assert_eq!(denial_owners(&reply), ["*.w.up.test.", "*.v.up.test."]);
+        assert!(!reply.flags.authentic_data());
+        let reply = answer_from(&service, &query_for(asked, T::A)).await;
+        assert!(denial_owners(&reply).is_empty());
+    }
+}
+
+/// A chain of a stub that leaves for a name that nobody answers is SERVFAIL, and no proof of the
+/// stub stays in it.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_failed_crossing_of_a_stub_holds_no_proof() {
+    use RecordType as T;
+    let records = wildcard_alias("x.w.up.test", "www.example.net", "up.test");
+    let (server, _) = crate::tests::stub_route::answering(move |_, reply| {
+        reply.answers = records[..2].to_vec();
+        reply.authorities = records[2..].to_vec();
+    })
+    .await;
+    let service = DnsService::new().built_with(crate::tests::stub_route::with_stubs(
+        server,
+        vec![crate::tests::stub_route::stub("up.test")],
+        Arc::default(),
+    ));
+    let asked = b"\x01x\x01w\x02up\x04test\x00";
+    let reply = answer_from(&service, &query_with_dnssec(asked, T::A)).await;
+    assert_eq!(reply.rcode(), Rcode::SERVFAIL);
+    assert!(reply.authorities.is_empty(), "{:?}", reply.authorities);
+    assert!(!reply.flags.authentic_data());
+    let edns = reply.edns.as_ref().expect("an OPT record");
+    let codes: Vec<u16> = (edns.extended_errors())
+        .map(|error| error.expect("an error").code().value())
+        .collect();
+    assert_eq!(codes, [22]);
+}
+
+/// A chain that a stub cuts at a stub inside it, which has no servers yet, holds nothing of the
+/// authority section of the first stub.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_cut_at_a_stub_with_no_servers_holds_no_authority_section() {
+    use RecordType as T;
+    let mut records = wildcard_alias("x.w.up.test", "a.child.up.test", "up.test");
+    records.insert(
+        2,
+        lasting(
+            "a.child.up.test",
+            RData::A(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+        ),
+    );
+    let (server, _) = crate::tests::stub_route::answering(move |_, reply| {
+        reply.answers = records[..3].to_vec();
+        reply.authorities = records[3..].to_vec();
+    })
+    .await;
+    let child = zone::StubZone::new(
+        zone::ZoneId::new("child-up-test").expect("an id"),
+        Name::from_text("child.up.test").expect("a name"),
+        true,
+        zone::StubSource::Learned {
+            primaries: vec![server],
+        },
+    )
+    .expect("a stub zone");
+    let service = DnsService::new().built_with(crate::tests::stub_route::with_stubs(
+        server,
+        vec![crate::tests::stub_route::stub("up.test"), child],
+        Arc::default(),
+    ));
+    let asked = b"\x01x\x01w\x02up\x04test\x00";
+    let reply = answer_from(&service, &query_with_dnssec(asked, T::A)).await;
+    assert_eq!(reply.rcode(), Rcode::SERVFAIL, "{:?}", reply.answers);
+    assert!(reply.authorities.is_empty(), "{:?}", reply.authorities);
+}
+
+/// The proofs of the aliases behind the end of a chain come in the order of the chain, where a zone
+/// here stands in its middle, after an upstream or a stub.
+#[tokio::test]
+async fn the_proofs_of_a_chain_keep_its_order_across_a_zone_here() {
+    use RecordType as T;
+    let zone = home_of(&format!("{HOME}*.w IN CNAME x.w.up.test.\n"));
+    let first = wildcard_alias("x.w.up.test", "y.w.other.test", "up.test");
+    let mut second = wildcard_alias("y.w.other.test", "t.other.test", "other.test");
+    second.insert(
+        2,
+        lasting(
+            "t.other.test",
+            RData::A(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+        ),
+    );
+    let mut forwards = Vec::new();
+    for (suffix, asked, records) in [
+        ("up.test", "x.w.up.test.", first),
+        ("other.test", "y.w.other.test.", second),
+    ] {
+        let mut table = std::collections::HashMap::new();
+        table.insert((asked.to_owned(), T::A), records);
+        let (upstream, _) = crate::tests::scripted_denying(table, Vec::new()).await;
+        forwards.push(crate::tests::forward_to(suffix, upstream));
+    }
+    let service = crate::tests::forwarding_suffixes(only(zone), forwards, Vec::new());
+    let asked = b"\x01x\x01w\x04home\x04test\x00";
+    let reply = answer_from(&service, &query_with_dnssec(asked, T::A)).await;
+    let owners = denial_owners(&reply);
+    assert_eq!(owners.len(), 3, "{owners:?} {:?}", reply.answers);
+    assert_eq!(owners[0], "*.w.other.test.");
+    assert!(owners[1].ends_with("home.test."), "{owners:?}");
+    assert_eq!(owners[2], "*.w.up.test.");
+}
+
+/// A chain of a stub goes on into a zone here: the proof of the alias of the stub stands before the
+/// proof of the alias of the zone.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn the_proof_of_a_stub_stands_before_that_of_a_zone_behind_it() {
+    use RecordType as T;
+    let zone = home_of(&format!("{HOME}*.w IN CNAME nas\n"));
+    let records = wildcard_alias("x.w.up.test", "y.w.home.test", "up.test");
+    let (server, _) = crate::tests::stub_route::answering(move |_, reply| {
+        reply.answers = records[..2].to_vec();
+        reply.authorities = records[2..].to_vec();
+    })
+    .await;
+    let service = DnsService::new().built_with(crate::tests::stub_route::with_stubs(
+        server,
+        vec![crate::tests::stub_route::stub("up.test")],
+        only(zone),
+    ));
+    let asked = b"\x01x\x01w\x02up\x04test\x00";
+    let reply = answer_from(&service, &query_with_dnssec(asked, T::A)).await;
+    let owners = denial_owners(&reply);
+    assert_eq!(owners.len(), 2, "{owners:?} {:?}", reply.answers);
+    assert_eq!(owners[0], "*.w.up.test.");
+    assert!(owners[1].ends_with("home.test."), "{owners:?}");
+}
+
+/// The proof of a wildcard alias of a stub stays where the name that it leaves for is blocked, and
+/// no query for that name goes out.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn an_alias_into_a_blocked_name_keeps_its_proof() {
+    use RecordType as T;
+    // A name of a list, and the canary name of Firefox, which a rule of its own answers with
+    // NXDOMAIN.
+    for target in ["ads.other.test", "use-application-dns.net"] {
+        let records = wildcard_alias("x.w.up.test", target, "up.test");
+        let (server, _) = crate::tests::stub_route::answering(move |_, reply| {
+            reply.answers = records[..2].to_vec();
+            reply.authorities = records[2..].to_vec();
+        })
+        .await;
+        let (upstream, heard) =
+            crate::tests::scripted_denying(std::collections::HashMap::new(), Vec::new()).await;
+        let service = crate::tests::blocking(&["ads.other.test"], &[], &[], &[]);
+        let base = crate::tests::settings_of(&service);
+        let stubs = vec![crate::tests::stub_route::stub("up.test")];
+        let settings = crate::Settings {
+            blocking: base.blocking,
+            groups: base.groups,
+            forwarding: crate::Forwarding::to(vec![crate::Upstream::udp([upstream])]),
+            ..crate::tests::stub_route::with_stubs(server, stubs, only(home()))
+        };
+        let service = service.built_with(settings);
+        let asked = b"\x01x\x01w\x02up\x04test\x00";
+        let reply = answer_from(&service, &query_with_dnssec(asked, T::A)).await;
+        assert!(
+            heard.lock().unwrap().is_empty(),
+            "the blocked name went out"
+        );
+        assert_eq!(
+            reply.answers[0].record_type(),
+            T::CNAME,
+            "{:?}",
+            reply.rcode()
+        );
+        assert_eq!(denial_owners(&reply), ["*.w.up.test."]);
+        if target == "use-application-dns.net" {
+            assert_eq!(reply.rcode(), Rcode::NXDOMAIN);
+            assert_eq!(types(&reply.answers), [T::CNAME, T::RRSIG]);
+            assert_eq!(types(&reply.authorities), [T::NSEC, T::RRSIG]);
+        }
+    }
+}
+
+/// Where a zone changes between two hops, the reply would hold two versions of one NSEC set, so it
+/// is SERVFAIL. A client with DO clear gets the chain, which holds no proof.
+#[tokio::test]
+async fn two_versions_of_the_proof_of_an_alias_are_no_answer() {
+    use RecordType as T;
+    let first = wildcard_alias("x.w.up.test", "y.w.up.test", "up.test");
+    let mut second = wildcard_alias("y.w.up.test", "t.y.w.up.test", "up.test");
+    second[2] = denial("*.w.up.test", "zzz.up.test");
+    second.insert(
+        2,
+        lasting(
+            "t.y.w.up.test",
+            RData::A(std::net::Ipv4Addr::new(192, 0, 2, 7)),
+        ),
+    );
+    let mut table = std::collections::HashMap::new();
+    table.insert(("x.w.up.test.".to_owned(), T::A), first);
+    let (one, _) = crate::tests::scripted_denying(table, Vec::new()).await;
+    let mut table = std::collections::HashMap::new();
+    table.insert(("y.w.up.test.".to_owned(), T::A), second);
+    let (other, _) = crate::tests::scripted_denying(table, Vec::new()).await;
+    let forwards = vec![
+        crate::tests::forward_to("x.w.up.test", one),
+        crate::tests::forward_to("y.w.up.test", other),
+    ];
+    let service = crate::tests::forwarding_suffixes(only(home()), forwards, Vec::new());
+    let asked = b"\x01x\x01w\x02up\x04test\x00";
+    let reply = answer_from(&service, &query_with_dnssec(asked, T::A)).await;
+    assert_eq!(reply.rcode(), Rcode::SERVFAIL, "{:?}", reply.authorities);
+    let reply = answer_from(&service, &query_for(asked, T::A)).await;
+    assert_eq!(reply.rcode(), Rcode::NOERROR);
+    assert_eq!(types(&reply.answers), [T::CNAME, T::CNAME, T::A]);
+}
+
+/// The proof of an alias counts its time to live from when its reply was read, so each wait of the
+/// answer comes off. Where the authority section holds the same record with another signature, the
+/// signature that validation checked goes out in its place.
+#[test]
+fn the_proof_of_an_alias_loses_its_wait_and_keeps_its_checked_signature() {
+    let service = DnsService::new();
+    let policy = service.inner.policy.load_full();
+    let question = Question {
+        name: Name::from_text("x.home.test").expect("a name"),
+        qtype: RecordType::A,
+        qclass: Class::IN,
+    };
+    let reply = |answer| {
+        let asked = crate::reply::Asked {
+            dnssec_ok: true,
+            checking_disabled: false,
+            authentic_data: true,
+        };
+        let clock = crate::stop::Clock::new();
+        crate::reply::written(answer, Some(&question), asked, &policy, &clock)
+    };
+    let mut waited = with_hop(true, Vec::new());
+    let read = Instant::now().checked_sub(Duration::from_secs(20));
+    let read = read.expect("an earlier moment");
+    waited.hops.as_mut().expect("the proofs").read_by(read);
+    let (answer, ad) = reply(waited);
+    assert!((39..=40).contains(&answer.authorities[0].ttl.seconds()));
+    assert!(ad);
+
+    let owner = "a.home.test";
+    let signature = |byte: u8| {
+        let rrsig = dns_proto::Rrsig::new(
+            RecordType::NSEC,
+            dns_proto::Algorithm::ED25519,
+            3,
+            60,
+            2,
+            1,
+            7,
+            Name::from_text("home.test").expect("a name"),
+            vec![byte; 64],
+        );
+        lasting(owner, RData::Rrsig(rrsig))
+    };
+    let mut other = vec![denial(owner, "z.home.test"), signature(9)];
+    for record in &mut other {
+        record.ttl = Ttl::new(7).expect("a TTL");
+    }
+    let mut negative = with_hop(true, other);
+    negative.records.truncate(1);
+    negative.rcode = Rcode::NXDOMAIN;
+    let set = tadoru_core::RecordSet::new(vec![denial(owner, "z.home.test")]).expect("a set");
+    let set = set.with_signatures(vec![signature(1)]).expect("signatures");
+    let mut hops = tadoru_core::hops::HopProofs::default();
+    hops.push(tadoru_core::hops::HopProof {
+        owner: Name::from_text("x.home.test").expect("a name"),
+        class: Class::IN,
+        covered: RecordType::CNAME,
+        judged: true,
+        sets: tadoru_core::Evidence::new(vec![set], Vec::new()).expect("evidence"),
+        read: Instant::now(),
+    });
+    negative.hops = Some(Box::new(hops));
+    let (answer, _) = reply(negative);
+    assert_eq!(
+        answer.authorities,
+        [denial(owner, "z.home.test"), signature(1)]
+    );
+    assert_eq!(answer.authorities[1].ttl.seconds(), 60);
+}
+
+/// The choice of the chase takes the place of the proof of its step, so the proofs keep the order
+/// of the chain: a Secure alias before an Insecure one. A Secure alias for which the chase chose
+/// none keeps none.
+#[test]
+fn the_choice_of_the_chase_keeps_the_order_of_the_chain() {
+    let name = |text: &str| Name::from_text(text).expect("a name");
+    let proof_of = |sets: &str| {
+        let set = tadoru_core::RecordSet::new(vec![denial(sets, "z.home.test")]).expect("a set");
+        tadoru_core::Evidence::new(vec![set], Vec::new()).expect("evidence")
+    };
+    let mut steps = tadoru_core::hops::HopProofs::default();
+    for (owner, sets) in [
+        ("x.home.test", "xstep.home.test"),
+        ("y.home.test", "ystep.home.test"),
+        ("z.home.test", "zstep.home.test"),
+    ] {
+        steps.push(tadoru_core::hops::HopProof {
+            owner: name(owner),
+            class: Class::IN,
+            covered: RecordType::CNAME,
+            judged: false,
+            sets: proof_of(sets),
+            read: Instant::now(),
+        });
+    }
+    let secure = |owner: &str, proof| resolver::Judged {
+        owner: name(owner),
+        class: Class::IN,
+        rtype: Some(RecordType::CNAME),
+        validation: tadoru_core::Validation::Secure,
+        ttl: None,
+        negative: None,
+        proof,
+        spans: None,
+        by: None,
+    };
+    let verdict = resolver::Verdict::of(vec![
+        secure("x.home.test", proof_of("xchosen.home.test")),
+        secure("z.home.test", tadoru_core::Evidence::default()),
+    ]);
+    let query = Message::query(
+        0,
+        dns_proto::Opcode::QUERY,
+        dns_proto::Question {
+            name: name("x.home.test"),
+            qtype: RecordType::A,
+            qclass: Class::IN,
+        },
+    );
+    let mut reply = Message::response_to(&query, 0).into_owned();
+    reply.answers = wildcard_alias("x.home.test", "y.home.test", "home.test")[..2].to_vec();
+    let hops =
+        crate::answer::walked_hops(Some(Box::new(steps)), &reply, Some(&verdict), true, None)
+            .expect("the proofs");
+    let owners: Vec<String> = (hops.additions(&[]).expect("no clash").records)
+        .iter()
+        .map(|record| record.name.to_string())
+        .collect();
+    assert_eq!(owners, ["xchosen.home.test.", "ystep.home.test."]);
+}
+
+/// A join of two parts of a chain holds the proofs of both.
+#[test]
+fn a_join_holds_the_proofs_of_both_parts() {
+    let mut chased = with_hop(true, Vec::new());
+    let mut other = tadoru_core::hops::HopProofs::default();
+    let set = tadoru_core::RecordSet::new(vec![denial("b.other.test", "c.other.test")]);
+    other.push(tadoru_core::hops::HopProof {
+        owner: Name::from_text("y.other.test").expect("a name"),
+        class: Class::IN,
+        covered: RecordType::CNAME,
+        judged: true,
+        sets: tadoru_core::Evidence::new(vec![set.expect("a set")], Vec::new()).expect("evidence"),
+        read: std::time::Instant::now(),
+    });
+    chased.hops = Some(Box::new(other));
+    let plain = || Answer::authoritative(Vec::new());
+    let count = |joined: Answer<'static>| {
+        let hops = joined.hops.expect("the proofs");
+        hops.additions(&[]).expect("no clash").records.len()
+    };
+    let both = crate::chase::joined_chain(with_hop(true, Vec::new()), chased.clone());
+    assert_eq!(count(both), 2);
+    assert_eq!(count(crate::chase::joined_chain(plain(), chased)), 1);
+    let held = crate::chase::joined_chain(with_hop(true, Vec::new()), plain());
+    assert_eq!(count(held), 1);
 }
 
 /// The reply gets the proof of an alias that it holds, only for a client with DO. AD says each record
@@ -633,6 +1141,9 @@ fn two_versions_of_one_set_count_as_a_proof_that_fails() {
     };
     let recorder = PrometheusBuilder::new().build_recorder();
     metrics::with_local_recorder(&recorder, || {
+        // A clash between replies of upstreams names a signer that is no zone here.
+        let other = Name::from_text("up.home.test").expect("a name");
+        service.two_versions(&other, &question, &policy);
         let apex = Name::from_text("home.test").expect("a name");
         service.two_versions(&apex, &question, &policy);
     });

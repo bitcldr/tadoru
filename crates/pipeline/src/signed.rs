@@ -145,12 +145,14 @@ impl DnsService {
     /// `apex`.
     #[cold]
     pub(crate) fn two_versions(&self, apex: &Name<'_>, question: &Question<'_>, policy: &Policy) {
-        let zone = policy
-            .settings
-            .zones
-            .covering(apex)
-            .map(|zone| zone.id().to_string())
-            .unwrap_or_default();
+        // Two replies of upstreams can clash too, which is no fault of a zone here.
+        let Some(zone) = policy.settings.zones.covering(apex) else {
+            return;
+        };
+        if zone.apex() != apex || zone.signed().is_none() {
+            return;
+        }
+        let zone = zone.id().to_string();
         let error = "two parts of the answer hold two versions of one set";
         self.proof_failed(zone, "two-versions", &error, question, policy);
     }
@@ -298,6 +300,7 @@ fn turn<'a>(
                 covered: RecordType::CNAME,
                 judged: false,
                 sets: evidence(zone, &proof)?,
+                read: Instant::now(),
             });
             aliases.push(alias.clone());
             aliases.extend(renamed(usable_first(zone, signatures), &alias.name));

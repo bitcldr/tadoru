@@ -4,12 +4,12 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use dns_proto::{
-    Class, ExtendedError, InfoCode, Name, Question, RData, Rcode, Record, RecordType, Ttl,
+    Class, ExtendedError, InfoCode, Message, Name, Question, RData, Rcode, Record, RecordType, Ttl,
 };
 use metrics::counter;
 use query_log::Source;
 use tadoru_core::Transport;
-use tadoru_core::hops::HopProofs;
+use tadoru_core::hops::{HopProof, HopProofs};
 use tadoru_core::{NegativeAnswer, RecordSet};
 
 use crate::policy::{Blocked, Hit, Report, blocked_record, report_of, report_record};
@@ -228,6 +228,71 @@ pub(crate) struct Answer<'a> {
 /// walked.
 pub(crate) const UNWALKABLE_TEXT: &str = "an upstream answer whose alias chain cannot be read";
 
+/// The proofs of both, those of `held` first.
+pub(crate) fn merged(
+    held: Option<Box<HopProofs>>,
+    more: Option<Box<HopProofs>>,
+) -> Option<Box<HopProofs>> {
+    match (held, more) {
+        (Some(mut held), Some(more)) => {
+            held.merge(*more);
+            Some(held)
+        }
+        (held, more) => held.or(more),
+    }
+}
+
+/// The proofs of the reply of a walk whose earliest reply arrived at `arrived`. Where the route
+/// judged the reply, after the walk, and `chosen` says that the verdict stands, each alias that the
+/// verdict found Secure has the proof that the chase chose, or none, and the proofs of the steps
+/// stay for the others. Else those of the steps of the walk go out, with what `verdict`
+/// chose in their place where it judged the alias.
+pub(crate) fn walked_hops(
+    hops: Option<Box<HopProofs>>,
+    reply: &Message<'_>,
+    verdict: Option<&resolver::Verdict>,
+    chosen: bool,
+    arrived: Option<Instant>,
+) -> Option<Box<HopProofs>> {
+    let hops = match (chosen, verdict) {
+        (true, Some(verdict)) => {
+            let secure = |proof: &HopProof| {
+                verdict.sets.iter().any(|set| {
+                    set.validation == tadoru_core::Validation::Secure
+                        && set.owner == proof.owner
+                        && set.class == proof.class
+                        && set.rtype == Some(proof.covered)
+                })
+            };
+            let chose = resolver::hop_proofs(&reply.answers, &[], &verdict.sets);
+            // The choice takes its place in the chain first, and then the proofs that nobody
+            // judged go, of the aliases that the verdict found Secure.
+            let mut all = merged(hops, chose.map(Box::new));
+            if let Some(all) = &mut all {
+                all.drop_where(|proof| !proof.judged && secure(proof));
+            }
+            all
+        }
+        _ => {
+            let judged = verdict.map_or(&[][..], |verdict| &verdict.sets);
+            let taken = resolver::hop_proofs(&reply.answers, &reply.authorities, judged);
+            merged(hops, taken.map(Box::new))
+        }
+    };
+    read_by(hops, arrived)
+}
+
+/// The proofs of `hops`, for sets that were read at `arrived`, where that is known.
+pub(crate) fn read_by(
+    mut hops: Option<Box<HopProofs>>,
+    arrived: Option<Instant>,
+) -> Option<Box<HopProofs>> {
+    if let (Some(hops), Some(arrived)) = (&mut hops, arrived) {
+        hops.read_by(arrived);
+    }
+    hops
+}
+
 impl<'a> Answer<'a> {
     /// The same answer, carrying `path` where the resolution sent anything. A path with no step
     /// and nothing left out is a resolution that asked nobody, such as a route at rest, and the
@@ -240,14 +305,29 @@ impl<'a> Answer<'a> {
         }
     }
 
-    /// The same answer, with the proofs of `hops` beside its own.
+    /// The same answer, with the proofs of `hops` behind its own, for aliases later in the chain.
     pub(crate) fn with_hops(mut self, hops: Option<Box<HopProofs>>) -> Self {
-        match (&mut self.hops, hops) {
-            (_, None) => {}
-            (Some(held), Some(more)) => held.merge(*more),
-            (none, more) => *none = more,
-        }
+        self.hops = merged(self.hops.take(), hops);
         self
+    }
+
+    /// The same answer, with the proofs of `hops` in front of its own, for aliases earlier in the
+    /// chain.
+    pub(crate) fn with_hops_before(mut self, hops: Option<Box<HopProofs>>) -> Self {
+        self.hops = merged(hops, self.hops.take());
+        self
+    }
+
+    /// The answer with the proof of each alias that a wildcard made, taken from its authority
+    /// section before that section goes.
+    pub(crate) fn proven(self) -> Self {
+        let judged = self
+            .verdict
+            .as_ref()
+            .map_or(&[][..], |verdict| &verdict.sets);
+        let hops = resolver::hop_proofs(&self.records, &self.authorities, judged).map(Box::new);
+        let hops = read_by(hops, self.arrived);
+        self.with_hops(hops)
     }
 
     /// The weakest state of the answer, or `Unchecked` where no route validated it.

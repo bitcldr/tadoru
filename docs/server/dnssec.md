@@ -70,6 +70,12 @@ A zone and a signed zone below it each hold an NSEC record at the name of the cu
 needs both, it ends at the alias that leads into the lower zone. A resolver then asks that zone for
 the target.
 
+A chain can go from one forwarder, stub or walk to another. An alias of another server that a
+wildcard made keeps its NSEC or NSEC3 records on the way, for a client with DO set. The answer has
+AD clear unless validation proved each one of those records.
+The TTL of those records counts from the reply that gave them. For a validated record, it is never
+longer than the signature that validated it was valid at that time.
+
 ## A SERVFAIL from a signature that failed
 
 A `bogus` answer is SERVFAIL with an Extended DNS Error code, which `dig` shows on an `EDE:` line.

@@ -29,6 +29,7 @@ fn proof(owner: &str, judged: bool, denials: &[Record<'static>]) -> HopProof {
         class: Class::IN,
         covered: RecordType::CNAME,
         judged,
+        read: std::time::Instant::now(),
         sets: Evidence::new(sets, Vec::new()).unwrap(),
     }
 }
@@ -161,4 +162,75 @@ fn a_clash_names_the_zone_that_comes_first_in_the_chain() {
         (clash.alias, clash.covered),
         (name("x.example"), RecordType::CNAME)
     );
+}
+
+/// The TTL of the first record that goes behind an empty authority section.
+fn first_ttl(held: &HopProofs) -> u32 {
+    held.additions(&[]).unwrap().records[0].ttl.seconds()
+}
+
+#[test]
+fn a_proof_loses_the_time_since_it_was_read() {
+    let secs = std::time::Duration::from_secs;
+    let mut held = proofs(&[proof("x.example", true, &[nsec("a.example", "c.example")])]);
+    let base = std::time::Instant::now();
+    held.read_by(base.checked_sub(secs(50)).unwrap());
+    // A later time does not move it on.
+    held.read_by(base);
+    let now = base + secs(50);
+    held.settle(now);
+    assert_eq!(first_ttl(&held), 200);
+    held.settle(now);
+    assert_eq!(first_ttl(&held), 200);
+    held.settle(now + secs(500));
+    assert_eq!(first_ttl(&held), 0);
+}
+
+/// Two parts can hold one set with other signatures, as a zone that signs again does.
+#[test]
+fn other_signatures_of_one_set_are_no_clash() {
+    let denial = nsec("a.example", "c.example");
+    let [set, signature] = signed(&denial, "example");
+    let mut again = signature.clone();
+    let RData::Rrsig(rrsig) = &again.rdata else {
+        panic!("a signature");
+    };
+    let other = dns_proto::Rrsig::new(
+        RecordType::NSEC,
+        rrsig.algorithm(),
+        2,
+        300,
+        4,
+        3,
+        7,
+        name("example"),
+        vec![2; 64],
+    );
+    again.rdata = RData::Rrsig(other);
+    let held = proofs(&[signed_proof("x.example", &denial, "example")]);
+    let (mut other, mut again_short) = (set.clone(), again.clone());
+    other.ttl = Ttl::new(7).unwrap();
+    again_short.ttl = Ttl::new(7).unwrap();
+    let mut authorities = vec![other, again_short];
+    let added = held.additions(&authorities).unwrap();
+    assert!(added.records.is_empty() && added.judged);
+    added.put(&mut authorities);
+    // The copy of the judged proof takes the place of the other one, with its TTL.
+    assert_eq!(authorities, [set.clone(), signature.clone()]);
+    assert_eq!(authorities[1].ttl, signature.ttl);
+    // The copy of the judged proof replaces one that was not judged.
+    let whole = RecordSet::new(vec![set.clone()]).unwrap();
+    let unjudged = HopProof {
+        owner: name("w.example"),
+        judged: false,
+        sets: Evidence::new(
+            vec![whole.with_signatures(vec![again]).unwrap()],
+            Vec::new(),
+        )
+        .unwrap(),
+        ..proof("w.example", false, &[])
+    };
+    let held = proofs(&[unjudged, signed_proof("x.example", &denial, "example")]);
+    let added = held.additions(&[]).unwrap();
+    assert_eq!(added.records, [set, signature]);
 }

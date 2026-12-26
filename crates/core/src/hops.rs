@@ -4,7 +4,9 @@
 //! records that show how a wildcard made an earlier alias stand beside the alias until the reply is
 //! written.
 
-use dns_proto::{Class, Name, RData, Record, RecordType};
+use std::time::Instant;
+
+use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
 use crate::value::Evidence;
 
@@ -18,8 +20,10 @@ pub struct HopProof {
     pub covered: RecordType,
     /// Whether the validator chose these sets and found them Secure.
     pub judged: bool,
-    /// Whole NSEC or NSEC3 sets with their signatures.
+    /// Whole NSEC or NSEC3 sets with their signatures, with the TTL they had at `read`.
     pub sets: Evidence,
+    /// When the reply that gave the sets was read. The TTL counts from then, across every wait.
+    pub read: Instant,
 }
 
 /// The proofs of the aliases of one answer.
@@ -32,6 +36,25 @@ pub struct Additions {
     pub records: Vec<Record<'static>>,
     /// Whether each proof was judged. A reply with one that was not has no AD.
     pub judged: bool,
+    /// The sets of judged proofs whose records the authority section holds with other signatures.
+    better: Vec<Vec<Record<'static>>>,
+}
+
+impl Additions {
+    /// Put the proofs into `authorities`: each set of a judged proof in place of the copy that is
+    /// there, so AD never rests on a signature that nobody checked, and the others behind.
+    pub fn put(self, authorities: &mut Vec<Record<'_>>) {
+        for set in self.better {
+            let Some(key) = set.first().map(set_of) else {
+                continue;
+            };
+            let at = authorities.iter().position(|record| set_of(record) == key);
+            authorities.retain(|record| set_of(record) != key);
+            let at = at.unwrap_or(authorities.len()).min(authorities.len());
+            authorities.splice(at..at, set.iter().cloned());
+        }
+        authorities.extend(self.records);
+    }
 }
 
 /// Two parts of one reply that hold other records for one set.
@@ -103,6 +126,50 @@ impl HopProofs {
         }
     }
 
+    /// The sets that prove the alias at `owner`.
+    pub fn of(&self, owner: &Name<'_>, class: Class, covered: RecordType) -> Option<&Evidence> {
+        self.0
+            .iter()
+            .find(|proof| proof.owner == *owner && proof.class == class && proof.covered == covered)
+            .map(|proof| &proof.sets)
+    }
+
+    /// Say that the sets were read at `when` at the latest, for proofs taken after their reply
+    /// arrived.
+    pub fn read_by(&mut self, when: Instant) {
+        for proof in &mut self.0 {
+            proof.read = proof.read.min(when);
+        }
+    }
+
+    /// Take the time since each proof was read off its TTLs, for a reply that goes out at `now`. A
+    /// judged proof keeps the TTL that the validator gave its alias as its limit, so one that ran
+    /// out on the way goes out with a TTL of 0.
+    pub fn settle(&mut self, now: Instant) {
+        for proof in &mut self.0 {
+            let waited = now.saturating_duration_since(proof.read).as_secs();
+            let waited = u32::try_from(waited).unwrap_or(u32::MAX);
+            let sets = proof
+                .sets
+                .sets()
+                .iter()
+                .map(|set| {
+                    let left = set.ttl().seconds().saturating_sub(waited);
+                    set.clone().with_ttl(Ttl::new(left).unwrap_or(set.ttl()))
+                })
+                .collect();
+            if let Some(settled) = Evidence::new(sets, Vec::new()) {
+                proof.sets = settled;
+                proof.read = now;
+            }
+        }
+    }
+
+    /// Drop the proofs that `drop` names.
+    pub fn drop_where(&mut self, drop: impl Fn(&HopProof) -> bool) {
+        self.0.retain(|proof| !drop(proof));
+    }
+
     /// Drop each proof whose alias is not in `records`.
     pub fn retain(&mut self, records: &[Record<'_>]) {
         self.0.retain(|proof| {
@@ -122,6 +189,7 @@ impl HopProofs {
     pub fn additions(&self, held: &[Record<'_>]) -> Result<Additions, Clash> {
         let mut records: Vec<Record<'static>> = Vec::new();
         let mut judged = true;
+        let mut better: Vec<Vec<Record<'static>>> = Vec::new();
         for proof in &self.0 {
             let mut added = false;
             for set in proof.sets.sets() {
@@ -140,11 +208,32 @@ impl HopProofs {
                     added = true;
                     continue;
                 }
-                let equal = before.len() == whole.len()
+                // Two parts can hold other signatures over the same records, as a zone that signs
+                // again between two questions does.
+                let data = |record: &&Record<'_>| record.record_type() != RecordType::RRSIG;
+                let equal = before.iter().copied().filter(data).count()
+                    == whole.iter().filter(data).count()
                     && whole
                         .iter()
+                        .filter(data)
                         .all(|record| before.iter().any(|held| same(held, record)));
-                if !equal {
+                if equal {
+                    // The copy of a judged proof stays, so AD never rests on a signature that
+                    // nobody checked.
+                    if proof.judged && held.iter().any(|record| set_of(record) == key) {
+                        let taken = |set: &Vec<Record<'_>>| set.first().map(set_of) == Some(key);
+                        if !better.iter().any(taken) {
+                            better.push(whole);
+                        }
+                    } else if proof.judged {
+                        let at = records.iter().position(|record| set_of(record) == key);
+                        records.retain(|record| set_of(record) != key);
+                        let at = at.unwrap_or(records.len()).min(records.len());
+                        records.splice(at..at, whole.iter().cloned());
+                    }
+                    continue;
+                }
+                {
                     let new = signer(&whole);
                     let old = signer(before.iter().copied());
                     // A part of `held` is the end of the chain, so the alias of this proof is
@@ -171,7 +260,11 @@ impl HopProofs {
             }
             judged &= proof.judged || !added;
         }
-        Ok(Additions { records, judged })
+        Ok(Additions {
+            records,
+            judged,
+            better,
+        })
     }
 }
 

@@ -460,6 +460,7 @@ fn add_hops(answer: &mut Answer<'_>, mut hops: HopProofs) -> bool {
         return true;
     }
     hops.retain(&answer.records);
+    hops.settle(Instant::now());
     let mut added = hops.additions(&answer.authorities);
     // What a cut keeps can hold a clash of its own, so cut again. Each pass takes a record or the
     // authority section away, and the loop stops at one that takes neither, so it ends.
@@ -481,8 +482,9 @@ fn add_hops(answer: &mut Answer<'_>, mut hops: HopProofs) -> bool {
     }
     match added {
         Ok(added) => {
-            answer.authorities.extend(added.records);
-            added.judged
+            let judged = added.judged;
+            added.put(&mut answer.authorities);
+            judged
         }
         Err(clash) => {
             answer.note = Some(Box::new(Note::TwoVersions(clash.zone)));

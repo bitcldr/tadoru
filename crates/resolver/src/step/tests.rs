@@ -769,7 +769,8 @@ fn a_dname_rewrite_past_255_octets_is_too_long() {
     assert_eq!(
         step,
         Step::TooLong {
-            records: vec![dname("example.com", &target)]
+            records: vec![dname("example.com", &target)],
+            evidence: tadoru_core::Evidence::default(),
         }
     );
 }
@@ -788,7 +789,8 @@ fn a_yxdomain_is_an_answer_only_beside_a_dname_that_overflows() {
     assert_eq!(
         step,
         Step::TooLong {
-            records: vec![dname("example.com", &target)]
+            records: vec![dname("example.com", &target)],
+            evidence: tadoru_core::Evidence::default(),
         }
     );
 

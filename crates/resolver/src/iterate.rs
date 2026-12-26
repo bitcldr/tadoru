@@ -14,6 +14,7 @@ use std::time::{Duration, Instant as StdInstant};
 use cache::Cache;
 use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType, Rewrite, Ttl};
 use metrics::counter;
+use tadoru_core::hops::HopProofs;
 use tadoru_core::{CacheKey, Generation, Kept, NegativeAnswer, RecordSet, Validation, Value};
 use tokio::time::Instant;
 
@@ -301,6 +302,11 @@ fn unwalkable_reply(
     true
 }
 
+/// The sets that the walk has judged, or none where it does not validate.
+fn judged<'j>(judging: &'j Option<&mut Judging>) -> &'j [Judged] {
+    judging.as_deref().map_or(&[], |judging| &judging.sets)
+}
+
 /// What one shortened query said, in the terms the walk acts on (RFC 9156 section 3, step 6).
 enum Short {
     /// A zone cut at the shortened name: go on from there.
@@ -343,6 +349,8 @@ pub struct Walked {
     bare: bool,
     /// The name of a `[[forward]]` where the walk stopped at an alias ([`Walked::handed_to`]).
     handed: Option<Name<'static>>,
+    /// The proofs of the aliases that a wildcard made. The reply holds their records too.
+    pub hops: Option<Box<HopProofs>>,
 }
 
 impl Walked {
@@ -865,6 +873,7 @@ impl Iteration {
         let resolved = resolved?;
         let (bare, handed) = (resolved.is_bare(), resolved.handed());
         let mut reply = reply_of(request, resolved);
+        let hops = walk.take_hops();
         // The widest SCOPE a server returned to the client subnet option, carried back on the
         // option that went out, so the caller can store the answer under that network.
         // A walk whose option no server echoed returns none,
@@ -880,6 +889,7 @@ impl Iteration {
             arrived: walk.arrived(),
             bare,
             handed,
+            hops,
         })
     }
 
@@ -922,6 +932,7 @@ impl Iteration {
         };
         let (bare, handed) = (resolved.is_bare(), resolved.handed());
         let mut reply = reply_of(request, resolved);
+        let hops = walk.take_hops();
         if let (Some(option), Some(scope)) = (request.client_subnet, walk.subnet_scope()) {
             let edns = dns_proto::Edns::new(dns_proto::Edns::DEFAULT_PAYLOAD_SIZE)
                 .with_client_subnet(Some(&option.with_scope(scope)));
@@ -933,6 +944,7 @@ impl Iteration {
             arrived: walk.arrived(),
             bare,
             handed,
+            hops,
         };
         (Ok(walked), back)
     }
@@ -1270,7 +1282,7 @@ impl Iteration {
                 if let Some(start) = &self.bound
                     && !effective.is_subdomain_of(start.apex())
                 {
-                    let records = collected.into_records();
+                    let records = collected.into_records(walk);
                     if records.is_empty() {
                         return Err(IterationError::OutsideStub {
                             apex: start.apex().clone(),
@@ -1378,7 +1390,7 @@ impl Iteration {
                             Short::Gone(denial) => {
                                 return Ok(Resolved::Denial {
                                     denial,
-                                    records: collected.into_records(),
+                                    records: collected.into_records(walk),
                                 });
                             }
                             Short::Rewritten { records, target } => {
@@ -1404,7 +1416,7 @@ impl Iteration {
                                     judging.sets.extend(verdict.sets);
                                 }
                                 collected.extend(records);
-                                return Ok(Resolved::TooLong(collected.into_records()));
+                                return Ok(Resolved::TooLong(collected.into_records(walk)));
                             }
                         }
                         continue;
@@ -1474,28 +1486,30 @@ impl Iteration {
                     }
                     match step {
                         Step::Answered { records, evidence } => {
-                            collected.extend(records);
+                            collected.extend_proved(records, &evidence, judged(&judging));
                             return Ok(Resolved::Answer {
-                                records: collected.into_records(),
+                                records: collected.into_records(walk),
                                 zone: zone.apex().clone(),
                                 evidence,
                             });
                         }
                         Step::Denied { denial, records } => {
-                            collected.extend(records);
+                            collected.extend_proved(records, &denial.evidence, judged(&judging));
                             return Ok(Resolved::Denial {
                                 denial,
-                                records: collected.into_records(),
+                                records: collected.into_records(walk),
                             });
                         }
-                        Step::TooLong { records } => {
-                            collected.extend(records);
-                            return Ok(Resolved::TooLong(collected.into_records()));
+                        Step::TooLong { records, evidence } => {
+                            collected.extend_proved(records, &evidence, judged(&judging));
+                            return Ok(Resolved::TooLong(collected.into_records(walk)));
                         }
                         Step::Restart {
-                            effective, records, ..
+                            effective,
+                            records,
+                            evidence,
                         } => {
-                            collected.extend(records);
+                            collected.extend_proved(records, &evidence, judged(&judging));
                             break effective;
                         }
                         Step::Referred(child) => {
@@ -1524,7 +1538,7 @@ impl Iteration {
                         && walk.looks_up(&request.question.name))
                 {
                     return Ok(Resolved::Answer {
-                        records: collected.into_records(),
+                        records: collected.into_records(walk),
                         zone: zone.apex().clone(),
                         evidence: tadoru_core::Evidence::default(),
                     });
@@ -1532,7 +1546,7 @@ impl Iteration {
                 // The walk asks the public tree about no name of a forward, so it stops at an alias
                 // into one, and the pipeline asks that forward for the target.
                 if self.forward_owning(&target).is_some() {
-                    let records = collected.into_records();
+                    let records = collected.into_records(walk);
                     return Ok(Resolved::Handed { records, target });
                 }
                 effective = target;
@@ -1680,7 +1694,7 @@ impl Iteration {
                     None => Short::Stop,
                 }
             }
-            Step::TooLong { records } => {
+            Step::TooLong { records, .. } => {
                 walk.note_arrived(arrived);
                 walk.note_copy(copy.as_ref());
                 Short::TooLong(records)

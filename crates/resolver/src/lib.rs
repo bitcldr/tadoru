@@ -24,6 +24,7 @@ pub mod error;
 mod evidence;
 pub mod gate;
 pub mod health;
+mod hop_proofs;
 mod http3;
 mod http3_cut;
 mod http3_quic;
@@ -108,6 +109,7 @@ pub use denial::Unproven;
 pub use edns_marks::EdnsMarks;
 pub use error::UpstreamError;
 pub use health::{DEFAULT_ALPHA_PERCENT, UpstreamHealth};
+pub use hop_proofs::hop_proofs;
 pub use inflight::{Admitted, Answered, InFlight, Joined, Leader, Waiting};
 pub use iterate::{Iteration, IterationError, Parallel, Walked, Withdraw, WithdrawFlush};
 pub use keys::{
