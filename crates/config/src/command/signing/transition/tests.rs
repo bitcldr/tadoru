@@ -63,10 +63,10 @@ fn two_keys() -> KeyRead {
 }
 
 fn permission() -> Permission {
-    Permission::Evidence {
+    Permission::shown(state::PermissionEvidence {
         text: String::from("a test"),
         at: UnixSeconds::new(1),
-    }
+    })
 }
 
 /// Each row of the first table with each fact that it is about, with a permission and with none.

@@ -26,17 +26,21 @@ pub(super) struct Keys {
     unproved: Vec<(Vec<u8>, [u8; 32])>,
     /// Whether the archive says that its node had key files and no witness that reads.
     archive_lost: bool,
+    /// The revision that the pointer of the node named before this restore placed a file.
+    node: state::RanPointer,
 }
 
 /// What a restore has to do with key files.
 pub(super) struct Concern {
     archive: StagedSigning,
+    node: state::RanPointer,
     /// Whether a key file can stand here or in the archive.
     pub(super) keys: bool,
 }
 
-/// What a restore of `staged` over `pinned` has to do with key files.
-pub(super) fn concern(pinned: &PinnedRoot, staged: &Staged) -> Concern {
+/// What a restore of `staged` over `pinned` has to do with key files. `node` is the revision that the
+/// pointer of the node named before the restore placed a file.
+pub(super) fn concern(pinned: &PinnedRoot, staged: &Staged, node: state::RanPointer) -> Concern {
     let archive = staged.signing();
     let here = pinned.path().join("secrets/dnssec");
     let none = std::fs::symlink_metadata(here)
@@ -44,6 +48,7 @@ pub(super) fn concern(pinned: &PinnedRoot, staged: &Staged) -> Concern {
     Concern {
         keys: !none || !archive.keys.is_empty(),
         archive,
+        node,
     }
 }
 
@@ -83,13 +88,14 @@ impl Keys {
         (staged, concern): (&Staged, &Concern),
         run: Run,
     ) -> Result<Self, String> {
-        let archive_lost = concern.archive.lost;
+        let (archive_lost, node) = (concern.archive.lost, concern.node);
         if !concern.keys {
             return Ok(Self {
                 plan: RestoreKeys::NONE,
                 files: None,
                 unproved: Vec::new(),
                 archive_lost,
+                node,
             });
         }
         let files = DnssecFiles::of(Arc::clone(owner)).map_err(|error| {
@@ -118,6 +124,7 @@ impl Keys {
             plan,
             files: Some(files),
             archive_lost,
+            node,
         })
     }
 
@@ -144,7 +151,17 @@ impl Keys {
             keeps_ledger: !super::restore::carries_ledger(manifest),
             word,
             unproved: &self.unproved,
+            ran: state::RanBefore {
+                node: self.node,
+                // The check of the archive held its pointer to the revision of its manifest.
+                archive: state::RanPointer::At(Some(manifest.revision.value())),
+            },
         }
+    }
+
+    /// The pointer of the node from before this restore, for the mark.
+    pub(super) fn node(&self) -> state::RanPointer {
+        self.node
     }
 
     pub(super) fn word(&self, apex: &[u8], own: Option<&[u8; 32]>) -> state::HoldWord {

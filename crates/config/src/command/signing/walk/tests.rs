@@ -203,7 +203,7 @@ impl Left {
         let version = prepare_version(&root, &example, served, to, change);
         let stays = |apex: &str, id: &str| SigningTarget {
             apex: wire(apex),
-            zone_id: String::from(id),
+            zone_id: Some(String::from(id)),
             base: base(apex),
             row: TargetRow::Stays,
             fact: SignedFact::Keep,
@@ -213,6 +213,8 @@ impl Left {
             key_after: None,
             frames: None,
             permission: None,
+            end: None,
+            key_note: None,
             retired_name: None,
         };
         let row = |serial, digest, zone: &zone::Zone| NewRow {
@@ -394,7 +396,7 @@ fn a_cleanup_that_is_left_holds_no_writer() {
     let ends = |target: &mut SigningTarget| {
         target.fact = SignedFact::End;
         target.key_before = Some(FROM);
-        target.permission = Some(state::Permission::Override([6; 16]));
+        target.permission = Some(state::Permission::asked([6; 16]));
         target.retired_name = Some(String::from("keys.retired-3.toml"));
     };
     left.decide_targets(FROM, TO, ends, |_| {});

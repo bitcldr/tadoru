@@ -218,7 +218,7 @@ impl Candidate<'_> {
 impl Protected {
     /// The names that `rows` protect.
     pub(in crate::command) fn of(rows: &state::SigningRows) -> Self {
-        let owed = rows.open.iter().map(|apex| (apex, Cause::Owed));
+        let owed = rows.open().map(|apex| (apex, Cause::Owed));
         let served = rows
             .served_signed
             .iter()
@@ -231,7 +231,7 @@ impl Protected {
             open: None,
             decisions: rows.decisions.clone(),
             stands: (rows.last_restore, rows.lost),
-            changing: rows.open.iter().cloned().collect(),
+            changing: rows.open().cloned().collect(),
             keys: rows
                 .served_signed
                 .iter()

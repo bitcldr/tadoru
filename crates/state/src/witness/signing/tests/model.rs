@@ -124,7 +124,7 @@ impl Model {
         let ends = |target: SigningTarget, permitted: bool| SigningTarget {
             fact: SignedFact::End,
             ends_hold: held.map(|held| held.map(id)).filter(|_| permitted),
-            permission: permitted.then_some(Permission::Override([6; 16])),
+            permission: permitted.then_some(Permission::asked([6; 16])),
             ..target
         };
         let permitted = draw.below(4) > 0;
@@ -213,7 +213,9 @@ fn each_decision_ends(dir: &std::path::Path, model: &Model, moves: bool) {
                 }
             }
             if stored.cleanup == Cleanup::Left {
-                store.clean(&command, &at, None, &now, AT).unwrap();
+                store
+                    .clean(&command, &at, &debt(&store, &command, &at, None), &now, AT)
+                    .unwrap();
             }
         }
         let head = store.decision(&command).unwrap().unwrap().head;
@@ -415,8 +417,13 @@ fn random_calls_leave_the_store_as_the_model() {
                     let Some(command) = of_name else { continue };
                     let open = model.open.get_mut(&command).unwrap();
                     let cleans = !open.owed.contains_key(name) && open.left.contains(name);
-                    let result =
-                        store.clean(&super::command(&command), &apex(name), None, &now, AT);
+                    let (named, at) = (super::command(&command), apex(name));
+                    // A key file can stay for a reason in each cleanup.
+                    let debt = match step % 2 {
+                        0 => DebtEnd::Stays(String::from("it is of a later build")),
+                        _ => debt(&store, &named, &at, None),
+                    };
+                    let result = store.clean(&named, &at, &debt, &now, AT);
                     assert_eq!(result.is_ok(), cleans, "{seed} {step}: {result:?}");
                     if cleans {
                         open.left.remove(name);

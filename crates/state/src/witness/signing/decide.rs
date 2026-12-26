@@ -7,10 +7,11 @@ use tadoru_core::{CommandId, UnixSeconds};
 
 use super::read::{self, frame_octets};
 use super::{
-    BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, Frames, FramesOf,
-    KeyStood, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES, MAX_RETIRED_NAME,
-    MAX_SIGNED_ROWS, MAX_TARGETS, MAX_ZONE_ID, NewDecision, NewRow, Permission, SignedFact,
-    SigningBasis, SigningDecision, SigningTarget, StoredTarget, TargetRow, TargetState, cut,
+    BaseRow, Cleanup, DebtEnd, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, Frames,
+    FramesOf, JournalEnd, KeyStood, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES,
+    MAX_KEY_NOTE, MAX_RETIRED_NAME, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_ZONE_ID, NewDecision, NewRow,
+    Permission, SignedFact, SigningBasis, SigningDecision, SigningTarget, StoredTarget, TargetRow,
+    TargetState, cut, cut_to,
 };
 use crate::error::StoreError;
 use crate::witness::{
@@ -34,6 +35,19 @@ impl Settled {
     }
 }
 
+/// The unsigned version that a target comes to with other frames than those of its decision
+/// ([`SerialWitness::change_frames`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewSource {
+    pub row: NewRow,
+    /// The digest of the source.
+    pub source: [u8; 32],
+    /// The frames that the journal needs still, or `None` for no more.
+    pub frames: Option<Frames>,
+    /// What the journal ends in with them.
+    pub end: JournalEnd,
+}
+
 impl SerialWitness {
     /// The decision `command` with every target, its frames and its evidence, or `None`.
     ///
@@ -53,7 +67,7 @@ impl SerialWitness {
     ///
     /// A decision of the kind [`DecisionKind::Leave`] does its work in this transaction: each hold
     /// and each fact "served signed" that it names goes, each target is done, and the cleanup alone
-    /// is left.
+    /// is left. A target with no zone has no cleanup, so a decision of those alone ends here.
     ///
     /// It runs the rules of [`SerialWitness::settle`] on each target first. So a decision that
     /// could not settle is refused here, before the caller changes a source. A target that adds a
@@ -211,17 +225,7 @@ impl SerialWitness {
             if head.end.is_some() {
                 return Ok(());
             }
-            let after: bool = transaction
-                .query_row(
-                    // Only a target after the pointer fails alone, so one that failed proves the
-                    // move as one that is done does.
-                    "SELECT EXISTS (SELECT 1 FROM signing_targets WHERE command = ?1
-                         AND state <> 'owed' AND NOT (row = 'unsigned' AND fact = 'keep'))",
-                    [command.as_str()],
-                    |row| row.get(0),
-                )
-                .map_err(|error| StoreError::failed("reading the targets", &error))?;
-            if after {
+            if read::passed_the_pointer(transaction, command)? {
                 return Err(refusal(
                     command,
                     &[],
@@ -234,66 +238,161 @@ impl SerialWitness {
             }
             go_on_with_keys(transaction, command, None, |apex| stood.get(apex).copied())?;
             drop_what_is_left(transaction, command)?;
-            end(
-                transaction,
-                command,
-                DecisionResult::Failed,
-                Some(problem),
-                now,
-            )
+            let failed = DecisionEnd {
+                result: DecisionResult::Failed,
+                at: now,
+                problem: Some(cut(problem).to_owned()),
+                made: None,
+            };
+            end(transaction, command, &failed)
         })
     }
 
-    /// The cleanup of the end of signing of `apex` in the decision `command` is over, in the files
-    /// and in their directories. `found` is the identity of the key file under its retired name, or
-    /// `None` where no file is there. Then the record of a key file ends as "missing". A key file
-    /// that somebody changed is not the one of the record, so the caller leaves it, and it counts as
-    /// not there. A cleanup that is over is not written again.
+    /// The cleanup of the end of signing of `apex` in the decision `command` is over, in the files and
+    /// in their directories, as `debt` says. A key file that somebody changed is not the one of the
+    /// record, so the caller leaves it and says why. A cleanup that is over keeps its first end.
     ///
     /// # Errors
     ///
-    /// [`StoreError::SigningRefused`] for a target that is owed or ends no signing, and for a key
-    /// file with another identity than the one of the record. The errors of
-    /// [`SerialWitness::settle`] for the decision itself. Each writes nothing.
+    /// [`StoreError::SigningRefused`] for a target that is owed or ends no signing, for a key file with
+    /// another identity than the one of the record, for an end that the record does not have, and for
+    /// a key file that stays with no reason. The errors of [`SerialWitness::settle`] for the decision
+    /// itself. Each writes nothing.
     pub fn clean(
         &self,
         command: &CommandId,
         apex: &[u8],
-        found: Option<[u8; 32]>,
+        debt: &DebtEnd,
         basis: &SigningBasis,
         now: UnixSeconds,
     ) -> Result<Settled, StoreError> {
         self.signing_write(Length::Short, |transaction| {
             executable(transaction, command, basis)?;
-            let target = target_there(transaction, command, apex)?;
-            let refused = |why: &str| refusal(command, apex, why);
-            if target.state == TargetState::Owed {
-                return Err(refused(
-                    "the target is owed, and its files go after its row",
-                ));
+            let StoredTarget {
+                target,
+                state,
+                cleanup,
+                ..
+            } = target_there(transaction, command, apex)?;
+            let refused = |why: &str| Err(refusal(command, apex, why));
+            if state == TargetState::Owed {
+                return refused("the target is owed, and its files go after its row");
             }
-            let retires = target.target.retired_name.is_some();
-            let cleanup = match (target.cleanup, found) {
-                (Cleanup::None, _) => return Err(refused("the target has no cleanup")),
-                (Cleanup::Done | Cleanup::Missing, _) => None,
-                (Cleanup::Left, None) if retires => Some(Cleanup::Missing),
-                (Cleanup::Left, None) => Some(Cleanup::Done),
-                (Cleanup::Left, found) if retires && found == target.target.key_before => {
-                    Some(Cleanup::Done)
+            match cleanup {
+                Cleanup::None => return refused("the target has no cleanup"),
+                Cleanup::Done | Cleanup::Missing | Cleanup::Stays => {
+                    return ended_where_done(transaction, command, now);
                 }
-                (Cleanup::Left, Some(_)) => {
-                    return Err(refused("the key file is not the one of the record"));
+                Cleanup::Left => {}
+            }
+            let retires = target.retired_name.is_some();
+            let noted = target.key_note.as_deref();
+            let (cleanup, note) = match debt {
+                DebtEnd::Retired(found) if retires && Some(*found) == target.key_before => {
+                    (Cleanup::Done, None)
                 }
+                DebtEnd::Retired(_) => {
+                    return refused("the key file is not the one of the record");
+                }
+                DebtEnd::NoFile if !retires && noted.is_none() => (Cleanup::Done, None),
+                DebtEnd::NoFile => return refused("the record names a key file"),
+                DebtEnd::Missing if retires => (Cleanup::Missing, None),
+                DebtEnd::Missing => return refused("the record names no key file to retire"),
+                DebtEnd::Stays(why) => match noted.unwrap_or(cut_to(why, MAX_KEY_NOTE)) {
+                    "" => return refused("nothing says why the key file stays"),
+                    why => (Cleanup::Stays, Some(why)),
+                },
             };
-            if let Some(cleanup) = cleanup {
-                transaction
-                    .execute(
-                        "UPDATE signing_targets SET cleanup = ?3 WHERE command = ?1 AND apex = ?2",
-                        params![command.as_str(), apex, cleanup.word()],
-                    )
-                    .map_err(|error| StoreError::failed("ending a cleanup", &error))?;
-            }
+            transaction
+                .execute(
+                    "UPDATE signing_targets SET cleanup = ?3, key_note = ?4
+                     WHERE command = ?1 AND apex = ?2",
+                    params![command.as_str(), apex, cleanup.word(), note],
+                )
+                .map_err(|error| StoreError::failed("ending a cleanup", &error))?;
             ended_where_done(transaction, command, now)
+        })
+    }
+
+    /// The journal of the zone at `apex` holds other frames than those of the decision `command`, so
+    /// the target that ends its signing comes to `new`. The base, the permission, the hold, the key
+    /// file and the cleanup stay. Nothing of the zone moves.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningRefused`] for a target that does not end the signing of a zone that serves
+    /// an unsigned version after it, for one that is not owed, for a decision with no pointer, and for
+    /// a version that the rows of the store do not allow. [`StoreError::SigningStale`] while the
+    /// pointer does not name the revision of the decision. [`StoreError::SigningFull`] past a limit.
+    /// The errors of [`SerialWitness::settle`] for the decision itself. Each writes nothing.
+    pub fn change_frames(
+        &self,
+        command: &CommandId,
+        apex: &[u8],
+        new: NewSource,
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
+        self.signing_write(Length::Short, |transaction| {
+            let head = executable(transaction, command, basis)?;
+            let stored_target = target_there(transaction, command, apex)?;
+            let refused = |why: &str| Err(refusal(command, apex, why));
+            if !matches!(head.kind, DecisionKind::Generation { .. }) {
+                return refused("the change moves no pointer, so it has no frames");
+            }
+            if stored_target.state != TargetState::Owed {
+                return refused("the target is not owed");
+            }
+            let old = stored_target.target;
+            if !matches!(old.row, TargetRow::Unsigned(_)) || old.fact != SignedFact::End {
+                return refused(
+                    "only a zone that serves unsigned after its signing gets other frames",
+                );
+            }
+            if !is_after(&head, basis) {
+                return Err(REVISION);
+            }
+            let target = SigningTarget {
+                row: TargetRow::Unsigned(new.row),
+                source: Some(new.source),
+                frames: new.frames,
+                end: Some(new.end),
+                ..old
+            };
+            if let Err(problem) = parts_fit(head.kind, &target) {
+                return refused(problem);
+            }
+            let row = stored(transaction, apex)?;
+            if base_of(row.as_ref()) != target.base {
+                return refused("the row of the witness is not the base of the target");
+            }
+            allowed(transaction, &target, row, history_lost(transaction)?, now)
+                .map_err(|problem| problem.of(command, apex, refusal))?;
+            let (octets, checksum) = frames_of(&target);
+            transaction
+                .execute(
+                    "UPDATE signing_targets SET serial = ?3, digest = ?4, digest_version = ?5,
+                         max_expire = ?6, source = ?7, journal = ?8, first_sequence = ?9,
+                         frames = ?10, frame_checksum = ?11, end_sequence = ?12, end_checksum = ?13
+                     WHERE command = ?1 AND apex = ?2",
+                    params![
+                        command.as_str(),
+                        apex,
+                        new.row.serial.value(),
+                        new.row.digest,
+                        new.row.digest_version,
+                        new.row.expire,
+                        new.source,
+                        new.end.journal,
+                        first_of(&target),
+                        octets,
+                        checksum,
+                        signed(new.end.sequence),
+                        new.end.checksum,
+                    ],
+                )
+                .map_err(|error| StoreError::failed("changing the frames of a target", &error))?;
+            within_limits(transaction)
         })
     }
 
@@ -448,8 +547,12 @@ fn whole(new: &NewDecision) -> Result<(), StoreError> {
     // A command has one audit row, and that row names one apex. A generation touches other zones too.
     if new.kind == DecisionKind::Leave
         && new.targets.len() > 1
-        && (new.targets.iter())
-            .any(|target| matches!(target.permission, Some(Permission::Override(_))))
+        && (new.targets.iter()).any(|target| {
+            target
+                .permission
+                .as_ref()
+                .is_some_and(|by| by.audit().is_some())
+        })
     {
         return refused(&[], "an end of signing by an override is about one zone");
     }
@@ -528,17 +631,48 @@ pub(super) fn parts_fit(kind: DecisionKind, target: &SigningTarget) -> Result<()
     {
         return Err("a zone that is unsigned or gone keeps its row and its source");
     }
+    if target.zone_id.is_none() {
+        if kind != DecisionKind::Leave {
+            return Err("only an end of signing that moves no row can have no zone");
+        }
+        if target.source.is_some()
+            || target.key_before.is_some()
+            || target.key_after.is_some()
+            || target.key_note.is_some()
+        {
+            return Err("a target with no zone has no source and no key file");
+        }
+    }
+    if target.key_note.is_some()
+        && (target.fact != SignedFact::End || target.retired_name.is_some())
+    {
+        return Err("only an end of signing that retires no key file says why the key file stays");
+    }
     let long = |text: &Option<String>, most: usize| {
         text.as_ref()
             .is_some_and(|text| text.is_empty() || text.len() > most)
     };
-    if target.zone_id.is_empty()
-        || target.zone_id.len() > MAX_ZONE_ID
+    let evidence = target.permission.as_ref().and_then(Permission::evidence);
+    if long(&target.zone_id, MAX_ZONE_ID)
         || long(&target.retired_name, MAX_RETIRED_NAME)
-        || matches!(&target.permission, Some(Permission::Evidence { text, .. })
-            if text.len() > MAX_EVIDENCE)
+        || long(&target.key_note, MAX_KEY_NOTE)
+        || evidence.is_some_and(|evidence| evidence.text.len() > MAX_EVIDENCE)
     {
         return Err("a text is empty or past its limit");
+    }
+    if let Some(end) = &target.end {
+        if i64::try_from(end.sequence).is_err() {
+            return Err("a sequence past the largest one");
+        }
+        if target.source.is_none() {
+            return Err("a target with no source has no journal");
+        }
+        let is_past = |frames: &Frames| {
+            frames.journal == end.journal && frames.first_sequence <= end.sequence
+        };
+        if !target.frames.as_ref().is_none_or(is_past) {
+            return Err("the frames are of another journal than their end, or after it");
+        }
     }
     match &target.frames {
         Some(Frames { first_sequence, .. }) if i64::try_from(*first_sequence).is_err() => {
@@ -617,8 +751,8 @@ fn decided(
             target: target.clone(),
             state: TargetState::Owed,
             cleanup: match target.fact {
-                SignedFact::End => Cleanup::Left,
-                SignedFact::Keep | SignedFact::Set => Cleanup::None,
+                SignedFact::End if target.zone_id.is_some() => Cleanup::Left,
+                SignedFact::End | SignedFact::Keep | SignedFact::Set => Cleanup::None,
             },
             problem: None,
         };
@@ -629,6 +763,7 @@ fn decided(
         for target in &new.targets {
             settled(transaction, (&new.command, target), lost, now)?;
         }
+        ended_where_done(transaction, &new.command, now)?;
     }
     Ok(())
 }
@@ -771,7 +906,12 @@ fn allowed(
         return Ok(None);
     };
     let old = old.map(inside_bound).transpose()?;
-    let row = moved(old.as_ref(), (&target.apex, &target.zone_id), new, now);
+    let row = moved(
+        old.as_ref(),
+        (&target.apex, target.zone_id.as_deref()),
+        new,
+        now,
+    );
     serve_allows(old.as_ref(), &row, lost).map_err(Unfit::Problem)?;
     Ok(Some(row))
 }
@@ -779,7 +919,7 @@ fn allowed(
 /// The row of `apex` that the zone `zone_id` serves with the value `new` after `old`.
 pub(super) fn moved(
     old: Option<&WitnessRow>,
-    (apex, zone_id): (&[u8], &str),
+    (apex, zone_id): (&[u8], Option<&str>),
     new: NewRow,
     now: UnixSeconds,
 ) -> WitnessRow {
@@ -790,7 +930,7 @@ pub(super) fn moved(
         digest: Some(new.digest),
         digest_version: new.digest_version,
         state: WitnessState::Served,
-        zone_id: Some(zone_id.to_owned()),
+        zone_id: zone_id.map(str::to_owned),
         served_at: now,
         max_expire: Some(new.expire),
         spent_at: None,
@@ -835,8 +975,10 @@ fn settled(
                 "DELETE FROM served_signed WHERE apex = ?1",
                 params![target.apex],
             ))?;
-            // The parent has no DS for a zone that ends its signing, so its history is over.
+            // The parent has no DS for a zone that ends its signing, so its history is over, and so is
+            // each wait. A later start of signing begins its own.
             for delete in [
+                "DELETE FROM signing_waits WHERE apex = ?1",
                 "DELETE FROM signing_parent WHERE apex = ?1",
                 "DELETE FROM signing_servers WHERE apex = ?1",
             ] {
@@ -1016,28 +1158,33 @@ fn ended_where_done(
         left: count(left),
     };
     if settled.is_ended() {
-        end(transaction, command, DecisionResult::Applied, None, now)?;
+        let applied = DecisionEnd {
+            result: DecisionResult::Applied,
+            at: now,
+            problem: None,
+            made: None,
+        };
+        end(transaction, command, &applied)?;
     }
     Ok(settled)
 }
 
-/// End `command` with `result` at `now`. A decision that ended keeps its first end.
+/// End `command` as `end` says. A decision that ended keeps its first end.
 pub(super) fn end(
     transaction: &Transaction<'_>,
     command: &CommandId,
-    result: DecisionResult,
-    problem: Option<&str>,
-    now: UnixSeconds,
+    end: &DecisionEnd,
 ) -> Result<(), StoreError> {
     transaction
         .execute(
-            "UPDATE signing_decisions SET result = ?2, problem = ?3, ended_at = ?4
+            "UPDATE signing_decisions SET result = ?2, problem = ?3, ended_at = ?4, made = ?5
              WHERE command = ?1 AND result IS NULL",
             params![
                 command.as_str(),
-                result.word(),
-                problem.map(cut),
-                now.value()
+                end.result.word(),
+                end.problem,
+                end.at.value(),
+                end.made,
             ],
         )
         .map(drop)
@@ -1076,7 +1223,8 @@ fn go_on_with_keys(
     Ok(())
 }
 
-/// Take away all that is left of `command`: each owed target is failed, and no cleanup is left.
+/// Take away all that is left of `command`: each owed target is failed, and no cleanup is left. The
+/// reason of a key file that was to stay goes with its cleanup.
 pub(super) fn drop_what_is_left(
     transaction: &Transaction<'_>,
     command: &CommandId,
@@ -1085,7 +1233,8 @@ pub(super) fn drop_what_is_left(
         .execute(
             "UPDATE signing_targets SET
                  state = CASE state WHEN 'owed' THEN 'failed' ELSE state END,
-                 cleanup = CASE cleanup WHEN 'left' THEN 'none' ELSE cleanup END
+                 cleanup = CASE cleanup WHEN 'left' THEN 'none' ELSE cleanup END,
+                 key_note = CASE cleanup WHEN 'left' THEN NULL ELSE key_note END
              WHERE command = ?1 AND (state = 'owed' OR cleanup = 'left')",
             [command.as_str()],
         )
@@ -1112,8 +1261,8 @@ pub(super) fn insert_head(
         .execute(
             "INSERT INTO signing_decisions
                  (command, kind, restore_id, revision, revision_before, decided_at,
-                  result, problem, ended_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                  result, problem, ended_at, made)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             params![
                 head.command.as_str(),
                 head.kind.word(),
@@ -1124,10 +1273,26 @@ pub(super) fn insert_head(
                 end.map(|end| end.result.word()),
                 end.and_then(|end| end.problem.as_deref()),
                 end.map(|end| end.at.value()),
+                end.and_then(|end| end.made),
             ],
         )
         .map(drop)
         .map_err(|error| StoreError::failed("writing a decision", &error))
+}
+
+/// The octets of the frames of `target`, and their checksum. One of the two is there at most.
+fn frames_of(target: &SigningTarget) -> (Option<&Vec<u8>>, Option<&[u8; 32]>) {
+    match target.frames.as_ref().map(|frames| &frames.what) {
+        Some(FramesOf::Octets(octets)) => (Some(octets), None),
+        Some(FramesOf::Checksum(checksum)) => (None, Some(checksum)),
+        None => (None, None),
+    }
+}
+
+/// The sequence of the first frame of `target`.
+fn first_of(target: &SigningTarget) -> Option<i64> {
+    let frames = target.frames.as_ref();
+    frames.map(|frames| signed(frames.first_sequence))
 }
 
 /// Write `stored` as a target of `command`.
@@ -1138,21 +1303,15 @@ pub(super) fn insert_target(
 ) -> Result<(), StoreError> {
     let target = &stored.target;
     let new = target.row.new_row();
-    let (octets, checksum) = match target.frames.as_ref().map(|frames| &frames.what) {
-        Some(FramesOf::Octets(octets)) => (Some(octets), None),
-        Some(FramesOf::Checksum(checksum)) => (None, Some(checksum)),
-        None => (None, None),
-    };
-    let (evidence, evidence_at, audit) = match &target.permission {
-        Some(Permission::Evidence { text, at }) => (Some(text), Some(at.value()), None),
-        Some(Permission::Override(audit)) => (None, None, Some(audit)),
-        None => (None, None, None),
-    };
+    let (octets, checksum) = frames_of(target);
+    let permission = target.permission.as_ref();
+    let evidence = permission.and_then(Permission::evidence);
+    let journal = target.frames.as_ref().map(|frames| frames.journal);
     transaction
         .prepare_cached(&format!(
             "INSERT INTO signing_targets ({})
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)",
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
             read::TARGETS
         ))
         .and_then(|mut statement| {
@@ -1175,20 +1334,20 @@ pub(super) fn insert_target(
                 target.source,
                 target.key_before,
                 target.key_after,
-                target.frames.as_ref().map(|frames| frames.journal),
-                target
-                    .frames
-                    .as_ref()
-                    .map(|frames| signed(frames.first_sequence)),
+                journal.or(target.end.map(|end| end.journal)),
+                first_of(target),
                 octets,
                 checksum,
-                evidence,
-                evidence_at,
-                audit,
+                evidence.map(|evidence| &evidence.text),
+                evidence.map(|evidence| evidence.at.value()),
+                permission.and_then(Permission::audit),
                 target.retired_name,
                 stored.cleanup.word(),
                 stored.state.word(),
                 stored.problem,
+                target.key_note,
+                target.end.map(|end| signed(end.sequence)),
+                target.end.map(|end| end.checksum),
             ])
         })
         .map(drop)

@@ -21,6 +21,10 @@ pub(in crate::command) const RESTORE: state::RestoreSigning<'static> = state::Re
     keeps_ledger: false,
     word: &|_, _| state::HoldWord::None,
     unproved: &[],
+    ran: state::RanBefore {
+        node: state::RanPointer::Unknown,
+        archive: state::RanPointer::Unknown,
+    },
 };
 
 /// The message of the line of a stop at the bound.
@@ -209,7 +213,7 @@ pub(in crate::command) fn signed_with_an_open_decision(
     let next = Serial::new(stands.serial.value() + 1);
     let signed = state::SigningTarget {
         apex: stands.apex.clone(),
-        zone_id: String::from("example-test"),
+        zone_id: Some(String::from("example-test")),
         base: base(stands.serial, stands.digest),
         row: state::TargetRow::Signed(state::NewRow {
             serial: next,
@@ -224,6 +228,8 @@ pub(in crate::command) fn signed_with_an_open_decision(
         key_after: Some([2; 32]),
         frames: None,
         permission: None,
+        end: None,
+        key_note: None,
         retired_name: None,
     };
     let goes = state::SigningTarget {
@@ -233,7 +239,7 @@ pub(in crate::command) fn signed_with_an_open_decision(
         source: None,
         key_before: Some([2; 32]),
         key_after: None,
-        permission: Some(state::Permission::Override([3; 16])),
+        permission: Some(state::Permission::asked([3; 16])),
         ..signed.clone()
     };
     // The revision that the generation replaces.

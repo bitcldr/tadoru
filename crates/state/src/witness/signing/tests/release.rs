@@ -151,7 +151,7 @@ fn a_release_ends_the_hold_and_serves_the_version() {
             };
             assert_eq!(after.served_signed, [served], "{case}");
             assert_eq!(after.waits.is_empty(), key != is(KEY), "{case}");
-            assert_eq!(after.open, Vec::<Vec<u8>>::new(), "{case}");
+            assert_eq!(after.open().count(), 0, "{case}");
 
             let receipt = store.decision(&name).unwrap().unwrap();
             let restore = (held == Held::Restore).then_some(ID);
@@ -166,6 +166,7 @@ fn a_release_ends_the_hold_and_serves_the_version() {
                         result: DecisionResult::Applied,
                         at: LATER,
                         problem: None,
+                        made: None,
                     }),
                 },
                 "{case}"
@@ -176,7 +177,7 @@ fn a_release_ends_the_hold_and_serves_the_version() {
                     ServedKey::Is(key) => Some(key),
                     _ => None,
                 },
-                permission: Some(Permission::Override(AUDIT)),
+                permission: Some(Permission::asked(AUDIT)),
                 ..signed("a.test", Some(base(7)), 8)
             };
             let stored = StoredTarget {
@@ -228,7 +229,7 @@ fn a_release_of_the_version_that_stands_moves_no_row() {
     assert_eq!(rows(&store).holds, []);
     let receipt = store.decision(&name).unwrap().unwrap();
     let permission = receipt.targets[0].target.permission.as_ref();
-    assert_eq!(permission, Some(&Permission::Override(AUDIT)));
+    assert_eq!(permission, Some(&Permission::asked(AUDIT)));
 }
 
 /// Each condition alone refuses the release, and nothing is written.
@@ -483,10 +484,10 @@ fn a_release_of_an_archive_comes_in_for_its_audit_row() {
 #[test]
 fn an_override_ends_the_signing_of_one_zone() {
     let evidence = |name: &str| SigningTarget {
-        permission: Some(Permission::Evidence {
+        permission: Some(Permission::shown(PermissionEvidence {
             text: String::from("no DS"),
             at: AT,
-        }),
+        })),
         ..leaves(name, None, None)
     };
     let of = |second| decision("l", DecisionKind::Leave, vec![evidence("a.test"), second]);

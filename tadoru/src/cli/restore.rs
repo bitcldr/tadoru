@@ -278,7 +278,7 @@ fn restore_watched(
             entry.path.display()
         ));
     }
-    let (run, line, mark) = mark_checked(&claimed.pinned, &staged, read_again)?;
+    let (run, (line, pointer), mark) = mark_checked(&claimed.pinned, &staged, read_again)?;
     watching.runs_as(run);
     // The refusals of a run that replaces the restore of another archive, before anything of it
     // is replaced, with the marker of a publication that it read.
@@ -369,7 +369,7 @@ fn restore_watched(
         (roots, archive, &claimed, watching),
         &staged,
         (query_log.as_ref(), &query_log_lines, keep),
-        (yes, run, line, pkcs12),
+        (yes, run, (line, pointer), pkcs12),
         (taken, report),
     )
 }
@@ -387,7 +387,7 @@ fn rest_of_run(
     (roots, archive, claimed, watching): (&Roots, &Path, &Claimed, &Watching),
     staged: &state::backup::Staged,
     (query_log, query_log_lines, listed): (Option<&state::backup::QueryLogPlan>, &[String], Listed),
-    (yes, run, line, pkcs12): (bool, Run, Option<state::NodeMark>, Pkcs12Password),
+    (yes, run, (line, pointer), pkcs12): (bool, Run, NodeBefore, Pkcs12Password),
     (taken, report): (
         Option<(String, Option<state::publish::Marker>)>,
         &mut dyn std::io::Write,
@@ -422,7 +422,7 @@ fn rest_of_run(
     };
     let mut resumed = None;
     let held = (&claimed.pinned, &claimed.claim);
-    let concern = super::restore_keys::concern(&claimed.pinned, staged);
+    let concern = super::restore_keys::concern(&claimed.pinned, staged, pointer);
     let mut resume = || {
         super::restore_keys::resumed(roots, held, (staged, &concern))
             .map(|keys| resumed = Some(keys))
@@ -583,7 +583,13 @@ fn rest_of_run(
         super::restore_pkcs12::checked_before_mark(&pkcs12_checked, pkcs12, report)?;
         marked(
             (&claimed.pinned, watching, run),
-            (archive, preflown.mark),
+            (
+                archive,
+                state::backup::MarkedNode {
+                    mark: preflown.mark,
+                    pointer: keys.node(),
+                },
+            ),
             (staged, keep),
             query_log_lines,
             report,
@@ -1052,15 +1058,20 @@ fn under_a_mark(
     }
 }
 
+/// What a run knows of the node from before the restore: the node mark that the mark holds, if any,
+/// and the revision that the pointer named.
+type NodeBefore = (Option<state::NodeMark>, state::RanPointer);
+
 /// The mark of an unfinished restore here, held to the archive, and the run that it makes of this
 /// one: a first run, a run again of the same archive, or a run that replaces the restore of another
 /// archive, whose mark `taken_over` is, as its read under the claim found it. With it, the node mark
-/// that the run goes by.
+/// that the run goes by, and the revision that the pointer of the node named before a restore placed
+/// a file: that of the mark where one stands, since an earlier run can have replaced the pointer.
 fn mark_checked(
     pinned: &state::backup::PinnedRoot,
     staged: &state::backup::Staged,
     taken_over: Option<state::backup::Mark>,
-) -> Result<(Run, Option<state::NodeMark>, Option<state::backup::Mark>), String> {
+) -> Result<(Run, NodeBefore, Option<state::backup::Mark>), String> {
     // A mark from another archive means a restore of something else started here and
     // did not finish. Finishing it with this archive would leave the files of this
     // one beside whatever of the other one this does not carry, and would clear the
@@ -1092,7 +1103,14 @@ fn mark_checked(
         Run::Takeover => Some(line.unwrap_or(state::NodeMark::Unknown)),
         Run::First | Run::Again => line,
     };
-    Ok((run, line, mark))
+    let pointer = match &mark {
+        Some(mark) => mark.pointer(),
+        None => match config::Generations::new(pinned.path()).current() {
+            Ok(revision) => state::RanPointer::At(revision.map(tadoru_core::Revision::value)),
+            Err(_) => state::RanPointer::Unknown,
+        },
+    };
+    Ok((run, (line, pointer), mark))
 }
 
 /// The plan of the query log of the archive, or none where a dry run holds it back, and the lines
@@ -1617,7 +1635,7 @@ fn preflighted(
 /// list beside it.
 fn marked(
     (pinned, watching, run): (&state::backup::PinnedRoot, &Watching, Run),
-    (archive, node): (&Path, state::NodeMark),
+    (archive, node): (&Path, state::backup::MarkedNode),
     (staged, keep): (&state::backup::Staged, &super::restore_query_log::Keep),
     query_log_lines: &[String],
     report: &mut dyn std::io::Write,

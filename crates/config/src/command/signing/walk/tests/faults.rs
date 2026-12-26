@@ -84,7 +84,7 @@ impl Left {
         let open = CommandId::new("another").unwrap();
         let target = SigningTarget {
             apex: wire("other.test"),
-            zone_id: String::from("other-test"),
+            zone_id: Some(String::from("other-test")),
             base: None,
             row: TargetRow::Stays,
             fact: SignedFact::End,
@@ -93,7 +93,9 @@ impl Left {
             key_before: Some([2; 32]),
             key_after: None,
             frames: None,
-            permission: Some(state::Permission::Override([3; 16])),
+            permission: Some(state::Permission::asked([3; 16])),
+            end: None,
+            key_note: None,
             retired_name: Some(String::from("keys.retired-1.toml")),
         };
         let new = NewDecision {
@@ -664,7 +666,7 @@ fn a_record_that_names_no_zone_keeps_the_change_open() {
     for moved in [false, true] {
         let left = Left::staged(|_| {});
         left.decide_shaped(FROM, TO, |target| {
-            target.zone_id = String::from("No Zone");
+            target.zone_id = Some(String::from("No Zone"));
         });
         left.serves_signed("example.test");
         if moved {

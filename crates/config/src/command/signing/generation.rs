@@ -134,7 +134,7 @@ impl Plan {
     /// The plan with the frame of each thaw of `marks` in the target of its zone.
     pub(in crate::command) fn with_thaws(mut self, marks: &Marks) -> Self {
         for target in &mut self.targets {
-            let is_own = |zone: &String| *zone == target.zone_id;
+            let is_own = |zone: &String| *zone == target.zone_or_empty();
             // A name that the zone left has a target of its own, and it says no source.
             if target.source.is_none() || !marks.thaws.iter().any(|thaw| is_own(&thaw.zone)) {
                 continue;
@@ -986,7 +986,7 @@ impl Locked<'_> {
             SigningTarget {
                 base: base(&apex),
                 apex,
-                zone_id: String::from(zone.id().as_str()),
+                zone_id: Some(String::from(zone.id().as_str())),
                 row,
                 fact,
                 ends_hold: None,
@@ -995,6 +995,8 @@ impl Locked<'_> {
                 key_after: key,
                 frames: None,
                 permission: None,
+                end: None,
+                key_note: None,
                 retired_name: None,
             }
         };
@@ -1028,7 +1030,7 @@ impl Locked<'_> {
             targets.push(SigningTarget {
                 base: base(&apex),
                 apex,
-                zone_id: String::from(id.as_str()),
+                zone_id: Some(String::from(id.as_str())),
                 row: TargetRow::Stays,
                 fact: SignedFact::Keep,
                 ends_hold: None,
@@ -1038,6 +1040,8 @@ impl Locked<'_> {
                 key_after: None,
                 frames: None,
                 permission: None,
+                end: None,
+                key_note: None,
                 retired_name: None,
             });
         }
@@ -1401,7 +1405,7 @@ impl Locked<'_> {
             .targets
             .iter()
             .filter(|stored| stored.state == TargetState::Done && stored.target.source.is_some())
-            .filter_map(|stored| ZoneId::new(&stored.target.zone_id).ok())
+            .filter_map(|stored| ZoneId::new(stored.target.zone_or_empty()).ok())
             .filter(|id| !unproven.iter().any(|(other, _)| other == id));
         self.end_waits(&done.collect::<Vec<_>>());
         for (id, problem) in unproven {
@@ -1565,7 +1569,7 @@ impl Locked<'_> {
         }
         let file = |one: &Arc<Filled>| (one.source.id().clone(), Arc::clone(&one.file));
         let end = |target: &SigningTarget| {
-            let id = ZoneId::new(&target.zone_id).ok()?;
+            let id = ZoneId::new(target.zone_id.as_deref()?).ok()?;
             let (place, history) = own.flipped.replay.replayed_to(&id)??;
             Some((id, place, history))
         };
@@ -1600,7 +1604,7 @@ fn still_open(command: &CommandId, Waits(problem): Waits) -> CommandError {
 fn state_of(targets: &[StoredTarget], zone: &Zone) -> Option<TargetState> {
     let apex = apex_key(zone.apex());
     let own = |stored: &&StoredTarget| {
-        stored.target.apex == apex && stored.target.zone_id == zone.id().as_str()
+        stored.target.apex == apex && stored.target.zone_or_empty() == zone.id().as_str()
     };
     targets.iter().find(own).map(|stored| stored.state)
 }

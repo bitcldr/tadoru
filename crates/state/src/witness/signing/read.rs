@@ -16,11 +16,12 @@ use tadoru_core::{CommandId, UnixSeconds};
 use super::decide::{NO_PERMISSION, parts_fit};
 use super::{
     BaseRow, Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, DsReady, Frames,
-    FramesOf, HoldWord, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES, MAX_PROBLEM,
-    MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID,
-    NewRow, Permission, RestoreId, RunningWait, ServedSigned, SignedFact, SigningDecision,
-    SigningHold, SigningParent, SigningRows, SigningServer, SigningTarget, SigningWait,
-    StoredTarget, TargetRow, TargetState, WaitKind,
+    FramesOf, HoldWord, JournalEnd, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES,
+    MAX_KEY_NOTE, MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SIGNED_ROWS, MAX_TARGETS,
+    MAX_WAITS, MAX_ZONE_ID, NewRow, Permission, PermissionEvidence, RestoreId, RunningWait,
+    ServedSigned, SignedFact, SigningDecision, SigningHold, SigningParent, SigningRows,
+    SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine, TargetRow, TargetState,
+    WaitKind,
 };
 use crate::error::StoreError;
 use crate::witness::{apex_text, hex, read_failed};
@@ -33,21 +34,26 @@ pub(super) const PARENTS: &str = "apex, name, largest_ds_ttl, lost_restore_id, l
                                   lost_boot_id, lost_boot_ms";
 pub(super) const SERVERS: &str = "apex, address, port, restore_id, proved_ms, boot_id, boot_ms";
 pub(super) const DECISIONS: &str = "command, kind, restore_id, revision, revision_before, \
-                                    decided_at, result, problem, ended_at";
+                                    decided_at, result, problem, ended_at, made";
 pub(super) const TARGETS: &str = "command, apex, name, zone_id, base_serial, base_digest, \
                                   base_version, row, serial, digest, digest_version, max_expire, \
                                   fact, ends_hold, hold_restore, source, key_before, key_after, \
                                   journal, first_sequence, frames, frame_checksum, evidence, \
-                                  evidence_at, audit, retired_name, cleanup, state, problem";
+                                  evidence_at, audit, retired_name, cleanup, state, problem, \
+                                  key_note, end_sequence, end_checksum";
 
 /// [`TARGETS`] of a target as a receipt: what is left is over, and the frames and the evidence, which
-/// can be 64 MiB, are not read. The id of the audit row stays: a start settles that row by it.
+/// can be 64 MiB, are not read. The id of the audit row stays: a start settles that row by it. The
+/// journal stays with its end, and the reason of a key file with the cleanup that says that it stays.
 const RECEIPTS: &str = "command, apex, name, zone_id, base_serial, base_digest, base_version, row, \
                         serial, digest, digest_version, max_expire, fact, ends_hold, \
-                        hold_restore, source, key_before, key_after, NULL, NULL, NULL, NULL, NULL, \
-                        NULL, audit, retired_name, \
+                        hold_restore, source, key_before, key_after, \
+                        CASE WHEN end_sequence IS NULL THEN NULL ELSE journal END, \
+                        NULL, NULL, NULL, NULL, NULL, audit, retired_name, \
                         CASE cleanup WHEN 'left' THEN 'none' ELSE cleanup END, \
-                        CASE state WHEN 'owed' THEN 'failed' ELSE state END, problem";
+                        CASE state WHEN 'owed' THEN 'failed' ELSE state END, problem, \
+                        CASE cleanup WHEN 'left' THEN NULL ELSE key_note END, end_sequence, \
+                        end_checksum";
 
 /// The octets of the longest name in wire form, and of the longest word of a column with room.
 const MAX_APEX: usize = 255;
@@ -333,19 +339,22 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
         &format!("SELECT {DECISIONS} FROM signing_decisions ORDER BY command"),
         head_of,
     )?;
-    // A decision is open exactly while something of it is left. A row of the partial index names
-    // each one that is.
-    let (mut left, open): (BTreeSet<String>, BTreeSet<Vec<u8>>) = every(
+    // The first half is that of the partial index. The second one goes by the few decisions.
+    let mut targets = every(
         connection,
         ("signing_targets", MAX_TARGETS),
-        "SELECT command, apex FROM signing_targets WHERE state = 'owed' OR cleanup = 'left'",
-        |row| {
-            let (cells, apex) = Cells::of_apex(row, "signing_targets", 1)?;
-            Ok((cells.command(0)?, apex))
-        },
-    )?
-    .into_iter()
-    .unzip();
+        "SELECT command, apex, zone_id, state, cleanup FROM signing_targets
+             WHERE state = 'owed' OR cleanup = 'left'
+         UNION ALL
+         SELECT t.command, t.apex, t.zone_id, t.state, t.cleanup
+             FROM signing_decisions AS d JOIN signing_targets AS t ON t.command = d.command
+             WHERE d.kind = 'keys' AND NOT (t.state = 'owed' OR t.cleanup = 'left')",
+        line_of,
+    )?;
+    targets.sort_by(|one, other| (&one.apex, &one.command).cmp(&(&other.apex, &other.command)));
+    // A decision is open exactly while something of it is left.
+    let open = targets.iter().filter(|line| line.is_open());
+    let mut left: BTreeSet<&str> = open.map(|line| line.command.as_str()).collect();
     for head in &decisions {
         let is_left = left.remove(head.command.as_str());
         let problem = match (&head.end, is_left) {
@@ -361,7 +370,8 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
             problem,
         ));
     }
-    match left.into_iter().next() {
+    let orphaned = left.into_iter().next().map(str::to_owned);
+    match orphaned {
         Some(command) => Err(orphan(command)),
         None => Ok(SigningRows {
             last_restore,
@@ -372,9 +382,37 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
             parents,
             servers,
             decisions,
-            open: open.into_iter().collect(),
+            targets,
         }),
     }
+}
+
+fn line_of(row: &Row<'_>) -> Result<TargetLine, StoreError> {
+    let (cells, apex) = Cells::of_apex(row, "signing_targets", 1)?;
+    let command = CommandId::new(cells.command(0)?);
+    Ok(TargetLine {
+        command: command.ok_or_else(|| cells.bad("no id of a command"))?,
+        apex,
+        zone_id: cells.text(2, MAX_ZONE_ID)?,
+        state: cells.word(3, TargetState::of_word)?,
+        cleanup: cells.word(4, Cleanup::of_word)?,
+    })
+}
+
+/// Whether a target of `command` that moves after the pointer is settled or failed. Only such a
+/// target fails alone, so one that failed proves the move as one that is done does.
+pub(super) fn passed_the_pointer(
+    connection: &Connection,
+    command: &CommandId,
+) -> Result<bool, StoreError> {
+    connection
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM signing_targets WHERE command = ?1
+                 AND state <> 'owed' AND NOT (row = 'unsigned' AND fact = 'keep'))",
+            [command.as_str()],
+            |row| row.get(0),
+        )
+        .map_err(|error| read_failed(READING, "signing_targets", &error))
 }
 
 fn orphan(command: String) -> StoreError {
@@ -702,13 +740,27 @@ fn head_of(row: &Row<'_>) -> Result<DecisionHead, StoreError> {
     };
     let result = cells.text(6, MAX_WORD)?;
     let problem = cells.text(7, 4 * MAX_PROBLEM)?;
+    let made = match cells.get::<Option<i64>>(9)? {
+        None => None,
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        Some(_) => return Err(cells.bad("a number that is no answer")),
+    };
     let end = match (result, cells.get::<Option<i64>>(8)?) {
-        (Some(word), Some(at)) => Some(DecisionEnd {
-            result: DecisionResult::of_word(&word).ok_or_else(|| cells.bad("an unknown result"))?,
-            at: UnixSeconds::new(at),
-            problem,
-        }),
-        (None, None) if problem.is_none() => None,
+        (Some(word), Some(at)) => {
+            let result = DecisionResult::of_word(&word);
+            let result = result.ok_or_else(|| cells.bad("an unknown result"))?;
+            if made.is_some() && result != DecisionResult::Void {
+                return Err(cells.bad("a word on a change that no restore ended"));
+            }
+            Some(DecisionEnd {
+                result,
+                at: UnixSeconds::new(at),
+                problem,
+                made,
+            })
+        }
+        (None, None) if problem.is_none() && made.is_none() => None,
         _ => return Err(cells.bad("a result, its time and its problem that do not agree")),
     };
     Ok(DecisionHead {
@@ -761,31 +813,54 @@ fn target_of(row: &Row<'_>) -> Result<(String, StoredTarget), StoreError> {
         (None, None) => None,
         _ => return Err(cells.bad("frames that are empty, or beside a checksum")),
     };
-    let frames = match (cells.octets(18)?, cells.number(19)?, what) {
+    let journal = cells.octets(18)?;
+    let end = match (cells.number(30)?, cells.octets(31)?) {
+        (Some(sequence), Some(checksum)) => Some(JournalEnd {
+            journal: cells.present(journal)?,
+            sequence,
+            checksum,
+        }),
+        (None, None) => None,
+        _ => return Err(cells.bad("an end of a journal with a part missing")),
+    };
+    let frames = match (journal, cells.number(19)?, what) {
         (Some(journal), Some(first_sequence), Some(what)) => Some(Frames {
             journal,
             first_sequence,
             what,
         }),
-        (None, None, None) => None,
+        (journal, None, None) if journal.is_some() == end.is_some() => None,
         _ => return Err(cells.bad("frames with a part missing")),
     };
     let evidence = cells.text(22, MAX_EVIDENCE)?;
-    let permission = match (evidence, cells.get::<Option<i64>>(23)?, cells.octets(24)?) {
-        (Some(text), Some(at), None) => Some(Permission::Evidence {
+    let evidence = match (evidence, cells.get::<Option<i64>>(23)?) {
+        (Some(text), Some(at)) => Some(PermissionEvidence {
             text,
             at: UnixSeconds::new(at),
         }),
-        (None, None, Some(audit)) => Some(Permission::Override(audit)),
-        (None, None, None) => None,
-        _ => return Err(cells.bad("a permission that does not hold together")),
+        (None, None) => None,
+        _ => return Err(cells.bad("evidence with no time, or a time with no evidence")),
     };
-    let zone_id = cells.present(cells.text(3, MAX_ZONE_ID)?)?;
+    let permission = Permission::of(evidence, cells.octets(24)?);
+    let zone_id = cells.text(3, MAX_ZONE_ID)?;
+    let cleanup = cells.word(26, Cleanup::of_word)?;
+    let key_note = cells.text(29, MAX_KEY_NOTE)?;
+    let has_reason = match cleanup {
+        Cleanup::Stays => key_note.is_some(),
+        Cleanup::Left => true,
+        Cleanup::None | Cleanup::Done | Cleanup::Missing => key_note.is_none(),
+    };
+    if !has_reason {
+        return Err(cells.bad("a reason of a key file that does not fit the cleanup"));
+    }
+    if zone_id.is_none() && (row, cleanup) != (TargetRow::Stays, Cleanup::None) {
+        return Err(cells.bad("a target with no zone that has a row or files"));
+    }
     Ok((
         command,
         StoredTarget {
             state: cells.word(27, TargetState::of_word)?,
-            cleanup: cells.word(26, Cleanup::of_word)?,
+            cleanup,
             problem: cells.text(28, 4 * MAX_PROBLEM)?,
             target: SigningTarget {
                 zone_id,
@@ -797,8 +872,10 @@ fn target_of(row: &Row<'_>) -> Result<(String, StoredTarget), StoreError> {
                 key_before: cells.octets(16)?,
                 key_after: cells.octets(17)?,
                 frames,
+                end,
                 permission,
                 retired_name: cells.text(25, MAX_RETIRED_NAME)?,
+                key_note,
                 apex,
             },
         },

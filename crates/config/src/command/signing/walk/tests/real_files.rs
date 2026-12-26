@@ -236,7 +236,7 @@ fn a_look_that_fails_stops_no_other_zone_of_the_change() {
         .find(|one| one.target.key_after.is_some());
     let mut second = signed.unwrap().clone();
     second.target.apex = wire("other.test");
-    second.target.zone_id = String::from("other-test");
+    second.target.zone_id = Some(String::from("other-test"));
     let served = real.files.current(&id("other-test")).unwrap().unwrap();
     second.target.key_before = Some(*served.octets());
     decision.targets.push(second);

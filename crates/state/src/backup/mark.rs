@@ -4,14 +4,15 @@
 //! A mark has one of these forms. The first, of the builds before the sealed line: the fingerprint,
 //! the archive line and the advice. The second: the fingerprint, `sealed: <json>`, the archive line
 //! and the advice. The third, which this build writes: the second with `node witness: <value>` as
-//! line 3. Each is read as leniently as the builds that wrote it read it: the fingerprint is line
+//! line 3, and `node pointer: <value>` as line 4 from a build that writes one. Each is read as leniently as the builds that wrote it read it: the fingerprint is line
 //! 1, the sealed list is line 2 where it starts `sealed: ` and parses, the node line is line 3
 //! where it starts `node witness: `, and the archive is the first line of any number that starts
 //! `A restore of `.
 //!
 //! This build writes the fourth form, whose line 1 is [`TAG`] and the fingerprint, so a build before
 //! it refuses the mark as one of another archive, before it reads or writes a list. Its lines: the
-//! fingerprint, `sealed: <json>`, `node witness: <value>`, `kept list: <value>` with the list of the
+//! fingerprint, `sealed: <json>`, `node witness: <value>`, `node pointer: <value>`, which a mark of an
+//! older build of this form lacks, `kept list: <value>` with the list of the
 //! redactions of this node inside it ([`MarkList`]), `archive: <base64 of the path>` or `absent`,
 //! the archive line for a person, and the advice. It is read strictly, line by line, since only this
 //! build writes it. One rename writes the whole mark, so the mark and its list never disagree.
@@ -19,10 +20,12 @@
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
+use super::node_witness::{NODE_POINTER, pointer_line, pointer_of};
 use super::{
     MAX_MANIFEST_BYTES, Manifest, Message, PinnedRoot, StoreError, UNFINISHED, failed_at,
     fingerprint, unfinished_path,
 };
+use crate::witness::RanPointer;
 
 /// The start of the line of the mark that names the files a run left sealed, as a JSON list.
 pub(super) const SEALED: &str = "sealed: ";
@@ -72,6 +75,8 @@ pub struct Mark {
     sealed: Option<Vec<String>>,
     /// The value of line 3, where it starts `node witness: `.
     node: Option<String>,
+    /// The revision that the pointer of the node named before the restore placed a file.
+    pointer: RanPointer,
     /// The archive that the mark names, where its line is whole and its path absolute.
     hint: Option<PathBuf>,
     /// The list of the redactions, in a mark of the fourth form. `None` in an older mark, whose
@@ -162,6 +167,23 @@ impl Mark {
             .nth(2)
             .and_then(|line| line.strip_prefix(super::node_witness::NODE_WITNESS))
             .map(str::to_owned);
+        let pointer = match text
+            .lines()
+            .nth(3)
+            .and_then(|line| line.strip_prefix(NODE_POINTER))
+        {
+            Some(value) => pointer_of(value).ok_or_else(|| {
+                StoreError::failed(
+                    "reading the mark a restore left",
+                    &Message(format!(
+                        "{} names the pointer of the node as {value:?}, which this build does not \
+                         read",
+                        shown.display()
+                    )),
+                )
+            })?,
+            None => RanPointer::Unknown,
+        };
         let hint = text
             .lines()
             .find_map(|line| {
@@ -174,18 +196,19 @@ impl Mark {
             fingerprint,
             sealed,
             node,
+            pointer,
             hint,
             list: None,
         })
     }
 
     /// The mark of the fourth form whose text after [`TAG`] is `rest`, line by line. It takes only
-    /// what [`mark_unfinished_holding`] writes: seven whole lines, each in its place, a node line of
-    /// a value that it knows, a list of the redactions that reads, an absolute path of at most 4,096
+    /// what [`mark_unfinished_holding`] writes: eight whole lines, each in its place, a node line and
+    /// a pointer line of a value that it knows, where a mark of an older build has no pointer line, a list of the redactions that reads, an absolute path of at most 4,096
     /// bytes with no NUL or `absent`, the line for a person, and a line of advice that is not empty
     /// and holds no control character, with the last line break and nothing after it. The words of
     /// the advice are not compared, so a later build that words it otherwise still reads the mark.
-    /// It reads the seven lines one by one and refuses an eighth, with no list of the lines made.
+    /// It reads the lines one by one and refuses one more, with no list of the lines made.
     fn fourth(rest: &str, shown: &Path) -> Result<Self, StoreError> {
         let unread = |why: &str| damaged(shown, why);
         let mut lines = rest
@@ -195,12 +218,20 @@ impl Mark {
         let mut next = || {
             lines
                 .next()
-                .ok_or_else(|| unread("it does not hold the seven lines of its form"))
+                .ok_or_else(|| unread("it does not hold each line of its form"))
         };
-        let (fingerprint, sealed, node, list) = (next()?, next()?, next()?, next()?);
+        let (fingerprint, sealed, node, after) = (next()?, next()?, next()?, next()?);
+        let (pointer, list) = match after.strip_prefix(NODE_POINTER) {
+            Some(value) => (
+                pointer_of(value)
+                    .ok_or_else(|| unread("its line of the pointer of the node does not read"))?,
+                next()?,
+            ),
+            None => (RanPointer::Unknown, after),
+        };
         let (archive, person, advice) = (next()?, next()?, next()?);
         if lines.next().is_some() {
-            return Err(unread("it holds more than the seven lines of its form"));
+            return Err(unread("it holds more than the lines of its form"));
         }
         if !is_fingerprint(fingerprint) {
             return Err(unread("its first line names no archive"));
@@ -237,6 +268,7 @@ impl Mark {
             fingerprint: fingerprint.to_owned(),
             sealed: Some(sealed),
             node: Some(node.to_owned()),
+            pointer,
             hint,
             list: Some(list),
         })
@@ -250,6 +282,12 @@ impl Mark {
     /// The value of the node line, where the mark holds one.
     pub(super) fn node(&self) -> Option<&str> {
         self.node.as_deref()
+    }
+
+    /// The revision that the pointer of the node named before the restore placed a file. A mark of an
+    /// older build does not say it: [`RanPointer::Unknown`].
+    pub fn pointer(&self) -> RanPointer {
+        self.pointer
     }
 
     /// The archive that the mark names, as a hint for the words of a refusal: the path as the first
@@ -449,25 +487,28 @@ fn shown_archive(archive: &Path) -> String {
 ///
 /// The second line names the files that this run leaves in the archive, because no passphrase
 /// opened them ([`Staged::sealed`]), so a run after it cannot restore fewer ([`mark_allows`]). The
-/// third holds `node`, the node mark of the first preflight, which a run again takes.
+/// third holds the node mark of the first preflight, and the fourth the pointer of the node from
+/// before the restore, which a run again takes from `node`.
 pub fn mark_unfinished(
     root: &PinnedRoot,
     archive: &Path,
     manifest: &Manifest,
     sealed: &[PathBuf],
-    node: crate::control::NodeMark,
+    node: impl Into<super::MarkedNode>,
 ) -> Result<(), StoreError> {
+    let node = node.into();
     let sealed: Vec<String> = sealed
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
     let text = format!(
-        "{}\n{SEALED}{}\n{}\nA restore of {} started and did not finish.\nRun the same \
+        "{}\n{SEALED}{}\n{}\n{}\nA restore of {} started and did not finish.\nRun the same \
          archive again to finish it, with the passphrase file of the first run where it had one. \
          This server will not serve until it is gone.\n",
         fingerprint(manifest),
         serde_json::to_string(&sealed).unwrap_or_default(),
-        super::node_witness::line(node),
+        super::node_witness::line(node.mark),
+        pointer_line(node.pointer),
         archive.display()
     );
     written(root, &text)
@@ -486,18 +527,20 @@ pub fn mark_unfinished_holding(
     root: &PinnedRoot,
     archive: &Path,
     (manifest, sealed): (&Manifest, &[PathBuf]),
-    node: crate::control::NodeMark,
+    node: impl Into<super::MarkedNode>,
     list: &MarkList,
 ) -> Result<(), StoreError> {
+    let node = node.into();
     let sealed: Vec<String> = sealed
         .iter()
         .map(|path| path.to_string_lossy().into_owned())
         .collect();
     let text = format!(
-        "{TAG}{}\n{SEALED}{}\n{}\n{}\n{}\nA restore of {} started and did not finish.\n{ADVICE}\n",
+        "{TAG}{}\n{SEALED}{}\n{}\n{}\n{}\n{}\nA restore of {} started and did not finish.\n{ADVICE}\n",
         fingerprint(manifest),
         serde_json::to_string(&sealed).unwrap_or_default(),
-        super::node_witness::line(node),
+        super::node_witness::line(node.mark),
+        pointer_line(node.pointer),
         list.line(),
         archive_line(archive),
         shown_archive(archive)

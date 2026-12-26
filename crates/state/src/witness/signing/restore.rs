@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{Transaction, params};
+use rusqlite::{Connection, Transaction, params};
 use tadoru_core::{CommandId, UnixSeconds};
 
 use super::decide::{self, drop_what_is_left, end, insert_head, insert_target};
@@ -26,6 +26,24 @@ const ENDED: &str = "a restore ended it";
 /// Which key file the zone of an apex gets: see [`RestoreSigning::word`].
 pub(super) type KeyFileWord<'a> = dyn Fn(&[u8], Option<&[u8; 32]>) -> HoldWord + 'a;
 
+/// The revision that a pointer names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RanPointer {
+    /// This one, or `None` where none ran.
+    At(Option<u64>),
+    /// Nothing says it, such as in a second run of a restore that an older build began.
+    Unknown,
+}
+
+/// The revision that each side ran before the restore.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RanBefore {
+    /// Of this node, from before the restore placed a file.
+    pub node: RanPointer,
+    /// Of the archive.
+    pub archive: RanPointer,
+}
+
 /// What a restore tells the witness for the facts of the signing.
 #[derive(Clone, Copy)]
 pub struct RestoreSigning<'a> {
@@ -37,6 +55,8 @@ pub struct RestoreSigning<'a> {
     /// archive goes in, each receipt of the archive with a row in it does, in place of one of this node
     /// with the same command, and no other receipt of this node counts as applied.
     pub keeps_ledger: bool,
+    /// Whether the change of a generation that did not end was made is read from it.
+    pub ran: RanBefore,
     /// The key file that the zone of an apex, in lowercased wire form, gets. The second value is
     /// [`ServedSigned::key`] of this node there: a key file with another identity, or one beside no
     /// value, is not known to be of this node.
@@ -55,6 +75,7 @@ impl std::fmt::Debug for RestoreSigning<'_> {
             .debug_struct("RestoreSigning")
             .field("id", &self.id)
             .field("keeps_ledger", &self.keeps_ledger)
+            .field("ran", &self.ran)
             .finish_non_exhaustive()
     }
 }
@@ -93,6 +114,9 @@ pub(in crate::witness) struct ArchivedSigning {
     /// The targets of every decision as receipts, with the id of the decision of each: no target can
     /// run, and none has frames or evidence. Empty where the ledger of this node stays.
     pub receipts: Vec<(String, StoredTarget)>,
+    /// Whether the change of each open decision was made, by its command, as [`was_made`] says. It is
+    /// read before the targets become receipts. Empty where the ledger of this node stays.
+    made: BTreeMap<String, Option<bool>>,
 }
 
 impl SerialWitness {
@@ -143,11 +167,24 @@ impl SerialWitness {
             rows,
             in_ledger: BTreeSet::new(),
             receipts: Vec::new(),
+            made: BTreeMap::new(),
         };
         if restore.keeps_ledger {
             return Ok(archived);
         }
-        archived.receipts = read::receipts(&self.lock())?;
+        {
+            let connection = self.lock();
+            for head in archived
+                .rows
+                .decisions
+                .iter()
+                .filter(|head| head.end.is_none())
+            {
+                let made = was_made(&connection, head, restore.ran.archive)?;
+                archived.made.insert(head.command.to_string(), made);
+            }
+            archived.receipts = read::receipts(&connection)?;
+        }
         let overrides = overrides_of(&archived.receipts);
         let mut one = BTreeMap::new();
         for head in &archived.rows.decisions {
@@ -221,7 +258,7 @@ type Overrides<'a> = BTreeMap<&'a str, Vec<(&'a [u8], [u8; 16])>>;
 fn overrides_of(receipts: &[(String, StoredTarget)]) -> Overrides<'_> {
     let mut overrides = Overrides::new();
     for (command, StoredTarget { target, .. }) in receipts {
-        if let Some(Permission::Override(audit)) = target.permission {
+        if let Some(audit) = target.permission.as_ref().and_then(Permission::audit) {
             let named = (target.apex.as_slice(), audit);
             overrides.entry(command).or_default().push(named);
         }
@@ -269,6 +306,29 @@ fn waits_for(
         Some(row.asked) == way && overrides.contains(&(row.apex.as_slice(), row.audit))
     });
     Ok(row.map_or(Waits::No, |row| Waits::For(row.apex)))
+}
+
+/// Whether the change of the open decision `head` was made, where its side ran `pointer`. The caller
+/// asks before it changes a target. `None` where nothing says it, and for a change of keys, which the
+/// key file in place answers.
+fn was_made(
+    connection: &Connection,
+    head: &DecisionHead,
+    pointer: RanPointer,
+) -> Result<Option<bool>, StoreError> {
+    let revision = match head.kind {
+        // One transaction writes the decision and does its change.
+        DecisionKind::Leave | DecisionKind::Release => return Ok(Some(true)),
+        DecisionKind::Keys => return Ok(None),
+        DecisionKind::Generation { revision, .. } => revision,
+    };
+    if read::passed_the_pointer(connection, &head.command)? {
+        return Ok(Some(true));
+    }
+    Ok(match pointer {
+        RanPointer::At(ran) => Some(ran == Some(revision)),
+        RanPointer::Unknown => None,
+    })
 }
 
 /// The step of a restore in `transaction`, with what the copy of the archive holds, or `None` for an
@@ -381,14 +441,9 @@ pub(in crate::witness) fn restored(
         .map_err(failed)?;
     let mut ended = Vec::new();
     for head in here.decisions.iter().filter(|head| head.end.is_none()) {
+        let made = was_made(transaction, head, restore.ran.node)?;
         drop_what_is_left(transaction, &head.command)?;
-        end(
-            transaction,
-            &head.command,
-            DecisionResult::Void,
-            Some(ENDED),
-            now,
-        )?;
+        end(transaction, &head.command, &void(now, made))?;
         ended.push(EndedDecision {
             side: DecisionSide::Node,
             command: head.command.clone(),
@@ -398,7 +453,9 @@ pub(in crate::witness) fn restored(
     if !restore.keeps_ledger && here.last_restore != Some(restore.id) {
         transaction
             .execute(
-                "UPDATE signing_decisions SET result = 'void', problem = ?1 WHERE result <> 'void'",
+                "UPDATE signing_decisions SET result = 'void', problem = ?1,
+                     made = (result = 'applied' OR kind IN ('leave', 'release'))
+                 WHERE result <> 'void'",
                 [ENDED],
             )
             .map_err(failed)?;
@@ -443,6 +500,16 @@ pub(in crate::witness) fn restored(
     })
 }
 
+/// The end of a decision that a restore ends at `now`, whose change was `made`.
+fn void(now: UnixSeconds, made: Option<bool>) -> DecisionEnd {
+    DecisionEnd {
+        result: DecisionResult::Void,
+        at: now,
+        problem: Some(String::from(ENDED)),
+        made,
+    }
+}
+
 /// Write each decision of `archive` that the ledger of the archive has as its receipt, and give the
 /// open ones, which end void at `now`. A receipt of this node with the same command goes: it can be
 /// about another revision or another audit row.
@@ -468,11 +535,10 @@ fn put_receipts(
                 side: DecisionSide::Archive,
                 command: head.command.clone(),
             });
-            DecisionEnd {
-                result: DecisionResult::Void,
-                at: now,
-                problem: Some(String::from(ENDED)),
-            }
+            void(
+                now,
+                archive.made.get(head.command.as_str()).copied().flatten(),
+            )
         });
         insert_head(transaction, head, Some(&end))?;
     }

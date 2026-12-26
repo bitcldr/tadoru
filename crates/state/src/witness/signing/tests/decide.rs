@@ -627,10 +627,10 @@ fn a_decision_that_could_not_settle_is_refused() {
             "long evidence",
             GENERATION,
             vec![SigningTarget {
-                permission: Some(Permission::Evidence {
+                permission: Some(Permission::shown(PermissionEvidence {
                     text: "e".repeat(MAX_EVIDENCE + 1),
                     at: AT,
-                }),
+                })),
                 ..stays("a.test", held)
             }],
             "past its limit",
@@ -648,7 +648,7 @@ fn a_decision_that_could_not_settle_is_refused() {
             "long zone",
             GENERATION,
             vec![SigningTarget {
-                zone_id: "z".repeat(MAX_ZONE_ID + 1),
+                zone_id: Some("z".repeat(MAX_ZONE_ID + 1)),
                 ..stays("a.test", held)
             }],
             "past its limit",
@@ -687,16 +687,16 @@ fn a_decision_that_could_not_settle_is_refused() {
 fn a_decision_at_its_limits_reads_back_as_it_went_in() {
     let (_dir, store) = store();
     let widest = SigningTarget {
-        zone_id: "z".repeat(MAX_ZONE_ID),
+        zone_id: Some("z".repeat(MAX_ZONE_ID)),
         frames: Some(Frames {
             journal: [7; 16],
             first_sequence: u64::try_from(i64::MAX).unwrap(),
             what: FramesOf::Octets(vec![9; MAX_FRAMES]),
         }),
-        permission: Some(Permission::Evidence {
+        permission: Some(Permission::shown(PermissionEvidence {
             text: "e".repeat(MAX_EVIDENCE),
             at: AT,
-        }),
+        })),
         retired_name: Some("n".repeat(MAX_RETIRED_NAME)),
         ..leaves("wide.test", None, None)
     };
@@ -1143,7 +1143,9 @@ fn a_write_with_an_older_basis_is_refused() {
                 old,
                 AT,
             ),
-            store.clean(&this, &at_a, None, old, AT).map(drop),
+            store
+                .clean(&this, &at_a, &DebtEnd::NoFile, old, AT)
+                .map(drop),
             store.forget_decision(&this, old),
             store.hold(&[], HoldCause::LostFacts, old, AT),
         ] {
@@ -1359,7 +1361,7 @@ fn an_end_of_signing_goes_past_a_hold_that_came_after_it() {
         let (dir, store) = store();
         serve(&store, "b.test", 1, 5);
         let ends = SigningTarget {
-            permission: permitted.then_some(Permission::Override([6; 16])),
+            permission: permitted.then_some(Permission::asked([6; 16])),
             ..unsigned("b.test", Some(base(5)), 9, SignedFact::End)
         };
         let targets = vec![signed("a.test", None, 3), ends];
@@ -1683,11 +1685,19 @@ fn the_open_apexes_last_until_the_cleanup() {
         .unwrap();
     let mut both = vec![a.clone(), b.clone()];
     both.sort();
-    assert_eq!(rows(&store).open, both);
+    assert_eq!(rows(&store).open().cloned().collect::<Vec<_>>(), both);
     store.settles(&g, &[b], AT).unwrap();
-    assert_eq!(rows(&store).open, vec![a.clone()], "the target is owed");
+    assert_eq!(
+        rows(&store).open().cloned().collect::<Vec<_>>(),
+        vec![a.clone()],
+        "the target is owed"
+    );
     store.settles(&g, std::slice::from_ref(&a), AT).unwrap();
-    assert_eq!(rows(&store).open, vec![a.clone()], "the cleanup is left");
+    assert_eq!(
+        rows(&store).open().cloned().collect::<Vec<_>>(),
+        vec![a.clone()],
+        "the cleanup is left"
+    );
     assert!(store.cleans(&g, &a, Some([5; 32])).unwrap().is_ended());
-    assert_eq!(rows(&store).open, Vec::<Vec<u8>>::new());
+    assert_eq!(rows(&store).open().count(), 0);
 }

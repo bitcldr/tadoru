@@ -171,9 +171,10 @@ and a salvage. Nothing in this build signs a zone, so they stay empty. An archiv
 [The serial witness](backup.md#the-serial-witness) says what a restore does with them.
 
 The tables for signing came with version 8 of the part. Version 9 adds the tables `signing_parent` and
-`signing_servers`, and columns to three of the older tables. The first start of this build makes these additions to the
-state file and deletes no row. A build from before version 9 then refuses that state file. The way back to that build
-is an archive that it made, restored into an empty state root.
+`signing_servers`, and columns to three of the older tables. Version 10 changes the tables for signing again. The first
+start of this build brings the part to version 10 and changes no row of another table. A build that knows only an older
+version of the part then refuses that state file. The way back to that build is an archive that it made, restored into
+an empty state root.
 
 A damaged part `serials` has the effect of a lost one. A start makes a new state file with the part made again with
 the mark of a lost history, and moves the damaged file aside as `state.sqlite.damaged`. The accounts are copied
@@ -221,8 +222,8 @@ runs.
 | `signing_waits` | One wait of a change of keys: what it waits for, how long it must be, how much of it is proved, what it is for, and the number of its last write | Makes a wait count only time that the server proved, also after a restart | Until its step ends, or until a restore. At most 400,000 rows |
 | `signing_parent` | One apex of a signed zone: the largest TTL of a DS record that its parent served, and the wait that runs while the list of name servers of the parent is not whole | Makes the server wait long enough for a resolver that keeps an old DS record | Until the signing of the zone ends. At most 100,000 rows |
 | `signing_servers` | One address and port that a parent named for a signed zone, with the wait since the parent last named it | Keeps a name server that a parent named, so the server does not forget it too early | Until its wait ends after the parent no longer names it, or until the signing of the zone ends. At most 64 addresses for one zone and 100,000 rows |
-| `signing_decisions` | One decision about signed zones: the id of its command, its kind, the revision, and how it ended | Lets a start finish what a crash cut | Until the ledger or the audit row holds its result. At most 1,000 rows |
-| `signing_targets` | One zone of a decision: the row of `witness` before and after it, what the zone needs, and whether it is done | Tells a start which zones of a decision still wait | Goes with its decision. At most 100,000 rows |
+| `signing_decisions` | One decision about signed zones: the id of its command, its kind, the revision, how it ended, and for one that a restore ended, whether its change was made | Lets a start finish what a crash cut | Until the ledger or the audit row holds its result. At most 1,000 rows |
+| `signing_targets` | One zone of a decision: the row of `witness` before and after it, what the zone needs, the end of its journal, whether it is done, and why a key file stayed | Tells a start which zones of a decision still wait | Goes with its decision. At most 100,000 rows |
 | `query_log_store` | One row: the random id of the store of the query log, when the part was made, and whether it was made again after a loss | Tells the store of the query log from one made again                                               | One row, forever                                                                                                                |
 | `query_log_ids`  | One row: the end of the ids of the query log that a commit reserved                                        | No id of a row of the query log comes twice, also after a crash                                    | One row, forever                                                                                                                |
 | `query_log_redactions` | One redaction: its job and request, the time, the column (`name` or `client`), how many rows changed, who asked, and the files that it deleted | Records that somebody cleared data from the query log                                              | The newest 10,000                                                                                                               |

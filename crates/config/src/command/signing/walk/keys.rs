@@ -69,7 +69,7 @@ impl Locked<'_> {
         match self.settle_target(active, command, target, now)? {
             Moved::Done => Ok(()),
             Moved::Conflict(problem) => fails(Conflict::new(
-                format!("zone {}: {problem}", target.zone_id),
+                format!("zone {}: {problem}", target.zone_or_empty()),
                 KeyStood::After,
             )),
         }

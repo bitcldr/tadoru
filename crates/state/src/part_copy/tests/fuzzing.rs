@@ -189,8 +189,8 @@ fn the_seed_of_the_witness_brings_the_rows_of_the_signing() {
         ("signing_waits", 2),
         ("signing_parent", 2),
         ("signing_servers", 2),
-        ("signing_decisions", 2),
-        ("signing_targets", 3),
+        ("signing_decisions", 3),
+        ("signing_targets", 5),
     ] {
         assert_eq!(
             one(&format!("SELECT COUNT(*) FROM {table}")),
@@ -210,12 +210,12 @@ fn the_seed_of_the_witness_brings_the_rows_of_the_signing() {
         "{found:?}"
     );
     let (result, copy) = copied(dir.path(), &path, Part::Serials, Source::Alone);
-    assert_eq!(result.unwrap().rows, 15);
+    assert_eq!(result.unwrap().rows, 18);
     let (_, rows) = crate::state_file::witness_rows_read(&copy)
         .unwrap()
         .unwrap();
     assert_eq!(rows.rows.len(), 1);
-    assert_eq!(rows.signing.decisions.len(), 2);
+    assert_eq!(rows.signing.decisions.len(), 3);
 }
 
 /// A text cell that is not UTF-8 reads on both sides, so the rows are compared and equal. The

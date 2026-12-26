@@ -496,7 +496,7 @@ impl Locked<'_> {
         };
         let mut failed = None;
         for StoredTarget { target, .. } in changed {
-            let Ok(id) = ZoneId::new(&target.zone_id) else {
+            let Ok(id) = ZoneId::new(target.zone_or_empty()) else {
                 continue;
             };
             let ended = Ended {
@@ -689,7 +689,7 @@ impl Locked<'_> {
             if stored.state == TargetState::Done {
                 continue;
             }
-            let Ok(id) = ZoneId::new(&stored.target.zone_id) else {
+            let Ok(id) = ZoneId::new(stored.target.zone_or_empty()) else {
                 continue;
             };
             if let Prepared::Stays(why) = end::discard_own(&self.roots.state.path, &id, command)? {
@@ -848,7 +848,7 @@ fn left_out(decision: &SigningDecision) -> Option<String> {
         .filter(|stored| stored.state == TargetState::Failed)
         .map(|stored| {
             let problem = stored.problem.as_deref().unwrap_or("no reason is recorded");
-            format!("zone {}: {problem}", stored.target.zone_id)
+            format!("zone {}: {problem}", stored.target.zone_or_empty())
         })
         .collect();
     let void = decision

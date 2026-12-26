@@ -565,7 +565,7 @@ fn signed_with_an_open_decision(roots: &Roots) {
     };
     let signed = state::SigningTarget {
         apex: stands.apex.clone(),
-        zone_id: String::from("home"),
+        zone_id: Some(String::from("home")),
         base: base(stands.serial, stands.digest),
         row: state::TargetRow::Signed(state::NewRow {
             serial: next,
@@ -580,6 +580,8 @@ fn signed_with_an_open_decision(roots: &Roots) {
         key_after: Some([2; 32]),
         frames: None,
         permission: None,
+        end: None,
+        key_note: None,
         retired_name: None,
     };
     let goes = state::SigningTarget {
@@ -589,7 +591,7 @@ fn signed_with_an_open_decision(roots: &Roots) {
         source: None,
         key_before: Some([2; 32]),
         key_after: None,
-        permission: Some(state::Permission::Override([3; 16])),
+        permission: Some(state::Permission::asked([3; 16])),
         ..signed.clone()
     };
     // The revision that the generation replaces.
@@ -675,6 +677,70 @@ fn a_restore_holds_a_signed_zone_and_ends_its_decision_as_its_dry_run_says() {
             after.decisions.iter().all(|head| head.end.is_some()),
             "{kind:?}: {:?}",
             after.decisions
+        );
+    }
+}
+
+/// A generation that the node ran when a restore ended its decision counts as made, also where the
+/// restore stops at any step from its mark on and a run again finishes it. One
+/// that the node did not run counts as not made. Under a mark of an older build, which does not name
+/// the pointer of the node, nothing says it. Break: a run again reads the pointer of now.
+#[cfg(debug_assertions)]
+#[test]
+fn a_run_again_knows_which_revision_the_node_ran() {
+    let archives = tempfile::tempdir().unwrap();
+    let archive = archive_of(Archive::Started, archives.path());
+    let placed = "before the publication";
+    for (step, ran, older_mark, made) in [
+        ("after the mark", "2", false, Some(true)),
+        ("before the files", "2", false, Some(true)),
+        (placed, "2", false, Some(true)),
+        ("after the publication", "2", false, Some(true)),
+        ("after the adoption", "2", false, Some(true)),
+        ("after the sync of the pointer", "2", false, Some(true)),
+        (placed, "1", false, Some(false)),
+        (placed, "2", true, None),
+    ] {
+        let (_dir, roots) = node_of(Node::Valid);
+        signed_with_an_open_decision(&roots);
+        if ran == "2" {
+            let manager = ConfigManager::open(&roots).unwrap();
+            assert_eq!(blocking_revision(&manager, "second", false, 150), 2);
+        }
+        let pointer = roots.state.path.join("generations/current");
+        assert_eq!(std::fs::read_to_string(&pointer).unwrap().trim(), ran);
+        RESTORE_STOPS_AT.with(|at| at.set(Some(step)));
+        let stopped =
+            restore_reporting(&roots, &archive, None, true, "0.1.0", &mut std::io::sink());
+        RESTORE_STOPS_AT.with(|at| at.set(None));
+        let stopped = stopped.unwrap_err();
+        assert!(stopped.contains("a test stopped"), "{step}: {stopped}");
+        if step == placed {
+            assert_eq!(std::fs::read_to_string(&pointer).unwrap().trim(), "1");
+        }
+        let mark = roots.state.path.join(state::backup::UNFINISHED);
+        let text = std::fs::read_to_string(&mark).unwrap();
+        let line = format!("node pointer: revision {ran}\n");
+        assert!(text.contains(&line), "{text}");
+        if older_mark {
+            std::fs::write(&mark, text.replacen(&line, "", 1)).unwrap();
+        }
+
+        reported(&roots, &archive);
+        let after = state::testing::witness(&roots.state.path)
+            .unwrap()
+            .read_all()
+            .unwrap()
+            .signing;
+        let head = after
+            .decisions
+            .iter()
+            .find(|head| head.command.as_str() == "leaves")
+            .unwrap();
+        assert_eq!(
+            head.end.as_ref().unwrap().made,
+            made,
+            "{step} {ran} {older_mark}"
         );
     }
 }

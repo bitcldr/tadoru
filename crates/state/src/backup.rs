@@ -2910,7 +2910,7 @@ pub mod takeover;
 #[cfg(test)]
 mod takeover_tests;
 pub use node_witness::{
-    marked_node_witness, publish_restore, unfinished_archive, unfinished_fingerprint,
+    MarkedNode, marked_node_witness, publish_restore, unfinished_archive, unfinished_fingerprint,
 };
 mod parts;
 use parts::{PARTS_DIRECTORY, accounts_entry_is, under_parts, witness_entry};

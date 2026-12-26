@@ -256,7 +256,7 @@ impl ConfigManager {
         target: &SigningTarget,
         generation: &ConfigGeneration,
     ) -> bool {
-        let Ok(id) = ZoneId::new(&target.zone_id) else {
+        let Some(id) = (target.zone_id.as_deref()).and_then(|id| ZoneId::new(id).ok()) else {
             return false;
         };
         let zones = self.roots.state.path.join(crate::ZONES_DIR);

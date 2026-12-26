@@ -216,7 +216,7 @@ pub(super) fn moves(
         ));
     }
     let old = old.map(inside_bound).transpose()?;
-    let row = decide::moved(old.as_ref(), (apex, &serve.zone_id), serve.row, now);
+    let row = decide::moved(old.as_ref(), (apex, Some(&serve.zone_id)), serve.row, now);
     serve_allows(old.as_ref(), &row, lost).map_err(|problem| refused(apex, problem))?;
     apply(transaction, &WitnessWrite::Serve(row), lost)?;
     decide::set_served_signed(transaction, apex, Some(serve.key), now)

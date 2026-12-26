@@ -8,6 +8,7 @@ use crate::witness::{SerialWitness, WitnessRow, WitnessWrite};
 
 mod cuts;
 mod decide;
+mod ends;
 mod looks;
 mod model;
 mod release;
@@ -45,7 +46,7 @@ fn new_row(serial: u32, digest: u8) -> NewRow {
 fn stays(name: &str, base: Option<BaseRow>) -> SigningTarget {
     SigningTarget {
         apex: apex(name),
-        zone_id: String::from("zone"),
+        zone_id: Some(String::from("zone")),
         base,
         row: TargetRow::Stays,
         fact: SignedFact::Keep,
@@ -54,8 +55,10 @@ fn stays(name: &str, base: Option<BaseRow>) -> SigningTarget {
         key_before: None,
         key_after: None,
         frames: None,
+        end: None,
         permission: None,
         retired_name: None,
+        key_note: None,
     }
 }
 
@@ -84,7 +87,7 @@ fn leaves(name: &str, base: Option<BaseRow>, hold: Option<RestoreId>) -> Signing
         ends_hold: hold.map(Some),
         source: None,
         key_before: Some([5; 32]),
-        permission: Some(Permission::Override([name.as_bytes()[0]; 16])),
+        permission: Some(Permission::asked([name.as_bytes()[0]; 16])),
         retired_name: Some(String::from("keys.retired-3.toml")),
         ..stays(name, base)
     }
@@ -133,6 +136,26 @@ fn each_not_after(store: &SerialWitness, command: &CommandId) -> Vec<(Vec<u8>, K
     targets
         .map(|stored| (stored.target.apex, KeyStood::NotAfter))
         .collect()
+}
+
+/// The end of the cleanup of `apex` in `command`, where `found` is the key file under its retired
+/// name.
+fn debt(
+    store: &SerialWitness,
+    command: &CommandId,
+    apex: &[u8],
+    found: Option<[u8; 32]>,
+) -> DebtEnd {
+    let decision = store.decision(command).unwrap();
+    let mut targets = decision.into_iter().flat_map(|decision| decision.targets);
+    let stored = targets.find(|stored| stored.target.apex == apex);
+    match found {
+        Some(found) => DebtEnd::Retired(found),
+        None if stored.is_some_and(|stored| stored.target.retired_name.is_some()) => {
+            DebtEnd::Missing
+        }
+        None => DebtEnd::NoFile,
+    }
 }
 
 /// Each write with what stands and with the pointer in its phase. The tests of a basis that is not
@@ -215,7 +238,8 @@ impl InPhase for SerialWitness {
         apex: &[u8],
         found: Option<[u8; 32]>,
     ) -> Result<Settled, StoreError> {
-        self.clean(command, apex, found, &basis(self, AFTER), AT)
+        let debt = debt(self, command, apex, found);
+        self.clean(command, apex, &debt, &basis(self, AFTER), AT)
     }
 
     fn forgets(&self, command: &CommandId) -> Result<(), StoreError> {
@@ -321,6 +345,12 @@ fn conflict<T: std::fmt::Debug>(result: Result<T, StoreError>) -> String {
     }
 }
 
+/// Nothing says what either side ran.
+pub(super) const UNKNOWN: RanBefore = RanBefore {
+    node: RanPointer::Unknown,
+    archive: RanPointer::Unknown,
+};
+
 /// A restore with the id `id` that gives each held zone `word`.
 fn restore_of<'a>(
     id: RestoreId,
@@ -330,6 +360,7 @@ fn restore_of<'a>(
     RestoreSigning {
         id,
         keeps_ledger,
+        ran: UNKNOWN,
         word,
         unproved: &[],
     }

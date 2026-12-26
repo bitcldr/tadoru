@@ -467,7 +467,7 @@ impl Locked<'_> {
                             match self.settle_target(at, command, target, now)? {
                                 Moved::Done => continue,
                                 Moved::Conflict(problem) => Conflict::new(
-                                    format!("zone {}: {problem}", target.zone_id),
+                                    format!("zone {}: {problem}", target.zone_or_empty()),
                                     KeyStood::After,
                                 ),
                             }
@@ -522,7 +522,7 @@ impl Locked<'_> {
             // Only a change of a file by hand gives this, and only a person ends it.
             tracing::error!(
                 %command,
-                zone = target.zone_id,
+                zone = target.zone_or_empty(),
                 problem = conflict.problem,
                 "a zone keeps its change of signed zones open, and no other change is taken. {}",
                 if conflict.journal { PUT_BACK } else { RESTORE },
@@ -676,7 +676,7 @@ impl Locked<'_> {
         let needs_source = |zone: &&zone::Zone| {
             decision.targets.iter().any(|stored| {
                 let target = &stored.target;
-                target.source.is_some() && target.zone_id == zone.id().as_str()
+                target.source.is_some() && target.zone_or_empty() == zone.id().as_str()
             })
         };
         let at_files = checked.zones.iter().filter(needs_source).cloned().collect();
@@ -760,7 +760,7 @@ impl Locked<'_> {
             // publication has to look for the frame on the disk too.
             let why = self.source(&stored.target, &side, How::OnDisk).err()?;
             let (NoSource::Wrong { problem, .. } | NoSource::Unknown(problem)) = why;
-            Some((ZoneId::new(&stored.target.zone_id).ok()?, problem))
+            Some((ZoneId::new(stored.target.zone_or_empty()).ok()?, problem))
         });
         Ok(wrong.collect())
     }
@@ -825,7 +825,7 @@ impl Locked<'_> {
         if target.source.is_none() && target.frames.is_none() {
             return Ok(());
         }
-        let id = &target.zone_id;
+        let id = target.zone_or_empty();
         let named = |problem: String| format!("zone {id}: {problem}");
         let gone = || NoSource::Wrong {
             problem: named(String::from("its records are not the ones of the change")),
@@ -900,7 +900,7 @@ impl Locked<'_> {
 
 /// The zone and the apex that `target` names, or why its record names none.
 pub(super) fn zone_of(target: &SigningTarget) -> Result<(ZoneId, Name<'_>), &'static str> {
-    let Ok(id) = ZoneId::new(&target.zone_id) else {
+    let Ok(id) = ZoneId::new(target.zone_or_empty()) else {
         return Err("the record of the change names no zone");
     };
     match Name::parse(&target.apex, 0) {
@@ -1059,7 +1059,7 @@ fn on_keys(
     let (Some(keys), Ok(Some(change))) = (keys, KeyChange::of(target)) else {
         return waits("the key files are not open");
     };
-    let Ok(id) = ZoneId::new(&target.zone_id) else {
+    let Ok(id) = ZoneId::new(target.zone_or_empty()) else {
         return waits("the record of the change names no zone");
     };
     step(keys, &id, &change).map_err(|fault| Waits(format!("zone {id}: {fault}")))

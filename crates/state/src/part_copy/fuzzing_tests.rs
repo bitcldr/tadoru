@@ -451,7 +451,8 @@ pub fn copy_for_fuzzing(data: &[u8]) -> Outcome {
 
 /// A row in each table of the signing of the part `serials`, with a value in every column that can
 /// hold one: an open decision with a signed target and one that ends signing, a decision that
-/// ended, a hold, two waits and an apex that is served signed.
+/// ended, one that a restore ended with a key file that stays and an apex with no zone, a hold, two
+/// waits and an apex that is served signed.
 pub(crate) const FULL_ROWS: &str = "
     UPDATE store SET last_restore = x'0102030405060708090a0b0c0d0e0f10', signing_lost = 41;
     INSERT INTO served_signed (apex, name, since, key)
@@ -475,7 +476,9 @@ pub(crate) const FULL_ROWS: &str = "
                                    result, problem, ended_at)
         VALUES ('full-open', 'generation', x'0102030405060708090a0b0c0d0e0f10', 9, 8, 44,
                 NULL, NULL, NULL),
-               ('full-ended', 'keys', NULL, NULL, NULL, 45, 'failed', 'the words', 46);
+               ('full-ended', 'keys', NULL, NULL, NULL, 45, 'failed', 'the words', 46),
+               ('full-void', 'leave', NULL, NULL, NULL, 45, 'void', 'a restore ended it', 46);
+    UPDATE signing_decisions SET made = 1 WHERE command = 'full-void';
     INSERT INTO signing_targets (command, apex, name, zone_id, base_serial, base_digest,
             base_version, row, serial, digest, digest_version, max_expire, fact, ends_hold,
             hold_restore, source, key_before, key_after, journal, first_sequence, frames,
@@ -490,5 +493,14 @@ pub(crate) const FULL_ROWS: &str = "
                 47, NULL, 'keys.retired-3.toml', 'left', 'owed', NULL),
                ('full-ended', x'056f7468657200', 'other.', 'other', 3, NULL, 0, 'stays', NULL,
                 NULL, NULL, NULL, 'keep', 0, NULL, zeroblob(32), NULL, zeroblob(32), NULL, NULL,
-                NULL, NULL, NULL, NULL, zeroblob(16), NULL, 'none', 'failed', 'the words');
+                NULL, NULL, NULL, NULL, zeroblob(16), NULL, 'none', 'failed', 'the words'),
+               ('full-void', x'04676f6e6500', 'gone.', NULL, NULL, NULL, NULL, 'stays', NULL, NULL,
+                NULL, NULL, 'end', 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                NULL, NULL, 'none', 'done', NULL);
+    INSERT INTO signing_targets (command, apex, name, zone_id, row, fact, ends_hold, source,
+            key_before, journal, end_sequence, end_checksum, evidence, evidence_at, audit, cleanup,
+            state, key_note)
+        VALUES ('full-void', x'046b65707400', 'kept.', 'kept', 'stays', 'end', 0, zeroblob(32),
+                zeroblob(32), zeroblob(16), 7, zeroblob(32), 'the parent has no DS', 47,
+                zeroblob(16), 'stays', 'done', 'it is a key of other.');
 ";

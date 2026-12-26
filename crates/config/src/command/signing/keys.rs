@@ -189,7 +189,7 @@ impl KeyWork {
             head: None,
             made: None,
         };
-        Some((ZoneId::new(&target.zone_id).ok()?, work))
+        Some((ZoneId::new(target.zone_or_empty()).ok()?, work))
     }
 
     /// The change at `stage`. Its version goes once the clients have it, or once it is dropped.
@@ -1051,7 +1051,7 @@ impl Locked<'_> {
         if state == CommandState::Failed {
             // The files go for certain before the ledger says that nothing is left of the change.
             for stored in &decision.targets {
-                let Ok(id) = ZoneId::new(&stored.target.zone_id) else {
+                let Ok(id) = ZoneId::new(stored.target.zone_or_empty()) else {
                     continue;
                 };
                 let own = end::discard_own(&self.roots.state.path, &id, command)?;
@@ -1105,7 +1105,7 @@ fn target_of(
     };
     SigningTarget {
         apex: apex_key(zone.apex()),
-        zone_id: String::from(zone.id().as_str()),
+        zone_id: Some(String::from(zone.id().as_str())),
         base: row.map(|row| BaseRow {
             serial: row.serial,
             digest: row.digest,
@@ -1119,6 +1119,8 @@ fn target_of(
         key_after: Some(*file.identity().octets()),
         frames: None,
         permission: None,
+        end: None,
+        key_note: None,
         retired_name: before
             .retired
             .as_ref()

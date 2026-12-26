@@ -17,6 +17,7 @@ use super::{
     mark_unfinished_holding, marked_node_witness,
 };
 use crate::control::NodeMark;
+use crate::witness::RanPointer;
 
 fn manifest() -> Manifest {
     Manifest {
@@ -306,6 +307,12 @@ fn the_reader_of_the_fourth_form_takes_only_what_its_writer_makes() {
     }
     let text = good.replacen("node witness: unknown", "node witness: sometime", 1);
     refuses_with_the_way_on(&pinned, text.as_bytes(), "an unknown node line");
+    for value in ["revision", "revision -1", "revision 1 2", "1", ""] {
+        let line = format!("node pointer: {value}\n");
+        let text = good.replacen("node pointer: unknown\n", &line, 1);
+        assert_ne!(text, good);
+        refuses_with_the_way_on(&pinned, text.as_bytes(), "a pointer line of no value");
+    }
     let person = good.find("A restore of ").unwrap();
     for cut in person..good.len() {
         refuses_with_the_way_on(&pinned, &good.as_bytes()[..cut], "a cut trailer");
@@ -584,4 +591,45 @@ fn the_removal_of_a_list_syncs_only_where_a_file_went() {
     stops_of_the_mark::recording(false);
     assert!(!none.contains(&"the list removal synced"), "{none:?}");
     assert!(some.contains(&"the list removal synced"), "{some:?}");
+}
+
+/// The pointer of the node reads back from a mark of each form that this build writes. A mark with
+/// no such line, as an older build wrote it, says that nothing names the pointer, and every other
+/// line of it still reads.
+#[test]
+fn the_pointer_of_the_node_reads_back_and_an_older_mark_lacks_it() {
+    let manifest = manifest();
+    for (pointer, line) in [
+        (RanPointer::At(Some(41)), "node pointer: revision 41\n"),
+        (RanPointer::At(None), "node pointer: none\n"),
+        (RanPointer::Unknown, "node pointer: unknown\n"),
+    ] {
+        for list in [None, Some(MarkList::GivenUp)] {
+            let (_dir, pinned, archive) = a_root(b"a.tar.gz");
+            let node = super::MarkedNode {
+                mark: NodeMark::Known(None),
+                pointer,
+            };
+            match &list {
+                Some(list) => {
+                    mark_unfinished_holding(&pinned, &archive, (&manifest, &[]), node, list)
+                }
+                None => super::mark_unfinished(&pinned, &archive, &manifest, &[], node),
+            }
+            .unwrap();
+            assert_eq!(Mark::read(&pinned).unwrap().unwrap().pointer(), pointer);
+            let text = text_of(&pinned);
+            assert!(text.contains(line), "{text}");
+            std::fs::write(pinned.path().join(UNFINISHED), text.replacen(line, "", 1)).unwrap();
+            let older = Mark::read(&pinned).unwrap().unwrap();
+            assert_eq!(older.pointer(), RanPointer::Unknown);
+            assert_eq!(older.list(), list.as_ref());
+            assert_eq!(
+                older.node_mark(&pinned).unwrap(),
+                Some(NodeMark::Known(None))
+            );
+            assert!(older.hint().is_some());
+            mark_allows(&pinned, &manifest, &[]).unwrap();
+        }
+    }
 }

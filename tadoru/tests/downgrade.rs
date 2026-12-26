@@ -411,7 +411,7 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
     copied(&older, &upgraded);
     let server = Server::start(Path::new(NEW), &upgraded);
     server.stop();
-    assert_eq!(serials(&upgraded, Some(&rows)), (9, rows));
+    assert_eq!(serials(&upgraded, Some(&rows)), (10, rows));
     let newer = dir.path().join("newer.tar.gz");
     let newer = newer.to_str().unwrap();
     let made = run(Path::new(NEW), &upgraded, &["backup", "--output", newer]);
@@ -441,7 +441,7 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
     let said = String::from_utf8_lossy(&made.stderr);
     assert_eq!(made.status.code(), Some(3), "{said}");
     for (archive, why, with) in [
-        (newer, "version 9", &[][..]),
+        (newer, "version 10", &[][..]),
         (lost, "parts/signing-lost", &with_passphrase),
         (lost, "parts/signing-lost", &[]),
     ] {
@@ -463,7 +463,7 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
     let before = std::fs::read(&file).unwrap();
     let said = refused(&old, &upgraded);
     assert!(
-        said.contains("version 9") && said.contains("knows 7"),
+        said.contains("version 10") && said.contains("knows 7"),
         "{said}"
     );
     assert_eq!(std::fs::read(&file).unwrap(), before, "{said}");
@@ -478,7 +478,7 @@ fn a_build_before_the_signing_refuses_the_part_that_this_build_moved() {
             String::from_utf8_lossy(&restored.stderr)
         );
         let (version, rows) = serials(fresh.path(), None);
-        assert_eq!(version, if binary == old { 7 } else { 9 });
+        assert_eq!(version, if binary == old { 7 } else { 10 });
         assert_eq!(witness_rows(&rows), 2, "{rows:?}");
         Server::start(binary, fresh.path()).stop();
     }

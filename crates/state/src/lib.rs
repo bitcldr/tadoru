@@ -110,11 +110,12 @@ pub use witness::{
     settle_witness_commands, settle_witness_commands_into,
 };
 pub use witness::{
-    BaseRow, Cleanup, DECISIONS_SINCE, DecisionEnd, DecisionHead, DecisionKind, DecisionResult,
-    DecisionSide, DsReady, EndedDecision, Frames, FramesOf, HoldCause, HoldWord, KeyStood,
-    MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, NewDecision, NewHold, NewRow, ParentLook, Permission,
-    RestoreId, RestoreSigning, RestoredSigning, RunningWait, ServedKey, ServedSigned, Settled,
-    SignedFact, SignedServe, SigningBasis, SigningDecision, SigningHold, SigningParent,
-    SigningRelease, SigningRows, SigningServer, SigningTarget, SigningWait, StoredTarget,
-    TargetRow, TargetState, WaitKind,
+    BaseRow, Cleanup, DECISIONS_SINCE, DebtEnd, DecisionEnd, DecisionHead, DecisionKind,
+    DecisionResult, DecisionSide, DsReady, EndedDecision, Frames, FramesOf, HoldCause, HoldWord,
+    JournalEnd, KeyStood, MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, NewDecision, NewHold, NewRow,
+    NewSource, ParentLook, Permission, PermissionEvidence, RanBefore, RanPointer, RestoreId,
+    RestoreSigning, RestoredSigning, RunningWait, ServedKey, ServedSigned, Settled, SignedFact,
+    SignedServe, SigningBasis, SigningDecision, SigningHold, SigningParent, SigningRelease,
+    SigningRows, SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine, TargetRow,
+    TargetState, WaitKind,
 };

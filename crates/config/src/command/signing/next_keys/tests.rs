@@ -2,6 +2,7 @@ use state::{HoldWord, ServedSigned, SigningHold, SigningRows};
 use tadoru_core::UnixSeconds;
 
 use super::*;
+use crate::command::signing::guard::tests::open_line;
 use crate::command::witness::apex_key;
 use crate::command::witness::restore_keys::tests::{Files, id, key, name};
 
@@ -41,7 +42,7 @@ impl Facts {
     }
 
     pub(in crate::command::signing) fn changing(mut self, apex: &str) -> Self {
-        self.0.open.push(apex_key(&name(apex)));
+        self.0.targets.push(open_line(&apex_key(&name(apex))));
         self
     }
 

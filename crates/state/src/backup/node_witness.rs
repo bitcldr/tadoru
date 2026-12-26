@@ -7,6 +7,7 @@ use tadoru_core::UnixSeconds;
 
 use super::{Mark, Message, PinnedRoot, Staged, StoreError, UNFINISHED};
 use crate::control::NodeMark;
+use crate::witness::RanPointer;
 
 /// The start of the third line of the mark, which holds the node mark of the first preflight.
 pub(super) const NODE_WITNESS: &str = "node witness: ";
@@ -18,6 +19,50 @@ pub(super) fn line(mark: NodeMark) -> String {
         NodeMark::Known(None) => format!("{NODE_WITNESS}first start"),
         NodeMark::Unknown => format!("{NODE_WITNESS}unknown"),
         NodeMark::Known(Some(at)) => format!("{NODE_WITNESS}since {}", at.value()),
+    }
+}
+
+/// The start of the line of the mark after the node line, which holds the pointer of the node from
+/// before the restore placed a file.
+pub(super) const NODE_POINTER: &str = "node pointer: ";
+
+/// What a mark holds of the node from before the restore: the node mark of the first preflight, and
+/// the revision that the pointer of the node named.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarkedNode {
+    pub mark: NodeMark,
+    pub pointer: RanPointer,
+}
+
+impl From<NodeMark> for MarkedNode {
+    /// `mark` where nothing says which revision the pointer named.
+    fn from(mark: NodeMark) -> Self {
+        Self {
+            mark,
+            pointer: RanPointer::Unknown,
+        }
+    }
+}
+
+/// The line of the mark for `pointer`: `none`, `unknown`, or `revision` and its number.
+pub(super) fn pointer_line(pointer: RanPointer) -> String {
+    match pointer {
+        RanPointer::At(None) => format!("{NODE_POINTER}none"),
+        RanPointer::Unknown => format!("{NODE_POINTER}unknown"),
+        RanPointer::At(Some(revision)) => format!("{NODE_POINTER}revision {revision}"),
+    }
+}
+
+/// The pointer of `value`, the text of the line after [`NODE_POINTER`]. `None` for a text that
+/// [`pointer_line`] does not write.
+pub(super) fn pointer_of(value: &str) -> Option<RanPointer> {
+    match value {
+        "none" => Some(RanPointer::At(None)),
+        "unknown" => Some(RanPointer::Unknown),
+        _ => {
+            let revision = value.strip_prefix("revision ")?.parse().ok()?;
+            Some(RanPointer::At(Some(revision)))
+        }
     }
 }
 

@@ -25,6 +25,7 @@ use tadoru_core::{CommandId, UnixSeconds};
 use super::MAX_WITNESS_ROWS;
 
 mod decide;
+mod ends;
 mod holds;
 mod looks;
 mod read;
@@ -32,15 +33,18 @@ mod release;
 mod restore;
 mod serve;
 
-pub use decide::Settled;
+pub use decide::{NewSource, Settled};
 pub(super) use decide::{not_owed, owes, reserved_rows, still_settles};
+pub(super) use ends::MIGRATION_10;
 pub use holds::{HoldCause, NewHold};
 pub(super) use looks::MIGRATION_9;
 pub use looks::{ParentLook, RunningWait, SigningParent, SigningServer};
 pub(super) use read::{check, read};
 pub use release::{ServedKey, SigningRelease};
 pub(super) use restore::restored;
-pub use restore::{DecisionSide, EndedDecision, RestoreSigning, RestoredSigning};
+pub use restore::{
+    DecisionSide, EndedDecision, RanBefore, RanPointer, RestoreSigning, RestoredSigning,
+};
 pub use serve::SignedServe;
 
 /// How many apexes "served signed" holds, and how many holds stand: one for each row that the
@@ -63,6 +67,8 @@ pub const MAX_ALL_FRAMES: usize = 64 * 1024 * 1024;
 pub const MAX_EVIDENCE: usize = 4 * 1024;
 /// The octets of the text of a problem. A longer one is cut.
 pub const MAX_PROBLEM: usize = 1024;
+/// The octets of the reason why a key file stays. A longer one is cut.
+pub const MAX_KEY_NOTE: usize = 1024;
 /// The octets of the name of a retired key file.
 pub const MAX_RETIRED_NAME: usize = 128;
 /// The octets of the id of the zone of a target.
@@ -297,6 +303,8 @@ words! {
         Done = "done",
         /// The record names a key file, and neither of its two names was there.
         Missing = "missing",
+        /// The key file stays at its place, for the reason in [`SigningTarget::key_note`].
+        Stays = "stays",
     }
 }
 
@@ -475,6 +483,15 @@ impl TargetRow {
     }
 }
 
+/// The last frame of a journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JournalEnd {
+    /// The id of the journal.
+    pub journal: [u8; 16],
+    pub sequence: u64,
+    pub checksum: [u8; 32],
+}
+
 /// The frames that the source of a target needs, bound to a place in one journal.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Frames {
@@ -494,13 +511,60 @@ pub enum FramesOf {
     Checksum([u8; 32]),
 }
 
-/// Why the change of a target is allowed, where the guard asks for a reason.
+/// What the parent showed, and when.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Permission {
-    /// What the parent showed, and when.
-    Evidence { text: String, at: UnixSeconds },
-    /// The id of the audit row of an override.
-    Override([u8; 16]),
+pub struct PermissionEvidence {
+    pub text: String,
+    pub at: UnixSeconds,
+}
+
+/// Why the change of a target is allowed, where the guard asks for a reason: the evidence, the audit
+/// row of an override, or both.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Permission {
+    evidence: Option<PermissionEvidence>,
+    audit: Option<[u8; 16]>,
+}
+
+impl Permission {
+    /// The permission of `evidence` alone.
+    pub const fn shown(evidence: PermissionEvidence) -> Self {
+        Self {
+            evidence: Some(evidence),
+            audit: None,
+        }
+    }
+
+    /// The permission of the override with the audit row `audit`.
+    pub const fn asked(audit: [u8; 16]) -> Self {
+        Self {
+            evidence: None,
+            audit: Some(audit),
+        }
+    }
+
+    /// This permission, of the override with the audit row `audit` too.
+    #[must_use]
+    pub fn and_asked(self, audit: [u8; 16]) -> Self {
+        Self {
+            audit: Some(audit),
+            ..self
+        }
+    }
+
+    /// The permission of what is there, or `None` for neither.
+    fn of(evidence: Option<PermissionEvidence>, audit: Option<[u8; 16]>) -> Option<Self> {
+        (evidence.is_some() || audit.is_some()).then_some(Self { evidence, audit })
+    }
+
+    pub const fn evidence(&self) -> Option<&PermissionEvidence> {
+        self.evidence.as_ref()
+    }
+
+    /// The id of the audit row of the override.
+    pub const fn audit(&self) -> Option<[u8; 16]> {
+        self.audit
+    }
 }
 
 /// One zone of a decision, as the decision records it.
@@ -508,8 +572,9 @@ pub enum Permission {
 pub struct SigningTarget {
     /// The apex in lowercased wire form.
     pub apex: Vec<u8>,
-    /// The id of the zone. The files of the zone are under it, and the zone can be gone.
-    pub zone_id: String,
+    /// The id of the zone. The files of the zone are under it, and the zone can be gone. `None` for a
+    /// [`DecisionKind::Leave`] of an apex with no zone and no files here.
+    pub zone_id: Option<String>,
     /// The row that the target replaces, or `None` for no row.
     pub base: Option<BaseRow>,
     pub row: TargetRow,
@@ -523,14 +588,24 @@ pub struct SigningTarget {
     /// The identity of the key file after the change.
     pub key_after: Option<[u8; 32]>,
     pub frames: Option<Frames>,
+    /// What the journal of the zone ends in once the source is there, also with no new frame. `None`
+    /// for a zone with no journal, and for a decision that does not record it.
+    pub end: Option<JournalEnd>,
     pub permission: Option<Permission>,
     /// The name of the key file `key_before` after its retirement, or `None` for no key file to
     /// retire. An end of signing retires it as its cleanup. A target with another `key_after` moves
     /// it before that file goes into its place, and has no cleanup.
     pub retired_name: Option<String>,
+    /// Why an end of signing leaves the key file where it is, or `None`.
+    pub key_note: Option<String>,
 }
 
 impl SigningTarget {
+    /// The id of the zone, or an empty text for no zone. No zone has an empty id.
+    pub fn zone_or_empty(&self) -> &str {
+        self.zone_id.as_deref().unwrap_or_default()
+    }
+
     /// Whether the target can fail alone after the pointer moved. A signed one can. So can one whose
     /// row and fact stay and whose key file changes: its hold and its files stay as they are. Any
     /// other one stays owed.
@@ -561,6 +636,7 @@ pub enum KeyStood {
 pub struct StoredTarget {
     pub target: SigningTarget,
     pub state: TargetState,
+    /// With [`Cleanup::Stays`], [`SigningTarget::key_note`] of the target has the reason.
     pub cleanup: Cleanup,
     /// Why the target failed.
     pub problem: Option<String>,
@@ -580,6 +656,40 @@ pub struct DecisionEnd {
     pub result: DecisionResult,
     pub at: UnixSeconds,
     pub problem: Option<String>,
+    /// Whether the change was made, for a decision that a restore ended: `None` where nothing says it,
+    /// and for each other end.
+    pub made: Option<bool>,
+}
+
+/// A target without its frames and its evidence, for a look at what is under way.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TargetLine {
+    pub command: CommandId,
+    /// The apex in lowercased wire form.
+    pub apex: Vec<u8>,
+    pub zone_id: Option<String>,
+    pub state: TargetState,
+    pub cleanup: Cleanup,
+}
+
+impl TargetLine {
+    /// Whether the target is owed or its cleanup is left.
+    pub fn is_open(&self) -> bool {
+        self.state == TargetState::Owed || self.cleanup == Cleanup::Left
+    }
+}
+
+/// How the cleanup of an end of signing ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DebtEnd {
+    /// The key file of the record, with this identity, has its retired name.
+    Retired([u8; 32]),
+    /// The record names no key file, and none was there.
+    NoFile,
+    /// The record names a key file, and it has neither of its two names.
+    Missing,
+    /// The key file stays, for this reason. A reason in the record stands before it.
+    Stays(String),
 }
 
 /// A decision without its targets.
@@ -621,17 +731,31 @@ pub struct SigningRows {
     pub servers: Vec<SigningServer>,
     /// Each decision, open or ended, in the order of its command.
     pub decisions: Vec<DecisionHead>,
-    /// Each apex with a target that is owed or whose cleanup is left, in order and each once.
-    pub open: Vec<Vec<u8>>,
+    /// Each target that is owed or whose cleanup is left, of which an apex has one at most, and the
+    /// target of each ended change of keys. In the order of the apex, and then of the command.
+    pub targets: Vec<TargetLine>,
+}
+
+impl SigningRows {
+    /// The apex of each target that is owed or whose cleanup is left, in order and each once.
+    pub fn open(&self) -> impl Iterator<Item = &Vec<u8>> {
+        let open = self.targets.iter().filter(|line| line.is_open());
+        open.map(|line| &line.apex)
+    }
 }
 
 /// `problem` cut to [`MAX_PROBLEM`] octets, at the end of a character.
 fn cut(problem: &str) -> &str {
-    let mut end = problem.len().min(MAX_PROBLEM);
-    while !problem.is_char_boundary(end) {
+    cut_to(problem, MAX_PROBLEM)
+}
+
+/// `text` cut to `most` octets, at the end of a character.
+fn cut_to(text: &str, most: usize) -> &str {
+    let mut end = text.len().min(most);
+    while !text.is_char_boundary(end) {
         end -= 1;
     }
-    &problem[..end]
+    &text[..end]
 }
 
 #[cfg(test)]

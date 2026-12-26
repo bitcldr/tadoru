@@ -33,6 +33,17 @@ pub(in crate::command) fn id() -> ZoneId {
     ZoneId::new(ID).unwrap()
 }
 
+/// The line of an owed target of `apex`.
+pub(in crate::command) fn open_line(apex: &[u8]) -> state::TargetLine {
+    state::TargetLine {
+        command: crate::command::CommandId::new("open").unwrap(),
+        apex: apex.to_vec(),
+        zone_id: None,
+        state: state::TargetState::Owed,
+        cleanup: state::Cleanup::None,
+    }
+}
+
 pub(in crate::command) fn name(text: &str) -> Name<'static> {
     Name::from_text(text).unwrap()
 }
@@ -1083,7 +1094,7 @@ fn a_hold_stands_alone_only_where_each_name_is_known() {
 fn a_reason_says_what_the_store_knows() {
     let apex = wire("example.test");
     let mut rows = state::SigningRows {
-        open: vec![apex.clone()],
+        targets: vec![open_line(&apex)],
         ..state::SigningRows::default()
     };
     let reason = |rows: &state::SigningRows| {

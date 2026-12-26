@@ -138,6 +138,7 @@ fn receipt(
         result: DecisionResult::Applied,
         at: now,
         problem: None,
+        made: None,
     };
     let head = DecisionHead {
         command: release.command.clone(),
@@ -150,7 +151,7 @@ fn receipt(
     let serve = &release.serve;
     let target = SigningTarget {
         apex: serve.apex.clone(),
-        zone_id: serve.zone_id.clone(),
+        zone_id: Some(serve.zone_id.clone()),
         base: serve.base,
         row: TargetRow::Signed(serve.row),
         fact: SignedFact::Set,
@@ -162,8 +163,10 @@ fn receipt(
         },
         key_after: Some(serve.key),
         frames: None,
-        permission: Some(Permission::Override(release.audit)),
+        end: None,
+        permission: Some(Permission::asked(release.audit)),
         retired_name: None,
+        key_note: None,
     };
     decide::insert_target(
         transaction,

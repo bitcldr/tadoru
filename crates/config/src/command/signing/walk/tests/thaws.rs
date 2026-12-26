@@ -109,7 +109,7 @@ impl Thawed {
         if is == Is::Edited {
             targets.push(SigningTarget {
                 apex: wire("example.test"),
-                zone_id: String::from("example-test"),
+                zone_id: Some(String::from("example-test")),
                 base: Some(left.base("example.test")),
                 row: TargetRow::Stays,
                 source: None,
@@ -199,7 +199,7 @@ impl Thawed {
         let lab = decision
             .targets
             .iter()
-            .find(|target| target.target.zone_id == "lab-test");
+            .find(|target| target.target.zone_or_empty() == "lab-test");
         assert_eq!(lab.unwrap().state, TargetState::Owed, "{case}");
         self.holds(&case);
     }
@@ -254,7 +254,7 @@ impl Left {
         };
         SigningTarget {
             apex: wire("lab.test"),
-            zone_id: String::from("lab-test"),
+            zone_id: Some(String::from("lab-test")),
             base: Some(self.base("lab.test")),
             row,
             fact: match signed {
@@ -271,6 +271,8 @@ impl Left {
                 what: FramesOf::Checksum(checksum),
             }),
             permission: None,
+            end: None,
+            key_note: None,
             retired_name: None,
         }
     }

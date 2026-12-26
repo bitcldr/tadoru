@@ -13,7 +13,7 @@ pub(super) fn ledger() -> (tempfile::TempDir, ControlStore) {
 }
 
 /// A ledger with a row for each command of `commands`, with its revision.
-fn ledger_with<'a>(
+pub(super) fn ledger_with<'a>(
     commands: impl IntoIterator<Item = (&'a str, Option<u64>)>,
 ) -> (tempfile::TempDir, ControlStore) {
     let (dir, ledger) = ledger();
@@ -74,7 +74,7 @@ fn merged(
         .filter(|head| head.kind == DecisionKind::Leave)
     {
         let target = &copy.decision(&head.command).unwrap().unwrap().targets[0].target;
-        if let Some(Permission::Override(audit)) = target.permission {
+        if let Some(audit) = target.permission.as_ref().and_then(Permission::audit) {
             asks(
                 &ledger,
                 head.command.as_str(),
@@ -89,7 +89,7 @@ fn merged(
 
 /// Merge `copy` into `local` after a preview, whose answer must be the same and which must keep
 /// nothing. `ledger` is the one that the restore puts in place.
-fn merged_with(
+pub(super) fn merged_with(
     local: &SerialWitness,
     copy: &SerialWitness,
     ledger: &ControlStore,
@@ -148,7 +148,7 @@ fn of(side: DecisionSide, name: &str) -> EndedDecision {
     }
 }
 
-fn wait(dir: &tempfile::TempDir, name: &str) {
+pub(super) fn wait(dir: &tempfile::TempDir, name: &str) {
     by_hand(dir)
         .execute(
             "INSERT INTO signing_waits (apex, name, kind, needed_ms, proved_ms, boot_id, boot_ms)
@@ -315,10 +315,10 @@ fn the_decisions_of_an_archive_come_in_as_receipts_with_its_ledger() {
         first_sequence: 4,
         what: FramesOf::Octets(vec![1; 200]),
     });
-    target.permission = Some(Permission::Evidence {
+    target.permission = Some(Permission::shown(PermissionEvidence {
         text: String::from("seen"),
         at: AT,
-    });
+    }));
     copy.decides(&decision("g", GENERATION, vec![target]), AT)
         .unwrap();
     open_leave(&copy, "ended", "c.test");
@@ -340,7 +340,7 @@ fn the_decisions_of_an_archive_come_in_as_receipts_with_its_ledger() {
     assert_eq!(ended.targets[0].cleanup, Cleanup::Missing);
     assert_eq!(
         ended.targets[0].target.permission,
-        Some(Permission::Override([b'c'; 16]))
+        Some(Permission::asked([b'c'; 16]))
     );
     let leave = local.decision(&command("leave")).unwrap().unwrap();
     assert_eq!(
@@ -351,7 +351,7 @@ fn the_decisions_of_an_archive_come_in_as_receipts_with_its_ledger() {
     assert_eq!(leave.targets[0].cleanup, Cleanup::None);
     assert_eq!(
         leave.targets[0].target.permission,
-        Some(Permission::Override([b'a'; 16]))
+        Some(Permission::asked([b'a'; 16]))
     );
     let generation = local.decision(&command("g")).unwrap().unwrap();
     assert_eq!(generation.head.kind, GENERATION);
@@ -381,7 +381,7 @@ fn a_receipt_goes_with_its_ledger() {
         let (_copy_dir, copy) = store();
         for (store, audit) in [(&local, [7; 16]), (&copy, [8; 16])] {
             let target = SigningTarget {
-                permission: Some(Permission::Override(audit)),
+                permission: Some(Permission::asked(audit)),
                 ..signed("a.test", None, 3)
             };
             store
@@ -416,7 +416,7 @@ fn a_receipt_goes_with_its_ledger() {
         let found = local.decision(&command("g")).unwrap().unwrap();
         assert_eq!(
             found.targets[0].target.permission,
-            Some(Permission::Override(audit))
+            Some(Permission::asked(audit))
         );
         assert_eq!(states(&local, "own").1, Some(result));
     }
