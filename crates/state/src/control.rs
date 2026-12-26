@@ -905,9 +905,8 @@ impl ControlStore {
         })
     }
 
-    /// The name and the revision that [`ControlStore::record_attempt`] would give `id` now, for a
-    /// caller that has to know them before the row. It writes nothing, so both are right only while
-    /// the caller holds the lock of the writers.
+    /// The name and the revision that [`ControlStore::record_attempt`] would give `id` now. Both are
+    /// right only while the caller holds the lock of the writers.
     ///
     /// # Errors
     ///

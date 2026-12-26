@@ -4,7 +4,10 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
+use tadoru_core::Role;
+
 use super::*;
+use crate::command::grants_tests::by;
 use crate::command::signing::run::TurnBudget;
 use crate::command::signing::turn::hooks;
 use crate::command::signing::version::hooks::with_most;
@@ -147,6 +150,41 @@ fn a_look_that_was_wrong_ends_in_the_row() {
             "{again}"
         );
     }
+}
+
+/// An operator changes a signed zone and marks a list as private in one save, and nobody asked for the
+/// grant before. The save makes its version outside, and the turn with the row refuses the grant. No
+/// generation and no file of it stays. An admin gets both with the same save.
+/// Break: a save that had a run does not ask for the grants.
+#[test]
+fn a_save_with_a_run_asks_for_the_grants_of_its_change() {
+    let (disk, serial) = Disk::signed();
+    let server = disk.start(T0);
+    let list = "[[source]]\nid = \"nas\"\nurl = \"https://nas.example/l.txt\"\nprivate = true\n";
+    let save = |role, name: &str| {
+        let records = replace(RECORDS, &records_at(APEX, 2, 9));
+        let change = Payload::Batch(vec![records, replace("blocking.toml", list)]);
+        server
+            .manager
+            .submit(by(role, command(name, change)), at(20))
+    };
+    let running = server.manager.generations.current().unwrap();
+    let (_hooked, runs) = outside(|_, _| {});
+    let refused = save(Role::Operator, "operator").unwrap_err();
+    assert!(
+        matches!(refused, CommandError::NotAllowed { .. }),
+        "{refused:?}"
+    );
+    assert_eq!(runs.get(), 1);
+    assert_eq!(server.state("operator"), CommandState::Failed);
+    assert_eq!(server.manager.generations.current().unwrap(), running);
+    assert_eq!(server.serves(), Ok(serial));
+    assert_eq!(disk.files(), (true, false));
+    assert!(!disk.is_open());
+
+    save(Role::Admin, "admin").unwrap();
+    assert_eq!(runs.get(), 2);
+    assert!(server.serves().unwrap() > serial);
 }
 
 /// The same command comes twice, and the second one lands during the run of the first one. The first

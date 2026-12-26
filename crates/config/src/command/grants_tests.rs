@@ -233,7 +233,7 @@ fn a_rollback_is_judged_by_the_revision_it_puts_back() {
 }
 
 /// `command` on the word of an account with `role`.
-fn by(role: Role, mut command: Command) -> Command {
+pub(in crate::command) fn by(role: Role, mut command: Command) -> Command {
     command.authority = Authority::Account {
         rights: Rights::of_role(role),
         proved: false,
