@@ -451,7 +451,9 @@ fn the_readers_the_prunes_and_the_start_go_on() {
             VALUE,
         );
         assert!(repeat.is_none(), "{state:?}: {repeat:?}");
-        let rounds = manager.prune_rounds(&|| now, &|| false, &Instant::now, 0);
+        // The clock of the budget stands, so a slow disk does not end the rounds early.
+        let start = Instant::now();
+        let rounds = manager.prune_rounds(&|| now, &|| false, &|| start, 0);
         assert_eq!(rounds.end, RoundsEnd::Done, "{state:?}");
         for kind in PruneKind::ROUND {
             let ran = rounds.events.iter().find(|event| event.kind == kind);
