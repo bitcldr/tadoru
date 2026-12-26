@@ -539,6 +539,7 @@ fn a_record_that_does_not_read_gives_an_answer_with_no_version() {
 /// landing named: from the files of the revision of its row, and from the history of its own
 /// journal up to its place. It holds where a cut at the place gave the zone a new journal, whose
 /// header the version rebuilds from the ledger.
+/// Break: a damaged link counts as a read that failed.
 #[test]
 fn the_version_of_a_settled_change_is_the_version_of_its_landing() {
     for cut in [false, true] {
@@ -591,5 +592,34 @@ fn the_version_of_a_settled_change_is_the_version_of_its_landing() {
             Some(crate::command::stopped::remake::hex(&version.octets())),
             "{cut}"
         );
+        #[cfg(debug_assertions)]
+        {
+            if cut {
+                a_damaged_link_is_an_answer(&manager, (revision, place), &file);
+            }
+        }
     }
+}
+
+/// A damaged link of the journal of `place`, which a cut replaced, is an answer that no later try
+/// changes.
+#[cfg(debug_assertions)]
+fn a_damaged_link_is_an_answer(
+    manager: &ConfigManager,
+    (revision, place): (Revision, state::JournalPlace),
+    file: &super::super::reading::FileOf,
+) {
+    let ledger = manager.control.lock_for_tests();
+    ledger
+        .execute_batch("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    let link = "INSERT INTO journal_links (journal, remake, replaces, point)
+                VALUES (?1, 0, zeroblob(8), 0)";
+    ledger.execute(link, [place.journal.as_slice()]).unwrap();
+    drop(ledger);
+    let refused = manager.historical_version(&id(), revision.value(), place, file);
+    assert!(
+        matches!(refused, Err(super::super::after::Stays::Answered(_))),
+        "{refused:?}"
+    );
 }

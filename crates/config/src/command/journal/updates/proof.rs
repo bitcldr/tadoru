@@ -13,7 +13,7 @@ use zone::signed_file::Change;
 use zone::{ContentDigest, ZoneId};
 use zone_store::journal::{Journal, JournalFileError, Tail};
 
-use super::{OneReplay, Scan, Stop};
+use super::{OneReplay, Replayed, Scan, Stop};
 use crate::command::ConfigManager;
 use crate::command::signing::guard::StartBars;
 
@@ -298,6 +298,29 @@ impl ConfigManager {
             let own =
                 |journal: &state::ZoneJournal| journal.row.zone.as_deref() == Some(id.as_str());
             journals.iter().any(own)
+        })
+    }
+}
+
+impl Replayed {
+    /// What the end of a command or of a change of records reads of the zones that a start can serve
+    /// only signed, or `None` where there is none.
+    pub(super) fn of_signed(&self) -> Option<Self> {
+        if self.sources.is_empty() {
+            return None;
+        }
+        let is = |id: &ZoneId| self.sources.contains_key(id);
+        let named = |zones: &[(ZoneId, String)]| {
+            let zones = zones.iter().filter(|(id, _)| is(id));
+            zones.cloned().collect()
+        };
+        Some(Self {
+            torn: (self.torn.iter().filter(|(id, ..)| is(id)).cloned()).collect(),
+            stopped: named(&self.stopped),
+            at_files: named(&self.at_files),
+            heads: (self.heads.iter().filter(|(id, _)| is(id)).cloned()).collect(),
+            sources: self.sources.clone(),
+            ..Self::default()
         })
     }
 }

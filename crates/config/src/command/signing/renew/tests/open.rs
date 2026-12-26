@@ -4,7 +4,9 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use super::*;
+use crate::command::journal::updates::Head;
 use crate::command::signing::guard::tests::hold;
+use crate::command::signing::renew::hooks::BEFORE_SETTLE;
 
 /// A renewal of `run` at `wall` whose row lands, or not, with no known end.
 fn left_open(run: &Run, wall: u64, landed: bool) {
@@ -21,8 +23,11 @@ fn left_unnamed(run: &Run, fixture: &Fixture) -> u32 {
     left_open(run, T0, true);
     let path = fixture.path(Which::Committed);
     std::fs::create_dir(&path).unwrap();
-    assert!(run.settle().is_empty());
-    assert_eq!(fixture.files(), (true, true));
+    // The first try publishes it, and a second one still waits for the name.
+    for _ in 0..2 {
+        assert!(run.settle().is_empty());
+        assert_eq!(fixture.files(), (true, true));
+    }
     std::fs::remove_dir(&path).unwrap();
     assert_eq!(run.serves(), Ok(fixture.serial()));
     fixture.serial()
@@ -46,6 +51,16 @@ fn has_open_work(run: &Run) -> bool {
 fn ledger(run: &Run, sql: &str) {
     let ledger = run.manager.control.lock_for_tests();
     ledger.execute_batch(sql).unwrap();
+}
+
+/// Run `hook` on this thread right before the next file of a version takes its name.
+fn before_settle(hook: impl FnOnce() -> Option<SettleError> + 'static) {
+    BEFORE_SETTLE.with(|next| *next.borrow_mut() = Some(Box::new(hook)));
+}
+
+fn head_is_held(run: &Run) -> bool {
+    let heads = run.manager.heads.lock().unwrap();
+    !matches!(heads.get(&id()), Some(Head::At { .. }))
 }
 
 /// A hold that comes in between a renewal and its next try ends the open work: the zone serves what
@@ -182,6 +197,90 @@ fn a_lost_version_is_followed_by_one_past_its_row() {
     }
 }
 
+/// A file that goes right after the write of the row is a loss that the renewal finds itself. It says
+/// so, publishes nothing and leaves nothing open, and the next renewal makes a version past the row.
+/// Break: the renewal says that it waits.
+#[test]
+fn a_loss_in_a_renewal_asks_for_another_one() {
+    let fixture = Fixture::new();
+    let command = tadoru_core::CommandId::new("u1").unwrap();
+    fixture.leave_received(&command);
+    let keys = key_octets(1);
+    let run = Run::of(&fixture, Some(&keys));
+    let next = fixture.path(Which::Next);
+    before_settle(move || {
+        std::fs::remove_file(next).unwrap();
+        None
+    });
+    let renewed = run.renew(T0);
+    assert!(matches!(renewed, Renewed::Lost), "{renewed:?}");
+    assert!(run.serves().is_err());
+    assert_eq!(state_of(&run.manager, &command), CommandState::Received);
+    assert_eq!(pending(&run), 0);
+    assert!(!has_open_work(&run));
+    let row = fixture.serial();
+    assert_eq!(moved(&run.renew(T0)), row + 1);
+    assert_eq!(state_of(&run.manager, &command), CommandState::Activated);
+}
+
+/// Where another file took the name while the version was moved there, it is not known whether the
+/// version has a file. Nothing is published before the next try, which finds it.
+/// Break: the version is published at once.
+#[test]
+fn a_name_that_changed_publishes_nothing() {
+    let fixture = Fixture::new();
+    let keys = key_octets(1);
+    let run = Run::of(&fixture, Some(&keys));
+    let path = fixture.path(Which::Committed);
+    before_settle(move || Some(SettleError::Place(PlaceError::Changed(path))));
+    let renewed = run.renew(T0);
+    assert!(matches!(renewed, Renewed::Waits(_)), "{renewed:?}");
+    assert!(run.serves().is_err());
+    assert!(has_open_work(&run));
+    assert!(pending(&run) > 0);
+    assert!(run.settle().is_empty());
+    assert_eq!(run.serves(), Ok(fixture.serial()));
+    assert_eq!(fixture.files(), (true, false));
+    assert_eq!(pending(&run), 0);
+}
+
+/// A second copy of the version that has its name, whole or damaged, blocks no later renewal.
+/// Break: the copy stays at `signed.next`.
+#[test]
+fn a_copy_of_the_committed_version_goes() {
+    for damaged in [false, true] {
+        let fixture = Fixture::new();
+        let keys = key_octets(1);
+        let run = Run::of(&fixture, Some(&keys));
+        let serial = moved(&run.renew(T0));
+        let mut octets = std::fs::read(fixture.path(Which::Committed)).unwrap();
+        *octets.last_mut().unwrap() ^= u8::from(damaged);
+        std::fs::write(fixture.path(Which::Next), &octets).unwrap();
+        assert_eq!(moved(&run.renew(T0 + 20 * DAY)), serial + 1, "{damaged}");
+        assert_eq!(fixture.files(), (true, false), "{damaged}");
+    }
+}
+
+/// A version that the row names and that stands damaged at `signed.next`, with a whole header and with
+/// no open work, is lost too: the renewal puts it aside and makes the next one.
+/// Break: the renewal waits for it for ever.
+#[test]
+fn a_damaged_version_with_no_open_work_is_followed_by_another() {
+    let fixture = Fixture::new();
+    let keys = key_octets(1);
+    let run = Run::of(&fixture, Some(&keys));
+    let serial = moved(&run.renew(T0));
+    let committed = fixture.path(Which::Committed);
+    let mut octets = std::fs::read(&committed).unwrap();
+    *octets.last_mut().unwrap() ^= 1;
+    std::fs::remove_file(&committed).unwrap();
+    std::fs::write(fixture.path(Which::Next), &octets).unwrap();
+    assert!(!has_open_work(&run));
+    assert_eq!(moved(&run.renew(T0)), serial + 1);
+    assert_eq!(fixture.files(), (true, false));
+    assert_eq!(fixture.aside(), 1);
+}
+
 /// A publication that panics keeps the work of the row and its room, so the next try publishes the
 /// version and ends what waits for it.
 /// Break: the work goes before the publication.
@@ -232,6 +331,105 @@ fn each_change_that_waits_ends_with_the_version() {
     let row = run.manager.control.record_change_of(&key).unwrap().unwrap();
     let is_pending = matches!(row.result(), state::RecordResult::Pending { .. });
     assert!(!is_pending, "{row:?}");
+}
+
+/// While a second change of the zone waits, the zone still owes and has no head. The head comes back
+/// with the last one.
+/// Break: the first change that ends gives the head back.
+#[test]
+fn the_head_comes_back_with_the_last_change() {
+    let (fixture, (settled, (_, left))) = Fixture::left_by(|manager| {
+        let settled = applied_change(manager, "k0");
+        (settled, crashed_after_its_frame(manager, "k1"))
+    });
+    fixture.leave_received(&settled);
+    let keys = key_octets(1);
+    let run = Run::of(&fixture, Some(&keys));
+    ledger(
+        &run,
+        &format!(
+            "CREATE TRIGGER no_end BEFORE UPDATE ON commands WHEN OLD.id = '{}'
+             BEGIN SELECT RAISE(ABORT, 'no end, for a test'); END",
+            settled.as_str()
+        ),
+    );
+    moved(&run.renew(T0));
+    let states = |run: &Run| [&settled, &left].map(|id| state_of(&run.manager, id));
+    assert_eq!(
+        states(&run),
+        [CommandState::Received, CommandState::Activated]
+    );
+    assert!(head_is_held(&run));
+    assert!(run.manager.owed_barrier(&id()).is_some());
+    ledger(&run, "DROP TRIGGER no_end");
+    assert!(run.settle().is_empty());
+    assert_eq!(states(&run), [CommandState::Activated; 2]);
+    assert!(!head_is_held(&run));
+    assert!(run.manager.owed_barrier(&id()).is_none());
+}
+
+/// A settled change whose command came to its end by another way frees its zone, and nothing is left
+/// to try.
+/// Break: the end that stands counts as a failure of the ledger.
+#[test]
+fn a_repair_that_stands_already_frees_the_zone() {
+    let (fixture, command) = Fixture::left_by(|manager| applied_change(manager, "k1"));
+    fixture.leave_received(&command);
+    let keys = key_octets(1);
+    let run = Run::of(&fixture, Some(&keys));
+    let no_end = "CREATE TRIGGER no_end BEFORE UPDATE ON commands
+                  BEGIN SELECT RAISE(ABORT, 'no end, for a test'); END";
+    ledger(&run, no_end);
+    let serial = moved(&run.renew(T0));
+    assert!(run.manager.owed_barrier(&id()).is_some());
+    ledger(
+        &run,
+        &format!(
+            "DROP TRIGGER no_end;
+             UPDATE commands SET state = 'activated', finished_at = 1 WHERE id = '{}';",
+            command.as_str()
+        ),
+    );
+    ledger(&run, no_end);
+    assert!(run.settle().is_empty());
+    assert!(run.manager.owed_barrier(&id()).is_none());
+    let applying = run.manager.hold_for(Purpose::Write).unwrap();
+    assert!(!applying.locked().unsettled().has_ends());
+    assert_eq!(fixture.serial(), serial);
+}
+
+/// A read that fails once after the publication answers nothing: the settlement alone ends what
+/// waits, and no version is made for it. Each case loses one table of the ledger.
+/// Breaks: a change of records waits for the next start. A scan that a failed read left incomplete
+/// is forgotten.
+#[test]
+fn a_read_that_fails_once_is_asked_again() {
+    for (case, table) in [
+        ("update", "journal_highest"),
+        ("pending", "journal_places"),
+        ("pending", "journal_highest"),
+    ] {
+        let (fixture, command) = Fixture::left_by(|manager| match case {
+            "pending" => crashed_after_its_frame(manager, "k1").1,
+            _ => tadoru_core::CommandId::new("u1").unwrap(),
+        });
+        if case != "pending" {
+            fixture.leave_received(&command);
+        }
+        let keys = key_octets(1);
+        let run = Run::of(&fixture, Some(&keys));
+        let lost = run.manager.control.lose_table_for_tests(table);
+        let serial = moved(&run.renew(T0));
+        assert!(run.settle().is_empty(), "{case}, {table}");
+        let state = |run: &Run| state_of(&run.manager, &command);
+        drop(lost);
+        assert_eq!(state(&run), CommandState::Received, "{case}, {table}");
+        assert!(run.settle().is_empty(), "{case}, {table}");
+        assert_eq!(state(&run), CommandState::Activated, "{case}, {table}");
+        assert!(run.manager.owed_barrier(&id()).is_none(), "{case}, {table}");
+        assert_eq!(fixture.serial(), serial, "{case}, {table}");
+        assert_eq!(run.serves(), Ok(serial), "{case}, {table}");
+    }
 }
 
 /// Where the ledger fails once after the publication, the settlement alone ends what waits, and no

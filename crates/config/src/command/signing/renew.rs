@@ -18,8 +18,8 @@ use tadoru_core::{Revision, UnixSeconds};
 use zone::signed_file::{Change, FailureClass, Header, Made, VersionId};
 use zone::{SigningPolicy, Zone, ZoneId, Zones};
 use zone_store::signed_zones::{
-    PrepareError, SettleError, SignedUnread, Which, discard_next, prepare, read, read_header,
-    set_aside, settle,
+    PlaceError, PrepareError, SettleError, Settled, SignedUnread, Which, discard_next, prepare,
+    read, read_header, set_aside, settle,
 };
 use zone_store::zone_clock::{Ask, NoSigning, SharedClock, SigningTime};
 
@@ -36,6 +36,17 @@ use crate::command::witness::lists::PublishedAs;
 use crate::command::witness::{apex_key, system_time};
 use crate::command::{KeyFileFault, Locked, ZonesHandle};
 
+#[cfg(test)]
+mod hooks;
+/// The body of the hook in a build that is no test.
+#[cfg(not(test))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn before_settle() -> Option<zone_store::signed_zones::SettleError> {
+        None
+    }
+}
+
 /// How a renewal ended.
 #[derive(Debug)]
 pub enum Renewed {
@@ -48,6 +59,9 @@ pub enum Renewed {
     /// A write or a read did not end, with why. The zone serves what it served, and a later call
     /// goes on.
     Waits(String),
+    /// The file of the new version was lost before the version was served. The zone serves what it
+    /// served, and it needs another renewal now.
+    Lost,
 }
 
 /// Why there is no new version of a zone.
@@ -125,7 +139,7 @@ enum Filed {
 }
 
 /// Whether the store refused a serve before it wrote anything. A basis that is stale is found
-/// before the first write, as each refusal is.
+/// before the commit, as each refusal is.
 fn wrote_nothing(error: &StoreError) -> bool {
     is_refusal(error) || matches!(error, StoreError::SigningStale { .. })
 }
@@ -244,7 +258,7 @@ impl Locked<'_> {
         self.commit(&version, serve, work, (clock, newest_inception, at))?;
         let serial = version.encoded.version().serial;
         if self.put_in_force(live, set, &version.zone, &header)? == Filed::Lost {
-            return waits("the file of the new version is gone, so the next renewal makes another");
+            return Ok(Renewed::Lost);
         }
         tracing::info!(
             zone = id.as_str(),
@@ -364,7 +378,11 @@ impl Locked<'_> {
             }
             if names(row.as_ref(), &header) {
                 match settle(root, id, apex, &header) {
-                    Ok(_) => {}
+                    Ok(Settled::Renamed(_)) => {}
+                    // What stands at `signed.next` is a copy of it, or a damaged one.
+                    Ok(Settled::Already(_)) => {
+                        discard_next(root, id).map_err(SignedUnread::from)?;
+                    }
                     Err(SettleError::NoCandidate) => self.lose(id, apex)?,
                     Err(error) => return waits(error.to_string()),
                 }
@@ -566,11 +584,19 @@ impl Locked<'_> {
 
     /// Give the version of `header` the name of the committed one.
     fn rename_next(&self, zone: &Zone, header: &Header) -> Result<Filed, End> {
-        let error = match settle(&self.roots.state.path, zone.id(), zone.apex(), header) {
+        let settled = match hooks::before_settle() {
+            Some(error) => Err(error),
+            None => settle(&self.roots.state.path, zone.id(), zone.apex(), header),
+        };
+        let error = match settled {
             Ok(_) => return Ok(Filed::Named),
             Err(SettleError::NoCandidate) => {
                 self.lose(zone.id(), zone.apex())?;
                 return Ok(Filed::Lost);
+            }
+            // Another file took the name, so it is not known whether the version has one.
+            Err(error @ SettleError::Place(PlaceError::Changed(_))) => {
+                return waits(error.to_string());
             }
             Err(error) => error,
         };

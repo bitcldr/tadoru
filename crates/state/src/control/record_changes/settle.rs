@@ -365,8 +365,8 @@ impl ControlStore {
     /// result, where the row settled as `applied`, `failed` or `unknown` and its command stayed at
     /// `received`, in one IMMEDIATE transaction: `activated` for `applied`, `failed` with a fixed
     /// problem for the others, which says what the repair knows and no more. The row must read,
-    /// its witnesses included. Any other row, a row of another command, and a key with no row,
-    /// are refused.
+    /// its witnesses included. A command that is at that state already stays as it is. Any other
+    /// row, a row of another command, and a key with no row, are refused.
     pub fn repair_record_change(
         &self,
         key: &RecordKey,
@@ -407,7 +407,17 @@ impl ControlStore {
                 )
                 .map_err(failed)?;
             if changed != 1 {
-                return Err(refused("a record change whose command is not at received"));
+                let stands: Option<String> = transaction
+                    .query_row(
+                        "SELECT state FROM commands WHERE id = ?1",
+                        [command.as_str()],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(failed)?;
+                if stands.as_deref() != Some(state.label()) {
+                    return Err(refused("a record change whose command is not at received"));
+                }
             }
             Ok(())
         })

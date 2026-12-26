@@ -96,7 +96,16 @@ impl Locked<'_> {
                 ZoneId::new(zone).is_ok_and(|id| published.has(&id, *place))
             };
             let places = scan.places_in(&digest, &zones);
-            if places.is_empty() || !scan.complete_for(&zones) || !found.iter().all(is_served) {
+            if !scan.complete_for(&zones) {
+                // A read that failed is no answer. The scan logged its cause.
+                let served =
+                    |zone: &String| ZoneId::new(zone).is_ok_and(|id| published.serves(&id));
+                if zones.is_empty() || zones.iter().any(served) {
+                    self.unsettled().ends_again(true);
+                }
+                continue;
+            }
+            if places.is_empty() || !found.iter().all(is_served) {
                 continue;
             }
             self.finish_placed(&command, &places, now)?;

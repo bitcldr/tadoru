@@ -36,7 +36,7 @@ use crate::command::{CommandError, Locked};
 pub(super) mod hooks;
 /// The body of the hook in a build that is no test.
 #[cfg(not(test))]
-mod hooks {
+pub(super) mod hooks {
     use zone_store::signed_zones::{SignedUnread, Which};
 
     #[inline(always)]

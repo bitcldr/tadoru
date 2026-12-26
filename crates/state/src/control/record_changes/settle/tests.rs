@@ -693,10 +693,13 @@ fn the_repair_moves_a_command_that_stayed_at_received() {
             command_of(&store, &key(*octet)),
             (state.to_string(), problem.map(str::to_string), Some(300))
         );
-        let again = store.repair_record_change(&key(*octet), &command, UnixSeconds::new(300));
-        assert!(
-            matches!(again, Err(StoreError::Refused { .. })),
-            "{again:?}"
+        // A second repair finds the state and writes nothing.
+        store
+            .repair_record_change(&key(*octet), &command, UnixSeconds::new(400))
+            .unwrap();
+        assert_eq!(
+            command_of(&store, &key(*octet)),
+            (state.to_string(), problem.map(str::to_string), Some(300))
         );
     }
     assert_eq!(owed_keys(&store), [Ok(waiting)]);

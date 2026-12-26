@@ -35,7 +35,8 @@ use rustix::fs::FileType;
 use zone::ZoneId;
 use zone::signed_file::{Bodied, Encoded, FailureClass, Header, Made, SignedFile, SignedFileError};
 
-use crate::place::{self, Chain, Directory, PlaceError};
+pub use crate::place::PlaceError;
+use crate::place::{self, Chain, Directory};
 
 /// The name of the committed version in the directory of its zone.
 pub const COMMITTED: &str = "signed.zone";

@@ -11,7 +11,7 @@ use super::decide::{NO_FRAME, TORN_CUT, not_in_journal};
 use super::reading::{FileOf, Reading};
 use super::settle::StartSettled;
 use crate::command::signing::published::Published;
-use crate::command::{ConfigManager, Owed, Until};
+use crate::command::{CommandError, ConfigManager, Owed, Until};
 use zone_store::journal::chain::{Behind, Chain};
 
 /// A pending row that the recovery of this start decided as far as it can before the replay: its
@@ -86,6 +86,15 @@ pub(in crate::command) enum Waits {
     Repair,
 }
 
+/// Why a row does not settle now.
+#[derive(Debug, Clone)]
+pub(super) enum Stays {
+    /// A read did not end, so it answered nothing, and a later try can settle the row.
+    Unread(String),
+    /// What the reads say, which no later try of this process changes.
+    Answered(String),
+}
+
 impl Recovering {
     /// The row of `key` and `command` of `zone`, with the revision of its request and its place,
     /// that waits for the replay as `waits` says.
@@ -155,8 +164,13 @@ impl crate::command::Locked<'_> {
         }
         let now = self.wall_now();
         let running = match self.recorded_generation(Revision::new(revision)) {
-            Ok(Some(record)) => Some((revision, record)),
-            Ok(None) | Err(_) => None,
+            Ok(Some(record)) => Ok((revision, record)),
+            Ok(None) | Err(CommandError::Invalid(_)) => Err(Stays::Answered(format!(
+                "the record of revision {revision}, which the start published, does not read"
+            ))),
+            Err(error) => Err(Stays::Unread(format!(
+                "the ledger cannot read the record of revision {revision}: {error}"
+            ))),
         };
         for row in rows {
             let is_signed = matches!(replayed.source_of(&row.zone), Source::Accepted { .. });
@@ -191,37 +205,37 @@ impl crate::command::Locked<'_> {
             let settled = match (row.waits, &running) {
                 (Waits::Torn, _) => self.settle_absent(&row, TORN_CUT, replayed, now),
                 (Waits::NoFrame, _) => self.settle_absent(&row, NO_FRAME, replayed, now),
-                (Waits::Candidate { checksum, .. }, Some(running)) => {
+                (Waits::Candidate { checksum, .. }, Ok(running)) => {
                     self.settle_candidate(&row, checksum, replayed, running, now)
                 }
                 (Waits::Repair, _) => self
                     .control
                     .repair_record_change(&row.key, &row.command, UnixSeconds::new(now))
                     .map(|()| StartSettled::Done)
-                    .or_else(|error| {
-                        let error = error.to_string();
-                        let command = row.command.as_str();
-                        tracing::error!(
-                            command,
-                            error,
-                            "the command of a settled change of records cannot be moved on"
+                    .map_err(|error| {
+                        let why = format!(
+                            "the command of its settled change cannot be moved on: {error}"
                         );
-                        Ok(StartSettled::Owed)
+                        match error {
+                            state::StoreError::Refused { .. }
+                            | state::StoreError::Unreadable { .. } => Stays::Answered(why),
+                            _ => Stays::Unread(why),
+                        }
                     }),
-                (Waits::Candidate { .. }, None) => Err(format!(
-                    "the record of revision {revision}, which the start published, does not read"
-                )),
+                (Waits::Candidate { .. }, Err(why)) => Err(why.clone()),
             };
             match settled {
                 Ok(StartSettled::Done) => {
                     tracing::warn!(command = %row.command, zone = %row.zone, "the start settled a change of records after its replay");
-                    let served = !replayed.stopped.iter().any(|(id, _)| *id == row.zone)
+                    // The head goes back with the last row, because a zone that owes has none.
+                    let is_free = self.leave_recovering(&row, false);
+                    let served = is_free
+                        && !replayed.stopped.iter().any(|(id, _)| *id == row.zone)
                         && !replayed.at_files.iter().any(|(id, _)| *id == row.zone)
                         && !self.owes_for_every_zone();
                     if served && let Some(head) = replayed.head_of(&row.zone) {
                         self.set_head(&row.zone, head);
                     }
-                    self.leave_recovering(&row, false);
                 }
                 // The running server tries it again: see `Unsettled::ends_again`.
                 Ok(StartSettled::Owed) if is_signed => self.unsettled().ends_again(true),
@@ -234,7 +248,16 @@ impl crate::command::Locked<'_> {
                     self.wait_again(&row, &reason);
                     stopped.push((row.zone.clone(), reason));
                 }
-                Err(why) => self.wait_again(&row, &why),
+                Err(Stays::Unread(why)) if is_signed => {
+                    tracing::error!(
+                        command = row.command.as_str(),
+                        zone = row.zone.as_str(),
+                        why,
+                        "a change of records waits for a later try, because a read failed"
+                    );
+                    self.unsettled().ends_again(true);
+                }
+                Err(Stays::Unread(why) | Stays::Answered(why)) => self.wait_again(&row, &why),
             }
         }
         stopped
@@ -250,15 +273,16 @@ impl ConfigManager {
         problem: &str,
         replayed: &Replayed,
         now: i64,
-    ) -> Result<StartSettled, String> {
+    ) -> Result<StartSettled, Stays> {
         let ends_before = replayed.source_of(&row.zone).ends_before(row.place);
         if !ends_before && !cut_its_frame(row, &replayed.torn) {
-            return Err(String::from(
+            return Err(Stays::Answered(String::from(
                 "the replay of the start did not cut the torn frame at its place",
-            ));
+            )));
         }
-        let settlement = not_in_journal(&row.command, problem)
-            .ok_or_else(|| String::from("the answer of the settlement does not build"))?;
+        let settlement = not_in_journal(&row.command, problem).ok_or_else(|| {
+            Stays::Answered(String::from("the answer of the settlement does not build"))
+        })?;
         Ok(self.settle_at_start(&row.key, &row.command, &|_| settlement.clone(), now))
     }
 
@@ -274,21 +298,30 @@ impl ConfigManager {
         replayed: &Replayed,
         running: &(u64, crate::ConfigGeneration),
         now: i64,
-    ) -> Result<StartSettled, String> {
+    ) -> Result<StartSettled, Stays> {
         if replayed.stopped.iter().any(|(id, _)| *id == row.zone) {
-            return Err(String::from("the start stops its zone"));
+            return Err(Stays::Answered(String::from("the start stops its zone")));
         }
         if replayed.at_files.iter().any(|(id, _)| *id == row.zone) {
-            return Err(String::from("the start serves its zone at its files"));
+            return Err(Stays::Answered(String::from(
+                "the start serves its zone at its files",
+            )));
         }
-        let Reading::Read { chain, file } = self.read_zone(&row.zone, running, None) else {
-            return Err(String::from(
-                "the journal of its zone does not read under the revision that the start published",
-            ));
+        let (chain, file) = match self.read_zone(&row.zone, running, None) {
+            Reading::Read { chain, file } => (chain, file),
+            // A disk that fails and a file that is damaged look alike here, so each is read again.
+            Reading::Unsure(why)
+            | Reading::Unread { why, .. }
+            | Reading::NoChain { file: Err(why) } => return Err(Stays::Unread(why)),
+            Reading::NoChain { file: Ok(_) } => {
+                return Err(Stays::Answered(String::from(
+                    "the revision that the start published gives its zone no journal",
+                )));
+            }
         };
         let head = replayed.head_of(&row.zone);
         if let Some(why) = unproved(&row.command, row.place, checksum, &chain, &file, head) {
-            return Err(why);
+            return Err(Stays::Answered(why));
         }
         let mut places = vec![row.place];
         if file.journal() != row.place.journal {
@@ -307,9 +340,11 @@ impl ConfigManager {
                 }
                 Ok(_) => {}
                 Err(error) => {
-                    return Err(format!(
-                        "the ledger cannot give the holder of its place: {error}"
-                    ));
+                    let why = format!("the ledger cannot give the holder of its place: {error}");
+                    return Err(match error {
+                        state::StoreError::Unreadable { .. } => Stays::Answered(why),
+                        _ => Stays::Unread(why),
+                    });
                 }
             }
         }
@@ -317,14 +352,14 @@ impl ConfigManager {
         let octets = match version.as_deref() {
             Some(version) => Some(
                 super::super::record_submit::version_octets(version)
-                    .ok_or_else(|| String::from("the version does not read"))?,
+                    .ok_or_else(|| Stays::Answered(String::from("the version does not read")))?,
             ),
             None => None,
         };
         // A body for a row that holds no outcomes, which settles nothing: the ledger answers that
         // the row settled otherwise, or holds no row of the command.
         let empty = state::AnswerBody::new(b"{}".to_vec())
-            .ok_or_else(|| String::from("an empty answer does not build"))?;
+            .ok_or_else(|| Stays::Answered(String::from("an empty answer does not build")))?;
         let settlement = |stored: &state::RecordChange| {
             let outcomes = match stored.result() {
                 state::RecordResult::Pending { outcomes, .. }
@@ -354,33 +389,33 @@ impl ConfigManager {
     /// Take `row` out of the entry of its zone. Where no other row waits there, a command that the
     /// start holds beside it holds the zone until the next start, and else the entry goes. With
     /// `holds`, the command of `row` is the first of them.
-    fn leave_recovering(&self, row: &Recovering, holds: bool) {
+    /// Whether the entry went.
+    fn leave_recovering(&self, row: &Recovering, holds: bool) -> bool {
         let mut owed = self
             .owed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = Some(row.zone.clone());
         let Some(Owed::Recovering(held)) = owed.get_mut(&key) else {
-            return;
+            return false;
         };
         let before = held.rows.len();
         held.rows.retain(|other| other.command != row.command);
         if held.rows.len() == before {
-            return;
+            return false;
         }
         if holds {
             held.also.insert(0, row.command.clone());
         }
         if !held.rows.is_empty() {
-            return;
+            return false;
         }
         match held.also.first().cloned() {
             Some(command) => {
                 owed.insert(key, Owed::started(command, Until::NextStart));
+                false
             }
-            None => {
-                owed.remove(&key);
-            }
+            None => owed.remove(&key).is_some(),
         }
     }
 

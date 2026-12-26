@@ -6,6 +6,7 @@ use tadoru_core::Revision;
 use zone::journal::{Header, JournalId, Replacement};
 
 use super::super::hooks;
+use super::after::Stays;
 use super::reading::FileOf;
 use crate::command::stopped::remake::hex;
 use crate::command::view::version_in_record;
@@ -19,39 +20,43 @@ impl ConfigManager {
     /// of the header of that journal, and the history is the digest of that journal up to `place`.
     /// `Ok(None)` only where the ledger holds no record of `revision`, or one that does not decode,
     /// which settles `applied` with no version. A read of the ledger that fails, or any other input
-    /// that is missing, is an error, and the row stays pending for the next start.
+    /// that is missing, is an error that says which of the two it is, and the row stays pending.
     pub(super) fn historical_version(
         &self,
         zone: &zone::ZoneId,
         revision: u64,
         place: JournalPlace,
         file: &FileOf,
-    ) -> Result<Option<String>, String> {
+    ) -> Result<Option<String>, Stays> {
         let read = hooks::recovery::record_read_fails()
             .and_then(|()| self.recorded_generation(Revision::new(revision)));
         let record = match read {
             Ok(Some(record)) => record,
             Ok(None) | Err(CommandError::Invalid(_)) => return Ok(None),
             Err(error) => {
-                return Err(format!(
+                return Err(Stays::Unread(format!(
                     "the ledger cannot read the record of revision {revision}: {error}"
-                ));
+                )));
             }
         };
         let listed = match self.listed_unanchored(zone, revision) {
             Ok(Some(listed)) => listed,
             Ok(None) => return Ok(None),
             Err(error) => {
-                return Err(format!(
+                return Err(Stays::Unread(format!(
                     "the ledger cannot say whether revision {revision} lists the zone: {error}"
-                ));
+                )));
             }
         };
         let header = self.intended_header(zone, place.journal, file)?;
-        let history = history_through(&header, file, place.sequence)?;
+        let history = history_through(&header, file, place.sequence).map_err(Stays::Answered)?;
         version_in_record(&record, zone, listed, (place, history, header.base))
             .map(Some)
-            .ok_or_else(|| format!("the record of revision {revision} holds no file of the zone"))
+            .ok_or_else(|| {
+                Stays::Answered(format!(
+                    "the record of revision {revision} holds no file of the zone"
+                ))
+            })
     }
 
     /// The header that journal `journal` of `zone` had when the change landed: the header of the
@@ -63,15 +68,19 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         journal: [u8; 16],
         file: &FileOf,
-    ) -> Result<Header, String> {
+    ) -> Result<Header, Stays> {
         if file.journal() == journal {
             return Ok(file.header().clone());
         }
         let replacement = self.control.replacement(journal).map_err(|error| {
-            format!(
+            let why = format!(
                 "the ledger cannot give the replacement of journal {}: {error}",
                 hex(&journal)
-            )
+            );
+            match error {
+                state::StoreError::Unreadable { .. } => Stays::Answered(why),
+                _ => Stays::Unread(why),
+            }
         })?;
         Ok(Header {
             zone: zone.clone(),
