@@ -7,6 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use state::JournalPlace;
 use tadoru_core::rights::Authority;
 use zone::journal::Kind;
+use zone::sign::RunRoom;
 use zone_store::journal::{FAIL_NEXT_APPEND, FAIL_NEXT_SYNC};
 
 use super::faults::{held, let_proofs, stop_proofs};
@@ -15,7 +16,10 @@ use super::*;
 use crate::command::applying::owner::State;
 use crate::command::hooks::{CRASH_BEFORE, CrashBefore};
 use crate::command::journal::updates::{Head, history_of};
+use crate::command::signing::admission::{Asker, Until};
 use crate::command::signing::guard::hooks::with_later_build;
+use crate::command::signing::run::{TurnBudget, hooks as runs};
+use crate::command::signing::turn::hooks as turns;
 use crate::command::{Freeze, Thaw, ThawSerial};
 
 /// What the thaw finds.
@@ -66,8 +70,23 @@ fn thaw(server: &Server, name: &str, serial: ThawSerial) -> Result<Thaw, Command
     server.manager.zones().thaw(&id(), name, by, at(20), serial)
 }
 
+fn thaw_keyed(server: &Server, name: &CommandId) -> Result<Thaw, CommandError> {
+    let by = (
+        crate::command::tests::by_hand(),
+        Authority::Socket,
+        tadoru_core::Acting::server(),
+    );
+    let zones = server.manager.zones();
+    zones.thaw_keyed(&id(), name.clone(), by, at(20), ThawSerial::AsWritten)
+}
+
 impl Frozen {
+    /// The zone, whose key file is lost where the thaw makes no signature.
     fn new(is: Is) -> Self {
+        Self::with_keys(is, is == Is::Edited)
+    }
+
+    fn with_keys(is: Is, has_keys: bool) -> Self {
         let (disk, serial) = Disk::signed();
         let server = disk.start(T0);
         // No freeze of a signed zone is taken yet. A restore can bring one.
@@ -80,8 +99,7 @@ impl Frozen {
         if is == Is::Held {
             hold(&disk.dir, APEX);
         }
-        if is != Is::Edited {
-            // Neither of the two makes a signature.
+        if !has_keys {
             std::fs::remove_dir_all(disk.keys.root.path().join("secrets")).unwrap();
         }
         let text = std::fs::read_to_string(&file).unwrap();
@@ -700,5 +718,107 @@ fn a_frame_that_fails_at_the_start_goes_on_in_a_pass() {
             frozen.is_made_here(&server, "thaw", step);
             server.update("u1", 7).unwrap();
         }
+    }
+}
+
+/// The digest of a source and a version that are too large for the lock are made with no lock, and a
+/// change of another zone lands in that time. The thaw is made as one of a small zone is. With no key
+/// file nobody can name the size of a zone, so its digest is made under the lock.
+/// Breaks: the thaw has a turn with no limit. The decision makes the digest of the source again. The
+/// digest of a held zone is not asked for.
+#[test]
+fn a_thaw_of_a_large_zone_works_with_no_lock() {
+    let cases = EACH.into_iter().map(|is| (is, true));
+    for (is, has_keys) in cases.chain([(Is::Same, false), (Is::Held, false)]) {
+        let frozen = Frozen::with_keys(is, has_keys);
+        let server = frozen.start();
+        turns::take_digests();
+        turns::set_budget(Some(TurnBudget::of_records(1)));
+        let parts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let (own, manager) = (std::rc::Rc::clone(&parts), Arc::clone(&server.manager));
+        runs::at_each_part(move |part| {
+            assert!(!manager.applier.held_for_tests(), "{part}");
+            let is_first = own.borrow().is_empty();
+            own.borrow_mut().push(part);
+            if is_first {
+                let budget = turns::budget();
+                turns::set_budget(None);
+                let note = replace("zones/lab-test/zone.toml", &format!("{LAB}# a note\n"));
+                manager.submit(command("note", note), at(18)).unwrap();
+                turns::set_budget(budget);
+            }
+        });
+        let made = thaw(&server, "thaw", ThawSerial::AsWritten);
+        runs::at_each_part(|_| {});
+        turns::clear();
+        assert!(matches!(made, Ok(Thaw::Made(_))), "{is:?}: {made:?}");
+        let parts = parts.borrow();
+        let digests = turns::take_digests();
+        assert_eq!(digests == 0, has_keys, "{is:?}, {digests}");
+        assert_eq!(parts.contains(&"size"), has_keys, "{is:?}, {parts:?}");
+        let signs = parts.iter().any(|part| *part != "size");
+        assert_eq!(signs, is == Is::Edited, "{parts:?}");
+        if has_keys {
+            assert_eq!(server.state("note"), CommandState::Activated);
+        }
+        frozen.is_made_here(&server, "thaw", "large");
+    }
+}
+
+/// A thaw with a key whose work finds no ticket is busy. The zone stays frozen, no row keeps the key,
+/// and the same request makes the thaw later.
+/// Break: a thaw that is busy counts as a refusal.
+#[test]
+fn a_busy_thaw_keeps_its_key_free() {
+    let frozen = Frozen::new(Is::Edited);
+    let server = frozen.start();
+    let admission = &server.manager.admission;
+    let none = RunRoom { keeps: 0, works: 0 };
+    let tickets: Vec<_> = (0..8)
+        .map(|_| admission.pass(Asker::Command, None, none, Until::default()))
+        .collect();
+    assert!(tickets.iter().all(Result::is_ok));
+    turns::set_budget(Some(TurnBudget::of_records(1)));
+    let name = CommandId::new("thaw").unwrap();
+    let busy = thaw_keyed(&server, &name).unwrap_err();
+    assert!(matches!(busy, CommandError::Busy), "{busy:?}");
+    assert!(server.manager.control.get(&name).unwrap().is_none());
+    assert_eq!(frozen.frames(), [Kind::Freeze]);
+    frozen.serves_before(&server, "busy");
+    drop(tickets);
+    let made = thaw_keyed(&server, &name);
+    turns::clear();
+    assert!(matches!(made, Ok(Thaw::Made(_))), "{made:?}");
+    frozen.is_made_here(&server, "thaw", "again");
+}
+
+/// A clock that allows no signature ends a thaw with a key, in its first turn or between two turns. The
+/// zone stays frozen and no row keeps the key, so the same request makes the thaw once the clock is
+/// right.
+/// Break: the end of a turn counts as a refusal of the thaw.
+#[test]
+fn a_thaw_that_the_clock_ends_keeps_its_key_free() {
+    for is_at_a_run in [false, true] {
+        let frozen = Frozen::new(Is::Edited);
+        let server = frozen.start();
+        let hands = Arc::clone(&server.hands);
+        if is_at_a_run {
+            turns::set_budget(Some(TurnBudget::of_records(1)));
+            turns::before_each_run(move |_| hands.wall.store(T0 - DAY, Ordering::SeqCst));
+        } else {
+            hands.wall.store(T0 - DAY, Ordering::SeqCst);
+        }
+        let name = CommandId::new("thaw").unwrap();
+        let ended = thaw_keyed(&server, &name).unwrap_err();
+        turns::clear();
+        assert_eq!(server.hands.wall.load(Ordering::SeqCst), T0 - DAY);
+        let row = server.manager.control.get(&name).unwrap();
+        assert!(row.is_none(), "{is_at_a_run}: {ended}");
+        assert_eq!(frozen.frames(), [Kind::Freeze]);
+        frozen.serves_before(&server, "no clock");
+        server.hands.wall.store(T0, Ordering::SeqCst);
+        let made = thaw_keyed(&server, &name);
+        assert!(matches!(made, Ok(Thaw::Made(_))), "{is_at_a_run}: {made:?}");
+        frozen.is_made_here(&server, "thaw", "the clock is right");
     }
 }

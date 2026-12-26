@@ -2807,7 +2807,11 @@ impl crate::command::Locked<'_> {
             Ok(next) => next,
             Err(refused) => return Ok(Some(Err(refused))),
         };
-        if !self.touches_a_signed_zone(&next.files, current) {
+        let thawed = match &command.payload {
+            Payload::Thaw { zone, .. } => Some(zone),
+            _ => None,
+        };
+        if !self.touches_a_signed_zone(&next.files, current, thawed) {
             return Ok(Some(Ok(next)));
         }
         let attempt = self.control.next_attempt(&command.id)?;

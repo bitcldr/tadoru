@@ -55,6 +55,8 @@ struct ChangingZone {
     transition: Transition,
     /// What its new source was made from, the same in each turn.
     source: SourceKey,
+    /// The digest of that source, where the judgment has it.
+    digest: Option<ContentDigest>,
 }
 
 impl Changing {
@@ -337,6 +339,13 @@ impl ConfigManager {
     }
 }
 
+/// The digest of the source `zone` under the lock, where no turn has it: the zone has no key file that
+/// reads.
+fn digest_here(zone: &Zone) -> ContentDigest {
+    super::turn::hooks::digested();
+    zone.source_digest()
+}
+
 impl Locked<'_> {
     /// What the generation of `snapshot` does with each zone of `changed`, by the source that it has
     /// after the replay of its journal. A zone whose signed version stays takes it over, with the
@@ -379,13 +388,13 @@ impl Locked<'_> {
                 .as_ref()
                 .is_some_and(|(policy, is_on)| policy.is_some() && *is_on);
             let compares = was_signed && zone.enabled() && served.is_some();
-            let shape = match compares {
+            let shape = match compares || thaws {
                 true => self.key_shape(zone),
                 false => None,
             };
             let digest = |zone: &Arc<Zone>, source: SourceKey| {
                 let Some((shape, denial)) = shape else {
-                    return Some(zone.source_digest());
+                    return Some(digest_here(zone));
                 };
                 let key = SizeKey {
                     source,
@@ -395,13 +404,21 @@ impl Locked<'_> {
                 turn.sizes(key, zone).map(|sizes| sizes.digest)
             };
             let digests = match served.filter(|_| compares) {
+                // A held zone serves nothing to compare, and the decision of its thaw names its
+                // source all the same.
+                None if shape.is_some() => {
+                    let Some(after) = digest(zone, source.clone()) else {
+                        continue;
+                    };
+                    (None, Some(after))
+                }
                 None => (None, None),
                 Some(served) => {
                     let before = digest(served, SourceKey::Served(Same::of(served)));
                     let (Some(before), Some(after)) = (before, digest(zone, source.clone())) else {
                         continue;
                     };
-                    (Some(before.octets()), Some(after.octets()))
+                    (Some(before.octets()), Some(after))
                 }
             };
             let was = before.as_ref().map(|(policy, is_on)| Side {
@@ -414,7 +431,7 @@ impl Locked<'_> {
                 id: &id,
                 policy: zone.overrides().signing(),
                 enabled: zone.enabled(),
-                source: digests.1,
+                source: digests.1.map(|digest| digest.octets()),
             };
             let transition = match transition::judge(was, Some(now), cause, thaws) {
                 None => continue,
@@ -436,6 +453,7 @@ impl Locked<'_> {
                     id,
                     transition,
                     source,
+                    digest: digests.1,
                 });
             }
         }
@@ -858,11 +876,17 @@ impl Locked<'_> {
             let key = Some(one.new.made.key);
             targets.push(target(&one.source, one.digest, row, SignedFact::Set, key));
         }
-        for ChangingZone { id, transition, .. } in &changing.0 {
+        for ChangingZone {
+            id,
+            transition,
+            digest,
+            ..
+        } in &changing.0
+        {
             if matches!(transition, Transition::LaterDays | Transition::Thaws)
                 && let Some(zone) = operator(&snapshot.zones, id)
             {
-                let source = zone.source_digest();
+                let source = digest.unwrap_or_else(|| digest_here(zone));
                 targets.push(target(
                     zone,
                     source,

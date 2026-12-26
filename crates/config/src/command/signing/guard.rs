@@ -1249,14 +1249,15 @@ impl Locked<'_> {
         Ok(found)
     }
 
-    /// Whether `files` bring or change a zone with a signing policy, as [`Locked::guard_signing`]
-    /// finds them in the generation of `files` after `current`. It reads no records, so a change
-    /// beside the signed zones is judged once. A file that does not read is no such zone, and the
-    /// judgment refuses it.
+    /// Whether `files` bring, change or thaw a zone with a signing policy, as
+    /// [`Locked::guard_signing`] finds them in the generation of `files` after `current`, where
+    /// `thawed` is the zone that thaws. It reads no records, so a change beside the signed zones is
+    /// judged once. A file that does not read is no such zone, and the judgment refuses it.
     pub(in crate::command) fn touches_a_signed_zone(
         &self,
         files: &FileSet,
         current: Option<Revision>,
+        thawed: Option<&ZoneId>,
     ) -> bool {
         // The first generation signs nothing.
         let Some(current) = current else {
@@ -1277,7 +1278,9 @@ impl Locked<'_> {
             else {
                 return false;
             };
-            let stays = parent.is_some_and(|parent| same_meta(parent, files, meta))
+            // The frame of a thaw needs a decision with the same files too.
+            let stays = thawed != Some(&id)
+                && parent.is_some_and(|parent| same_meta(parent, files, meta))
                 && self.zone_unchanged(parent, files, &id).unwrap_or(false)
                 && self
                     .served_zone(&id)

@@ -402,6 +402,17 @@ pub(in crate::command) mod hooks {
         static BUDGET: Cell<Option<TurnBudget>> = const { Cell::new(None) };
         static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
         static LOOK: RefCell<Option<Look>> = const { RefCell::new(None) };
+        static DIGESTS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// A change of signed zones makes the digest of a whole source under the lock.
+    pub(in crate::command::signing) fn digested() {
+        DIGESTS.set(DIGESTS.get() + 1);
+    }
+
+    /// How many such digests this thread made since the last call.
+    pub(in crate::command::signing) fn take_digests() -> usize {
+        DIGESTS.take()
     }
 
     pub(in crate::command::signing) fn budget() -> Option<TurnBudget> {
@@ -472,6 +483,9 @@ pub(in crate::command) mod hooks {
     pub(in crate::command::signing) fn budget() -> Option<TurnBudget> {
         None
     }
+
+    #[inline(always)]
+    pub(in crate::command::signing) fn digested() {}
 
     #[inline(always)]
     pub(in crate::command::signing) fn run_begins(_manager: &ConfigManager) {}

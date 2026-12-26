@@ -3,8 +3,11 @@
 //! goes into the journal after the flip.
 //!
 //! The command applier thaws under its lock, so no update, generation or checkpoint comes between
-//! the steps. Activating the generation is the commit of the thaw. A start that finds the journal
-//! without the thaw appends it from the record of the generation (`ConfigGeneration::thaws`).
+//! the steps. A signed zone that is too large for the lock is digested and signed between two turns,
+//! and the last turn does each step again.
+//!
+//! Activating the generation is the commit of the thaw. A start that finds the journal without the
+//! thaw appends it from the record of the generation (`ConfigGeneration::thaws`).
 
 use std::path::{Path, PathBuf};
 use tadoru_core::Revision;
@@ -19,6 +22,7 @@ use crate::command::ZonesHandle;
 use crate::command::applying::Purpose;
 use crate::command::journal::updates::{Head, ZoneRecord};
 use crate::command::signing::guard::StartBars;
+use crate::command::signing::turn::{Held, Turn};
 use crate::command::witness::{ThawCause, ThawJudged};
 use crate::command::{
     Applied, Command, CommandError, CommandId, ConfigManager, Payload, UpdateFailed,
@@ -64,6 +68,11 @@ impl ZonesHandle<'_> {
     /// is refused, and the zone stays frozen. Where the records differ from the zone at its
     /// freeze, the serial of the file must be ahead of the serial of the freeze by RFC 1982, and a
     /// refusal names both. The generation then commits the thaw, and the applier appends it.
+    ///
+    /// # Errors
+    ///
+    /// Each refusal. [`CommandError::Busy`], where the work of a large signed zone never fits, and a
+    /// clock that allows no signature record nothing, also for a request with a key.
     pub fn thaw(
         self,
         zone: &zone::ZoneId,
@@ -85,6 +94,11 @@ impl ZonesHandle<'_> {
     /// [`ZonesHandle::thaw`] of a request that carries a key, so `id` names every try of it. A
     /// refusal, and a zone that is not frozen, are recorded under `id` as a failed command, under
     /// the lock that decided them, so a retry of the key gets that answer and never thaws later.
+    ///
+    /// # Errors
+    ///
+    /// As [`ZonesHandle::thaw`]. A thaw that is busy, and one that the clock or a stop of the server
+    /// ends, keeps no row, so the same key works later.
     pub fn thaw_keyed(
         self,
         zone: &zone::ZoneId,
@@ -115,9 +129,33 @@ impl ConfigManager {
         serial: ThawSerial,
         keyed: bool,
     ) -> Result<Thaw, CommandError> {
+        // A large source is digested, and a large version is made, between two turns with no lock.
+        self.in_turns(|held, turn| {
+            self.thaw_turn(
+                (held, turn),
+                zone,
+                id.clone(),
+                by.clone(),
+                now,
+                (serial, keyed),
+            )
+        })
+    }
+
+    /// One turn of [`ConfigManager::thaw_as`], with the lock in `held`. Each turn reads the files, the
+    /// journal and the freeze again.
+    fn thaw_turn(
+        &self,
+        (held, turn): (Held<'_>, &Turn<'_>),
+        zone: &zone::ZoneId,
+        id: CommandId,
+        by: By,
+        now: i64,
+        (serial, keyed): (ThawSerial, bool),
+    ) -> Result<Thaw, CommandError> {
         // Every owed result is tried with the lock, as for every generation. A zone that
         // still owes one is in the way, so the refusal is kept under no key.
-        let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Command, None)?;
+        let mut tried = self.hold_asked_for_with(held, &by, zone, Purpose::Command, None)?;
         tried.clear(&id, tadoru_core::Again::Never, |row| {
             self.ask_stored(&by.1, row, false)
         })?;
@@ -125,12 +163,22 @@ impl ConfigManager {
         self.owed_refusal(zone)?;
         let (origin, acting) = (by.0.clone(), by.2.clone());
         let summary = format!("zone thaw {zone}, refused");
-        match self.thaw_locked(tried.generation()?, zone, id.clone(), by, now, serial) {
+        match self.thaw_locked(
+            (tried.generation()?, turn),
+            zone,
+            id.clone(),
+            by,
+            now,
+            serial,
+        ) {
             Ok(Thaw::NotFrozen) if keyed => {
                 let problem = format!("zone {zone} is not frozen, so there is nothing to thaw");
                 self.keep_refused(&id, (&origin, &acting), &summary, &problem, now)?;
                 Ok(Thaw::NotFrozen)
             }
+            // The clock allows no signature, or the server stops. A run between two turns ends the
+            // thaw for the same cause, with no row, so the same key works later.
+            Err(error) if turn.has_ended() => Err(error),
             Err(error) => {
                 Err(self.kept_refusal(keyed, &id, (&origin, &acting), &summary, error, now))
             }
@@ -141,7 +189,7 @@ impl ConfigManager {
     /// The rest of [`ZonesHandle::thaw`], under the lock of the applier.
     fn thaw_locked(
         &self,
-        tried: crate::command::applying::Tried<'_>,
+        (tried, turn): (crate::command::applying::Tried<'_>, &Turn<'_>),
         zone: &zone::ZoneId,
         id: CommandId,
         (origin, authority, acting): By,
@@ -373,7 +421,7 @@ impl ConfigManager {
             command: crate::command::journal::updates::command_digest(&id),
             bumped_from,
         };
-        let applied = self.apply_locked(
+        let applied = self.apply_turn(
             tried,
             Command {
                 id,
@@ -389,6 +437,7 @@ impl ConfigManager {
             },
             tadoru_core::Again::Never,
             now,
+            turn,
         )?;
         // The line of a bump past the row, once the generation is active: a crash right after the
         // flip loses it.

@@ -420,8 +420,20 @@ impl ConfigManager {
         purpose: Purpose,
         repeat: Option<&CommandId>,
     ) -> Result<AfterTry<'_>, CommandError> {
+        self.hold_asked_for_with(self.applier.lock(), by, id, purpose, repeat)
+    }
+
+    /// [`ConfigManager::hold_applying_asked_for`] with the lock in `guard`.
+    pub(in crate::command) fn hold_asked_for_with<'a>(
+        &'a self,
+        guard: GateGuard<'a, Books>,
+        by: &crate::command::By,
+        id: &ZoneId,
+        purpose: Purpose,
+        repeat: Option<&CommandId>,
+    ) -> Result<AfterTry<'a>, CommandError> {
         let repeat = repeat.map(|id| (id, Again::Never));
-        let applying = self.hold_applying_by(purpose, &by.1, repeat)?;
+        let applying = self.hold_with(guard, purpose, &by.1, repeat)?;
         self.ask_zone_held(by, id)?;
         Ok(applying.tried())
     }
