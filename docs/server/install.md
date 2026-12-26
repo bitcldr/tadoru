@@ -1194,6 +1194,13 @@ call, as many network shares do, the write of a file fails with an error such as
 take back its last changes. The query log is in the state root too, because
 `telemetry_storage = "memory"` works on Linux alone.
 
+On macOS, an access control list can open a file to another account although its mode is 0600. A start of the
+server and each command that uses the state root with the server stopped look for one on each secret of the state
+root. So do `tadoru accounts` and a backup beside a running server. They refuse where an entry lets an account read
+or change a secret, and where a volume that holds a secret ignores the owners of files.
+[A secret that an access control list opens](troubleshooting.md#a-secret-that-an-access-control-list-opens)
+has the repair.
+
 With no flag at all, the three roots on Linux are `/etc/tadoru`, `/var/lib/tadoru` and
 `/run/tadoru`. On macOS they are `/usr/local/etc/tadoru`, `/usr/local/var/lib/tadoru` and
 `/usr/local/var/run/tadoru`. On any other system they are `./data/config`, `./data/state` and

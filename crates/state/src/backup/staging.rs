@@ -17,7 +17,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::io::{Read as _, Write as _};
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd as _, OwnedFd};
 use std::os::unix::ffi::OsStringExt as _;
 use std::path::{Path, PathBuf};
 
@@ -249,6 +249,11 @@ pub trait Report {
     fn partial(&mut self, path: &Path) {
         let _ = path;
     }
+    /// Another account can possibly read or change the archive, by `how`, on macOS. `archive` takes
+    /// its name like that.
+    fn archive_opened(&mut self, archive: &Path, how: &crate::access_lists::Exposed) {
+        let _ = (archive, how);
+    }
     /// The archive of `manifest` is whole. Here the caller does its own last reads of the state
     /// root, and the backup reads nothing of it after them.
     fn ready(&mut self, manifest: &super::Manifest) {
@@ -262,13 +267,22 @@ pub trait Report {
 }
 
 /// The real path that the walk of a safe path gives for `path`, made absolute first, or why it
-/// fails, as text.
+/// fails, as text. On macOS, a folder on a volume that ignores owners fails too, and so does one
+/// that gives its new files an entry which opens them.
 fn walked(path: &Path) -> Result<(OwnedFd, PathBuf), String> {
     let path = std::path::absolute(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    if let Some(me) = hooks::walker() {
-        return super::safe_path::walk(&path, me).map_err(|error| error.to_string());
-    }
-    safe_path(&path).map_err(|error| error.to_string())
+    let found = match hooks::walker() {
+        Some(me) => super::safe_path::walk(&path, me),
+        None => safe_path(&path),
+    };
+    // The walk found that no other user can change the folder or a name above it, so its real path
+    // names it in this look too.
+    found
+        .and_then(|(folder, path)| {
+            crate::access_lists::place(folder.as_fd(), &path)?;
+            Ok((folder, path))
+        })
+        .map_err(|error| error.to_string())
 }
 
 /// `TMPDIR`, or the folder of a test.
@@ -837,6 +851,13 @@ impl Partial {
     /// The path of the partial archive.
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// What lets another account at the partial archive, before a byte of it is written.
+    pub(super) fn exposed(&self) -> Vec<crate::access_lists::Exposed> {
+        self.file.as_ref().map_or_else(Vec::new, |file| {
+            crate::access_lists::exposed(file.as_fd(), &self.path)
+        })
     }
 
     /// The file to write, once.

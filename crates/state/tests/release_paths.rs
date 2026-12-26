@@ -414,6 +414,30 @@ fn started_root(dir: &Path) -> std::path::PathBuf {
     root
 }
 
+/// The checks of the access lists cross the hooks of `access_lists`: the look of a backup beside a
+/// server under its share, and the look at a key of TLS in the state root. The take, the account
+/// command and the backup of the tests above cross the others. With each fallback, everything
+/// passes, on a root that a mode keeps from being listed too, so off macOS no check looks.
+/// Break: a fallback that refuses.
+#[cfg(not(target_os = "macos"))]
+#[test]
+fn the_checks_of_the_access_lists_go_through_every_fallback() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = started_root(dir.path());
+    state::prune_lock::PruneLock::make(&root).unwrap();
+    let held = state::prune_lock::PruneLock::share(&root).unwrap().unwrap();
+    let key = root.join("key.pem");
+    std::fs::write(&key, "").unwrap();
+    std::fs::create_dir_all(root.join("secrets")).unwrap();
+    std::fs::set_permissions(root.join("secrets"), PermissionsExt::from_mode(0o000)).unwrap();
+    held.check_lists(&root).unwrap();
+    let key = std::fs::File::open(&key).unwrap();
+    let look = state::check_key(&root, std::os::fd::AsFd::as_fd(&key)).unwrap();
+    assert_eq!(look, state::KeyLook::Passes);
+    std::fs::set_permissions(root.join("secrets"), PermissionsExt::from_mode(0o700)).unwrap();
+}
+
 /// An account command that removes an account crosses the hooks of `auth`: the watch of a busy
 /// write before and after its transaction, the stop before the cut of the log, the fault of the
 /// cut, and the point after the read of a publication. With each fallback, the write commits, the
@@ -461,7 +485,7 @@ fn an_account_command_goes_through_every_fallback_of_the_accounts() {
 /// fails the take of the root.
 #[test]
 fn the_locks_of_a_fresh_root_are_made_and_held_through_every_fallback_of_the_locks() {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::PermissionsExt;
 
     use state::auth_lock::{AuthLock, Shared};
 
@@ -504,7 +528,7 @@ fn the_locks_of_a_fresh_root_are_made_and_held_through_every_fallback_of_the_loc
 /// Break: a fallback `syncing`, `reached` or `narrowing` that fails stops the publication.
 #[test]
 fn a_publication_over_a_wide_old_file_goes_through_every_fallback_of_the_publication() {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::PermissionsExt;
 
     use state::publish::{FILE, Kind, MARKER, NEW_FILE, publish};
 
@@ -740,7 +764,7 @@ fn two_writers_of_one_part_wait_for_each_other_through_the_fallback_of_the_take(
 /// gives an answer, such as a refusal, fails the call on Linux.
 #[test]
 fn the_setup_check_of_a_restore_goes_through_the_fallback_of_its_seam() {
-    use std::os::unix::fs::PermissionsExt as _;
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let state = dir.path().join("state");
     let config = dir.path().join("config");

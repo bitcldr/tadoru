@@ -19,6 +19,8 @@ pub(super) struct Heard {
     pub(super) partial: Option<PathBuf>,
     pub(super) stale: Vec<Stale>,
     pub(super) months: Vec<PathBuf>,
+    /// What lets another account at the archive.
+    pub(super) exposed: Vec<crate::Exposed>,
 }
 
 impl Report for Heard {
@@ -40,6 +42,9 @@ impl Report for Heard {
     }
     fn partial(&mut self, path: &Path) {
         self.partial = Some(path.to_path_buf());
+    }
+    fn archive_opened(&mut self, _: &Path, how: &crate::Exposed) {
+        self.exposed.push(how.clone());
     }
 }
 
@@ -189,6 +194,79 @@ fn a_backup_with_no_safe_place_refuses_and_names_both_parts() {
         error.contains("owns it") && error.contains("TMPDIR"),
         "{error}"
     );
+}
+
+/// Give the backups on this thread volumes that ignore owners at `folders` and in them.
+fn without_owners(folders: &[&Path]) {
+    use crate::access_lists::{Reads, hooks::reads::give};
+    let folders: Vec<PathBuf> = folders
+        .iter()
+        .map(|folder| folder.canonicalize().unwrap())
+        .collect();
+    give(Some(Reads {
+        list: Box::new(|_| Ok(Vec::new())),
+        volume: Box::new(move |_, path| {
+            let real = path.canonicalize().unwrap();
+            Ok(folders.iter().find(|at| real.starts_with(at)).cloned())
+        }),
+        pause: Box::new(|_| {}),
+    }));
+}
+
+/// A folder of the archive on a volume that ignores owners is no place to stage: each account could
+/// read the clear accounts there. The backup stages in `TMPDIR`, says why, and says that each
+/// account can read the archive. Break: no look at the volume of the place.
+#[test]
+fn a_folder_of_the_archive_on_a_volume_without_owners_stages_in_tmpdir() {
+    let (dir, what) = a_server();
+    let disk = folder(&dir.path().join("disk"), 0o700);
+    let temporary = folder(&dir.path().join("tmp"), 0o700);
+    hooks::TEMPORARY.with(|at| *at.borrow_mut() = Some(temporary.clone()));
+    without_owners(&[&disk]);
+    let mut heard = Heard::default();
+    write_with(&what, &disk.join("backup.tar.gz"), &mut heard).unwrap();
+
+    let temporary = temporary.canonicalize().unwrap();
+    assert_eq!(heard.staging.unwrap().parent(), Some(temporary.as_path()));
+    let why = heard.fell_back.unwrap();
+    assert!(why.contains("its volume ignores the owners"), "{why}");
+    let volume = crate::Exposed::Volume(disk.canonicalize().unwrap());
+    assert_eq!(heard.exposed, [volume]);
+    assert_eq!(names(&disk), ["backup.tar.gz"]);
+
+    // A `TMPDIR` on such a volume does not matter where the folder of the archive is safe.
+    let own = folder(&dir.path().join("own"), 0o700);
+    without_owners(&[&temporary]);
+    let mut heard = Heard::default();
+    write_with(&what, &own.join("backup.tar.gz"), &mut heard).unwrap();
+    let own = own.canonicalize().unwrap();
+    assert_eq!(heard.staging.unwrap().parent(), Some(own.as_path()));
+    assert_eq!((heard.fell_back, heard.exposed), (None, Vec::new()));
+}
+
+/// Where the volume of `TMPDIR` ignores owners too, the backup refuses before it makes a staging
+/// folder or a copy, with both ways out. Break: the look at the volume of the first place alone.
+#[test]
+fn a_backup_with_both_places_on_volumes_without_owners_refuses() {
+    let (dir, what) = a_server();
+    let disk = folder(&dir.path().join("disk"), 0o700);
+    let temporary = folder(&dir.path().join("tmp"), 0o700);
+    hooks::TEMPORARY.with(|at| *at.borrow_mut() = Some(temporary.clone()));
+    without_owners(&[&disk, &temporary]);
+    let mut heard = Heard::default();
+    let error = write_with(&what, &disk.join("backup.tar.gz"), &mut heard)
+        .unwrap_err()
+        .to_string();
+    for (folder, volume) in [(&disk, "disk"), (&temporary, "tmp")] {
+        let folder = folder.canonicalize().unwrap();
+        let way = format!("sudo diskutil enableOwnership {}", folder.display());
+        assert!(error.contains(&way), "{volume}: {error}");
+    }
+    let other = "Write the archive into a folder that only this user and root can change, or give \
+                 TMPDIR such a folder";
+    assert!(error.contains(other), "{error}");
+    assert!(heard.staging.is_none());
+    assert!(names(&disk).is_empty() && names(&temporary).is_empty());
 }
 
 /// A link on the path of the archive is followed to its target, and the target decides: a safe

@@ -460,7 +460,6 @@ impl<'a> Held<'a> {
         // A volume of macOS mounted with no owners shows each user as the owner of each file.
         #[cfg(target_os = "macos")]
         {
-            const MNT_IGNORE_OWNERSHIP: u64 = 0x0020_0000;
             let volume = rustix::fs::fstatfs(self.descriptor)
                 .map_err(|errno| unreadable(what)(errno.into()))?;
             if u64::from(volume.f_flags) & MNT_IGNORE_OWNERSHIP != 0 {
@@ -937,10 +936,14 @@ fn probes_found(
     }
 }
 
+/// The flag of `sys/mount.h` of a volume of macOS that ignores the owners of its files.
+#[cfg(target_os = "macos")]
+pub(crate) const MNT_IGNORE_OWNERSHIP: u64 = 0x0020_0000;
+
 /// The path that the kernel gives the open directory `directory`, whose identity is `identity`:
 /// the link of its descriptor under `/proc/self/fd` on Linux, `F_GETPATH` on macOS. It must still
 /// name that directory.
-pub(in crate::backup) fn kernel_path(
+pub(crate) fn kernel_path(
     directory: BorrowedFd<'_>,
     identity: Identity,
 ) -> std::io::Result<PathBuf> {

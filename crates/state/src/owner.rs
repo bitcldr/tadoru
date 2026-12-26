@@ -94,7 +94,8 @@ impl Owner {
     }
 
     /// The take: the refusal of a lock of an older build, the make where `make` says so, the
-    /// `flock` with no wait and the check of its name, and the refusal of an older build again.
+    /// `flock` with no wait and the check of its name, the refusal of an older build again, and on
+    /// macOS the check of the access control lists of the secrets.
     fn take_in(place: Place<'_>, make: Make) -> Result<Self, StoreError> {
         let path = place.shown.join(FILE);
         refuse_older_in(place.directory, place.shown)?;
@@ -109,6 +110,8 @@ impl Owner {
         // An older build that started between the first look and the take made its file and
         // took it, and runs beside this one. The look again sees it, and lets the lock go.
         refuse_older_in(place.directory, place.shown)?;
+        // Each reader and writer of a secret needs an owner, so none runs before this look.
+        crate::access_lists::check(place.directory, place.shown)?;
         let root = rustix::fs::fstat(place.directory)
             .map_err(|error| StoreError::unopenable(place.shown, &std::io::Error::from(error)))?;
         Ok(Self {

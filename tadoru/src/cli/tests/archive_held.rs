@@ -43,6 +43,65 @@ fn free(roots: &Roots) -> bool {
         .is_some()
 }
 
+/// A backup beside a running server checks the access lists of the state root under its share, and
+/// refuses before the manager opens and before it makes a staging folder. The owner lock is held, so
+/// no take of the state root checks it for the backup. Break: no check after the share.
+#[test]
+fn a_backup_beside_a_server_refuses_an_open_secret_before_the_manager() {
+    let (dir, roots, _claim) = running();
+    let out = dir.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    let opened = Arc::new(AtomicBool::new(false));
+    let seen = Arc::clone(&opened);
+    set(&hooks::BEFORE_THE_MANAGER, move || {
+        seen.store(true, Ordering::SeqCst);
+    });
+    state::set_opened_for_tests(Some(roots.state.path.clone()));
+    let (backed, said) = backed_beside(&roots, &out.join("backup.tar.gz"));
+    let refused = backed.unwrap_err();
+    assert!(refused.contains("has a list of a test"), "{refused}");
+    assert!(!opened.load(Ordering::SeqCst), "the manager opened: {said}");
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+    assert!(free(&roots), "the share stayed");
+
+    state::set_opened_for_tests(None);
+    let (backed, _) = backed_beside(&roots, &out.join("backup.tar.gz"));
+    backed.unwrap();
+}
+
+/// The lines of an archive that another account can read: a volume and the passphrase, a list with
+/// its command, whose path is absolute and one word of a shell, and an error, which prints no repair. Break: the
+/// path of the command as it is.
+#[test]
+fn each_line_of_an_open_archive_says_what_is_known() {
+    use state::Exposed;
+    let archive = Path::new("/Volumes/My disk/it's a.tar.gz");
+    let line = |how| crate::cli::archive::opened_line(archive, &how);
+    let word = r"'/Volumes/My disk/it'\''s a.tar.gz'";
+
+    let volume = line(Exposed::Volume(PathBuf::from("/Volumes/My disk")));
+    assert!(
+        volume.contains("each account of this machine can read the archive")
+            && volume.contains("A passphrase seals the secrets"),
+        "{volume}"
+    );
+    let list = line(Exposed::List);
+    assert!(list.contains(&format!("chmod -N {word} removes")), "{list}");
+    let dashed = crate::cli::archive::opened_line(Path::new("-a.tar.gz"), &Exposed::List);
+    let absolute = std::env::current_dir().unwrap().join("-a.tar.gz");
+    let absolute = crate::cli::config_command::shell_quoted(absolute.to_str().unwrap());
+    for command in ["ls -le", "chmod -N"] {
+        let command = format!("{command} {absolute} ");
+        assert!(dashed.contains(&command), "{dashed}");
+    }
+    let unread = line(Exposed::Unread(String::from("a fault")));
+    assert!(
+        unread.contains("could not read") && unread.contains("a fault"),
+        "{unread}"
+    );
+    assert!(!unread.contains("chmod") && !volume.contains("chmod"));
+}
+
 /// The hold covers the reads of the backup: right after `verified_current`, the lock of the prune
 /// is held. Break: the share taken in the copy alone, after the reads.
 #[test]

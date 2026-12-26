@@ -36,7 +36,7 @@ const OPEN: OFlags = OFlags::RDONLY
 /// and change the owner. The bits are those of `sys/acl.h`. A user who can write the list or change
 /// the owner can give itself the rest.
 #[cfg(any(target_os = "macos", test))]
-const CHANGE_RIGHTS: u32 = 1 << 2 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 12 | 1 << 13;
+pub(crate) const CHANGE_RIGHTS: u32 = 1 << 2 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 12 | 1 << 13;
 
 #[cfg(target_os = "macos")]
 const _: () = assert!(
@@ -64,6 +64,14 @@ pub(crate) enum SafePathError {
     /// An allow entry of the access control list of a part lets a user change it, on macOS.
     #[cfg(any(target_os = "macos", test))]
     Acl { path: PathBuf },
+    /// An allow entry of the access control list of the folder goes to each new file in it, and lets
+    /// a user read or change the file, on macOS.
+    #[cfg(any(target_os = "macos", test))]
+    Heirs { path: PathBuf },
+    /// The volume of the folder ignores the owners of files, on macOS. `enable` is the command that
+    /// turns them on.
+    #[cfg(any(target_os = "macos", test))]
+    NoOwners { path: PathBuf, enable: String },
     /// The name of a part named another folder around the read of its access control list, or the
     /// owner or the mode of the part changed during that read.
     #[cfg(any(target_os = "macos", test))]
@@ -111,6 +119,20 @@ impl std::fmt::Display for SafePathError {
                 path.display()
             ),
             #[cfg(any(target_os = "macos", test))]
+            Self::Heirs { path } => write!(
+                formatter,
+                "{} is not safe: an entry of its access control list goes to each new file in it \
+                 and lets a user read or change the file, which ls -le shows",
+                path.display()
+            ),
+            #[cfg(any(target_os = "macos", test))]
+            Self::NoOwners { path, enable } => write!(
+                formatter,
+                "{} is not safe: its volume ignores the owners of files, so each account of this \
+                 machine can read a file in it. {enable} turns the owners on",
+                path.display()
+            ),
+            #[cfg(any(target_os = "macos", test))]
             Self::Moved { path } => write!(
                 formatter,
                 "{} is not safe: it changed during the walk",
@@ -142,6 +164,25 @@ impl std::error::Error for SafePathError {
 /// path, or the first part of its real path that is not safe.
 pub(crate) fn safe_path(path: &Path) -> Result<(OwnedFd, PathBuf), SafePathError> {
     walk(path, rustix::process::geteuid().as_raw())
+}
+
+/// Refuse the folder `path` where an entry of its list, `list`, goes to the new files in it and
+/// opens them. Such an entry on a file of the staging would open the secrets that it holds.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn test_heirs(
+    path: &Path,
+    list: std::io::Result<Vec<crate::access_lists::Entry>>,
+) -> Result<(), SafePathError> {
+    let entries = list.map_err(|source| SafePathError::Open {
+        path: path.to_owned(),
+        source,
+    })?;
+    match entries.iter().any(|entry| entry.heirs && entry.opens(true)) {
+        true => Err(SafePathError::Heirs {
+            path: path.to_owned(),
+        }),
+        false => Ok(()),
+    }
 }
 
 /// The walk of [`safe_path`] for the user `me`. A test passes another user, so a folder of this
@@ -301,7 +342,7 @@ fn test_stat(stat: &rustix::fs::Stat, path: &Path, me: u32) -> Result<(), SafePa
 /// other fields can move in a safe walk, as a child that another process adds moves the size and
 /// the times.
 #[cfg(any(target_os = "macos", test))]
-pub(super) fn kept_owner_and_mode(checked: &rustix::fs::Stat, again: &rustix::fs::Stat) -> bool {
+pub(crate) fn kept_owner_and_mode(checked: &rustix::fs::Stat, again: &rustix::fs::Stat) -> bool {
     (
         checked.st_dev,
         checked.st_ino,

@@ -10,6 +10,11 @@
 //! and wrong for most of them.
 
 mod above;
+mod access_lists;
+/// The answer of a check of the access lists in a test of another crate.
+#[cfg(all(debug_assertions, feature = "test-support"))]
+pub use access_lists::hooks::elsewhere::{set_key_look_for_tests, set_opened_for_tests};
+pub use access_lists::{Exposed, KeyLook, check_key};
 pub mod auth;
 pub mod auth_lock;
 pub mod backup;

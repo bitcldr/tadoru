@@ -43,11 +43,28 @@ each part is owned by this user or by root, and no group or other user can write
 - On Linux, a part that group or other can write passes where it has the sticky bit, as `/tmp` has.
 - On macOS, the sticky bit does not help: a part with the sticky bit fails, so `/tmp` fails. A part
   also fails where an entry of its access control list lets a user change it. `ls -le` shows the
-  list.
+  list. The folder of the archive fails too where such an entry goes to each new file in it and lets
+  a user read the file, and where its volume ignores the owners of files.
 
 Else the folder is in `$TMPDIR`, which must pass the same test, and the backup says why on a line of
 its own. Where neither passes, the backup refuses before it copies anything, and names the part of
 each path that failed.
+
+On macOS, another account can possibly read the archive although its mode is 0600. The backup writes it all the
+same, and says so on a line of its own:
+
+- The volume of the archive ignores the owners of files, as an external disk of a Mac often does. Then each
+  account of the machine can read the archive. Give a [passphrase](#the-passphrase), which seals the secrets.
+- The folder of the archive gives the archive an access control list. The line names `chmod -N`, which removes the
+  list.
+- The backup cannot read the access control list of the archive. The line gives the error.
+
+A volume that ignores owners never holds the staging folder, because it holds plain copies while the backup
+runs. Where the folder of the archive and `$TMPDIR` are both on such a volume, the backup refuses.
+
+Beside a running server on macOS, the backup also looks for
+[a secret that an access control list opens](troubleshooting.md#a-secret-that-an-access-control-list-opens) before
+it copies anything, and refuses as a start does.
 
 The backup needs free space while it runs:
 

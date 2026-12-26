@@ -16,6 +16,7 @@
 
 use std::fs::File;
 use std::io::Read;
+use std::os::fd::AsFd as _;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
@@ -40,6 +41,10 @@ const TARGET: &str = "tadoru::certificates";
 /// The largest file this module reads. A chain of four certificates is under 8 KiB, so a
 /// larger file is not a certificate somebody meant.
 const LARGEST: u64 = 1 << 20;
+
+/// How many times a read opens a key that another file replaces during the look at its access
+/// control list.
+const OPENS: usize = 7;
 
 /// The mode bits a private key must not have: no group write, nothing for other users.
 const KEY_MODE: u32 = 0o027;
@@ -108,6 +113,12 @@ pub(crate) enum Refusal {
         path: PathBuf,
         mode: u32,
         forbidden: u32,
+    },
+    /// An access control list of macOS opens a key in the state root, or its volume ignores owners.
+    #[error("node.toml: {setting} names a key in the state root. {error}")]
+    AccessList {
+        setting: &'static str,
+        error: state::StoreError,
     },
     #[error("node.toml: {setting} names {}, which is larger than 1 MiB", path.display())]
     TooLarge {
@@ -217,6 +228,7 @@ impl Refusal {
             | Self::NotAFile { setting, .. }
             | Self::Owner { setting, .. }
             | Self::Mode { setting, .. }
+            | Self::AccessList { setting, .. }
             | Self::TooLarge { setting, .. }
             | Self::NotPem { setting, .. } => setting,
             Self::NoCertificate { .. }
@@ -485,14 +497,15 @@ pub(crate) struct Seen {
 /// Read both files and build the key that a handshake signs with.
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) fn load(files: &TlsFiles) -> Result<Loaded, Refusal> {
-    see(files).loaded
+    see(files, None).loaded
 }
 
 /// Read both files, build the key that a handshake signs with, and note the metadata of each
-/// descriptor that the read opened.
-pub(crate) fn see(files: &TlsFiles) -> Seen {
+/// descriptor that the read opened. A key in the state root `state_root` is judged by its access
+/// control list too, on macOS, where the caller gives one.
+pub(crate) fn see(files: &TlsFiles, state_root: Option<&Path>) -> Seen {
     let mut observed = Observed::default();
-    let loaded = load_noting(files, &mut observed);
+    let loaded = load_noting(files, state_root, &mut observed);
     Seen {
         observed,
         loaded,
@@ -504,10 +517,16 @@ pub(crate) fn see(files: &TlsFiles) -> Seen {
 /// Read the files of `source` and build the key that a handshake signs with. A PKCS #12 file takes
 /// the passwords that [`tries_for`] gives for `command`, the command whose save or recovery reads,
 /// and the read notes the generation of `tls_pkcs12_password`. The caller holds `book` to the end
-/// of the read, so each password is borrowed and not copied.
-pub(crate) fn see_source(source: Source<'_>, book: &Book, command: Option<&CommandId>) -> Seen {
+/// of the read, so each password is borrowed and not copied. The PEM key is judged in `state_root` as
+/// [`see`] does. A PKCS #12 file is not, because one opens on Linux alone.
+pub(crate) fn see_source(
+    source: Source<'_>,
+    book: &Book,
+    command: Option<&CommandId>,
+    state_root: Option<&Path>,
+) -> Seen {
     match source {
-        Source::Pem(files) => see(files),
+        Source::Pem(files) => see(files, state_root),
         Source::Pkcs12(file) => {
             let entry = book.entry(NodeSecret::TlsPkcs12Password);
             let mut seen = match tries_for(book, file, command) {
@@ -872,10 +891,17 @@ fn opens_of(path: &Path, buffer: &FileBuffer, first: &Secret, then: Password<'_>
 /// The files are checked in the order of their refusals: that each opens, its owner and its
 /// mode, then its content. So a key that other users can read is refused before its bytes
 /// are parsed.
-fn load_noting(files: &TlsFiles, observed: &mut Observed) -> Result<Loaded, Refusal> {
+fn load_noting(
+    files: &TlsFiles,
+    state_root: Option<&Path>,
+    observed: &mut Observed,
+) -> Result<Loaded, Refusal> {
     let service = rustix::process::geteuid().as_raw();
     let certificate = Named::new("tls_certificate_file", files.certificate());
-    let key = Named::new("tls_private_key_file", files.private_key());
+    let key = Named {
+        state_root,
+        ..Named::new("tls_private_key_file", files.private_key())
+    };
     let chain_text = certificate.read(CERTIFICATE_MODE, service, &mut observed.certificate)?;
     let key_text = key.read(KEY_MODE, service, &mut observed.key)?;
 
@@ -1298,11 +1324,17 @@ fn validity(certified: &CertifiedKey) -> Result<tadoru_core::Validity, String> {
 struct Named<'a> {
     setting: &'static str,
     path: &'a Path,
+    /// The state root, for a key whose access control list is judged where it is in there.
+    state_root: Option<&'a Path>,
 }
 
 impl<'a> Named<'a> {
     fn new(setting: &'static str, path: &'a Path) -> Self {
-        Self { setting, path }
+        Self {
+            setting,
+            path,
+            state_root: None,
+        }
     }
 
     /// Open the file, judge the descriptor, and read it.
@@ -1342,9 +1374,29 @@ impl<'a> Named<'a> {
         service: u32,
         stamp: &mut Option<Stamp>,
     ) -> Result<(File, u64), Refusal> {
-        let (file, metadata) = self.opened(stamp)?;
-        self.permit(metadata.uid(), metadata.mode(), forbidden, service)?;
-        Ok((file, metadata.size()))
+        for _ in 0..OPENS {
+            let (file, metadata) = self.opened(stamp)?;
+            self.permit(metadata.uid(), metadata.mode(), forbidden, service)?;
+            if self.listed(&file)? == state::KeyLook::Passes {
+                return Ok((file, metadata.size()));
+            }
+        }
+        Err(self.unopened(std::io::Error::other(
+            "at each look, the system gave no path that leads to the open file: another file took its \
+             name, or its volume gives no path. If nothing replaces the key, move it to another folder",
+        )))
+    }
+
+    /// Refuse the open key `file` where it is in the state root and its access control list opens
+    /// it. The look is at the file that the read then reads.
+    fn listed(&self, file: &File) -> Result<state::KeyLook, Refusal> {
+        let Some(state_root) = self.state_root else {
+            return Ok(state::KeyLook::Passes);
+        };
+        state::check_key(state_root, file.as_fd()).map_err(|error| Refusal::AccessList {
+            setting: self.setting,
+            error,
+        })
     }
 
     /// Open the file by [`regular_open`] and check that it is a regular file, with its metadata

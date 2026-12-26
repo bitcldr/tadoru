@@ -6155,6 +6155,56 @@ A refusal about a file names the file, and the setting and the line where it kno
 That holds with a server answering and with none. A command can add a sentence of its
 own: `edit` says where your typing was kept.
 
+## A secret that an access control list opens
+
+On macOS, a start of the server or a command stops with a line such as this one, quoted here on one line:
+
+```
+/usr/local/var/lib/tadoru/secrets: has an access control list with an entry that can let another account of this machine read or change the secrets of the server. ls -led /usr/local/var/lib/tadoru/secrets shows it. Remove each list of the state root with chmod -RN /usr/local/var/lib/tadoru, then run this again
+```
+
+An access control list gives a right although the mode of the file is 0600, and `chmod 600` does not remove it. A
+new file can also take an entry from its directory. The line names the first path that has such an entry.
+
+1. Read the list with the command `ls -led` of the line. If you do not know who added it, another account
+   possibly read the secrets. Then make each secret new after the repair.
+2. Run the command `chmod -RN` of the line, as the owner of the state root or with `sudo`. It removes each list below the
+   state root and changes no mode, no owner and no content.
+3. Start the server, or run the command again.
+
+An entry that only denies passes, and so does an entry for the attributes of a file alone. An entry for the
+owner of the file refuses too, because the server cannot tell the owner from another account there. The server
+does not look at `zones/`, `generations/`, `overwritten/`, `blocklists/`, `cache/`, `logs/` and `telemetry/`,
+which hold no secret, at the directories above the state root, or at the key files that `node.toml` names
+outside it. A list that somebody adds while the server runs is found at the next start.
+
+If `tls_private_key_file` names a key inside the state root, the server looks at the list of that key before each
+read, whatever its directory. The refusal then starts with `node.toml: tls_private_key_file`, and the repair is the
+same.
+
+A directory in the state root that the server cannot list refuses too, because the server cannot judge what is in
+it. The line names the directory and the reason. Give the directory to the account of the server, or move it out of
+the state root. The top of a volume holds such directories of macOS itself, so make the state root a directory
+below it.
+
+A volume can also ignore the owners of files, as an external disk of a Mac often does. Each account
+can then read each file there, whatever its mode. The line names the state root, or the directory in it where
+another volume is mounted:
+
+```
+/Volumes/Disk/tadoru: is on the volume /Volumes/Disk, which ignores the owners of files, so each account of this machine can read the secrets of the server there. Move the state root to the internal disk, or turn the owners on with sudo diskutil enableOwnership /Volumes/Disk. After that command, the account of the server must own the state root and each file in it, which ls -ln shows. Then run this again
+```
+
+Do one of the two. The files that the server made while the volume ignored owners can belong to another account
+after `enableOwnership`, and the server then cannot open them. So give them to the account of the server:
+
+1. Run `sudo diskutil enableOwnership /Volumes/Disk`, with the path of the line.
+2. Run `sudo chown -R <account of the server> <state root>`.
+3. If the config root is on that volume too, run `sudo chown -R <account of the server> <config root>`.
+4. Make sure that `ls -ln <state root>` shows the user ID of that account for each file. `id -u <account of the
+   server>` prints the ID.
+5. Start the server, or run the command again.
+
 ## A running file that does not match what was recorded
 
 Some readers take one file of the running revision:

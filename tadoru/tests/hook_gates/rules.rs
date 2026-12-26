@@ -70,6 +70,48 @@ pub const ALLOWED: &[(&str, &str, &str)] = &[
         "the code of macOS, which a test builds on Linux too",
     ),
     (
+        "crates/state/src/backup/safe_path.rs",
+        "test_heirs",
+        "the code of macOS, which a test builds on Linux too",
+    ),
+    (
+        "crates/state/src/access_lists.rs",
+        "Entry",
+        "the entry of an access list of macOS, which a test builds on Linux too",
+    ),
+    (
+        "crates/state/src/access_lists.rs",
+        "Reads",
+        "the reads of the check of macOS, which a test gives on Linux too",
+    ),
+    (
+        "crates/state/src/access_lists.rs",
+        "List",
+        "the type of a read of the check of macOS, which a test gives on Linux too",
+    ),
+    (
+        "crates/state/src/access_lists.rs",
+        "Volume",
+        "the type of a read of the check of macOS, which a test gives on Linux too",
+    ),
+    (
+        "crates/state/src/access_lists.rs",
+        "walk",
+        "the check of macOS, which a test runs on Linux too with the reads that it gives",
+    ),
+    (
+        "crates/state/src/backup.rs",
+        "safe_path",
+        "the re-export of the code of macOS for the check of the access lists, which a test builds on \
+         Linux too",
+    ),
+    (
+        "crates/state/src/backup.rs",
+        "setup",
+        "the re-export of the code of macOS for the check of the access lists, which a test builds on \
+         Linux too",
+    ),
+    (
         "crates/config/src/roots.rs",
         "Identity",
         "the check of the access lists of macOS, which a test builds on Linux too",

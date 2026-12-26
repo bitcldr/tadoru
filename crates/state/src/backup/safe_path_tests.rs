@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use super::safe_path::{
     SafePathError, grants_a_change, kept_owner_and_mode, link_target, safe_path, sticky_refuses,
-    walk,
+    test_heirs, walk,
 };
 
 fn me() -> u32 {
@@ -551,6 +551,15 @@ fn each_refusal_names_its_part_in_the_words_of_an_operator() {
              which ls -le shows",
         ),
         (
+            SafePathError::NoOwners {
+                path: path.clone(),
+                enable: String::from("sudo diskutil enableOwnership /Volumes/Disk"),
+            },
+            "/srv/backups is not safe: its volume ignores the owners of files, so each account of \
+             this machine can read a file in it. sudo diskutil enableOwnership /Volumes/Disk turns \
+             the owners on",
+        ),
+        (
             SafePathError::Moved { path: path.clone() },
             "/srv/backups is not safe: it changed during the walk",
         ),
@@ -573,4 +582,34 @@ fn each_refusal_names_its_part_in_the_words_of_an_operator() {
     for (error, words) in cases {
         assert_eq!(error.to_string(), words);
     }
+}
+
+/// A folder whose list gives each new file an entry that opens it is no place for a staging, and an
+/// entry of the folder alone, a deny entry and one on attributes pass. Break: the inherit flag not
+/// looked at, and the entry of the folder alone refuses.
+#[test]
+fn an_entry_that_goes_to_the_new_files_fails() {
+    use crate::access_lists::Entry;
+    let folder = Path::new("/a");
+    let found = |allow, rights, heirs| {
+        test_heirs(
+            folder,
+            Ok(vec![Entry {
+                allow,
+                rights,
+                heirs,
+            }]),
+        )
+    };
+    for rights in [1 << 1, 1 << 2, 1 << 3] {
+        match found(true, rights, true) {
+            Err(SafePathError::Heirs { path }) => assert_eq!(path, folder),
+            other => panic!("{other:?}"),
+        }
+        found(true, rights, false).unwrap();
+        found(false, rights, true).unwrap();
+    }
+    found(true, 1 << 7, true).unwrap();
+    let unread = test_heirs(folder, Err(std::io::Error::other("a fault")));
+    assert!(matches!(unread, Err(SafePathError::Open { .. })));
 }

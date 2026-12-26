@@ -68,8 +68,13 @@ fn the_save_of_the_pair_reads_with_the_stage_alone_and_once() {
     let book = staged_book(new.to_str().unwrap(), "pair", None);
     let pair = CommandId::new("pair").unwrap();
     let seen = |path: &Path, book: &Book, command: Option<&CommandId>| {
-        crate::certificates::see_source(crate::certificates::Source::Pkcs12(path), book, command)
-            .loaded
+        crate::certificates::see_source(
+            crate::certificates::Source::Pkcs12(path),
+            book,
+            command,
+            None,
+        )
+        .loaded
     };
     assert!(seen(&new, &book, Some(&pair)).is_ok());
     let refused = seen(&old, &book, Some(&pair)).unwrap_err();

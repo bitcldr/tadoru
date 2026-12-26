@@ -209,6 +209,183 @@ async fn a_new_file_at_the_path_serves_within_one_period() {
     task.abort();
 }
 
+/// Give each look at a key on this thread the answer `answer` where the open key is the file
+/// `file`, by its device and inode, and let each other key pass. The count is of the looks.
+#[cfg(debug_assertions)]
+fn key_looks(
+    file: &Path,
+    answer: impl Fn(&Path) -> Result<state::KeyLook, state::StoreError> + 'static,
+) -> std::rc::Rc<std::cell::Cell<usize>> {
+    use std::os::unix::fs::MetadataExt as _;
+    let of = |found: std::fs::Metadata| (found.dev(), found.ino());
+    let judged = of(std::fs::metadata(file).unwrap());
+    let looks = std::rc::Rc::new(std::cell::Cell::new(0));
+    let seen = std::rc::Rc::clone(&looks);
+    state::set_key_look_for_tests(Some(Box::new(move |root, key| {
+        seen.set(seen.get() + 1);
+        let open = std::fs::File::from(key.try_clone_to_owned().unwrap());
+        match of(open.metadata().unwrap()) == judged {
+            true => answer(root),
+            false => Ok(state::KeyLook::Passes),
+        }
+    })));
+    looks
+}
+
+/// The refusal of a look at a key in the state root `root`.
+#[cfg(debug_assertions)]
+fn opened_key(root: &Path) -> Result<state::KeyLook, state::StoreError> {
+    Err(state::StoreError::Unopenable {
+        path: root.to_path_buf(),
+        problem: String::from("has a list of a test"),
+    })
+}
+
+/// Listeners that serve the pair 0 of `cache/tls/` of the state root `root`.
+#[cfg(debug_assertions)]
+fn serving_in_the_state_root(root: &Path) -> Serving {
+    let folder = root.join("cache/tls");
+    std::fs::create_dir_all(&folder).unwrap();
+    let chain = placed(&folder, "chain.pem", made(0).chain.as_bytes(), 0o644);
+    let key = placed(&folder, "key.pem", made(0).key.as_bytes(), 0o600);
+    let serving = Serving::start(&chain, &key);
+    let gate = tadoru_core::ClockGate::new(
+        std::time::UNIX_EPOCH + Duration::from_secs(1_791_374_400),
+        std::time::Instant::now(),
+        Duration::from_secs(60),
+    );
+    serving.listeners.serve_self_signed(root, Arc::new(gate));
+    serving
+}
+
+/// A key of TLS in the state root, here under `cache/`, refuses its revision where an access
+/// control list opens it, and names its setting. The look gets the state root of the start. It loads
+/// after the repair. A watch asks again: a list that comes later is the problem of the certificate
+/// that keeps serving. Breaks: no look; another path than the state root of the start.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_key_in_the_state_root_that_a_list_opens_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let serving = serving_in_the_state_root(dir.path());
+    let certificate = |serving: &Serving| {
+        let found = serving.listeners.certificate_for(&serving.revision(2));
+        found.map(drop).err()
+    };
+    key_looks(&serving.key, opened_key);
+    let found = format!("{:?}", certificate(&serving).expect("refused"));
+    let named = format!("{}: has a list of a test", dir.path().display());
+    assert!(
+        found.contains("tls_private_key_file") && found.contains(&named),
+        "{found}"
+    );
+    let watched = serving
+        .listeners
+        .watch_certificate(&serving.live, Look::Content);
+    assert!(
+        matches!(&watched, Watched::Refused { refusal, .. } if refusal.contains(&named)),
+        "{watched:?}"
+    );
+    assert_eq!(serving.leaf(), Some(made(0).leaf.clone()));
+
+    state::set_key_look_for_tests(None);
+    let found = certificate(&serving);
+    assert!(found.is_none(), "{found:?}");
+}
+
+/// The look is at the file that the read opened and reads. A clean key that takes the name between
+/// the open and the look hides no open list, and the read takes no byte of an open key that takes
+/// the name there. A file that a look finds replaced is opened again, seven times at most. Breaks:
+/// the look at the path; no second open; no bound of the opens.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn the_look_at_a_key_is_at_the_file_that_is_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let serving = serving_in_the_state_root(dir.path());
+    let read = || {
+        let found = serving.listeners.certificate_for(&serving.revision(2));
+        found.map(drop).err().map(|refused| format!("{refused:?}"))
+    };
+    // Put a new key at the name each time that a read opens the key.
+    let replacing = |text: &'static str| {
+        let key = serving.key.clone();
+        on_open(move |setting| {
+            if setting == "tls_private_key_file" {
+                replace(&key, text.as_bytes(), 0o600);
+            }
+        })
+    };
+
+    key_looks(&serving.key, opened_key);
+    let hook = replacing(&made(0).key);
+    let found = read().expect("the open key was read");
+    assert!(found.contains("has a list of a test"), "{found}");
+    drop(hook);
+
+    // The key of another pair takes the name after the open: the read has the bytes of the first.
+    let hook = replacing(&made(1).key);
+    state::set_key_look_for_tests(None);
+    assert_eq!(read(), None);
+    drop(hook);
+    replace(&serving.key, made(0).key.as_bytes(), 0o600);
+
+    // The first file is replaced at its look, and the second one passes.
+    let looks = key_looks(&serving.key, |_| Ok(state::KeyLook::Replaced));
+    let once = std::cell::Cell::new(Some((serving.key.clone(), made(0).key.clone())));
+    let hook = on_open(move |setting| {
+        if setting == "tls_private_key_file"
+            && let Some((key, text)) = once.take()
+        {
+            replace(&key, text.as_bytes(), 0o600);
+        }
+    });
+    assert_eq!(read(), None);
+    assert_eq!(looks.get(), 2);
+    drop(hook);
+
+    let looks = key_looks(&serving.key, |_| Ok(state::KeyLook::Replaced));
+    let found = read().expect("no look ever passed");
+    let both = "no path that leads to the open file: another file took its name, or its volume \
+                gives no path";
+    assert!(found.contains(both), "{found}");
+    assert_eq!(looks.get(), 7);
+}
+
+/// A key path that names no regular file is refused by its metadata, before an open and before a
+/// look at a list: a pipe that nobody can open is told by its kind, and a device too. Breaks: a look
+/// that opens the path; the open before the metadata.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_key_that_is_no_regular_file_is_refused_before_an_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let serving = serving_in_the_state_root(dir.path());
+    let looks = key_looks(&serving.key, opened_key);
+    let pipe = dir.path().join("cache/tls/pipe");
+    rustix::fs::mknodat(
+        rustix::fs::CWD,
+        &pipe,
+        rustix::fs::FileType::Fifo,
+        rustix::fs::Mode::empty(),
+        0,
+    )
+    .unwrap();
+    let opened = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = std::rc::Rc::clone(&opened);
+    let _hook = on_open(move |setting| {
+        if setting == "tls_private_key_file" {
+            seen.set(true);
+        }
+    });
+    for target in [pipe.as_path(), Path::new("/dev/null")] {
+        std::fs::remove_file(&serving.key).unwrap();
+        std::os::unix::fs::symlink(target, &serving.key).unwrap();
+        let refused = serving.listeners.certificate_for(&serving.revision(2));
+        let refused = format!("{:?}", refused.map(drop).err());
+        assert!(refused.contains("which is not a regular file"), "{refused}");
+    }
+    assert!(!opened.get());
+    assert_eq!(looks.get(), 0);
+}
+
 /// The key file changes to one that does not read, or the certificate file to one with a key under the
 /// label of a certificate. The warning of the reload says why in fixed words, with no byte of the file
 /// in any form: a line of the file can hold the key. So does the health report. Breaks: the words of

@@ -238,7 +238,8 @@ pub(super) struct Deferred {
 
 impl Listeners {
     /// Keep the state root and the clock gate for the store of the certificate that the server
-    /// makes. The start calls it once, before its first revision.
+    /// makes. The start calls it once, before its first revision. The state root also tells which
+    /// key file of `node.toml` is in it ([`Listeners::state_root`]).
     pub fn serve_self_signed(
         &self,
         state_root: &std::path::Path,
@@ -248,6 +249,12 @@ impl Listeners {
             state_root: state_root.to_path_buf(),
             gate,
         });
+    }
+
+    /// The state root of the start, for the look at a key file of `node.toml` in it.
+    pub(super) fn state_root(&self) -> Option<&std::path::Path> {
+        let setup = self.self_signed.setup.get()?;
+        Some(&setup.state_root)
     }
 
     /// The bind half: keep the generation that serves where its names are `names`, or write a new

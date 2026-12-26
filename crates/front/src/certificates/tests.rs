@@ -752,7 +752,7 @@ fn a_read_notes_the_file_that_it_opened() {
             std::fs::rename(&moved, &link).unwrap();
         }
     });
-    let seen = see(&named);
+    let seen = see(&named, None);
     drop(hook);
 
     let took = seen

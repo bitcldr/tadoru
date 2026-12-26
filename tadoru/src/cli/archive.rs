@@ -305,6 +305,7 @@ fn archived(
             match state::prune_lock::PruneLock::share_waiting(&roots.state.path, waiting) {
                 Ok(Some(held)) => {
                     held.holds_in(&roots.state.path)
+                        .and_then(|()| held.check_lists(&roots.state.path))
                         .map_err(|error| error.to_string())?;
                     Some(held)
                 }
@@ -774,6 +775,31 @@ impl Said<'_> {
     }
 }
 
+/// The line for the archive `archive`, which `how` can open to another account of this machine.
+pub(super) fn opened_line(archive: &Path, how: &state::Exposed) -> String {
+    // Absolute, so a name that starts with `-` is no option of the command.
+    let archive = &std::path::absolute(archive).unwrap_or_else(|_| archive.to_path_buf());
+    let word = super::config_command::shell_quoted(&archive.to_string_lossy());
+    match how {
+        state::Exposed::Volume(volume) => format!(
+            "the volume {} ignores the owners of files, so each account of this machine can read \
+             the archive {}. A passphrase seals the secrets in it",
+            volume.display(),
+            archive.display()
+        ),
+        state::Exposed::List => format!(
+            "the folder of the archive gives it an access control list, which can let another \
+             account of this machine read or change the archive. After the backup, ls -le {word} \
+             shows the list, and chmod -N {word} removes it"
+        ),
+        state::Exposed::Unread(error) => format!(
+            "the backup could not read who can open the archive {}: {error}. After the backup, \
+             ls -le {word} shows its access control list",
+            archive.display()
+        ),
+    }
+}
+
 impl state::backup::Report for Said<'_> {
     fn certificate_waits(&mut self, lock: &Path) {
         self.line(&format!(
@@ -822,6 +848,10 @@ impl state::backup::Report for Said<'_> {
              backup that is killed leaves that file, and no later backup removes it there",
             path.display()
         ));
+    }
+
+    fn archive_opened(&mut self, archive: &Path, how: &state::Exposed) {
+        self.line(&opened_line(archive, how));
     }
 
     fn ready(&mut self, manifest: &state::backup::Manifest) {

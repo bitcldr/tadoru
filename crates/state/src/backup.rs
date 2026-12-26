@@ -726,6 +726,9 @@ fn packed(
     if !place.beside() {
         report.partial(partial.path());
     }
+    for how in partial.exposed() {
+        report.archive_opened(archive, &how);
+    }
     let tarred = partial
         .take_file()
         .ok_or_else(|| StoreError::failed("writing the archive", &"its file is gone"))
@@ -2917,10 +2920,17 @@ mod mount_walk;
 mod mounts;
 mod query_log;
 mod safe_path;
+pub(crate) use safe_path::SafePathError;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use safe_path::{CHANGE_RIGHTS, kept_owner_and_mode, test_heirs};
 pub mod self_signed;
 mod setup;
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::setup::set_setup_for_tests;
+#[cfg(target_os = "macos")]
+pub(crate) use setup::MNT_IGNORE_OWNERSHIP;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) use setup::kernel_path;
 pub use setup::{Root, Setup, Shared, Unsupported, supported_setup, supported_setup_at};
 pub mod staging;
 pub use staging::{Report, Stale, restore_staging_swept, room_before_mark};

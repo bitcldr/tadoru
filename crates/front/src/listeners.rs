@@ -1269,7 +1269,8 @@ impl Listeners {
         let attempt = self
             .attempts
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let mut seen = certificates::see_source(source, &self.secrets.load(), command);
+        let mut seen =
+            certificates::see_source(source, &self.secrets.load(), command, self.state_root());
         seen.attempt = attempt;
         drop(entered);
         seen

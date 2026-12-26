@@ -140,6 +140,19 @@ impl PruneLock {
         }
     }
 
+    /// Refuse the state root at `state_root`, whose lock file this holds, where an access control
+    /// list opens a secret of it or a volume ignores owners, with the words of a start. A backup
+    /// beside a running server asks here, before it opens a store or copies a secret, because it
+    /// does not take the state root, and the server can be of a build that never looked. Off macOS
+    /// it does nothing.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Unopenable`], also where the path names another directory now.
+    pub fn check_lists(&self, state_root: &Path) -> Result<(), StoreError> {
+        crate::access_lists::check_at(state_root, Some(self.root))
+    }
+
     /// The device and the inode of the state root whose lock file this holds.
     pub(crate) fn root(&self) -> (u64, u64) {
         self.root

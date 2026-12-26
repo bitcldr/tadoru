@@ -72,7 +72,8 @@ pub enum Shared {
 impl AuthLock {
     /// Hold the lock shared with no wait, as an account command does, making the files where they
     /// are missing: the gate shared with no wait, then the lock, and the gate goes once the lock is
-    /// held. [`Shared::Busy`] where a restore holds either, or waits for the lock.
+    /// held. [`Shared::Busy`] where a restore holds either, or waits for the lock. On macOS it then
+    /// checks the access control lists of the secrets, before the command opens the state file.
     pub fn share_now(state_root: &Path) -> Result<Shared, StoreError> {
         crate::flock::make(state_root, GATE_FILE)?;
         crate::flock::make(state_root, LOCK)?;
@@ -87,6 +88,8 @@ impl AuthLock {
             Found::Missing => return Err(missing(state_root, LOCK)),
         };
         drop(gate);
+        // An account command does not take the state root, whose take has this check.
+        crate::access_lists::check_at(state_root, None)?;
         Ok(Shared::Held(Self {
             _file: file,
             _gate: None,
