@@ -1876,6 +1876,10 @@
         "unloaded": "The zone {{zone}} has no copy yet, so it cannot answer",
         "expired": "The copy of the zone {{zone}} expired, so it cannot answer"
       },
+      "zoneSignatures": {
+        "signatures_end_soon": "The signatures in the copy of the zone {{zone}} end soon",
+        "signatures_ended": "Signatures in the copy of the zone {{zone}} ended"
+      },
       "zoneUnchecked": "The copy of the zone {{zone}} loaded with no check",
       "zone": "The zone {{zone}} takes no update: {{reason}}",
       "secret": {
@@ -2019,6 +2023,10 @@
         "clock": "The clock of this machine is earlier than this release of Tadoru. While \"Check DNSSEC signatures\" is on, names with signatures can fail with SERVFAIL, the code that says the server could not get an answer, and the server orders no ACME certificate. Set the time, or start a time client, a program that sets the clock from the internet, such as systemd-timesyncd.",
         "discovery": "Some devices ask this server for its encrypted addresses, and then move to encrypted DNS by themselves. This server does not name all of them now, for example because no certificate serves yet. Check \"Server name\" in This node, and that a certificate serves.",
         "zoneCopy": "Each name of the zone gets an error until a copy from its primaries loads. Make sure that a primary runs, and that it allows this server to transfer the zone.",
+        "zoneSignatures": {
+          "signatures_end_soon": "A signature proves to other resolvers that an answer of the zone is real, and it works only until its end. The zone still answers. Only the primary of the zone can make new signatures, and this server then copies them. Make sure that the primary still signs the zone, and that the last check of the copy worked. This line goes away when a copy with new signatures loads.",
+          "signatures_ended": "A signature proves to other resolvers that an answer of the zone is real, and it works only until its end. The zone still answers, but a resolver that checks DNSSEC signatures refuses each answer that has no good signature left. Only the primary of the zone can make new signatures, and this server then copies them. Make sure that the primary signs the zone, and that this server can reach it. This line goes away when a copy with new signatures loads."
+        },
         "zoneUnchecked": "The zone answers from its copy. The copy has signatures, but the ZONEMD check was off when it loaded, so the server did not check that the copy is real. To check it, set \"ZONEMD check of a secondary zone\" in DNS to verify. If the zone.toml of the zone names its own zonemd, change it there. This line goes away when a new copy passes the check. If no new copy passes the check, the zone stops answering when its copy expires. So look at the page of the zone after the change.",
         "zone": {
           "stopped": "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. For example, its journal, the file of its dynamic updates, does not read or does not match its files. The words after the colon say why.",

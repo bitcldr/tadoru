@@ -613,6 +613,16 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
     "overview.health.help.zoneUnchecked",
     'The zone answers from its copy. The copy has signatures, but the ZONEMD check was off when it loaded, so the server did not check that the copy is real. To check it, set "ZONEMD check of a secondary zone" in DNS to verify. If the zone.toml of the zone names its own zonemd, change it there. This line goes away when a new copy passes the check. If no new copy passes the check, the zone stops answering when its copy expires. So look at the page of the zone after the change.',
   ],
+  ["overview.health.zoneSignatures.signatures_end_soon", "The signatures in the copy of the zone {{zone}} end soon"],
+  ["overview.health.zoneSignatures.signatures_ended", "Signatures in the copy of the zone {{zone}} ended"],
+  [
+    "overview.health.help.zoneSignatures.signatures_end_soon",
+    "A signature proves to other resolvers that an answer of the zone is real, and it works only until its end. The zone still answers. Only the primary of the zone can make new signatures, and this server then copies them. Make sure that the primary still signs the zone, and that the last check of the copy worked. This line goes away when a copy with new signatures loads.",
+  ],
+  [
+    "overview.health.help.zoneSignatures.signatures_ended",
+    "A signature proves to other resolvers that an answer of the zone is real, and it works only until its end. The zone still answers, but a resolver that checks DNSSEC signatures refuses each answer that has no good signature left. Only the primary of the zone can make new signatures, and this server then copies them. Make sure that the primary signs the zone, and that this server can reach it. This line goes away when a copy with new signatures loads.",
+  ],
   ["overview.health.zoneCopy.unloaded", "The zone {{zone}} has no copy yet, so it cannot answer"],
   ["overview.health.zoneCopy.expired", "The copy of the zone {{zone}} expired, so it cannot answer"],
   [

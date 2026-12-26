@@ -279,6 +279,18 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
       })
       continue
     }
+    // The zone answers as before, but after the end of a signature a resolver that checks it refuses the
+    // answer. So the end fails, as an expired certificate does, and the time before it needs a look.
+    if (zone.state === "signatures_end_soon" || zone.state === "signatures_ended") {
+      problems.push({
+        key: `overview.health.zoneSignatures.${zone.state}`,
+        level: zone.state === "signatures_ended" ? "failing" : "degraded",
+        values: { zone: zone.zone },
+        zone: zone.zone,
+        help: { key: `overview.health.help.zoneSignatures.${zone.state}`, values: {} },
+      })
+      continue
+    }
     const state = ZONE_STATES.has(zone.state) ? zone.state : "other"
     const stop = zone.witness_stop
     const steps = stop !== undefined && Object.hasOwn(WITNESS_STEPS, stop) ? WITNESS_STEPS[stop] : null

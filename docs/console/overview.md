@@ -74,6 +74,8 @@ failing, and "Blocking is off until 21:40" needs your attention.
 | "The resolver does not use its local copy of the root ..."  | The copy of the root zone is out of use for more than 15 minutes for a fault, so the resolver asks the root servers            |
 | "The zone partner has no copy yet, so it cannot answer"     | A secondary zone waits for its first copy from its primaries                                                                   |
 | "The copy of the zone partner expired, so it cannot answer" | No primary answered for too long, so the old copy no longer serves                                                             |
+| "The signatures in the copy of the zone partner end soon"   | The zone answers, and its primary has to sign it again before the end                                                          |
+| "Signatures in the copy of the zone partner ended"          | The zone answers, but a resolver that checks DNSSEC signatures refuses each answer that has no good signature left             |
 | "The copy of the zone partner loaded with no check"         | The zone answers, but nothing checked the signed copy of this secondary zone                                                   |
 | "The resolver answers every public address in 0.0.0.0/0"    | "Who can use the resolver" lets in every public address of that range, and the server listens at a public address              |
 | "No rate limit holds any public address in ::/0"            | "No rate limit for" holds every public address of that range, so no limit holds those clients                                  |
@@ -112,8 +114,10 @@ zone answers SERVFAIL for every name in it. A zone that somebody turned off is n
 does not show here. Under "The copy of the zone partner loaded with no check", the zone still
 answers. The ZONEMD check was off when this signed copy loaded, so the line says where to turn the
 check on. It goes away when a new copy passes the check. If no new copy passes, the zone stops
-answering when its copy expires, so look at the page of the zone after the change. Under the local
-root, the words of the server say why the resolver does not read the copy.
+answering when its copy expires, so look at the page of the zone after the change. Under "The
+signatures in the copy of the zone partner end soon", the line says that only the primary of the zone
+can make new signatures. It goes away when a copy with new signatures loads. Under the local root, the
+words of the server say why the resolver does not read the copy.
 
 The server records the serials that each zone served, in its serial witness. A serial is the number
 that tells other servers that a zone changed. When the witness stops a zone, numbered steps under

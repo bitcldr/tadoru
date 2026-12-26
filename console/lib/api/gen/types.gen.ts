@@ -2008,6 +2008,11 @@ export type CopyBoundsRow = {
 };
 
 /**
+ * The form of the denial of existence of a signed copy.
+ */
+export type CopyDenial = 'nsec' | 'nsec3';
+
+/**
  * The last try of a secondary zone that ended.
  */
 export type CopyLastTryRow = {
@@ -2041,6 +2046,12 @@ export type CopyRow = {
      */
     checked?: number;
     /**
+     * The form of the chain that proves in the answers of a signed copy that a name or a type does
+     * not exist. Absent for a copy with no signature and for the local root. A stopped zone shows it
+     * too.
+     */
+    denial?: CopyDenial;
+    /**
      * The deadline of the copy, in seconds since 1970: a check of its primaries that works before
      * it moves it, and past it the zone answers SERVFAIL. Absent where the zone is stopped, as a
      * copy that expired is: `serving` then says why.
@@ -2055,6 +2066,14 @@ export type CopyRow = {
      * The serial of the SOA record of the copy.
      */
     serial: number;
+    /**
+     * When the last good signature of a set of the signed copy ends, for the first set that loses it, in
+     * seconds since 1970. After it, a resolver that validates refuses the answers with that set. The
+     * DNSKEY set counts once for each of its keys. Only the primary can sign the zone again, and a new
+     * copy brings the new signatures. The zone goes on answering after it. Absent for a copy with no
+     * signature and for the local root. A stopped zone shows it too.
+     */
+    signatures_end?: number;
     /**
      * When the transfer of the copy ended, in seconds since 1970. A whole transfer that brings
      * the same serial and the same records keeps the copy, so this stays, and `checked` moves.
@@ -3476,8 +3495,9 @@ export type Health = {
      * expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen
      * zone answers as before until its thaw, and carries a note where it has been frozen for more
      * than a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded
-     * with `zonemd` `off` answers from it, as `zonemd_off` says. Absent where no zone has a
-     * state to name.
+     * with `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy
+     * that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and
+     * `signatures_ended` say. Absent where no zone has a state to name.
      */
     zones?: Array<ZoneHealth>;
 };
@@ -10462,7 +10482,8 @@ export type ZoneExpiryRow = {
 
 /**
  * A zone that takes no dynamic update as its journal says, a zone that `zone.toml` turns off, or a
- * secondary zone whose signed copy nothing checked.
+ * secondary zone whose signed copy nothing checked, or has a set whose last good signature ended or
+ * ends soon. A secondary zone can have two entries, one for each of the two.
  */
 export type ZoneHealth = {
     /**
@@ -10478,7 +10499,8 @@ export type ZoneHealth = {
     reason: string;
     /**
      * What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it
-     * off, or a freeze. Or `zonemd_off`, for a copy that nothing checked.
+     * off, or a freeze. Or `zonemd_off`, for a copy that nothing checked, `signatures_end_soon` or
+     * `signatures_ended`.
      */
     state: ZoneHealthState;
     /**
@@ -10497,7 +10519,7 @@ export type ZoneHealth = {
  * `serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
  * says `frozen`: a zone row says that in its `state`.
  */
-export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'unloaded' | 'expired' | 'frozen' | 'zonemd_off';
+export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'unloaded' | 'expired' | 'frozen' | 'zonemd_off' | 'signatures_end_soon' | 'signatures_ended';
 
 /**
  * What kind of zone it is.
@@ -17101,7 +17123,7 @@ export type ConvertErrors = {
      */
     408: Problem;
     /**
-     * The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The kind of the zone takes no convert (`zone-kind`, with `setting` `kind`): a catalog zone, a secondary catalog zone, the local root, a member of a secondary catalog, a kind that this build does not know, or a convert into a stub of a secondary zone that a catalog zone of this server lists by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`. Between a primary and a secondary those four keys go over, so the zone stays in its catalog with its label. A record of the revision that does not read never hides the refusal of a catalog zone. A secondary that holds no copy yet, converted to a primary (`zone-unloaded`). Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none
+     * The zone is a frozen primary (`zone-frozen`): thaw it, then convert it. The kind of the zone takes no convert (`zone-kind`, with `setting` `kind`): a catalog zone, a secondary catalog zone, the local root, a member of a secondary catalog, a kind that this build does not know, or a convert into a stub of a secondary zone that a catalog zone of this server lists by `catalog`, `catalog_groups`, `catalog_leaving` or `catalog_epoch`. Between a primary and a secondary those four keys go over, so the zone stays in its catalog with its label. A record of the revision that does not read never hides the refusal of a catalog zone. A secondary that holds no copy yet, converted to a primary (`zone-unloaded`). A secondary that holds a copy which its primary signs, converted to a primary (`zone-signed`): the new primary would have no signature. Or a zone holds the new `id` (`zone-exists`, with `setting` `id`). Or a revision that moved or an If-Match that does not match, or a change already refused. A request with a key keeps its first refusal, so it goes again with a new key, or with none
      */
     409: Problem;
     /**
@@ -17192,7 +17214,7 @@ export type CheckErrors = {
      */
     408: Problem;
     /**
-     * The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-unloaded`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key
+     * The refusals of the convert: `zone-frozen`, `zone-kind`, `zone-unloaded`, `zone-signed`, `zone-exists`, a revision that moved or an If-Match that does not match, or a change already refused by its key
      */
     409: Problem;
     /**

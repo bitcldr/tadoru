@@ -1569,6 +1569,36 @@ test("a secondary zone whose copy nothing checked needs a look and does not fail
   assert.equal(healthLevel(problems), "degraded")
 })
 
+test("a signature of a copy that ends soon needs a look, and one that ended fails", () => {
+  for (const [state, level] of [
+    ["signatures_end_soon", "degraded"],
+    ["signatures_ended", "failing"],
+  ] as const) {
+    const health: Health = { ...BASE, zones: [{ zone: "partner", state, reason: "a reason" }] }
+    assert.deepEqual(healthProblems(health, NOW, null), [
+      {
+        key: `overview.health.zoneSignatures.${state}`,
+        level,
+        values: { zone: "partner" },
+        zone: "partner",
+        help: { key: `overview.health.help.zoneSignatures.${state}`, values: {} },
+      },
+    ])
+  }
+})
+
+test("a zone with two states of its copy gives a line for each", () => {
+  const zones = (["zonemd_off", "signatures_end_soon"] as const).map((state) => ({
+    zone: "partner",
+    state,
+    reason: "a reason",
+  }))
+  assert.deepEqual(
+    healthProblems({ ...BASE, zones }, NOW, null).map(({ key }) => key),
+    ["overview.health.zoneUnchecked", "overview.health.zoneSignatures.signatures_end_soon"],
+  )
+})
+
 test("the box lists what fails first, and no more than four problems", () => {
   const problem = (key: string, level: "failing" | "degraded") => ({ key, level, values: {} })
   const all = [problem("a", "degraded"), problem("b", "failing"), problem("c", "degraded")]
