@@ -2707,16 +2707,17 @@ impl ZonesHandle<'_> {
             .map_err(CommandError::from)?;
         applying
             .locked()
-            .replay_and_publish(unserved, |_, snapshot| publish(snapshot))
+            .replay_and_publish(unserved, false, |_, snapshot| publish(snapshot))
     }
 }
 
 impl crate::command::Locked<'_> {
     /// [`ZonesHandle::replay_and_publish`] under the lock of the caller, for a publication of the running
-    /// revision that a server which runs already needs once more.
+    /// revision that a server which runs already needs once more. `again`: it needs one, and tries later.
     pub(in crate::command) fn replay_and_publish<E: From<CommandError>>(
         &self,
         unserved: settings::Unserved,
+        again: bool,
         publish: impl FnOnce(Self, Snapshot) -> Result<(), E>,
     ) -> Result<Replayed, E> {
         // The zones that no step below writes for, known before the first one.
@@ -2824,6 +2825,7 @@ impl crate::command::Locked<'_> {
         // Its rows are written here, before the publish.
         let signing =
             self.signing_start(&mut snapshot, &replayed, UnixSeconds::new(self.wall_now()))?;
+        signing.is_read(again)?;
         replayed.stopped.extend(signing.stops.iter().cloned());
         // The seed and the mark of a first start, after the checks and before the publish, so no
         // zone serves before its row. A generation of the start that
@@ -2843,7 +2845,8 @@ impl crate::command::Locked<'_> {
         self.log_spent_at_start(&snapshot.zones);
         self.log_arc_at_start(&snapshot.zones);
         let mut published = Published::default();
-        if waited
+        if again
+            || waited
             || !copies.is_empty()
             || gate.changes_the_publish()
             || signing.changes_the_publish()

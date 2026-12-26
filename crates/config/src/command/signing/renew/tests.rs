@@ -328,6 +328,36 @@ fn a_row_with_no_known_end_is_proven_first() {
     }
 }
 
+/// A version that waits for its row counts in the memory until it serves or goes. Once it serves, the
+/// zone before it counts.
+/// Breaks: the share goes back with the renewal. The zone before is not counted.
+#[test]
+fn a_version_that_waits_for_its_row_is_counted() {
+    for landed in [true, false] {
+        let fixture = Fixture::new();
+        let keys = key_octets(1);
+        let run = Run::of(&fixture, Some(&keys));
+        moved(&run.renew(T0));
+        // The zone with no signature counts while it is kept, and nobody reads it after that.
+        let kept = run.manager.admission.used();
+        run.store(|store| match landed {
+            true => store.fail_next_write_after_commit(),
+            false => store.fail_next_write(),
+        });
+        let renewed = run.renew(T0 + 20 * DAY);
+        assert!(matches!(renewed, Renewed::Waits(_)), "{renewed:?}");
+        let waits = run.manager.admission.used();
+        assert!(waits > kept, "{landed}");
+        assert!(run.settle().is_empty());
+        let after = run.manager.admission.used();
+        match landed {
+            // A signed zone before a signed one with the same records takes the same.
+            true => assert_eq!(after, waits),
+            false => assert_eq!(after, kept),
+        }
+    }
+}
+
 /// Where the row names a version that this server did not write, the zone stops with both serials
 /// and the way out, and the prepared file stays. A later renewal does not go on.
 /// Break: the row counts as the one from before.

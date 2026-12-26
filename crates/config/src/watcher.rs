@@ -538,8 +538,8 @@ impl Reconciler {
                     tracing::info!(
                         command = %id,
                         files = %files_of(&touched, &id),
-                        "an edit waits for the signatures of a zone, or for a change of signed \
-                         zones that has not settled"
+                        "an edit waits for the signatures of a zone, for a change of signed \
+                         zones that has not settled, or for the next start"
                     );
                     continue;
                 }

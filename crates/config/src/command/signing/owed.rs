@@ -547,7 +547,7 @@ impl Locked<'_> {
             }));
         };
         let unserved = self.snapshot_of(revision)?;
-        self.replay_and_publish(unserved, |locked, snapshot| {
+        self.replay_and_publish(unserved, true, |locked, snapshot| {
             // Each of these zones is judged again in `snapshot`, which has the new stops.
             locked.zone_book().lift_stops(is_of_files);
             let flipped = Flipped {
@@ -556,7 +556,8 @@ impl Locked<'_> {
                 replay: GenerationReplay::default(),
                 gate: GenerationGate::default(),
                 moved_serials: Vec::new(),
-                compared: Vec::new(),
+                // The replay gave the set its lists.
+                compared: None,
             };
             locked.serve_generation(flipped, None, now.value());
             Ok::<(), CommandError>(())

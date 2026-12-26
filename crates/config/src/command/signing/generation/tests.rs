@@ -14,6 +14,7 @@ use crate::command::journal::updates::tests::command_in;
 use crate::command::signing::guard::tests::{META, adopted, at as answers, hold, id, word};
 use crate::command::signing::start::tests::state_of;
 use crate::command::tests::{command, replace, roots_of};
+use crate::command::witness::lists::DifferenceLists;
 use crate::command::witness::restore_keys::tests::{Files, key};
 use crate::command::witness::tests::generation::records_at;
 use crate::command::witness::tests::sweeps::clock_that;
@@ -147,6 +148,7 @@ impl Disk {
         };
         let manager = manager
             .with_live(Arc::clone(&live))
+            .with_difference_lists(DifferenceLists::Kept)
             .with_commit(Box::new(commit));
         manager.witness().open_witness(at(10)).unwrap();
         manager.recover(at(10)).unwrap();

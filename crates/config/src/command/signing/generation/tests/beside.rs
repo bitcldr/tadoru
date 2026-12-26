@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use super::turns::outside;
 use super::*;
+use crate::command::hooks::TURN_BEFORE;
 use crate::command::signing::admission::{Asker, Until};
 use crate::command::signing::renew::hooks::BEFORE_SETTLE;
 use crate::command::signing::run::{TurnBudget, hooks as parts};
@@ -293,4 +294,99 @@ fn a_deletion_and_a_list_wait_with_the_zone() {
         let left = watcher.reconcile(at(60)).unwrap();
         assert!(left.is_empty(), "{is_busy}: {left:?}");
     }
+}
+
+/// A pass has an edit of a small signed zone, a deleted zone and an owed list after them. The server
+/// begins to stop before the look of the first command, or the clock allows no signature from then on.
+/// The edit has no row and is no refusal, so no deleted file comes back and the list stays owed. A
+/// later pass, or the next start, takes all of it.
+/// Breaks: such an end counts as a refusal. The next command of the pass is taken.
+#[test]
+fn an_edit_that_ended_before_its_row_waits_with_the_rest() {
+    let source = "[[source]]\nid = \"b\"\npath = \"zz/b.txt\"\n";
+    for is_stop in [true, false] {
+        let (disk, _) = Disk::signed();
+        let server = disk.start(T0);
+        let root = disk.dir.path().join("config");
+        std::fs::create_dir_all(root.join("zz")).unwrap();
+        std::fs::write(root.join("zz/b.txt"), "b.example\n").unwrap();
+        std::fs::write(root.join("blocking.toml"), source).unwrap();
+        let watcher = Reconciler::new(Arc::clone(&server.manager));
+        let pass = watcher.reconcile(at(35)).unwrap();
+        assert!(pass.refused.is_empty(), "{pass:?}");
+
+        std::fs::write(root.join(RECORDS), records_at(APEX, 5, 9)).unwrap();
+        std::fs::remove_dir_all(root.join("zones/lab-test")).unwrap();
+        let latin: &[u8] = b"b.example\n# caf\xe9\n";
+        std::fs::write(root.join("zz/b.txt"), latin).unwrap();
+        let revision = server.live.revision();
+        let hands = Arc::clone(&server.hands);
+        let begins = Box::new(move |locked: crate::command::Locked<'_>| match is_stop {
+            true => locked.admission.stop(),
+            false => hands.wall.store(T0 - 30 * DAY, Ordering::SeqCst),
+        });
+        TURN_BEFORE.with(|hook| *hook.borrow_mut() = Some((0, begins)));
+        let pass = watcher.reconcile(at(40)).unwrap();
+        assert!(
+            pass.refused.is_empty() && pass.restored.is_empty() && pass.applied.is_empty(),
+            "{is_stop}: {pass:?}"
+        );
+        assert_eq!(server.live.revision(), revision, "{is_stop}");
+        assert!(!root.join("zones/lab-test").exists(), "{is_stop}");
+        assert_eq!(std::fs::read(root.join("zz/b.txt")).unwrap(), latin);
+        let state = state_root(&disk.dir);
+        let digest = <sha2::Sha256 as sha2::Digest>::digest(latin).into();
+        let is_owed = match crate::watcher::pending::Record::read(&state) {
+            crate::watcher::pending::Record::Kept(_, owed) => {
+                owed.owes(std::path::Path::new("zz/b.txt"), &digest)
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(is_owed, "{is_stop}");
+
+        let server = match is_stop {
+            true => {
+                drop((watcher, server));
+                disk.start(T0)
+            }
+            false => {
+                server.hands.wall.store(T0, Ordering::SeqCst);
+                server
+            }
+        };
+        let watcher = Reconciler::new(Arc::clone(&server.manager));
+        let pass = watcher.reconcile(at(50)).unwrap();
+        assert!(pass.refused.is_empty(), "{is_stop}: {pass:?}");
+        assert_eq!(server.zone().soa().serial.value(), 5, "{is_stop}");
+        assert!(!server.has_lab() && !root.join("zones/lab-test").exists());
+        let left = watcher.reconcile(at(60)).unwrap();
+        assert!(left.is_empty(), "{is_stop}: {left:?}");
+    }
+}
+
+/// Each ticket is taken. A save whose source is too large for a look under the lock asks for no size
+/// then: it is busy, with no row.
+/// Break: the size needs no ticket.
+#[test]
+fn a_size_takes_a_ticket() {
+    let (disk, serial) = Disk::signed();
+    let server = disk.start(T0);
+    let admission = &server.manager.admission;
+    let none = RunRoom { keeps: 0, works: 0 };
+    let tickets: Vec<_> = (0..8)
+        .map(|_| admission.pass(Asker::Command, None, none, Until::default()))
+        .collect();
+    assert!(tickets.iter().all(Result::is_ok));
+    hooks::set_budget(Some(TurnBudget::of_records(0)));
+    let (_parted, sizes) = count_part("size");
+    let busy = server.edit("edit", 2, 9).unwrap_err();
+    assert!(matches!(busy, CommandError::Busy), "{busy:?}");
+    assert_eq!(sizes.get(), 0);
+    let id = CommandId::new("edit").unwrap();
+    assert!(server.manager.control.get(&id).unwrap().is_none());
+    assert_eq!(server.serves(), Ok(serial));
+    drop(tickets);
+    server.edit("edit", 2, 9).unwrap();
+    assert_eq!(sizes.get(), 1);
+    hooks::clear();
 }

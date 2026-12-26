@@ -60,6 +60,8 @@ pub(in crate::command) struct StartSigning {
     served: Vec<ZoneId>,
     /// Each zone that this rule stopped, with the reason. The set of the start has them.
     pub(in crate::command) stops: Vec<(ZoneId, String)>,
+    /// Why a zone has no version, where only a step of the disk failed that can work later.
+    unread: Option<String>,
 }
 
 impl StartSigning {
@@ -67,6 +69,18 @@ impl StartSigning {
     /// the same revision before, with each signed zone waiting.
     pub(in crate::command) fn changes_the_publish(&self) -> bool {
         !self.served.is_empty() || !self.stops.is_empty()
+    }
+
+    /// Refuse the set where a zone has no version because a step of the disk failed, for a server that
+    /// runs and tries `again`. A start serves such a set, because its other zones have no other one.
+    pub(in crate::command) fn is_read(&self, again: bool) -> Result<(), CommandError> {
+        match self.unread.as_ref().filter(|_| again) {
+            None => Ok(()),
+            Some(problem) => Err(CommandError::Storage(StoreError::Failed {
+                operation: "reading the signed zones to serve them again",
+                problem: problem.clone(),
+            })),
+        }
     }
 }
 
@@ -115,6 +129,8 @@ struct Judged {
     /// The start had no room to read its version. The room of a version that stops after that is
     /// free again, so the zone is judged once more.
     crowded: bool,
+    /// The step of the disk that failed for the zone, where it can work later.
+    unread: Option<String>,
 }
 
 impl Judged {
@@ -136,6 +152,12 @@ impl Judged {
     fn has_no_room(&mut self) {
         self.stopped(NO_ROOM);
         self.crowded = true;
+    }
+
+    /// Keep that the file `which` gave `why`.
+    fn did_not_read(&mut self, which: Which, why: &dyn std::fmt::Display) {
+        let unread = format!("zone {}, file {}: {why}", self.id, which.name());
+        self.unread.get_or_insert(unread);
     }
 
     /// Whether the start changes something for `signed.next`.
@@ -404,7 +426,15 @@ impl Locked<'_> {
                 "the zone is stopped"
             );
         }
-        Ok(StartSigning { served, stops })
+        let unread = judged
+            .iter_mut()
+            .filter(|one| one.version.is_none())
+            .find_map(|one| one.unread.take());
+        Ok(StartSigning {
+            served,
+            stops,
+            unread,
+        })
     }
 
     /// [`Locked::judge_version`] of `zone`, from its source and the running revision. A power cut must
@@ -427,6 +457,7 @@ impl Locked<'_> {
                 synced.map_err(|error| CommandError::Invalid(error).logged().to_string())
             });
             if let Err(error) = synced {
+                one.unread.get_or_insert_with(|| error.clone());
                 one.stopped(&format!(
                     "the pointer to the running generation could not be made durable at the start: \
                      {error}. Make sure that the disk is healthy, then restart the server"
@@ -454,6 +485,7 @@ impl Locked<'_> {
             // Another stop holds the zone, such as a hold.
             left: zone.explicit_stop().is_some(),
             crowded: false,
+            unread: None,
         };
         // The owner of an open change, or of a cleanup, ends it. Until then each file can be its.
         if self.protected().is_changing(apex) {
@@ -534,6 +566,7 @@ impl Locked<'_> {
                     }
                     Read::Unknown(why) => {
                         waits(id, Which::Committed, &why);
+                        judged.did_not_read(Which::Committed, &why);
                         keeps = Some(why);
                     }
                     Read::OtherSource => {}
@@ -544,6 +577,9 @@ impl Locked<'_> {
             Err(error) if error.class() == FailureClass::Damaged => judged.damaged = true,
             Err(error) => {
                 waits(id, Which::Committed, &error);
+                if error.class() == FailureClass::Temporary && !is_no_version(&error) {
+                    judged.did_not_read(Which::Committed, &error);
+                }
                 // The rename refuses by itself to go over a link or a directory, and the version
                 // then serves from memory.
                 keeps = (!is_no_version(&error)).then(|| error.to_string());
@@ -557,6 +593,7 @@ impl Locked<'_> {
                     FailureClass::Damaged => judged.next = Next::Damaged,
                     // No server writes a link or a directory there, so it is no version of the row.
                     FailureClass::Temporary if !is_no_version(&error) => {
+                        judged.did_not_read(Which::Next, &error);
                         judged.stopped(&unread(&error));
                     }
                     FailureClass::Temporary | FailureClass::Foreign => {
@@ -617,7 +654,10 @@ impl Locked<'_> {
             Read::OtherSource if !is_named => judged.next = Next::Goes,
             Read::Damaged => judged.next = Next::Damaged,
             Read::NoRoom => judged.has_no_room(),
-            Read::Unknown(why) => judged.stopped(&unread(&why)),
+            Read::Unknown(why) => {
+                judged.did_not_read(Which::Next, &why);
+                judged.stopped(&unread(&why));
+            }
             Read::OtherSource | Read::Foreign => {}
         }
         judged

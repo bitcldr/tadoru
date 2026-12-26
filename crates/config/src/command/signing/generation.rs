@@ -1200,6 +1200,7 @@ impl Locked<'_> {
             self.owe(id, open);
             flipped
                 .compared
+                .get_or_insert_default()
                 .extend(one.compared.clone().map(|compared| (id.clone(), compared)));
             if !flipped.replay.serves_files_of(id) {
                 moved.push((id.clone(), one.digest));

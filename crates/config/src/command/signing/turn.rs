@@ -1,6 +1,6 @@
 //! What one turn of a change has from the runs before it, and what it asks for.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -29,6 +29,7 @@ pub(crate) struct Turn<'h> {
     hands: RefCell<&'h mut Hands>,
     sizes: RefCell<Vec<SizeInput>>,
     works: RefCell<Vec<Work>>,
+    ended: Cell<bool>,
 }
 
 impl<'h> Turn<'h> {
@@ -37,7 +38,19 @@ impl<'h> Turn<'h> {
             hands: RefCell::new(hands),
             sizes: RefCell::default(),
             works: RefCell::default(),
+            ended: Cell::default(),
         }
+    }
+
+    /// Say that a command ended before its row, for a cause that is not the command: the stop, or a
+    /// clock that allows no signature.
+    pub(in crate::command) fn ends(&self) {
+        self.ended.set(true);
+    }
+
+    /// Whether each later command of a pass waits for another pass.
+    pub(in crate::command) fn holds_the_rest(&self) -> bool {
+        self.ended.get() || self.asks()
     }
 
     pub(in crate::command) fn asks(&self) -> bool {

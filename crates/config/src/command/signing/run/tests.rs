@@ -114,8 +114,8 @@ struct Trial<'a> {
     at_turn: AtTurn<'a>,
     turns: usize,
     /// The runs that began.
-    placed: usize,
-    at_placed: Box<dyn FnMut(usize) + 'a>,
+    runs: usize,
+    at_run: Box<dyn FnMut(usize) + 'a>,
     /// The signatures that a turn can make by itself, or `None` where each run is outside.
     inside: Option<usize>,
     /// Each version that a turn found, whether it fits or not.
@@ -158,13 +158,9 @@ impl Attempt for Trial<'_> {
         Ok(Turned::Needs(needs))
     }
 
-    fn placed(&mut self, _: &ZoneId) -> Result<(), NotRun> {
-        self.placed += 1;
-        (self.at_placed)(self.placed);
-        Ok(())
-    }
-
     fn time(&mut self, _: &RunInput) -> Result<SigningTime, NotRun> {
+        self.runs += 1;
+        (self.at_run)(self.runs);
         Ok(time_of(self.clock))
     }
 
@@ -218,8 +214,8 @@ fn trial(clock: &SharedClock, parts: Vec<Part>) -> Trial<'_> {
         clock,
         at_turn: Box::new(|_, _| ()),
         turns: 0,
-        placed: 0,
-        at_placed: Box::new(|_| ()),
+        runs: 0,
+        at_run: Box::new(|_| ()),
         inside: None,
         seen: Vec::new(),
         until: Until::default(),
@@ -241,7 +237,7 @@ fn a_version_is_made_between_two_turns() {
     let lab = Lab::new();
     let mut one = trial(&clock, vec![Part::new()]);
     let made = lab.run(&mut one).unwrap();
-    assert_eq!((one.turns, one.placed), (2, 1));
+    assert_eq!((one.turns, one.runs), (2, 1));
     let new = version(&made[0]);
     assert!(new.zone.signed().is_some());
     assert_eq!(new.version.digest, new.zone.digest());
@@ -300,7 +296,7 @@ fn each_input_that_moves_makes_the_run_again() {
             }
         });
         let made = lab.run(&mut one).unwrap();
-        assert_eq!((one.placed, one.turns), (runs, runs + 1), "{what}");
+        assert_eq!((one.runs, one.turns), (runs, runs + 1), "{what}");
         assert_eq!(made[0].basis, one.parts[0].input().basis(), "{what}");
     }
 }
@@ -326,10 +322,7 @@ fn a_run_with_no_change_holds_for_the_version_that_it_saw() {
     let mut one = trial(&clock, vec![part.clone()]);
     let same = lab.run(&mut one).unwrap();
     assert!(matches!(same[0].outcome, Outcome::Same));
-    assert_eq!(
-        (same[0].room.as_ref().unwrap().octets(), one.placed),
-        (0, 1)
-    );
+    assert_eq!((same[0].room.as_ref().unwrap().octets(), one.runs), (0, 1));
 
     // An equal version at another address is another one.
     let mut one = trial(&clock, vec![part]);
@@ -339,7 +332,7 @@ fn a_run_with_no_change_holds_for_the_version_that_it_saw() {
         }
     });
     lab.run(&mut one).unwrap();
-    assert_eq!(one.placed, 2);
+    assert_eq!(one.runs, 2);
 }
 
 /// The zone changes in each turn. After three runs the change is refused, and no file is left.
@@ -352,7 +345,7 @@ fn a_zone_that_moves_in_each_run_ends_as_busy() {
     one.at_turn = Box::new(|turn, parts| parts[0].days = 14 + u16::try_from(turn).unwrap());
     let refused = lab.run(&mut one).unwrap_err();
     assert!(matches!(refused, NotRun::NoPass(NoPass::Busy)), "{refused}");
-    assert_eq!((one.placed, one.turns), (3, 4));
+    assert_eq!((one.runs, one.turns), (3, 4));
     assert_eq!(lab.files(), [""; 0]);
 }
 
@@ -373,7 +366,7 @@ fn a_small_version_needs_no_run_outside() {
     let mut one = trial(&clock, vec![Part::new()]);
     one.inside = Some(1_000);
     let made = lab.run(&mut one).unwrap();
-    assert_eq!((one.turns, one.placed), (1, 0));
+    assert_eq!((one.turns, one.runs), (1, 0));
     assert!(matches!(version(&made[0]).file, RunFile::Memory(_)));
     assert!(made[0].room.is_none() && made[0].holds_at(&time_of(&clock)));
     assert_eq!(lab.files(), [""; 0]);
@@ -393,9 +386,9 @@ fn a_run_above_the_limit_of_its_turn_leaves_nothing() {
     let files = std::cell::RefCell::new(Vec::new());
     let mut one = trial(&clock, vec![first, second]);
     one.inside = Some(8);
-    one.at_placed = Box::new(|_| files.borrow_mut().push(lab.files().len()));
+    one.at_run = Box::new(|_| files.borrow_mut().push(lab.files().len()));
     let made = lab.run(&mut one).unwrap();
-    assert_eq!((one.turns, one.placed, made.len()), (2, 2, 2));
+    assert_eq!((one.turns, one.runs, made.len()), (2, 2, 2));
     assert_eq!(*files.borrow(), [0, 1]);
     for run in &made {
         assert!(matches!(version(run).file, RunFile::Staged(_)));
@@ -417,7 +410,7 @@ fn a_run_that_no_longer_fits_gives_its_signatures() {
         }
     });
     let made = lab.run(&mut one).unwrap();
-    assert_eq!((one.turns, one.placed), (3, 2));
+    assert_eq!((one.turns, one.runs), (3, 2));
     let (first, second) = (&one.seen[0], &version(&made[0]).zone);
     let all = shared(first, first);
     assert!(first.signed().is_some());
@@ -439,7 +432,7 @@ fn a_zone_that_did_not_move_keeps_its_version() {
         }
     });
     lab.run(&mut one).unwrap();
-    assert_eq!((one.placed, one.turns), (3, 3));
+    assert_eq!((one.runs, one.turns), (3, 3));
 }
 
 /// Another version fills the memory after the first run. The caller then waits with nothing in its
@@ -479,7 +472,7 @@ fn a_caller_that_waits_for_room_holds_nothing() {
         lab.run(&mut one)
     });
     assert_eq!(ended.unwrap().len(), 2);
-    assert_eq!((one.placed, one.turns), (4, 4));
+    assert_eq!((one.runs, one.turns), (4, 4));
 }
 
 /// The stop of the server ends a run and leaves no file. Break: only the wait asks for the stop.
@@ -490,7 +483,7 @@ fn a_stop_ends_the_runs() {
     let mut other = Part::new();
     other.source = zone(9, "");
     let mut one = trial(&clock, vec![Part::new(), other]);
-    one.at_placed = Box::new(|count| {
+    one.at_run = Box::new(|count| {
         if count == 2 {
             lab.admission.stop();
         }
@@ -500,7 +493,7 @@ fn a_stop_ends_the_runs() {
         matches!(refused, NotRun::NoPass(NoPass::Stopping)),
         "{refused}"
     );
-    assert_eq!((one.placed, one.turns), (2, 1));
+    assert_eq!((one.runs, one.turns), (2, 1));
     assert_eq!(lab.files(), [""; 0]);
 }
 
@@ -541,7 +534,7 @@ fn a_deadline_ends_the_wait_for_the_place() {
     one.until.deadline = Some(Instant::now());
     let refused = lab.run(&mut one).unwrap_err();
     assert!(matches!(refused, NotRun::NoPass(NoPass::Late)), "{refused}");
-    assert_eq!(one.placed, 0);
+    assert_eq!(one.runs, 0);
 }
 
 /// The wait for the applier ends with it, with the deadline and with the stop, while another writer
@@ -628,13 +621,15 @@ fn a_run_ends_with_a_step_and_with_a_signature() {
 
 /// A change that asks for sizes in each turn is refused after three, and one that asks once has the
 /// answer in each later turn.
-struct Asks {
+struct Asks<'a> {
     source: Arc<Zone>,
     asks: usize,
     turns: usize,
+    /// The source of the last question.
+    given: Option<&'a std::sync::Mutex<std::sync::Weak<Zone>>>,
 }
 
-impl Attempt for Asks {
+impl Attempt for Asks<'_> {
     type Done = Sizes;
     type Error = NotRun;
 
@@ -642,6 +637,9 @@ impl Attempt for Asks {
         self.turns += 1;
         // Each turn reads the source again.
         let source = Arc::new(Zone::clone(&self.source));
+        if let Some(given) = self.given {
+            *given.lock().unwrap() = Arc::downgrade(&source);
+        }
         let shape = keys().shape();
         let key = |number: usize| SizeKey {
             source: SourceKey::Files {
@@ -683,6 +681,7 @@ fn a_size_is_asked_once_and_three_times_at_most() {
             source: Arc::clone(&source),
             asks,
             turns: 0,
+            given: None,
         };
         let ended = runner.with_runs(Asker::Command, &mut one);
         if asks == 4 {
@@ -747,6 +746,123 @@ fn a_header_of_another_length_makes_the_file_again() {
         panic!("no file");
     };
     assert!(zone_store::signed_zones::seal(staged, &header).is_ok());
+}
+
+/// A version that needs another header, while the memory is full. It goes for the wait, so the caller
+/// asks for the room of a whole run, and the run after that wait needs no other one.
+/// Break: the wait asks for the room of the file alone.
+#[test]
+fn a_file_that_waits_for_room_asks_for_a_whole_run() {
+    let (_dir, clock) = clock_with(T0, Clock::Synchronized);
+    let lab = Lab::new();
+    let part = Part::new();
+    let mut made = lab.run(&mut trial(&clock, vec![part.clone()])).unwrap();
+    let run = made.pop().unwrap();
+    let header = part.input().header();
+    let filled = std::sync::Mutex::new(None);
+    let mut one = Lost {
+        run: Some((run, header)),
+        part,
+        clock: &clock,
+        fills: Box::new(|| {
+            let version = zone(1, "");
+            drop(
+                lab.admission
+                    .retire(Arc::clone(&version), HUGE, Instant::now()),
+            );
+            *filled.lock().unwrap() = Some(version);
+        }),
+    };
+    let done = std::sync::atomic::AtomicBool::new(false);
+    let (ended, waits) = std::thread::scope(|threads| {
+        // It frees the memory once for each wait.
+        let frees = threads.spawn(|| {
+            let mut waits = 0;
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                if lab.admission.waits_for_room() > 0 && filled.lock().unwrap().take().is_some() {
+                    waits += 1;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            waits
+        });
+        let runner = Runner {
+            admission: &lab.admission,
+            state_root: lab.root.path(),
+            budget: TurnBudget::FULL,
+        };
+        let ended = runner.with_runs(Asker::Command, &mut one);
+        done.store(true, std::sync::atomic::Ordering::SeqCst);
+        (ended, frees.join().unwrap())
+    });
+    assert!(matches!(ended.unwrap().outcome, Outcome::New(_)));
+    assert_eq!(waits, 1);
+}
+
+/// It fills the memory at the end of each turn that asks.
+struct Lost<'a> {
+    run: Option<(MadeRun, Made)>,
+    part: Part,
+    clock: &'a SharedClock,
+    fills: Box<dyn FnMut() + 'a>,
+}
+
+impl Attempt for Lost<'_> {
+    type Done = MadeRun;
+    type Error = NotRun;
+
+    fn turn(&mut self, hands: &mut Hands) -> Result<Turned<MadeRun>, NotRun> {
+        let input = self.part.input();
+        if let Some(run) = hands.take(&input.basis()) {
+            return Ok(Turned::Done(run));
+        }
+        (self.fills)();
+        Ok(Turned::Needs(vec![match self.run.take() {
+            Some((run, made)) => Work::File(Box::new(run), made),
+            None => Work::Version(Box::new(input)),
+        }]))
+    }
+
+    fn time(&mut self, _: &RunInput) -> Result<SigningTime, NotRun> {
+        Ok(time_of(self.clock))
+    }
+}
+
+/// A question for a size waits for room as a run does, and nobody has its source during the wait.
+/// Break: the caller keeps the source.
+#[test]
+fn a_size_waits_for_room_with_no_source() {
+    let lab = Lab::new();
+    let filled = std::sync::Mutex::new(Some(zone(1, "")));
+    let version = filled.lock().unwrap().clone().unwrap();
+    drop(lab.admission.retire(version, HUGE, Instant::now()));
+    let given = std::sync::Mutex::new(std::sync::Weak::<Zone>::new());
+    let mut one = Asks {
+        source: zone(5, ""),
+        asks: 1,
+        turns: 0,
+        given: Some(&given),
+    };
+    let (ended, held) = std::thread::scope(|threads| {
+        let frees = threads.spawn(|| {
+            let end = Instant::now() + Duration::from_secs(10);
+            while lab.admission.waits_for_room() == 0 && Instant::now() < end {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let held = given.lock().unwrap().strong_count();
+            filled.lock().unwrap().take();
+            held
+        });
+        let runner = Runner {
+            admission: &lab.admission,
+            state_root: lab.root.path(),
+            budget: TurnBudget::FULL,
+        };
+        let ended = runner.with_runs(Asker::Command, &mut one);
+        (ended, frees.join().unwrap())
+    });
+    assert!(ended.is_ok());
+    assert_eq!((held, one.turns), (0, 3));
 }
 
 struct Again {

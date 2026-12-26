@@ -85,10 +85,11 @@ impl Locked<'_> {
         // The list of each zone, decided against the zones that serve now, after the
         // stops of the process took the zones that they hold (`command/witness/lists.rs`).
         let mut emptied = witness::lists::EmptiedLists::default();
-        if let Some(listed) = self.with_lists(
-            &snapshot.zones,
-            witness::lists::PublishedAs::Versions(&compared),
-        ) {
+        let listed = compared.and_then(|compared| {
+            let how = witness::lists::PublishedAs::Versions(&compared);
+            self.with_lists(&snapshot.zones, how)
+        });
+        if let Some(listed) = listed {
             snapshot.zones = Arc::new(listed.zones);
             emptied = listed.emptied;
         }

@@ -332,20 +332,22 @@ impl Locked<'_> {
 
         let file = Arc::new(self.write_next(&mut version)?);
         let serve = version.serve(read.row.as_ref(), read.active.map(Revision::value));
-        let work = RowWork {
+        let work = Arc::new(RowWork {
             version: Arc::clone(&version.zone),
             file: Arc::clone(&file),
             base: read.row.clone(),
             source: Arc::clone(zone),
-        };
-        self.commit(&version, serve, work, (clock, newest_inception))?;
+            before: version.before.take().map(|(_, octets)| octets),
+            _room: version.room.take(),
+        });
+        self.commit(&version, serve, &work, (clock, newest_inception))?;
         let serial = version.id.serial;
         let compared = version.compared.take();
         if self.put_in_force(live, set, (&version.zone, &file), compared)? == Filed::Lost {
             return Ok(Some(Renewed::Lost));
         }
-        if let Some(before) = version.before.take() {
-            self.retire(before);
+        if let Some(octets) = work.before {
+            self.retire((Arc::clone(zone), octets));
         }
         tracing::info!(
             zone = id.as_str(),
@@ -604,14 +606,14 @@ impl Locked<'_> {
         &self,
         version: &NewVersion,
         serve: SignedServe,
-        work: RowWork,
+        work: &Arc<RowWork>,
         (clock, newest_inception): (&SharedClock, Option<std::time::SystemTime>),
     ) -> Result<(), End> {
         let id = version.zone.id();
         let active = serve.judged_in.map(Revision::new);
         let now = UnixSeconds::new(self.wall_now());
         // It stands before the write, so no way out of the write loses it.
-        self.owe(id, Some(Open::Row(Arc::new(work))));
+        self.owe(id, Some(Open::Row(Arc::clone(work))));
         let mut wrote = false;
         let since = [version.at];
         let done = self.signing_time(clock, newest_inception, &since, |last| {
@@ -859,6 +861,9 @@ impl Locked<'_> {
             let set = set.map_err(End::Waits)?;
             if self.put_in_force(live, set, (&version, &work.file), None)? == Filed::Lost {
                 return Ok(Opened::Lost);
+            }
+            if let Some(octets) = work.before {
+                self.retire((now, octets));
             }
             tracing::info!(
                 zone = id.as_str(),

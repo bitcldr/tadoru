@@ -7,7 +7,9 @@ use super::*;
 use crate::command::applying::owner::State;
 use crate::command::signing::key_look::tests::disk_fault;
 use crate::command::signing::start::STOP_FILES;
+use crate::command::signing::start::hooks::UNREAD;
 use crate::watcher::Reconciler;
+use zone::Emptied;
 
 /// Leave the change `edit` decided on a disk whose key file does not read, before its pointer or after
 /// it, and start on that disk.
@@ -57,6 +59,8 @@ fn a_change_that_a_start_left_ends_with_a_pass() {
     for is_after in [false, true] {
         let (disk, serial, server) = left_open(is_after);
         server.update("u1", 7).unwrap_err();
+        // The fault of a test goes with its first look.
+        *disk.keys.fault.lock().unwrap() = Some(("current", disk_fault()));
         pass(&server, 40);
         assert_eq!(held(&server), [State::Walking], "{is_after}");
         assert!(server.serves().is_err(), "{is_after}");
@@ -148,25 +152,59 @@ fn a_second_judgment_that_fails_keeps_the_stop() {
     server.update("u2", 5).unwrap();
 }
 
-/// After the second publication no zone has a list of differences, so a secondary with an older serial
-/// takes the whole zone once. The next change begins a list again.
-/// Break: the list of a set that no client had.
+/// A read of the committed file fails right after the end of the change. The bar, the stop and the
+/// owner stay, also where the clients have the running revision already, and the next pass publishes.
+/// Where the file turns out to be damaged, no later pass can do more: the zone gives no answer, and
+/// each other change is taken again.
+/// Breaks: the bar goes though nothing was published. A failed read counts as no version.
+#[test]
+fn a_file_that_does_not_read_after_a_start_keeps_the_bar() {
+    for (is_after, is_damaged) in [(false, false), (true, false), (true, true)] {
+        let case = format!("{is_after}, {is_damaged}");
+        let (disk, serial, server) = left_open(is_after);
+        *disk.keys.fault.lock().unwrap() = None;
+        UNREAD.set(Some(Which::Committed));
+        for offset in [50, 60] {
+            pass(&server, offset);
+            assert!(!disk.is_open(), "{case}");
+            assert_eq!(server.state("edit"), CommandState::Activated, "{case}");
+            assert_eq!(held(&server), [State::Publishing], "{case}");
+            assert!(kept_stop(&server).is_some(), "{case}");
+            assert_eq!(server.serves(), Err(String::from(STOP_FILES)), "{case}");
+            server.update("u1", 7).unwrap_err();
+        }
+        UNREAD.set(None);
+        if is_damaged {
+            std::fs::write(disk.path(Which::Committed), b"no version").unwrap();
+        }
+        pass(&server, 70);
+        assert!(held(&server).is_empty(), "{case}");
+        assert_eq!(kept_stop(&server), None, "{case}");
+        match is_damaged {
+            false => assert!(server.serves().unwrap() > serial, "{case}"),
+            true => assert_ne!(server.serves(), Err(String::from(STOP_FILES)), "{case}"),
+        }
+        assert_eq!(server.serves().is_ok(), !is_damaged, "{case}");
+        server.update("u2", 5).unwrap();
+    }
+}
+
+/// The second publication gives each zone an empty list, as a start does, so a secondary with an
+/// older serial takes the whole zone once. The next change adds the first difference.
+/// Break: the lists are made twice.
 #[test]
 fn a_secondary_takes_the_whole_zone_after_a_change_of_a_start() {
     let (disk, serial, server) = left_open(true);
     *disk.keys.fault.lock().unwrap() = None;
     pass(&server, 50);
-    let from = |serial: u32| {
+    let list = || {
         let zones = server.live.snapshot().zones.clone();
         let zone = zones.iter().find(|zone| *zone.id() == id()).unwrap();
-        let list = zones.differences(zone)?;
-        list.since(dns_proto::Serial::new(serial))
-            .map(|list| list.len())
+        let list = zones.differences(zone).unwrap();
+        (list.len(), list.started())
     };
-    let served = server.serves().unwrap();
-    assert!(served > serial);
-    assert_eq!(from(serial), None);
+    assert!(server.serves().unwrap() > serial);
+    assert_eq!(list(), (0, Emptied::Start));
     server.edit("later", 3, 10).unwrap();
-    assert_eq!(from(served), Some(1));
-    assert_eq!(from(serial), None);
+    assert_eq!(list(), (1, Emptied::Start));
 }

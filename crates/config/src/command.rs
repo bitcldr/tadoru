@@ -186,8 +186,9 @@ pub enum CommandOutcome {
     /// is reached.
     RefusedBefore(CommandId, String),
     /// Not judged: a change of signed zones, of an earlier command of the pass or of this one, is
-    /// not at its end. The ledger holds no answer of this pass, so it is no outcome for a list that
-    /// the pass owes and no refusal of a deletion, and the next pass judges the file again.
+    /// not at its end, the server stops, or the clock allows no signature. The ledger holds no answer
+    /// of this pass, so it is no outcome for a list that the pass owes and no refusal of a deletion,
+    /// and the next pass judges the file again.
     Deferred(CommandId),
 }
 
@@ -1535,8 +1536,9 @@ impl ConfigManager {
     /// the ledger answers again is [`CommandOutcome::RefusedBefore`].
     ///
     /// A command that needs work with no lock is [`CommandOutcome::Deferred`], and `turn` asks for
-    /// that work. Each later command of the pass waits too, with no look at it, so the order of the
-    /// files stays and no deletion among them is refused.
+    /// that work. So is one that the stop or the clock ended before its row. Each later command of the
+    /// pass waits too, with no look at it, so the order of the files stays and no deletion among them
+    /// is refused.
     pub(crate) fn apply_all_with<F, T>(
         &self,
         (held, turn): (signing::turn::Held<'_>, &signing::turn::Turn<'_>),
@@ -1597,22 +1599,25 @@ impl ConfigManager {
             let mut named = None;
             // The gate again for each command, before the try: an earlier one of this pass can have
             // opened a change of signed zones that is not at its end.
-            let applied = match (turn.asks(), tried.generation()) {
+            let applied = match (turn.holds_the_rest(), tried.generation()) {
                 (true, _) => Err(CommandError::Busy),
                 (false, Ok(tried)) => {
                     self.apply_named((tried, turn), command, again, carried, now, &mut named)
                 }
                 (false, Err(shut)) => Err(shut.into()),
             };
-            let deferred = matches!(
-                applied,
-                Err(CommandError::NotSettled { .. } | CommandError::Busy)
-            );
+            if matches!(applied, Err(CommandError::Stopping)) {
+                turn.ends();
+            }
+            // A stop and a clock that allows no signature say nothing of the edit.
+            let deferred = match &applied {
+                Ok(_) => false,
+                Err(CommandError::NotSettled { .. } | CommandError::Busy) => true,
+                Err(_) => turn.holds_the_rest(),
+            };
             outcomes.push(match applied {
                 Ok(applied) => CommandOutcome::Applied(applied),
-                Err(CommandError::NotSettled { .. } | CommandError::Busy) => {
-                    CommandOutcome::Deferred(id)
-                }
+                Err(_) if deferred => CommandOutcome::Deferred(id),
                 Err(CommandError::AlreadyApplied(_)) => CommandOutcome::Unchanged(id),
                 Err(CommandError::AlreadyFailed {
                     id: recorded,
@@ -2675,7 +2680,7 @@ impl crate::command::Locked<'_> {
                 replay,
                 moved_serials,
                 gate,
-                compared: Vec::new(),
+                compared: Some(Vec::new()),
             };
             let now = UnixSeconds::new(now);
             let ended = self.decide_change(&command.id, plan, (flipped, lines), now);
@@ -2723,7 +2728,7 @@ impl crate::command::Locked<'_> {
             replay,
             moved_serials,
             gate,
-            compared: Vec::new(),
+            compared: Some(Vec::new()),
         })))
     }
 
@@ -2770,7 +2775,12 @@ impl crate::command::Locked<'_> {
             Ok(judged) => {
                 if self.refuse_kind(&command.payload, &judged.changing).is_ok() {
                     let (changing, snapshot) = (&judged.changing, &judged.snapshot);
-                    self.look_for_versions(&attempt.id, changing, snapshot, current, turn)?;
+                    let looked =
+                        self.look_for_versions(&attempt.id, changing, snapshot, current, turn);
+                    if let Err(error) = looked {
+                        turn.ends();
+                        return Err(error);
+                    }
                 }
             }
         }
@@ -4157,8 +4167,9 @@ struct Flipped {
     gate: witness::GenerationGate,
     /// What [`Applied::moved_serials`] gives.
     moved_serials: Vec<MovedSerial>,
-    /// The difference of each new signed version from the zone that it replaces.
-    compared: Vec<(zone::ZoneId, zone::Compared)>,
+    /// The difference of each new signed version from the zone that it replaces, or `None` where
+    /// `snapshot` has the lists of its zones already.
+    compared: Option<Vec<(zone::ZoneId, zone::Compared)>>,
 }
 
 /// How the steps of a save up to its flip ended.

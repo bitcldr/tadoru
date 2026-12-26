@@ -11,6 +11,7 @@ use crate::command::journal::updates::Replayed;
 use state::WitnessRow;
 use zone::{Zone, ZoneId};
 
+use super::admission::Room;
 use super::version::NamedFile;
 
 /// The most zones whose row can wait. Each one keeps a whole version in memory.
@@ -36,6 +37,10 @@ pub(super) struct RowWork {
     pub(super) base: Option<WitnessRow>,
     /// The zone that it was made from, as the set of the clients held it.
     pub(super) source: Arc<Zone>,
+    /// The octets of the zone before, after a large run.
+    pub(super) before: Option<usize>,
+    /// The share of the version in the memory, which goes back with this work.
+    pub(super) _room: Option<Room>,
 }
 
 impl RowWork {

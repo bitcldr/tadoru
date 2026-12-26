@@ -263,7 +263,7 @@ fn a_pass_waits_for_the_run_of_its_zone() {
     let (disk, serial) = Disk::signed();
     let server = disk.start(T0);
     let root = disk.dir.path().join("config");
-    std::fs::write(root.join("server.toml"), "[resolver]\nmax_retries = 5\n").unwrap();
+    std::fs::write(root.join("server.toml"), "max_retries = 5\n").unwrap();
     std::fs::write(root.join(RECORDS), records_at(APEX, 2, 9)).unwrap();
     let lab = "zones/lab-test/zone.toml";
     std::fs::write(root.join(lab), format!("{LAB}# a note\n")).unwrap();
@@ -292,7 +292,7 @@ fn an_edit_that_got_no_run_waits_in_its_file() {
     let text = records_at(APEX, 50, 9);
     std::fs::write(root.join(RECORDS), &text).unwrap();
     let (hooked, runs) = outside(|manager, run| {
-        let set = format!("[resolver]\nmax_retries = {run}\n");
+        let set = format!("max_retries = {run}\n");
         let zone = format!("{PLAIN}# {run}\n[signing]\nenabled = true\nsignature_days = 14\n");
         let both = Payload::Batch(vec![replace("server.toml", &set), replace(META, &zone)]);
         manager

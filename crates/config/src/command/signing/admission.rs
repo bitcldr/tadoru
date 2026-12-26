@@ -545,6 +545,18 @@ impl Admission {
         (gone, next)
     }
 
+    /// How many callers wait for room.
+    #[cfg(test)]
+    pub(in crate::command) fn waits_for_room(&self) -> usize {
+        self.0.state().queue.len()
+    }
+
+    /// The octets that are taken.
+    #[cfg(test)]
+    pub(in crate::command) fn used(&self) -> u128 {
+        self.0.state().used
+    }
+
     /// How many passes wait for the place.
     #[cfg(test)]
     pub(in crate::command) fn waits_for_place(&self) -> usize {

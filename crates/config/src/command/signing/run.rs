@@ -397,15 +397,6 @@ pub(super) enum Work {
     File(Box<MadeRun>, Made),
 }
 
-impl Work {
-    fn zone(&self) -> &ZoneId {
-        match self {
-            Self::Version(input) => input.source.id(),
-            Self::File(run, _) => &run.zone,
-        }
-    }
-}
-
 /// How a turn ended.
 pub(super) enum Turned<T> {
     Done(T),
@@ -591,12 +582,6 @@ pub(super) trait Attempt {
     /// version and no file: those are in `hands`.
     fn turn(&mut self, hands: &mut Hands) -> Result<Turned<Self::Done>, Self::Error>;
 
-    /// The run for `zone` has its place and did not begin. No lock is held, and this can take the
-    /// applier for a moment. After an error the run does not begin.
-    fn placed(&mut self, _zone: &ZoneId) -> Result<(), Self::Error> {
-        Ok(())
-    }
-
     /// The time for the signatures of `input`, right before its run.
     fn time(&mut self, input: &RunInput) -> Result<SigningTime, Self::Error>;
 
@@ -634,12 +619,24 @@ impl Runner<'_> {
     ) -> Result<A::Done, A::Error> {
         let mut hands = Hands::with(self.budget);
         let mut held = Held::Ticket(None);
-        let (mut sizes, mut runs, mut waits) = (0, 0, 0);
+        let (mut sizes, mut size_waits, mut runs, mut waits) = (0, 0, 0, 0);
         loop {
             hands.budget = self.budget;
             let works = match attempt.turn(&mut hands)? {
                 Turned::Done(done) => return Ok(done),
                 Turned::Sizes(asked) => {
+                    let wants = room_of_sizes(&asked);
+                    let pass = match self.pass_now(asker, held, wants) {
+                        Ok(pass) => pass,
+                        Err(ticket) => {
+                            again(&mut size_waits)?;
+                            // The next turn builds its sources again.
+                            drop(asked);
+                            held =
+                                Held::Pass(self.waits(asker, ticket, wants, attempt, &mut hands)?);
+                            continue;
+                        }
+                    };
                     again(&mut sizes)?;
                     for SizeInput { key, source } in asked {
                         self.goes_on()?;
@@ -648,6 +645,7 @@ impl Runner<'_> {
                         let answer = Sizes::of(&source, &key.shape, key.denial);
                         hands.sizes.push((key, answer));
                     }
+                    held = Held::Ticket(Some(pass.into_ticket()));
                     continue;
                 }
                 Turned::Needs(works) => works,
@@ -657,13 +655,11 @@ impl Runner<'_> {
                 Ok(pass) => pass,
                 Err(ticket) => {
                     again(&mut waits)?;
-                    // The next turn needs all of its versions again.
+                    // The next turn needs all of its versions again, with those that the works have.
                     let made = hands.made.iter().map(|run| run.wants);
-                    let wants = together(made.chain([wants]));
+                    let wants = together(made.chain(works.iter().map(Work::wants_anew)));
                     drop(works);
-                    hands.made.clear();
-                    let pass = self.admission.pass(asker, ticket, wants, attempt.until());
-                    held = Held::Pass(pass.map_err(NotRun::from)?);
+                    held = Held::Pass(self.waits(asker, ticket, wants, attempt, &mut hands)?);
                     continue;
                 }
             };
@@ -671,6 +667,21 @@ impl Runner<'_> {
             let ticket = self.run_all(attempt, &mut hands, pass, works)?;
             held = Held::Ticket(Some(ticket));
         }
+    }
+
+    /// Wait for a pass with the room of `wants`. Each version of `hands` goes first, so the caller
+    /// waits with nothing.
+    fn waits<A: Attempt>(
+        &self,
+        asker: Asker,
+        ticket: Option<Ticket>,
+        wants: RunRoom,
+        attempt: &A,
+        hands: &mut Hands,
+    ) -> Result<Pass, NotRun> {
+        hands.made.clear();
+        let pass = self.admission.pass(asker, ticket, wants, attempt.until());
+        pass.map_err(NotRun::from)
     }
 
     /// The pass of the caller where it covers `wants`, or one with no wait. Else the ticket alone.
@@ -694,7 +705,6 @@ impl Runner<'_> {
     ) -> Result<Ticket, A::Error> {
         for work in works {
             let place = pass.place(attempt.until()).map_err(NotRun::from)?;
-            attempt.placed(work.zone())?;
             self.goes_on()?;
             match work {
                 Work::Version(input) => {
@@ -835,6 +845,32 @@ impl Work {
                 works: run.wants.works,
             },
         }
+    }
+
+    /// The same where a version that the work has goes and is made again.
+    fn wants_anew(&self) -> RunRoom {
+        match self {
+            Self::Version(input) => input.room(),
+            Self::File(run, _) => run.wants,
+        }
+    }
+}
+
+/// What a record of a source takes while its size is asked: the record itself, which no set of the
+/// clients has yet, and its forms for the digest. The size is not known, so this counts too much.
+const SIZED: usize = 2_048;
+
+/// The memory of the sources of `asked` and of the work over them.
+fn room_of_sizes(asked: &[SizeInput]) -> RunRoom {
+    let of = |input: &SizeInput| {
+        let held = input.source.holding();
+        let records = held.records.max(input.source.names());
+        let parts = held.parts.saturating_mul(2);
+        records.saturating_mul(SIZED).saturating_add(parts)
+    };
+    RunRoom {
+        keeps: 0,
+        works: asked.iter().map(of).fold(0, usize::saturating_add),
     }
 }
 
