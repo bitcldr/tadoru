@@ -69,6 +69,7 @@ mod tokens;
 mod vocabulary;
 #[path = "routes/zones.rs"]
 mod zones;
+pub(crate) use login::ready;
 use queries::NOTHING_TO_AGGREGATE;
 use zones::AddZones;
 
@@ -83,7 +84,7 @@ pub use accounts::{
 pub use blocking_sources::{
     Accepting, LastAttempt, Serving, SourceCounts, SourceReport, UnreachedKind, UnreadCounts,
 };
-pub(crate) use blocking_sources::{Sees, last_attempt_of, report_of};
+pub(crate) use blocking_sources::{Sees, accept_ended, last_attempt_of, report_of};
 pub use blocking_state::{BlockingState, SetBlockingState};
 use files::still_carried;
 pub use files::{ClientGroup, ClientPolicy, ClientRow, settings_payload};

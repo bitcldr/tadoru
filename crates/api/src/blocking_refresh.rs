@@ -4,6 +4,9 @@
 //! sweep in the middle of it. The run itself is `blocklist_sources::Refresher::all`. This module
 //! asks for it, bounds the wait, and turns what it did into an answer.
 
+use std::sync::Arc;
+
+use crate::acts::{self, Ended, What};
 use crate::guard::Needs;
 use axum::Json;
 use axum::extract::State;
@@ -112,9 +115,26 @@ pub(crate) async fn refresh_all(
         "an operator asked for every blocklist source to be read now"
     );
 
+    let begun = match acts::begin(&state, &caller.acting, What::RefreshLists).await {
+        Ok(begun) => begun,
+        Err(problem) => return problem.into_response(),
+    };
+    let run = begun.run(
+        {
+            let refresher = Arc::clone(refresher);
+            async move { refresher.all().await }
+        },
+        |ran| match ran {
+            RefreshedAll::Ran(_) => Ended::Done,
+            RefreshedAll::Busy => Ended::Failed("pass-running"),
+            // It panicked, and the sources before that one can be read.
+            RefreshedAll::Failed => Ended::Unknown,
+        },
+    );
+
     // Bounded for the reason the refresh of one source is: the layer above cuts the request at
     // thirty seconds with an empty body. Past the bound the run carries on in its own task.
-    let Ok(ran) = tokio::time::timeout(WRITE_TIMEOUT, refresher.all()).await else {
+    let Ok(ran) = tokio::time::timeout(WRITE_TIMEOUT, run).await else {
         return Problem::new(
             StatusCode::ACCEPTED,
             "pass-running",
@@ -124,7 +144,7 @@ pub(crate) async fn refresh_all(
         )
         .into_response();
     };
-    let sources = match ran {
+    let sources = match ran.unwrap_or(RefreshedAll::Failed) {
         RefreshedAll::Ran(sources) => sources,
         RefreshedAll::Busy => {
             return Problem::new(
@@ -210,7 +230,7 @@ fn answered(
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
     use tadoru_core::UnixSeconds;
 
@@ -257,7 +277,7 @@ mod tests {
 
     /// The state of a running server whose blocklists a real `Refresher` keeps, with the guard of
     /// its passes.
-    fn refreshing(
+    pub(crate) fn refreshing(
         state: &mut ApiState,
         manager: &config::ConfigManager,
     ) -> Arc<blocklist_sources::Passing> {

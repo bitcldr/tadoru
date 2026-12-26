@@ -214,6 +214,7 @@ pub(crate) async fn serve_app(
     stop: impl std::future::Future<Output = ()>,
     limits: Limits,
 ) -> io::Result<()> {
+    crate::routes::ready();
     let exempt: Exempt = Arc::new(exempt);
     let listener = tokio::net::TcpListener::from_std(bound.listener)?;
     let places = Arc::new(tokio::sync::Semaphore::new(limits.connections));

@@ -1795,8 +1795,10 @@ impl Attempts {
     /// A failed login at `account`, its id and its stored name, or at a name with no account, in
     /// the count of each account over every address. The caller settles its reservation first, so
     /// the two locks are never held together.
-    pub(crate) fn account_failed(&self, account: Option<(&str, &str)>) {
-        self.accounts.failed(account, Instant::now());
+    ///
+    /// [`login_failed`] calls it, and writes the row of the alarm that this gives.
+    pub(crate) fn account_failed(&self, account: Option<(&str, &str)>) -> Option<u32> {
+        self.accounts.failed(account, Instant::now())
     }
 
     /// A failed login at `typed`, a name that no account has, in the count of that name, which
@@ -1936,6 +1938,37 @@ fn too_many(class: Class, detail: String) -> Problem {
         detail,
     )
     .counted(crate::telemetry::Counted::Refused(class))
+}
+
+/// The longest pause before the row of an alarm.
+const ALARM_SPREAD: std::time::Duration = match cfg!(test) {
+    true => std::time::Duration::from_millis(50),
+    false => std::time::Duration::from_secs(60),
+};
+
+/// Count a failed login at `account`, its id and its stored name, or at a name with no account.
+/// The failure that raises the alarm of an account writes its row in the audit, in a task of its
+/// own, after a random pause of up to [`ALARM_SPREAD`]: a login reads the accounts through the
+/// connection that the write takes, so a write at once could tell by the time of the next login that
+/// the account is real. The line and the metric of the alarm come also where the row cannot be
+/// written.
+pub(crate) fn login_failed(state: &ApiState, account: Option<(&str, &str)>) {
+    let Some(failures) = state.attempts.account_failed(account) else {
+        return;
+    };
+    let Some((id, _)) = account else { return };
+    let (store, id) = (std::sync::Arc::clone(&state.auth), id.to_owned());
+    let now = UnixSeconds::new(crate::routes::now_seconds());
+    tokio::spawn(async move {
+        tokio::time::sleep(tadoru_core::retry::Draw::random().part_of(ALARM_SPREAD)).await;
+        let wrote = crate::acts::tried(move || store.login_guessed(&id, failures, now).map(drop));
+        if let Err(error) = wrote.await {
+            tracing::error!(
+                error,
+                "the audit has no row of the guessed logins at an account"
+            );
+        }
+    });
 }
 
 /// The answer to a login of an account past its count of an hour, from a prefix that did not log

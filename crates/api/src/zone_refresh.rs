@@ -17,6 +17,7 @@
 //! operator here too, for the server's own uid and root, and a credential that arrives wins over
 //! it.
 
+use crate::acts::{self, Ended, What};
 use crate::guard::Needs;
 use std::time::{Duration, SystemTime};
 use tadoru_core::rights::Level;
@@ -276,6 +277,7 @@ async fn refreshed_by(
         full,
         "an operator asked for a refresh of a zone now"
     );
+    let begun = acts::begin(state, &caller.acting, What::RefreshZone(id.clone())).await?;
     let asked = match (kind, &state.stub_refresh, &state.secondary_refresh) {
         (Refreshed::Stub, Some(refresh), _) => {
             asked(&refresh.asks, id.clone(), false, (None, apex)).await
@@ -284,8 +286,20 @@ async fn refreshed_by(
             refresh.ask(id.clone(), full, (root, apex)).await
         }
         _ => Err(Unanswered::NotRunning),
-    }
-    .map_err(|unanswered| kind.unanswered(unanswered))?;
+    };
+    // The row says whether the task took the ask, and an ask that changes nothing did nothing. How the
+    // transfer went is with the zone.
+    begun
+        .end(match &asked {
+            Ok(zone::RefreshAsked::NotFollowed) => Ended::Failed("zone-pending"),
+            Ok(zone::RefreshAsked::Running { .. }) => Ended::Failed("refresh-running"),
+            Ok(zone::RefreshAsked::InsideFloor { .. }) => Ended::Failed("refreshed-lately"),
+            Ok(zone::RefreshAsked::Started { .. } | zone::RefreshAsked::Waiting) => Ended::Done,
+            Err(Unanswered::NotRunning) => Ended::Failed("refresh-not-running"),
+            Err(Unanswered::Busy) => Ended::Failed("refresh-busy"),
+        })
+        .await;
+    let asked = asked.map_err(|unanswered| kind.unanswered(unanswered))?;
     let (started, running, next) = match asked {
         zone::RefreshAsked::Started { next_refresh_at } => (true, true, Some(next_refresh_at)),
         zone::RefreshAsked::Running { next_refresh_at } => (false, true, Some(next_refresh_at)),

@@ -914,6 +914,7 @@ fn production() -> Vec<(std::path::PathBuf, String)> {
                 // A module of tests ends the file that holds it.
                 let ends = [
                     "\nmod tests {",
+                    "\npub(crate) mod tests {",
                     "\nmod testing {",
                     "\npub(crate) mod testing {",
                 ]

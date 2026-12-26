@@ -1578,7 +1578,7 @@ another admin made in between. The guard reads a body of at most 16 KiB and drop
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-refused`: a running source does not open its file with no password, or cannot serve with none, and the value stays |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another change of a secret is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-unwritten`: the value of before stands. `secret-uncertain`: the clear is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`). |
 
 ```bash
 curl -s -X DELETE --unix-socket $S -H "$A" \
@@ -1617,7 +1617,7 @@ made in between.
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | `invalid-secret`: the value is empty or holds a NUL or a line break. `secret-refused`: the file of a running source does not open with it, or the source cannot serve with it, or the kind of the running proxy cannot carry it (more than 255 bytes for SOCKS5, or a control character for HTTP Basic), and the value of before stays |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another change of a secret is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `secret-unwritten`: the value of before stands. `secret-uncertain`: the change is in place and a crash can still lose it, or whether it took is not known. `unavailable`: nothing answers the routes of the secrets. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`). |
 
 ```bash
 curl -s -X PUT --unix-socket $S -H "$A" \
@@ -1701,7 +1701,7 @@ session sent on the socket is judged by its role.
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | `unreadable-body`: the body is not one object, names a member twice, names a member other than `replace` and `pin`, holds a `replace` that is not a boolean, holds a `pin` that is not a pin or `null`, or holds a `pin` without `"replace": true`. The problem holds nothing of the body |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | `busy`: another make runs. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `transfer-identity-busy`: a backup or another change held the store until the deadline of this request, or the server could not start the make before then, so no change of the identity started, with `Retry-After: 5`. `transfer-identity-unopened`: the store did not open. `transfer-identity-unwritten`: the change did not take, and the identity of before stands. `transfer-identity-uncertain`: whether the change took is not known, or the make did not answer within 20 seconds, or within the 35 seconds of the request: read `GET` and compare the pin before a replace. `unavailable`: nothing answers the route. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `transfer-identity-busy`: a backup or another change held the store until the deadline of this request, or the server could not start the make before then, so no change of the identity started, with `Retry-After: 5`. `transfer-identity-unopened`: the store did not open. `transfer-identity-unwritten`: the change did not take, and the identity of before stands. `transfer-identity-uncertain`: whether the change took is not known, or the make did not answer within 20 seconds, or within the 35 seconds of the request: read `GET` and compare the pin before a replace. `unavailable`: nothing answers the route. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -2133,7 +2133,7 @@ tsig-key-exists`, with no secret.
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | `tsig-key-name`, `tsig-algorithm`, `tsig-secret` or `tsig-keys-full`, with `setting` where a member caused it. A problem names the rule, never the value |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another change of a TSIG key is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: whether the key is in place is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: whether the key is in place is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -2173,7 +2173,7 @@ Remove a TSIG key, by its name in any case. A key that the revision in force nam
 | 409 | [`TsigKeyInUse`](#schema-tsigkeyinuse) as `application/problem+json` | `tsig-key-in-use`: the revision in force names the key, at each setting of `used_by`, whether the server holds a key of the name or not |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another change of a TSIG key is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: the key is gone and a crash can still bring it back, or whether it is gone is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | `tsig-keys-unreadable`: the key file does not read. `tsig-keys-unwritten`: the keys of before stand. `tsig-keys-uncertain`: the key is gone and a crash can still bring it back, or whether it is gone is not known. `unavailable`: nothing answers the routes of the keys. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`). |
 
 ```bash
 curl -s -X DELETE --unix-socket $S -H "$A" \
@@ -2324,7 +2324,7 @@ Role: `operator` or `admin`, or the server's own uid or root on the socket.
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | The write of aging.clock failed (`clock-unwritten`), so the clock still holds until a resume. The detail says where it failed, such as a sync of the directory of the state root that the mount refuses. Or a panic broke the clock (`clock-broken`), which holds until a restart. Or reading the credential failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The clocks of the host gave no coherent reading (`clock-unsampled`), with `Retry-After: 1`, or the zone clock does not run (`clock-off`), such as while the server stops. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The clocks of the host gave no coherent reading (`clock-unsampled`), with `Retry-After: 1`, or the zone clock does not run (`clock-off`), such as while the server stops. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -3278,7 +3278,7 @@ A stub zone and the local root need the right on `zones`.
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | A body without the JSON content type |
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body holds a key other than `full`, `full` is not `true` or `false`, or the body is not a JSON object (`unreadable-body`) |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The zones are not published yet. Or no refresh task runs (`refresh-not-running`). Or the queue of asks is full, or the task did not answer within 2 seconds (`refresh-busy`): nothing started, so ask again. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -4506,7 +4506,7 @@ Role: `operator` or `admin`.
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | The writer of the query log did not take the request within 20 seconds, as a backup holds the log (`busy`), with `Retry-After: 1`. Nothing was cleared. Or too many failed attempts with this credential: a fixed window per credential, and the answer says how long to wait. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the query log failed |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running, or its writes stopped before it took the request (`unavailable`): nothing was cleared. Or it is still starting (`query-log-starting`), it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`), or the request has an answer that is not known yet (`still-clearing`). `privacy-not-read` cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. `still-clearing` comes where 64 requests already wait, with `Retry-After: 1`, and where the job of the request did not end within 20 seconds, or the writer was still writing the request into its job, or the writes stopped while it did: the detail names the job, and a read of `/api/queries` says whether the column is clear. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The query log is not running, or its writes stopped before it took the request (`unavailable`): nothing was cleared. Or it is still starting (`query-log-starting`), it has not read the privacy settings yet, which a redaction of `client` needs (`privacy-not-read`), or the request has an answer that is not known yet (`still-clearing`). `privacy-not-read` cleared nothing and recorded nothing. A running server reads the settings before it serves the API, so it does not send this answer: it is a guard. `still-clearing` comes where 64 requests already wait, with `Retry-After: 1`, and where the job of the request did not end within 20 seconds, or the writer was still writing the request into its job, or the writes stopped while it did: the detail names the job, and a read of `/api/queries` says whether the column is clear. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`). |
 | 507 | [`Problem`](#schema-problem) as `application/problem+json` | The query log has no room for the job of a redaction (`no-room`). Nothing was cleared |
 
 ```bash
@@ -4880,7 +4880,8 @@ Runtime state rather than configuration: nothing replays it and nothing replicat
 second flush of one name leaves what the first left. So it takes no `If-Match` and no
 `Idempotency-Key`. Each name above the one flushed also loses what answers it from above: a
 denial of a whole name, a DNAME, and the closest zone cut unless that is the root's. The answer
-counts what went. The record of a flush is a log line with the caller and the counts.
+counts what went. The audit has a row for each flush, which never holds the
+name, and the log has a line with the counts.
 
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
@@ -4900,7 +4901,7 @@ counts what went. The record of a flush is a log line with the caller and the co
 | 422 | [`Problem`](#schema-problem) as `application/problem+json` | An unknown field, `name` and `all` together, neither, `all: false`, `below` with `all`, or a bad `name` |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Another flush is running. The answer carries `Retry-After: 1`. Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | The memory is flushed, and the snapshot on disk can still hold what went, so the next start can load it again |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing answers cache requests, or the flush outlasted the wait and its outcome is unknown. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -5177,7 +5178,7 @@ command line asks for it.
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/problem+json` | A pass inside the run panicked (`pass-failed`). The sources before it keep what their passes did |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to refresh (`blocking-not-running`). Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -5338,7 +5339,7 @@ about bytes stay: they are what this machine can hold and read back.
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/json` | The pass ended without an answer |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to accept. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \
@@ -5540,7 +5541,7 @@ The answer is the row this source has afterwards, which is the same shape `GET
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential, or too many attempts at once: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 500 | [`Problem`](#schema-problem) as `application/json` | The pass ended without an answer |
-| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Nothing keeps the lists current, so there is nothing to refresh. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The audit could not take the row of this act, so nothing ran and nothing changed (`audit-unavailable`). |
 
 ```bash
 curl -s -X POST --unix-socket $S -H "$A" \

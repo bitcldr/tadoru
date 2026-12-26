@@ -358,6 +358,9 @@ again within the hour. It counts against the limits of its address in the table 
 password does. If you need to log in from a new address while somebody guesses, log in on the socket, or
 from an address that logged in before.
 
+When an account reaches the 100, the audit gets one row `login-guessed` for it, and no other in the
+next hour. A single failed login has no row, because a stranger can send thousands.
+
 At 100 in an hour, the server also writes one line at `WARN`, `the failed logins at one account
 reached the threshold of an hour, from every address together`, with the name of the account, and
 adds one to `dns_api_accounts_guessed_total`. It writes no other such line for that account in the

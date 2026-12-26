@@ -6,6 +6,7 @@
 //! the guard of the role, [`role`], reads it on every route.
 
 use axum::http::Method;
+use state::ActAction;
 
 use tadoru_core::rights::{Level, Section};
 
@@ -309,6 +310,24 @@ pub struct Route {
     /// reads the body into one buffer of that room that never grows, and hands it on wiped at the
     /// drop of its last handle.
     pub wiped: bool,
+    /// Where the audit has a row of what the route does.
+    pub ledger: Ledger,
+}
+
+/// The ledger that holds what a route changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ledger {
+    /// None, and why.
+    None(&'static str),
+    /// The commands of the configuration and of the zones.
+    Commands,
+    /// The changes of the accounts, in the transaction of each.
+    Accounts,
+    /// The logins and the logouts, in the transaction of each.
+    Sessions,
+    /// The acts that are no command, with the action of the route. A switch that goes both ways
+    /// names one of the two.
+    Acts(ActAction),
 }
 
 /// The most body of a change of the configuration: a file of text, or an object of settings.
@@ -348,6 +367,7 @@ const fn read(path: &'static str, needs: Needs, socket: bool) -> Route {
         socket_alone: false,
         body: 0,
         wiped: false,
+        ledger: Ledger::None("a read"),
     }
 }
 
@@ -361,6 +381,7 @@ const fn socket_read(path: &'static str, needs: Needs) -> Route {
         socket_alone: true,
         body: 0,
         wiped: false,
+        ledger: Ledger::None("a read"),
     }
 }
 
@@ -370,6 +391,7 @@ const fn change(
     needs: Needs,
     socket: bool,
     body: usize,
+    ledger: Ledger,
 ) -> Route {
     Route {
         method,
@@ -379,6 +401,7 @@ const fn change(
         socket_alone: false,
         body,
         wiped: false,
+        ledger,
     }
 }
 
@@ -389,6 +412,7 @@ const fn secret_change(
     needs: Needs,
     socket: bool,
     body: usize,
+    ledger: Ledger,
 ) -> Route {
     Route {
         method,
@@ -398,6 +422,7 @@ const fn secret_change(
         socket_alone: false,
         body,
         wiped: true,
+        ledger,
     }
 }
 
@@ -408,8 +433,22 @@ pub const ROUTES: &[Route] = &[
     read("/api/health", Needs::Open, false),
     read("/api/openapi.json", Needs::Open, false),
     read("/api/setup", Needs::Open, false),
-    change(Method::POST, "/api/setup", Needs::Open, false, SMALL_BODY),
-    change(Method::POST, "/api/session", Needs::Open, false, SMALL_BODY),
+    change(
+        Method::POST,
+        "/api/setup",
+        Needs::Open,
+        false,
+        SMALL_BODY,
+        Ledger::Accounts,
+    ),
+    change(
+        Method::POST,
+        "/api/session",
+        Needs::Open,
+        false,
+        SMALL_BODY,
+        Ledger::Sessions,
+    ),
     // The reads.
     read("/api/server", Needs::view(Section::Resolver), true),
     read("/api/node", Needs::view(Section::Node), true),
@@ -500,6 +539,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Resolver),
         true,
         SETTINGS_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::PUT,
@@ -507,6 +547,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Resolver),
         true,
         SETTINGS_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::PATCH,
@@ -514,6 +555,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Node),
         true,
         SETTINGS_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::PUT,
@@ -521,6 +563,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Node),
         true,
         SETTINGS_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::PATCH,
@@ -528,6 +571,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Blocking),
         true,
         LISTS_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::PUT,
@@ -535,6 +579,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Blocking),
         true,
         LISTS_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::PATCH,
@@ -542,6 +587,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Clients),
         true,
         LISTS_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::PUT,
@@ -549,6 +595,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Clients),
         true,
         LISTS_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::POST,
@@ -556,6 +603,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Resolver),
         true,
         SETTINGS_BODY,
+        Ledger::None("a dry run, which changes nothing"),
     ),
     change(
         Method::POST,
@@ -563,6 +611,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Node),
         true,
         SETTINGS_BODY,
+        Ledger::None("a dry run, which changes nothing"),
     ),
     change(
         Method::POST,
@@ -570,6 +619,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Blocking),
         true,
         LISTS_BODY,
+        Ledger::None("a dry run, which changes nothing"),
     ),
     change(
         Method::POST,
@@ -577,6 +627,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Clients),
         true,
         LISTS_BODY,
+        Ledger::None("a dry run, which changes nothing"),
     ),
     change(
         Method::POST,
@@ -584,6 +635,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::History),
         true,
         SMALL_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::POST,
@@ -591,6 +643,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Blocking),
         true,
         SMALL_BODY,
+        Ledger::Acts(ActAction::ListRefresh),
     ),
     change(
         Method::POST,
@@ -598,6 +651,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Blocking),
         true,
         SMALL_BODY,
+        Ledger::Acts(ActAction::ListAccept),
     ),
     // Not on the socket's word: no command of the command line asks for it.
     change(
@@ -606,6 +660,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Blocking),
         false,
         SMALL_BODY,
+        Ledger::Acts(ActAction::ListRefresh),
     ),
     change(
         Method::PUT,
@@ -613,6 +668,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Blocking),
         true,
         SMALL_BODY,
+        Ledger::Acts(ActAction::BlockingOff),
     ),
     // No socket: no command of the command line uploads a list.
     change(
@@ -621,6 +677,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Blocking),
         false,
         crate::list_upload::route::UPLOAD_BODY,
+        Ledger::Commands,
     ),
     // The socket: `tadoru blocklist import` sends it. The bound of `blocking.toml`.
     change(
@@ -629,6 +686,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Blocking),
         true,
         LISTS_BODY,
+        Ledger::Commands,
     ),
     // No socket: no command of the command line deletes a list.
     change(
@@ -637,6 +695,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Blocking),
         false,
         SMALL_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::POST,
@@ -644,6 +703,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Cache),
         true,
         SMALL_BODY,
+        Ledger::Acts(ActAction::CacheFlush),
     ),
     change(
         Method::POST,
@@ -651,6 +711,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Zones),
         true,
         SMALL_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::PATCH,
@@ -658,6 +719,7 @@ pub const ROUTES: &[Route] = &[
         Needs::OfZone(Level::Modify),
         true,
         SETTINGS_BODY,
+        Ledger::Commands,
     ),
     // No socket: no command of the command line checks a change of a zone. The body of the
     // `PATCH`.
@@ -667,6 +729,7 @@ pub const ROUTES: &[Route] = &[
         Needs::OfZone(Level::Modify),
         false,
         SETTINGS_BODY,
+        Ledger::None("a dry run, which changes nothing"),
     ),
     change(
         Method::DELETE,
@@ -674,6 +737,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Zone(Level::Delete),
         true,
         SMALL_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::PUT,
@@ -681,6 +745,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Zone(Level::Modify),
         true,
         IMPORT_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::POST,
@@ -688,6 +753,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Zone(Level::Modify),
         true,
         RECORDS_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::POST,
@@ -695,6 +761,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Zone(Level::Modify),
         true,
         RECORDS_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::POST,
@@ -702,6 +769,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Zone(Level::Modify),
         true,
         SMALL_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::POST,
@@ -709,6 +777,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Zone(Level::Modify),
         true,
         SMALL_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::POST,
@@ -716,6 +785,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Zone(Level::Modify),
         true,
         SMALL_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::POST,
@@ -723,6 +793,7 @@ pub const ROUTES: &[Route] = &[
         Needs::OfZone(Level::Modify),
         true,
         SMALL_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::POST,
@@ -730,6 +801,7 @@ pub const ROUTES: &[Route] = &[
         Needs::OfZone(Level::Modify),
         true,
         SMALL_BODY,
+        Ledger::None("a dry run, which changes nothing"),
     ),
     change(
         Method::POST,
@@ -737,6 +809,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Zone(Level::Modify),
         true,
         SMALL_BODY,
+        Ledger::Acts(ActAction::ZoneRefresh),
     ),
     change(
         Method::POST,
@@ -744,6 +817,7 @@ pub const ROUTES: &[Route] = &[
         Needs::OfZone(Level::Modify),
         true,
         SMALL_BODY,
+        Ledger::Commands,
     ),
     change(
         Method::POST,
@@ -751,6 +825,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::Zones),
         true,
         SMALL_BODY,
+        Ledger::Acts(ActAction::ClockResume),
     ),
     change(
         Method::POST,
@@ -758,6 +833,7 @@ pub const ROUTES: &[Route] = &[
         Needs::delete(Section::Queries),
         false,
         SMALL_BODY,
+        Ledger::Acts(ActAction::LogRedact),
     ),
     // No socket: no command of the command line asks a server, and the kernel's word proves no
     // caller for a power of an operator.
@@ -767,6 +843,7 @@ pub const ROUTES: &[Route] = &[
         Needs::modify(Section::DnsClient),
         false,
         SMALL_BODY,
+        Ledger::None("a query of a person, as each query that the server answers"),
     ),
     // The secrets of the node and the TSIG keys. The socket's word counts for all six: its two uids
     // can write `secrets/node/` and `secrets/tsig/` on the disk already. The two changes of a
@@ -781,6 +858,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         true,
         SMALL_BODY,
+        Ledger::Acts(ActAction::SecretSet),
     ),
     change(
         Method::DELETE,
@@ -788,6 +866,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         true,
         SMALL_BODY,
+        Ledger::Acts(ActAction::SecretClear),
     ),
     secret_change(
         Method::PUT,
@@ -795,15 +874,24 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         true,
         SMALL_BODY,
+        Ledger::Commands,
     ),
     read("/api/tsig-keys", Needs::modify(Section::Node), true),
-    secret_change(Method::POST, "/api/tsig-keys", Needs::Admin, true, KEY_BODY),
+    secret_change(
+        Method::POST,
+        "/api/tsig-keys",
+        Needs::Admin,
+        true,
+        KEY_BODY,
+        Ledger::Acts(ActAction::TsigAdd),
+    ),
     change(
         Method::DELETE,
         "/api/tsig-keys/{name}",
         Needs::Admin,
         true,
         SMALL_BODY,
+        Ledger::Acts(ActAction::TsigRemove),
     ),
     // The client identity of transfers. The socket's word counts for both rows: its two uids can
     // write `pki/transfer-client/` on the disk already. The make is the sixth row of an admin that
@@ -819,6 +907,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         true,
         SMALL_BODY,
+        Ledger::Acts(ActAction::TransferIdentity),
     ),
     change(
         Method::POST,
@@ -826,6 +915,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         false,
         SMALL_BODY,
+        Ledger::Accounts,
     ),
     change(
         Method::PATCH,
@@ -833,6 +923,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         false,
         SMALL_BODY,
+        Ledger::Accounts,
     ),
     change(
         Method::DELETE,
@@ -840,6 +931,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         false,
         SMALL_BODY,
+        Ledger::Accounts,
     ),
     change(
         Method::POST,
@@ -847,6 +939,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         false,
         SMALL_BODY,
+        Ledger::Accounts,
     ),
     change(
         Method::PATCH,
@@ -854,6 +947,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         false,
         SMALL_BODY,
+        Ledger::Accounts,
     ),
     change(
         Method::DELETE,
@@ -861,6 +955,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         false,
         SMALL_BODY,
+        Ledger::Accounts,
     ),
     change(
         Method::PUT,
@@ -868,6 +963,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         false,
         SMALL_BODY,
+        Ledger::Accounts,
     ),
     change(
         Method::DELETE,
@@ -875,6 +971,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         false,
         SMALL_BODY,
+        Ledger::Accounts,
     ),
     change(
         Method::PUT,
@@ -882,6 +979,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         false,
         RIGHTS_BODY,
+        Ledger::Accounts,
     ),
     change(
         Method::PUT,
@@ -889,6 +987,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         false,
         RIGHTS_BODY,
+        Ledger::Accounts,
     ),
     change(
         Method::PUT,
@@ -896,6 +995,7 @@ pub const ROUTES: &[Route] = &[
         Needs::Own,
         false,
         SMALL_BODY,
+        Ledger::Accounts,
     ),
     change(
         Method::DELETE,
@@ -903,14 +1003,23 @@ pub const ROUTES: &[Route] = &[
         Needs::Own,
         false,
         SMALL_BODY,
+        Ledger::Sessions,
     ),
-    change(Method::POST, "/api/tokens", Needs::Own, false, SMALL_BODY),
+    change(
+        Method::POST,
+        "/api/tokens",
+        Needs::Own,
+        false,
+        SMALL_BODY,
+        Ledger::Accounts,
+    ),
     change(
         Method::DELETE,
         "/api/tokens/{token}",
         Needs::Own,
         false,
         SMALL_BODY,
+        Ledger::Accounts,
     ),
 ];
 
@@ -932,6 +1041,7 @@ pub fn row(method: &Method, template: &str) -> Option<&'static Route> {
             socket_alone: false,
             body: 0,
             wiped: false,
+            ledger: Ledger::None("a route of a test"),
         });
     }
     ROUTES
@@ -1671,6 +1781,15 @@ impl utoipa::Modify for TheGuardAnswers {
             }
             // The proof of the caller reads the store within the budget of the request.
             add(&mut operation.responses, "503", ACCOUNTS_BUSY);
+            // The switch of blocking runs with no row too.
+            if matches!(route.ledger, Ledger::Acts(action) if action != ActAction::BlockingOff) {
+                add(
+                    &mut operation.responses,
+                    "503",
+                    "The audit could not take the row of this act, so nothing ran and nothing \
+                     changed (`audit-unavailable`)",
+                );
+            }
             let change = route.method != Method::GET;
             let unknown = if route.socket {
                 "No credentials, or none this server knows, and not the server's own uid or root on \

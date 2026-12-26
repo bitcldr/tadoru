@@ -180,7 +180,7 @@ pub(crate) async fn find(
         reply,
         permit,
     });
-    let Some(found) = ask(&control, asked, answer).await else {
+    let Ok(found) = ask(&control, asked, answer).await else {
         return Problem::unavailable("the search outlasted the wait, and nothing answered")
             .into_response();
     };

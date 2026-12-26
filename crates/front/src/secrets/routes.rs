@@ -161,22 +161,12 @@ async fn change(secrets: Secrets, ask: ChangeAsk) {
         deadline,
         keep,
     } = ask;
-    let mut reply = reply;
     let kind = Kind::of(&change);
     let deadline = Some(deadline.into_std());
-    let mut work = std::pin::pin!(async {
-        match change {
-            SecretChange::Write(value) => secrets.write_until(secret, value, deadline).await,
-            SecretChange::Clear => secrets.clear_until(secret, deadline).await,
-        }
-    });
-    // A caller that goes away does not stop the change: the line says so, and the work goes on.
-    let answered = tokio::select! {
-        answered = &mut work => answered,
-        () = reply.closed() => {
-            tracing::debug!(target: TARGET, %secret, change = kind.word(), "the caller of a change of a secret of the node went away, and the change goes on");
-            work.await
-        }
+    // The route keeps a task that waits for the answer, also where its caller goes away.
+    let answered = match change {
+        SecretChange::Write(value) => secrets.write_until(secret, value, deadline).await,
+        SecretChange::Clear => secrets.clear_until(secret, deadline).await,
     };
     let answer = answer_of(answered);
     logged(secret, &actor, kind, &answer);

@@ -882,7 +882,7 @@ pub(super) async fn set_password(
                 attempt.failed();
             }
             let guessed = (account.id.as_str(), account.name.as_str());
-            state.attempts.account_failed(Some(guessed));
+            crate::auth::login_failed(&state, Some(guessed));
             not_the_password_being_replaced().into_response()
         }
         Ok(Err(refusal)) => refusal.into_problem().into_response(),

@@ -12,9 +12,11 @@
 //! make at a time, within the wait of the route. A make that outlasts its wait goes on, holds its
 //! permit until it ends, and logs its audit line then.
 
+use crate::acts::{self, Ended, What};
 use crate::guard::Needs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use tadoru_core::Acting;
 use tadoru_core::rights::Section;
 
 use axum::Json;
@@ -244,29 +246,40 @@ impl IdentityControl {
         self
     }
 
-    /// One make of `ask`, asked by `actor`. It takes the one make permit, and
+    /// One make of `ask`, asked by `by`, or the problem of an audit that took no row. It takes the one make permit, and
     /// its worker holds it until it ends. The worker calls no door where it starts at or past the
     /// deadline of the store, because the blocking pool can queue it for that long. It logs the
     /// audit line whatever the request does meanwhile, also after its wait passed or its client
     /// went, and also where it unwinds.
     async fn make(
         &self,
-        actor: String,
+        state: &ApiState,
+        by: &Acting,
         ask: IdentityAsk,
         bound: Option<crate::RequestBound>,
-    ) -> Making {
+    ) -> Result<Making, Problem> {
         let Ok(permit) = Arc::clone(&self.changing).try_acquire_owned() else {
-            return Making::Running;
+            return Ok(Making::Running);
         };
+        let actor = by.id().to_owned();
         // A stall of the runtime can bring the request here past its bound, before the timer of
         // the bound fired. Then no worker starts, and the answer says that this request wrote
-        // nothing. From the spawn on, the worker outlasts the request, so the bound answers
-        // `uncertain` in place of its bare 503.
+        // nothing. The row of the act can take the rest of the bound too, so the bound counts again
+        // after it.
+        let passed = || bound.as_ref().is_some_and(crate::RequestBound::passed);
+        if passed() {
+            audit(&actor, ask.replaces(), &Worked::Skipped);
+            return Ok(Making::Worked(Worked::Skipped));
+        }
+        let begun = acts::begin(state, by, What::MakeIdentity).await?;
+        if passed() {
+            audit(&actor, ask.replaces(), &Worked::Skipped);
+            begun.end(make_ended(&Ok(Worked::Skipped))).await;
+            return Ok(Making::Worked(Worked::Skipped));
+        }
+        // From the spawn on, the worker outlasts the request, so the bound answers `uncertain` in
+        // place of its bare 503.
         if let Some(bound) = &bound {
-            if bound.passed() {
-                audit(&actor, ask.replaces(), &Worked::Skipped);
-                return Making::Worked(Worked::Skipped);
-            }
             bound.answer_late_with(late);
         }
         let start = tokio::time::Instant::now();
@@ -299,11 +312,14 @@ impl IdentityControl {
             audit.log(&worked);
             worked
         });
-        match tokio::time::timeout_at(until, worker).await {
-            Ok(Ok(worked)) => Making::Worked(worked),
-            Ok(Err(error)) => Making::Lost(crate::problem::ended(&error)),
-            Err(_) => Making::Late,
-        }
+        // The task of the act ends its row, also after the wait of the request.
+        let worker = begun.run(worker, make_ended);
+        Ok(match tokio::time::timeout_at(until, worker).await {
+            Ok(Ok(Ok(worked))) => Making::Worked(worked),
+            Ok(Ok(Err(error))) => Making::Lost(crate::problem::ended(&error)),
+            // No answer: the wait passed, or the task that hands it on ended.
+            Ok(Err(_)) | Err(_) => Making::Late,
+        })
     }
 
     /// What the door knows now, as the health reads it: no file, no wait, and no open of a store
@@ -707,8 +723,8 @@ pub(crate) async fn make_transfer_identity(
     // Read after the credential is checked, so a stranger learns about their rights first.
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let actor = match maker(&state, &headers, local, client).await {
-        Ok(actor) => actor,
+    let by = match maker(&state, &headers, local, client).await {
+        Ok(by) => by,
         Err(problem) => return problem.into_response(),
     };
     let ask = match ask_of(&headers, &body) {
@@ -721,7 +737,10 @@ pub(crate) async fn make_transfer_identity(
     };
     let wait = control.wait;
     let bound = bound.map(|axum::Extension(bound)| bound);
-    made_answer(control.make(actor, ask, bound).await, wait)
+    match control.make(&state, &by, ask, bound).await {
+        Ok(making) => made_answer(making, wait),
+        Err(problem) => problem.into_response(),
+    }
 }
 
 /// Who asks for a make, as the audit line names them: the kernel's word on the socket where no
@@ -733,15 +752,15 @@ async fn maker(
     headers: &HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
-) -> Result<String, Problem> {
+) -> Result<Acting, Problem> {
     if let Some(local) = local.0
         && !auth::presented(crate::Door::Socket, headers)
     {
         auth::kernel_for_admin(client)?;
-        return Ok(local.actor());
+        return Ok(Acting::socket(local.actor()));
     }
     let caller = auth::writer(state, headers, client, Needs::Admin, now_seconds).await?;
-    Ok(caller.id)
+    Ok(caller.acting)
 }
 
 /// The detail of each refusal of a body but the one of a `pin` of a wrong shape.
@@ -806,6 +825,28 @@ fn ask_of(headers: &HeaderMap, body: &[u8]) -> Result<IdentityAsk, Problem> {
 
 /// The answer of one make. Only an admin or the socket of the server's own user reaches a make,
 /// and both see the reason of the store, which names paths under the state root.
+/// How a make ended for the audit, with the new pin of an identity that it made.
+fn make_ended(worked: &Result<Worked, tokio::task::JoinError>) -> Ended {
+    match worked {
+        Ok(Worked::Made(made)) => Ended::DoneAs(
+            CertificateFingerprints::from(&made.facts.fingerprints)
+                .public_key_sha256
+                .to_string(),
+        ),
+        Ok(Worked::Skipped) => Ended::Failed("not-started"),
+        Ok(Worked::Refused(refusal)) => match refusal {
+            TransferIdentityRefusal::Exists => Ended::Failed("transfer-identity-exists"),
+            TransferIdentityRefusal::Unreadable(_) => Ended::Failed("transfer-identity-unreadable"),
+            TransferIdentityRefusal::Moved(_) => Ended::Failed("transfer-identity-moved"),
+            TransferIdentityRefusal::Busy(_) => Ended::Failed("busy"),
+            TransferIdentityRefusal::Unopened(_) => Ended::Failed("unopened"),
+            TransferIdentityRefusal::Unwritten(_) => Ended::Failed("unwritten"),
+            TransferIdentityRefusal::Uncertain(_) => Ended::Unknown,
+        },
+        Err(_) => Ended::Unknown,
+    }
+}
+
 fn made_answer(making: Making, wait: Duration) -> axum::response::Response {
     let refused = match making {
         Making::Worked(Worked::Made(made)) => {

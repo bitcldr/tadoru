@@ -18,6 +18,7 @@
 // nothing and make the type that describes the wire format harder to read.
 #![allow(clippy::result_large_err)]
 
+mod acts;
 pub mod alt_svc;
 pub mod auth;
 pub mod blocking_refresh;
@@ -749,6 +750,7 @@ impl Listening {
         // private name and renamed into place, so its own address is the name nobody
         // calls.
         say_listening(&path, owner);
+        routes::ready();
         serve_on(listener, state, owner).await
     }
 }

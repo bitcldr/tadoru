@@ -7,6 +7,7 @@
 //! `409 list-shrinks`, and the same request with `accept` and its checksum lands the file and runs
 //! the pass that takes it, pinned to the revision (`Refresher::accept_after`).
 
+use crate::acts::{self, Ended, What};
 use crate::guard::Needs;
 use std::sync::Arc;
 use tadoru_core::rights::Section;
@@ -358,6 +359,7 @@ pub async fn upload(
         (Landed::Applied(applied), Some(checksum)) => Some(
             accept_pass(
                 &state,
+                &caller.acting,
                 &asked.source,
                 applied.revision.value(),
                 checksum,
@@ -368,6 +370,7 @@ pub async fn upload(
         (Landed::Unchanged(unchanged), Some(checksum)) => Some(
             accept_pass(
                 &state,
+                &caller.acting,
                 &asked.source,
                 unchanged.revision().value(),
                 checksum,
@@ -392,12 +395,14 @@ enum Accept {
 /// Run the accept pass of `source` for `checksum`, pinned to `revision`, by `deadline`. A server
 /// with no refresher that runs, or a guard that is not free by the deadline, starts nothing, and
 /// the answer is that nothing was published: the pass of the timer then reads the list as
-/// for any revision, and `POST /api/blocking/sources/{id}/accept` takes it after a refusal.
+/// for any revision, and `POST /api/blocking/sources/{id}/accept` takes it after a refusal. The same
+/// holds where the audit cannot take the row of the pass: the upload stays, and no pass runs.
 ///
 /// A function that gives the future, so a test counts each call as it is made, a call whose future
 /// runs in a task of its own among them.
 fn accept_pass<'a>(
     state: &'a ApiState,
+    by: &'a tadoru_core::Acting,
     source: &'a SourceId,
     revision: u64,
     checksum: blocklist::Checksum,
@@ -405,12 +410,13 @@ fn accept_pass<'a>(
 ) -> impl std::future::Future<Output = Accept> + 'a {
     #[cfg(test)]
     hooks::dispatched(source.as_str());
-    running_accept(state, source, revision, checksum, deadline)
+    running_accept(state, by, source, revision, checksum, deadline)
 }
 
 /// The body of [`accept_pass`].
 async fn running_accept(
     state: &ApiState,
+    by: &tadoru_core::Acting,
     source: &SourceId,
     revision: u64,
     checksum: blocklist::Checksum,
@@ -426,6 +432,10 @@ async fn running_accept(
     };
     #[cfg(test)]
     hooks::before_accept(source.as_str()).await;
+    let what = What::AcceptList(source.clone(), Some(checksum));
+    let Ok(begun) = acts::begin(state, by, what).await else {
+        return Accept::Ended { published: false };
+    };
     let pass = match refresher
         .accept_after(
             source,
@@ -435,12 +445,16 @@ async fn running_accept(
         )
         .await
     {
-        blocklist_sources::Accepting::NotStarted => return Accept::Ended { published: false },
+        blocklist_sources::Accepting::NotStarted => {
+            begun.end(Ended::Failed("pass-running")).await;
+            return Accept::Ended { published: false };
+        }
         blocklist_sources::Accepting::Started(pass) => pass,
     };
-    match tokio::time::timeout_at(deadline, pass.finished()).await {
+    let pass = begun.run(pass.finished(), crate::routes::accept_ended);
+    match tokio::time::timeout_at(deadline, pass).await {
         Err(_) => Accept::Running,
-        Ok(blocklist_sources::Refreshed::Ran(attempt)) => Accept::Ended {
+        Ok(Ok(blocklist_sources::Refreshed::Ran(attempt))) => Accept::Ended {
             published: attempt.state == blocklist::record::State::Read,
         },
         Ok(_) => Accept::Ended { published: false },

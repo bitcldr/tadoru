@@ -418,9 +418,9 @@ fn compare(
     // whose refusal the server could not write says `staged`, and fails all the same
     // (`ConfigManager::row_failed`).
     if row.as_ref().is_some_and(|row| config.row_failed(row)) {
-        return Err(Problem::invalid(&config::ConfigManager::failed_refusal(
-            Revision::new(target),
-        )));
+        return Err(Problem::invalid(&config::failed_refusal(Revision::new(
+            target,
+        ))));
     }
     if !row.as_ref().is_some_and(config::holds_record) {
         return Err(not_kept());

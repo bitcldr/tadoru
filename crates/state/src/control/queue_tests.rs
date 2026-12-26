@@ -243,7 +243,7 @@ fn writes(witness: &crate::SerialWitness) -> Vec<(&'static str, Write)> {
         (
             "end_act",
             Box::new(move |store: &ControlStore| {
-                store.end_act(crate::control::acts::tests::act_id(1), Ok(()), now)
+                store.end_act(crate::control::acts::tests::act_id(1), Ok(None), now)
             }) as Write,
         ),
         ("record", {

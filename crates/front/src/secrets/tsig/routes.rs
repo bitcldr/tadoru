@@ -168,40 +168,30 @@ async fn change(secrets: Secrets, live: Arc<settings::Live>, ask: KeyAsk) {
         permit,
         keep,
     } = ask;
-    let mut reply = reply;
     let (kind, name) = Kind::of(&change);
     let removing = match &change {
         KeyChange::Remove { name } => Some(name.clone()),
         KeyChange::Add { .. } => None,
     };
-    let mut work = std::pin::pin!(async {
-        match change {
-            KeyChange::Add {
+    // The route keeps a task that waits for the answer, also where its caller goes away.
+    let answer = match change {
+        KeyChange::Add {
+            name,
+            algorithm,
+            secret,
+        } => {
+            let secret = match secret {
+                AddSecret::Given(octets) => KeySecret::Given(octets),
+                AddSecret::Make => KeySecret::Make,
+            };
+            let key = NewKey {
                 name,
                 algorithm,
                 secret,
-            } => {
-                let secret = match secret {
-                    AddSecret::Given(octets) => KeySecret::Given(octets),
-                    AddSecret::Make => KeySecret::Make,
-                };
-                let key = NewKey {
-                    name,
-                    algorithm,
-                    secret,
-                };
-                added(secrets.add_key(key).await)
-            }
-            KeyChange::Remove { name } => removed(secrets.remove_key(name).await),
+            };
+            added(secrets.add_key(key).await)
         }
-    });
-    // A caller that goes away does not stop the change: the line says so, and the work goes on.
-    let answer = tokio::select! {
-        answer = &mut work => answer,
-        () = reply.closed() => {
-            tracing::debug!(target: TARGET, key = %name, change = kind.word(), "the caller of a change of a TSIG key went away, and the change goes on");
-            work.await
-        }
+        KeyChange::Remove { name } => removed(secrets.remove_key(name).await),
     };
     logged(kind, &name, &actor, &answer);
     if let Some(removed) = &removing

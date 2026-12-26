@@ -1,3 +1,4 @@
+crates/api/src/acts.rs	%error	1
 crates/api/src/auth.rs	%class	2
 crates/api/src/auth.rs	?key	2
 crates/api/src/auth/guessed.rs	%account	1
@@ -300,11 +301,11 @@ crates/front/src/secrets.rs	%secret	7
 crates/front/src/secrets/pair.rs	%error	4
 crates/front/src/secrets/routes.rs	%caller	4
 crates/front/src/secrets/routes.rs	%error	2
-crates/front/src/secrets/routes.rs	%secret	5
+crates/front/src/secrets/routes.rs	%secret	4
 crates/front/src/secrets/stage/settle.rs	%error	2
 crates/front/src/secrets/tsig/routes.rs	%caller	6
 crates/front/src/secrets/tsig/routes.rs	%error	2
-crates/front/src/secrets/tsig/routes.rs	%key	9
+crates/front/src/secrets/tsig/routes.rs	%key	8
 crates/front/src/secrets/tsig/served.rs	%error	2
 crates/front/src/self_signed.rs	%error	16
 crates/front/src/self_signed.rs	%generation	4

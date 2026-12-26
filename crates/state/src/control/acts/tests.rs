@@ -62,7 +62,7 @@ fn an_act_has_its_row_before_it_runs_and_one_end() {
     let again = act_id(id.0);
     store.end_act(id, Err("no answer"), LATER).unwrap();
     store
-        .end_act(again, Ok(()), UnixSeconds::new(1_009))
+        .end_act(again, Ok(None), UnixSeconds::new(1_009))
         .unwrap();
     let ended = store.acts(10).unwrap();
     assert_eq!(ended.len(), 1);
@@ -115,7 +115,7 @@ fn an_end_that_is_lost_leaves_the_act_started() {
         .unwrap()
         .unwrap();
     store.fail_acts_for_tests(true);
-    assert!(store.end_act(id, Ok(()), LATER).is_err());
+    assert!(store.end_act(id, Ok(None), LATER).is_err());
     store.fail_acts_for_tests(false);
     store.close().unwrap();
     let store = crate::state_file::testing::control(dir.path()).unwrap();

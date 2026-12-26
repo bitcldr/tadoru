@@ -46,10 +46,14 @@ pub enum SessionAction {
     Logout,
     /// Somebody ended it in another way than its own logout, such as with a new password.
     End,
+    /// The failed logins at one account passed their count of an hour. The server writes it, at most
+    /// once an hour for an account, because the row of each failure would let a stranger fill the
+    /// disk.
+    Guessed,
 }
 
 impl SessionAction {
-    pub const ALL: [Self; 3] = [Self::Login, Self::Logout, Self::End];
+    pub const ALL: [Self; 4] = [Self::Login, Self::Logout, Self::End, Self::Guessed];
 
     /// The word that the ledger holds.
     pub const fn label(self) -> &'static str {
@@ -57,6 +61,7 @@ impl SessionAction {
             Self::Login => "login",
             Self::Logout => "logout",
             Self::End => "end-session",
+            Self::Guessed => "login-guessed",
         }
     }
 }
@@ -101,11 +106,11 @@ pub(super) fn write_act(
     by: &Acting,
     action: SessionAction,
     account: &str,
-    session: &str,
+    detail: &str,
 ) -> Result<(), StoreError> {
     actor_fits(by)?;
     short_enough("account", account)?;
-    short_enough("session", session)?;
+    short_enough("detail", detail)?;
     transaction
         .execute(
             "INSERT INTO session_acts
@@ -115,7 +120,7 @@ pub(super) fn write_act(
                 at.value(),
                 action.label(),
                 account,
-                session,
+                detail,
                 by.id(),
                 by.name(),
                 by.how().label(),
@@ -195,6 +200,34 @@ impl AuthStore {
                 Ok(true)
             },
             |removed| *removed,
+        )
+    }
+
+    /// Record that `failures` logins at the account `id` failed in the last hour. `false` means that
+    /// the account is gone, and then there is no row.
+    pub fn login_guessed(
+        &self,
+        id: &str,
+        failures: u32,
+        now: UnixSeconds,
+    ) -> Result<bool, StoreError> {
+        self.write(
+            |transaction| {
+                let stands: bool = transaction
+                    .query_row(
+                        "SELECT EXISTS (SELECT 1 FROM accounts WHERE id = ?1)",
+                        params![id],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| StoreError::failed("reading an account", &error))?;
+                if stands {
+                    let detail = format!("{failures} failed logins in an hour");
+                    let by = Acting::server();
+                    write_act(transaction, now, &by, SessionAction::Guessed, id, &detail)?;
+                }
+                Ok(stands)
+            },
+            |recorded| *recorded,
         )
     }
 

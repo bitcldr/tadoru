@@ -1,6 +1,9 @@
 finding	b	crates/acme/src/client.rs	-	a field under cfg(test): Fixture
 finding	b	crates/acme/src/client.rs	lookup	a statement under cfg(test): Self::Fixture
 finding	b	crates/acme/src/client.rs	open	a statement under cfg(test): Self::Fixture
+finding	b	crates/api/src/acts.rs	-	a macro under cfg(test): cfg!
+finding	b	crates/api/src/acts.rs	begin	a statement under cfg(test): hooks::before_begin
+finding	b	crates/api/src/auth.rs	-	a macro under cfg(test): cfg!
 finding	b	crates/api/src/auth/reads.rs	-	a field under cfg(test): gate: Mutex<Option<Gate>>
 finding	b	crates/api/src/auth/reads.rs	-	a field under cfg(test): inline: bool
 finding	b	crates/api/src/auth/reads.rs	-	a field under cfg(test): pub
@@ -1158,6 +1161,7 @@ finding	c	tadoru/src/logging/pipe.rs	-	thread_local!
 finding	c	tadoru/src/main.rs	-	thread_local!
 finding	c	tadoru/src/main.rs	-	thread_local!
 finding	c	tadoru/src/socket/held.rs	-	thread_local!
+finding	f	crates/api/src/acts.rs	begin	hooks::before_begin(.. &store.roots().state.path ..)
 finding	f	crates/api/src/guard.rs	role	hooks::proving(.. request.headers() ..)
 finding	f	crates/api/src/guard.rs	role	hooks::proving(.. request.uri().path() ..)
 finding	f	crates/api/src/list_upload/check.rs	check	hooks::exit(.. hold.as_ref() ..)

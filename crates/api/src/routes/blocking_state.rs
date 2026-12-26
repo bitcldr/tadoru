@@ -1,6 +1,7 @@
 //! The route of `/api/blocking/state`: the switch that turns blocking off for a while, or until
 //! an enable.
 
+use crate::acts::{self, Ended, What};
 use crate::guard::Needs;
 use axum::Json;
 use axum::extract::State;
@@ -199,13 +200,12 @@ pub(super) async fn set_blocking_state(
         Err(problem) => return problem.into_response(),
     };
 
-    // One reading of the clock for the deadline this sets and for the answer that describes it,
-    // so a caller asking for 600 seconds is told 600 rather than 599.
-    let now = std::time::Instant::now();
-    let new = match (asked.disabled, asked.seconds) {
-        (true, None) => tadoru_core::Switch::OffUntilRestart,
+    let what = match (asked.disabled, asked.seconds) {
+        (true, None) => What::BlockingOff { seconds: None },
         (true, Some(seconds)) if (1..=MAX_DISABLE_SECONDS).contains(&seconds) => {
-            tadoru_core::Switch::OffUntil(now + std::time::Duration::from_secs(seconds))
+            What::BlockingOff {
+                seconds: Some(seconds),
+            }
         }
         (true, Some(seconds)) => {
             return unusable_switch(format!(
@@ -213,7 +213,7 @@ pub(super) async fn set_blocking_state(
             ))
             .into_response();
         }
-        (false, None) => tadoru_core::Switch::On,
+        (false, None) => What::BlockingOn,
         // Refused rather than ignored. A caller who sent both asked for two different things,
         // and answering "blocking is on" to a body that also names a length is an answer they
         // did not ask about. Found by review.
@@ -225,7 +225,25 @@ pub(super) async fn set_blocking_state(
             .into_response();
         }
     };
+    // The switch alone runs where the audit takes no row, so a full disk stops nobody who repairs
+    // the DNS of the house. The problem is for the other acts.
+    let begun = match acts::begin(&state, &caller.acting, what).await {
+        Ok(begun) => begun,
+        Err(problem) => return problem.into_response(),
+    };
+    // One reading of the clock for the deadline this sets and for the answer that describes it,
+    // so a caller asking for 600 seconds is told 600 rather than 599. Read after the row, so a slow
+    // disk takes nothing from the time.
+    let now = std::time::Instant::now();
+    let new = match (asked.disabled, asked.seconds) {
+        (true, None) => tadoru_core::Switch::OffUntilRestart,
+        (true, Some(seconds)) => {
+            tadoru_core::Switch::OffUntil(now + std::time::Duration::from_secs(seconds))
+        }
+        (false, _) => tadoru_core::Switch::On,
+    };
     state.switch.store(std::sync::Arc::new(new));
+    begun.end(Ended::Done).await;
 
     // Both ends at the same level, because half a trail is not one: an operator reading `warn`
     // has to see the enable that ended the disable above it. The length is on the line as well,

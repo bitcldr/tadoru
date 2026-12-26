@@ -284,9 +284,7 @@ pub(super) async fn create_token(
         // A guess at the password, which the count of the account reads as a failed login.
         Ok(Ok(Minted::WrongPassword)) => {
             attempt.failed();
-            state
-                .attempts
-                .account_failed(Some((id.as_str(), name.as_str())));
+            crate::auth::login_failed(&state, Some((id.as_str(), name.as_str())));
             not_your_password().into_response()
         }
         // The password was right for the verifier it was checked against, so this is no guess.

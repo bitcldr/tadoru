@@ -183,7 +183,7 @@ pub(super) async fn log_in(
         let stored = stored
             .as_ref()
             .map(|(id, name)| (id.as_str(), name.as_str()));
-        state.attempts.account_failed(stored);
+        crate::auth::login_failed(&state, stored);
         if stored.is_none() {
             state.attempts.name_failed(&name);
         }

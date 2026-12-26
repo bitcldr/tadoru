@@ -40,6 +40,12 @@ pub(super) static ABSENT_VERIFIER: std::sync::LazyLock<String> = std::sync::Lazy
         .unwrap_or_else(|_| String::from("$argon2id$"))
 });
 
+/// Make [`ABSENT_VERIFIER`] before a login needs it, so the first login with a name that no account has
+/// takes no longer than any other.
+pub(crate) fn ready() {
+    tokio::task::spawn_blocking(|| std::sync::LazyLock::force(&ABSENT_VERIFIER));
+}
+
 /// A place in the queue for the password hash, or nothing.
 ///
 /// The hash itself is limited to a few at once, and waiting for a turn is bounded by

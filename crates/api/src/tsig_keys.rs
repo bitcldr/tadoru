@@ -23,9 +23,11 @@
 
 pub mod body;
 
+use crate::acts::{self, Ended, What};
 use crate::guard::Needs;
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::Acting;
 use tadoru_core::rights::Section;
 
 use axum::Json;
@@ -590,8 +592,8 @@ pub(crate) async fn add_tsig_key(
     // Read after the credential is checked, so a stranger learns about their rights first.
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let actor = match changer(&state, &headers, local, client).await {
-        Ok(actor) => actor,
+    let by = match changer(&state, &headers, local, client).await {
+        Ok(by) => by,
         Err(problem) => return problem.into_response(),
     };
     let json = headers
@@ -617,7 +619,7 @@ pub(crate) async fn add_tsig_key(
         algorithm,
         secret,
     };
-    match sent(&state, actor, change, keep, Some(form)).await {
+    match sent(&state, by, change, keep, Some(form)).await {
         Ok(Ok(KeyDone::Added(added))) => added_answer(added),
         Ok(Ok(KeyDone::Removed { .. })) => {
             uncertain("the writer answered a change that was not asked for").into_response()
@@ -650,8 +652,8 @@ pub(crate) async fn remove_tsig_key(
     client: crate::guard::Client,
     path: Result<Path<String>, PathRejection>,
 ) -> axum::response::Response {
-    let actor = match changer(&state, &headers, local, client).await {
-        Ok(actor) => actor,
+    let by = match changer(&state, &headers, local, client).await {
+        Ok(by) => by,
         Err(problem) => return problem.into_response(),
     };
     // A name that cannot be the name of a key names no key, so the answer is that no key has it.
@@ -676,7 +678,7 @@ pub(crate) async fn remove_tsig_key(
         return in_use(used_by);
     }
     let shown = presented(&name);
-    match sent(&state, actor, KeyChange::Remove { name }, None, None).await {
+    match sent(&state, by, KeyChange::Remove { name }, None, None).await {
         Ok(Ok(KeyDone::Removed { durable: true })) => Json(TsigKeyRemoved {
             name: shown,
             removed: true,
@@ -835,22 +837,22 @@ async fn changer(
     headers: &HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
-) -> Result<String, Problem> {
+) -> Result<Acting, Problem> {
     if let Some(local) = local.0
         && !auth::presented(crate::Door::Socket, headers)
     {
         auth::kernel_for_admin(client)?;
-        return Ok(local.actor());
+        return Ok(Acting::socket(local.actor()));
     }
     let caller = auth::writer(state, headers, client, Needs::Admin, now_seconds).await?;
-    Ok(caller.id)
+    Ok(caller.acting)
 }
 
 /// Send one change, and give what the task answered, or the problem of an ask that got no answer.
 /// `form` is the form of the secret of an add, and `None` for a remove.
 async fn sent(
     state: &ApiState,
-    actor: String,
+    by: Acting,
     change: KeyChange,
     keep: Option<Arc<Charge>>,
     form: Option<Form>,
@@ -861,10 +863,17 @@ async fn sent(
     let Ok(permit) = Arc::clone(&control.changing).try_acquire_owned() else {
         return Err(busy());
     };
-    let (reply, answer) = oneshot::channel();
+    let what = match &change {
+        KeyChange::Add { name, .. } => What::AddKey(presented(name)),
+        KeyChange::Remove { name } => What::RemoveKey(presented(name)),
+    };
+    let begun = acts::begin(state, &by, what)
+        .await
+        .map_err(axum::response::IntoResponse::into_response)?;
+    let (reply, answer, untaken) = begun.relay(change_ended);
     let ask = TsigAsk::Change(KeyAsk {
         change,
-        actor,
+        actor: by.id().to_owned(),
         reply,
         permit,
         keep,
@@ -872,16 +881,22 @@ async fn sent(
     match control.ask(ask, answer).await {
         Asked::Answered(answered) => Ok(answered),
         // Nothing took the change, and its permit went back with it.
-        Asked::Closed => Err(unwritten(
-            "the change did not reach the writer of the TSIG keys, so the keys of before stand. \
-             The server is stopping",
-        )
-        .into_response()),
-        Asked::Full => Err(unwritten(
-            "the change did not reach the writer of the TSIG keys, which was busy for the whole \
-             wait, so the keys of before stand. Send it again",
-        )
-        .into_response()),
+        Asked::Closed => {
+            untaken.because("not-taken");
+            Err(unwritten(
+                "the change did not reach the writer of the TSIG keys, so the keys of before \
+                 stand. The server is stopping",
+            )
+            .into_response())
+        }
+        Asked::Full => {
+            untaken.because("not-taken");
+            Err(unwritten(
+                "the change did not reach the writer of the TSIG keys, which was busy for the \
+                 whole wait, so the keys of before stand. Send it again",
+            )
+            .into_response())
+        }
         // Taken, and no result: the wait passed, or the task that hands it on ended.
         Asked::Unanswered => Err(uncertain(&with_made(
             "the writer of the TSIG keys took the change, and its result did not come: the wait \
@@ -890,6 +905,25 @@ async fn sent(
             form,
         ))
         .into_response()),
+    }
+}
+
+/// How a change ended for the audit. A key that is in place, or gone, and not synced can come back
+/// or be lost by a crash, so nobody knows its end yet.
+fn change_ended(answered: &KeyAnswer) -> Ended {
+    match answered {
+        Ok(KeyDone::Added(AddedKey { durable: true, .. }) | KeyDone::Removed { durable: true }) => {
+            Ended::Done
+        }
+        Ok(_) | Err(KeyFailed::Unknown | KeyFailed::Lost) => Ended::Unknown,
+        Err(KeyFailed::Key(_)) => Ended::Failed("bad-key"),
+        Err(KeyFailed::Old(_)) => Ended::Failed("tsig-algorithm"),
+        Err(KeyFailed::Exists) => Ended::Failed("tsig-key-exists"),
+        Err(KeyFailed::Full) => Ended::Failed("tsig-keys-full"),
+        Err(KeyFailed::NotHeld) => Ended::Failed("tsig-key-unknown"),
+        Err(KeyFailed::Unreadable(_)) => Ended::Failed("tsig-keys-unreadable"),
+        Err(KeyFailed::Unwritten) => Ended::Failed("tsig-keys-unwritten"),
+        Err(KeyFailed::Stopping) => Ended::Failed("stopping"),
     }
 }
 

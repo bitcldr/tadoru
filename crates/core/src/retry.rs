@@ -300,7 +300,8 @@ impl Draw {
     }
 
     /// The part of `span` that this draw takes, below `span`, to the nanosecond.
-    fn part_of(self, span: Duration) -> Duration {
+    #[must_use]
+    pub fn part_of(self, span: Duration) -> Duration {
         let nanos = span.as_nanos().saturating_mul(u128::from(self.0)) >> 64;
         u64::try_from(nanos).map_or(span, Duration::from_nanos)
     }

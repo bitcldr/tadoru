@@ -59,11 +59,12 @@ pub enum ActAction {
     TransferIdentity,
     LogRedact,
     ClockResume,
+    ZoneRefresh,
     AuditPruned,
 }
 
 impl ActAction {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::BlockingOff,
         Self::BlockingOn,
         Self::ListRefresh,
@@ -76,6 +77,7 @@ impl ActAction {
         Self::TransferIdentity,
         Self::LogRedact,
         Self::ClockResume,
+        Self::ZoneRefresh,
         Self::AuditPruned,
     ];
 
@@ -94,6 +96,7 @@ impl ActAction {
             Self::TransferIdentity => "transfer-identity",
             Self::LogRedact => "log-redact",
             Self::ClockResume => "clock-resume",
+            Self::ZoneRefresh => "zone-refresh",
             Self::AuditPruned => "audit-pruned",
         }
     }
@@ -118,7 +121,7 @@ pub struct NewAct<'a> {
 }
 
 /// The row of an act that began.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
 #[must_use = "an act that ended gets its end"]
 pub struct ActId(i64);
 
@@ -211,24 +214,33 @@ impl ControlStore {
     /// Write the end of an act that is known to have ended: `Ok`, or the reason why it failed. An act
     /// whose end nobody knows gets none, and its row stays at `started`.
     ///
+    /// `Ok` can bring the object, for an act that knows it only at its end, such as the pin of a new
+    /// identity. A row that has an object keeps it.
+    ///
     /// The act is over, so an error here takes nothing back. The caller logs it.
     pub fn end_act(
         &self,
         id: ActId,
-        ended: Result<(), &str>,
+        ended: Result<Option<&str>, &str>,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
-        let (outcome, problem) = match ended {
-            Ok(()) => ("done", None),
-            Err(problem) => ("failed", Some(truncated(problem, MAX_TEXT))),
+        let (outcome, object, problem) = match ended {
+            Ok(object) => ("done", object, None),
+            Err(problem) => ("failed", None, Some(truncated(problem, MAX_TEXT))),
         };
+        if object.is_some_and(|object| object.len() > MAX_TEXT) {
+            return Err(StoreError::refused(
+                &"the name of what an act changes is longer than the ledger holds",
+            ));
+        }
         self.queued(Length::Short, |transaction| {
             super::hooks::act_fails(&self.path)?;
             transaction
                 .execute(
-                    "UPDATE acts SET outcome = ?2, problem = ?3, finished_at = ?4
+                    "UPDATE acts SET outcome = ?2, problem = ?3, finished_at = ?4,
+                                     object = COALESCE(object, ?5)
                      WHERE seq = ?1 AND outcome = 'started'",
-                    params![id.0, outcome, problem, now.value()],
+                    params![id.0, outcome, problem, now.value(), object],
                 )
                 .map(drop)
                 .map_err(|error| StoreError::failed("recording the end of an act", &error))

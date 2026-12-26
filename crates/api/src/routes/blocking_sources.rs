@@ -1,6 +1,9 @@
 //! The routes of `/api/blocking/sources`: what each source of the blocklists is doing, a read now,
 //! and the accept of a body that a gate refused.
 
+use std::sync::Arc;
+
+use crate::acts::{self, Ended, What};
 use crate::guard::Needs;
 use axum::Json;
 use axum::extract::{Path, State};
@@ -649,10 +652,42 @@ async fn pass_over_one(
         }
     };
     let (blocking, refresher) = running;
+    // Before the row, so a caller cannot fill the audit with names that no list has.
+    let unknown = || {
+        Problem::not_found(format!(
+            "the running configuration names no source called {id}"
+        ))
+        .into_response()
+    };
+    if !state
+        .live
+        .snapshot()
+        .blocking
+        .sources()
+        .iter()
+        .any(|source| *source.id() == named)
+    {
+        return unknown();
+    }
+    let what = accept.map_or_else(
+        || What::RefreshList(named.clone()),
+        |checksum| {
+            // Only a checksum that the record of the source shows goes into the row.
+            let records = blocking.records.load();
+            let shown = records
+                .get(&named)
+                .and_then(|attempt| attempt.refused)
+                .filter(|refused| *refused == checksum);
+            What::AcceptList(named.clone(), shown)
+        },
+    );
+    let begun = match acts::begin(&state, &caller.acting, what).await {
+        Ok(begun) => begun,
+        Err(problem) => return problem.into_response(),
+    };
 
     // Who asked, in the log. An accept publishes a body no gate approved, so the line that says it
-    // happened says who wanted it. The audit trail is for configuration commands, and a
-    // refresh is not one: it changes no file an operator wrote.
+    // happened says who wanted it, as its row in the audit does.
     match &accept {
         Some(body) => tracing::info!(
             target: "api::routes",
@@ -672,8 +707,20 @@ async fn pass_over_one(
     // Bounded, because a fetch may take a minute and this request may not: the layer above answers
     // its own 503 with an empty body at thirty seconds, and an operator reading that learns nothing.
     // Past the bound the pass carries on in its own task and the answer says so. Found by review.
-    let ran = tokio::time::timeout(crate::WRITE_TIMEOUT, refresher.one(&named, accept)).await;
-    let Ok(ran) = ran else {
+    // The task of the act ends its row, also after the bound.
+    let judge = match accept {
+        Some(_) => accept_ended,
+        None => refresh_ended,
+    };
+    let pass = begun.run(
+        {
+            let refresher = Arc::clone(refresher);
+            let named = named.clone();
+            async move { refresher.one(&named, accept).await }
+        },
+        judge,
+    );
+    let Ok(ran) = tokio::time::timeout(crate::WRITE_TIMEOUT, pass).await else {
         return Problem::new(
             StatusCode::ACCEPTED,
             "pass-running",
@@ -685,14 +732,9 @@ async fn pass_over_one(
         )
         .into_response();
     };
-    match ran {
+    match ran.unwrap_or(blocklist_sources::Refreshed::Failed) {
         blocklist_sources::Refreshed::Ran(_) => {}
-        blocklist_sources::Refreshed::Unknown => {
-            return Problem::not_found(format!(
-                "the running configuration names no source called {id}"
-            ))
-            .into_response();
-        }
+        blocklist_sources::Refreshed::Unknown => return unknown(),
         blocklist_sources::Refreshed::Busy => {
             return Problem::new(
                 StatusCode::CONFLICT,
@@ -743,7 +785,8 @@ async fn pass_over_one(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "pass-failed",
                 "the pass over that source ended without an answer",
-                "something inside it panicked, and the log says what. Nothing was published.",
+                "something inside it panicked, and the log says what. Whether it published the list is \
+                 not known. GET /api/blocking/sources shows what the source serves now.",
             )
             .into_response();
         }
@@ -781,3 +824,31 @@ async fn pass_over_one(
 #[cfg(test)]
 #[path = "blocking_sources_tests.rs"]
 mod tests;
+
+/// How a refresh of one source ended for the audit. A pass that read the source and kept nothing of
+/// it is a pass that ran: the source says what came of it.
+fn refresh_ended(ran: &blocklist_sources::Refreshed) -> Ended {
+    use blocklist_sources::Refreshed;
+    match ran {
+        Refreshed::Ran(_) => Ended::Done,
+        Refreshed::Unknown => Ended::Failed("unknown-source"),
+        Refreshed::Busy => Ended::Failed("pass-running"),
+        Refreshed::NothingRefused => Ended::Failed("nothing-refused"),
+        Refreshed::NotThatBody { .. } => Ended::Failed("another-body"),
+        Refreshed::Superseded => Ended::Failed("revision-moved"),
+        // It panicked, and it can have published before that.
+        Refreshed::Failed => Ended::Unknown,
+    }
+}
+
+/// How an accept ended for the audit. It is done where the body is published.
+pub(crate) fn accept_ended(ran: &blocklist_sources::Refreshed) -> Ended {
+    match ran {
+        blocklist_sources::Refreshed::Ran(attempt)
+            if attempt.state != blocklist::record::State::Read =>
+        {
+            Ended::Failed("not-published")
+        }
+        ran => refresh_ended(ran),
+    }
+}

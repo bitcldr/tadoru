@@ -119,6 +119,18 @@ pub fn skipped_record_refusal(row: &Recorded) -> Option<ConfigError> {
     skipped_in_record(&generation)
 }
 
+/// The refusal of a rollback to `to`, whose change failed ([`ConfigManager::row_failed`]). The
+/// difference of a rollback answers it too, so the two give one answer. Its `file` is the directory
+/// of the revision relative to the state root, `generations/<to>`, so a reader of any role never
+/// learns where the state root is.
+pub fn failed_refusal(to: Revision) -> ConfigError {
+    ConfigError::invalid(
+        &Path::new(crate::generation::DIRECTORY).join(to.to_string()),
+        "payload",
+        format!("revision {to} failed, so a rollback cannot reach it"),
+    )
+}
+
 /// Whether `row` holds a record of a generation that reads and names the revision of the row: what
 /// a rollback to that revision reads first ([`ConfigManager::recorded_generation`]). For the
 /// `restorable` of a list of revisions, with no filter of the state, which the caller applies.
@@ -553,7 +565,7 @@ pub use crate::command::journal::updates::{
 pub use crate::command::journal::{acme, record_answer, record_change, record_submit};
 pub(in crate::command) use applying::Locked;
 pub use builders::with_key_files;
-pub use handles::{SigningHandle, StoppedHandle, WitnessHandle, ZonesHandle};
+pub use handles::{ActsHandle, SigningHandle, StoppedHandle, WitnessHandle, ZonesHandle};
 pub use withheld::{WithheldRows, withheld_summary};
 // The hooks that the tests of this crate name at the path of the applier.
 #[cfg(test)]
@@ -5977,9 +5989,7 @@ impl ConfigManager {
         };
         let row = self.control.by_revision(Revision::new(to))?;
         if row.as_ref().is_some_and(|row| self.row_failed(row)) {
-            return Err(CommandError::Invalid(Self::failed_refusal(Revision::new(
-                to,
-            ))));
+            return Err(CommandError::Invalid(failed_refusal(Revision::new(to))));
         }
         let record = match row {
             Some(row) => Self::record_in(Revision::new(to), row)?,
@@ -6005,19 +6015,6 @@ impl ConfigManager {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .contains(&row.id)
-    }
-
-    /// The refusal of a rollback to `to`, whose change failed ([`ConfigManager::row_failed`]). The
-    /// difference of a rollback answers it too, so the two give one answer.
-    /// Its
-    /// `file` is the directory of the revision relative to the state root, `generations/<to>`,
-    /// so a reader of any role never learns where the state root is.
-    pub fn failed_refusal(to: Revision) -> ConfigError {
-        ConfigError::invalid(
-            &Path::new(crate::generation::DIRECTORY).join(to.to_string()),
-            "payload",
-            format!("revision {to} failed, so a rollback cannot reach it"),
-        )
     }
 
     /// The record that `row` holds, where it reads and names `revision`, with its bytes

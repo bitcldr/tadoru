@@ -692,3 +692,39 @@ async fn a_password_that_an_admin_sets_keeps_no_address() {
         StatusCode::TOO_MANY_REQUESTS
     );
 }
+
+/// The hundredth failed login at an account in an hour writes one row, and the failures before and after
+/// it write none. A name with no account writes none at all. Break: write a row for each failure.
+#[tokio::test]
+async fn the_alarm_of_an_account_is_one_row_of_the_audit() {
+    let (_dir, _router, state, id) = door();
+    let guesses = |state: &crate::ApiState| {
+        let rows = state.auth.session_acts(100).unwrap();
+        rows.into_iter()
+            .filter(|row| row.action == "login-guessed")
+            .collect::<Vec<_>>()
+    };
+    for _ in 0..150 {
+        crate::auth::login_failed(&state, None);
+    }
+    for _ in 0..99 {
+        crate::auth::login_failed(&state, Some((&id, "tester")));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert_eq!(guesses(&state).len(), 0);
+    for _ in 0..50 {
+        crate::auth::login_failed(&state, Some((&id, "tester")));
+    }
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while guesses(&state).is_empty() && std::time::Instant::now() < until {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let rows = guesses(&state);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].account, id);
+    assert_eq!(
+        rows[0].detail.as_deref(),
+        Some("100 failed logins in an hour")
+    );
+}

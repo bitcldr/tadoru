@@ -1,6 +1,10 @@
 //! The routes of `/api/queries`: the rows of the query log, page by page, and the redaction of
 //! what it holds.
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::acts::{self, Ended, What};
 use crate::guard::Needs;
 use axum::Json;
 use axum::extract::State;
@@ -638,6 +642,14 @@ pub(super) async fn redact(
         Err(unready) => return super::log_answers::unready(unready, NOTHING_TO_CLEAR),
     };
 
+    let what = What::Redact {
+        column,
+        purge: asked.purge,
+    };
+    let begun = match acts::begin(&state, &caller.acting, what).await {
+        Ok(begun) => begun,
+        Err(problem) => return problem.into_response(),
+    };
     let who = caller.name.clone();
     let purge = asked.purge;
     let at = now_seconds().saturating_mul(1000);
@@ -645,14 +657,53 @@ pub(super) async fn redact(
     // file, and its job. A request that the writer took within it gets an answer that says so,
     // never the bare 503 of the outer layer.
     let deadline = std::time::Instant::now() + WRITE_TIMEOUT;
-    let clearing = tokio::task::spawn_blocking(move || {
-        let left = || deadline.saturating_duration_since(std::time::Instant::now());
-        let ticket = flow.redact(column, purge, &who, at, left())?;
-        let done = flow.wait_redaction_done(ticket, left());
-        let carried = done.is_ok().then(|| flow.carrying(column));
-        Ok::<_, query_log::flow::RedactError>((ticket, done, carried))
-    })
-    .await;
+    let (tell, told) = tokio::sync::oneshot::channel();
+    // In a task of its own, which ends the row also where the request gave up.
+    tokio::spawn(async move {
+        let asked = Arc::clone(&flow);
+        let clearing = tokio::task::spawn_blocking(move || {
+            let left = || deadline.saturating_duration_since(std::time::Instant::now());
+            let ticket = asked.redact(column, purge, &who, at, left())?;
+            let done = asked.wait_redaction_done(ticket, left());
+            let carried = done.is_ok().then(|| asked.carrying(column));
+            Ok::<_, query_log::flow::RedactError>((ticket, done, carried))
+        })
+        .await;
+        let ticket = match &clearing {
+            Ok(Ok((_, Ok(_), _))) => {
+                let _ = tell.send(clearing);
+                begun.end(Ended::Done).await;
+                return;
+            }
+            Ok(Ok((ticket, Err(_), _)) | Err(query_log::flow::RedactError::Unsettled(ticket))) => {
+                *ticket
+            }
+            Ok(Err(error)) => {
+                // A write of the job file can fail after the file is in place, and a start then goes
+                // on with the job.
+                let ended = match error {
+                    query_log::flow::RedactError::Failed(_) => Ended::Unknown,
+                    _ => Ended::Failed("not-taken"),
+                };
+                let _ = tell.send(clearing);
+                begun.end(ended).await;
+                return;
+            }
+            Err(_) => {
+                let _ = tell.send(clearing);
+                return;
+            }
+        };
+        let _ = tell.send(clearing);
+        begun.end(cleared_later(&flow, ticket).await).await;
+    });
+    let Ok(clearing) = told.await else {
+        return Problem::storage(
+            "The column could not be cleared",
+            "the task of the redaction ended with no answer",
+        )
+        .into_response();
+    };
 
     match clearing {
         Ok(Ok((_, Ok((cleared, rows)), Some(carried)))) => {
@@ -685,6 +736,34 @@ pub(super) async fn redact(
         )
         .into_response(),
     }
+}
+
+/// How long the audit follows a redaction whose request gave up.
+const FOLLOWED: Duration = Duration::from_secs(24 * 3600);
+
+/// The longest pause between two looks at such a redaction.
+const LOOK: Duration = Duration::from_secs(60);
+
+/// How the job of `ticket` ended, for the audit, once its request gave up. It asks
+/// after two seconds, then less often, up to once in [`LOOK`], and holds no thread between.
+async fn cleared_later(
+    flow: &Arc<query_log::flow::Flow>,
+    ticket: query_log::flow::Ticket,
+) -> Ended {
+    let until = tokio::time::Instant::now() + FOLLOWED;
+    let mut pause = Duration::from_secs(2);
+    while tokio::time::Instant::now() < until {
+        let asked = Arc::clone(flow);
+        // A look can read the records of the part, so it runs on the blocking pool.
+        let look = move || asked.wait_redaction_done(ticket, Duration::ZERO);
+        match tokio::task::spawn_blocking(look).await {
+            Ok(Ok(_)) => return Ended::Done,
+            Ok(Err(query_log::flow::Outcome::Unknown)) | Err(_) => return Ended::Unknown,
+            Ok(Err(_)) => tokio::time::sleep(pause).await,
+        }
+        pause = (pause * 2).min(LOOK);
+    }
+    Ended::Unknown
 }
 
 /// The body of the 200 of a redaction whose job ended, with `rows` that the job cleared in the

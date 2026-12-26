@@ -20,7 +20,7 @@ const T: u64 = 1_794_409_200;
 
 /// The host and the gate of a clock in a test, which the test moves.
 #[derive(Clone)]
-struct Controls {
+pub(crate) struct Controls {
     host: Arc<Mutex<Reading>>,
     wrong: Arc<AtomicBool>,
     incoherent: Arc<AtomicBool>,
@@ -28,7 +28,7 @@ struct Controls {
 
 /// A state of the API with a held zone clock in a directory of its own, the controls of that
 /// clock, and a token of `role`.
-fn held(
+pub(crate) fn held(
     role: Role,
 ) -> (
     Vec<tempfile::TempDir>,

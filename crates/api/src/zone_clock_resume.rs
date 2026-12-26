@@ -11,6 +11,7 @@
 //! the wall again, and says that no hold ended. Its record is one line of the log at `info`, with
 //! the caller.
 
+use crate::acts::{self, Ended, What};
 use crate::guard::Needs;
 use std::time::UNIX_EPOCH;
 use tadoru_core::rights::Section;
@@ -85,13 +86,33 @@ pub async fn resume(
     let Some(clock) = state.zone_clock.clone() else {
         return off().into_response();
     };
+    let begun = match acts::begin(&state, &caller.acting, What::ResumeClock).await {
+        Ok(begun) => begun,
+        Err(problem) => return problem.into_response(),
+    };
     // The lock, the sample and the verdict of the gate are taken on the blocking pool, in that
     // order, because a write syncs the disk.
     // A panic inside the call is a broken clock, as a poisoned lock is.
-    let answer = match tokio::task::spawn_blocking(move || clock.resume()).await {
-        Ok(answer) => answer,
-        Err(_) => Err(ResumeRefused::Poisoned),
-    };
+    let resumed = begun.run(
+        async move {
+            tokio::task::spawn_blocking(move || clock.resume())
+                .await
+                .unwrap_or(Err(ResumeRefused::Poisoned))
+        },
+        |answer| match answer {
+            Ok(_) => Ended::Done,
+            Err(ResumeRefused::Wrong | ResumeRefused::Unsampled | ResumeRefused::Stopped) => {
+                Ended::Failed("not-resumed")
+            }
+            // The file can hold the resume already, and a panic can come after it.
+            Err(
+                ResumeRefused::Unwritten(_)
+                | ResumeRefused::Unfinished(_)
+                | ResumeRefused::Poisoned,
+            ) => Ended::Unknown,
+        },
+    );
+    let answer = resumed.await.unwrap_or(Err(ResumeRefused::Poisoned));
     match answer {
         Ok(resumed) => {
             tracing::info!(
@@ -178,4 +199,4 @@ fn off() -> Problem {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

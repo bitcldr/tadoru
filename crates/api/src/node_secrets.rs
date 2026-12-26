@@ -18,9 +18,11 @@
 
 pub mod body;
 
+use crate::acts::{self, Ended, What};
 use crate::guard::Needs;
 use std::sync::Arc;
 use std::time::Duration;
+use tadoru_core::Acting;
 use tadoru_core::rights::Section;
 
 use axum::Json;
@@ -516,8 +518,8 @@ pub(crate) async fn write_node_secret(
     // Read after the credential is checked, so a stranger learns about their rights first.
     body: axum::body::Bytes,
 ) -> axum::response::Response {
-    let actor = match changer(&state, &headers, local, client).await {
-        Ok(actor) => actor,
+    let by = match changer(&state, &headers, local, client).await {
+        Ok(by) => by,
         Err(problem) => return problem.into_response(),
     };
     let Some(secret) = NodeSecret::from_name(&name) else {
@@ -541,7 +543,7 @@ pub(crate) async fn write_node_secret(
     }
     // The value is a copy of the body, so the ask keeps its charge.
     let keep = charge.map(|axum::Extension(charge)| charge);
-    change(&state, actor, secret, SecretChange::Write(value), keep).await
+    change(&state, by, secret, SecretChange::Write(value), keep).await
 }
 
 /// Clear a secret of the node. A clear of a secret that is not set answers `reload: none`, so a
@@ -569,14 +571,14 @@ pub(crate) async fn clear_node_secret(
     client: crate::guard::Client,
     Path(name): Path<String>,
 ) -> axum::response::Response {
-    let actor = match changer(&state, &headers, local, client).await {
-        Ok(actor) => actor,
+    let by = match changer(&state, &headers, local, client).await {
+        Ok(by) => by,
         Err(problem) => return problem.into_response(),
     };
     let Some(secret) = NodeSecret::from_name(&name) else {
         return no_such_secret().into_response();
     };
-    change(&state, actor, secret, SecretChange::Clear, None).await
+    change(&state, by, secret, SecretChange::Clear, None).await
 }
 
 /// Who asks for a change, as the line of the change names them: the kernel's word on the socket
@@ -588,22 +590,22 @@ async fn changer(
     headers: &HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
-) -> Result<String, Problem> {
+) -> Result<Acting, Problem> {
     if let Some(local) = local.0
         && !auth::presented(crate::Door::Socket, headers)
     {
         auth::kernel_for_admin(client)?;
-        return Ok(local.actor());
+        return Ok(Acting::socket(local.actor()));
     }
     let caller = auth::writer(state, headers, client, Needs::Admin, now_seconds).await?;
-    Ok(caller.id)
+    Ok(caller.acting)
 }
 
 /// Send one change and answer with what it did. The ask carries `keep`, the charge of the body of
 /// a write, so the bytes stay counted while the task holds the value, also past the answer.
 async fn change(
     state: &ApiState,
-    actor: String,
+    by: Acting,
     secret: NodeSecret,
     change: SecretChange,
     keep: Option<Arc<Charge>>,
@@ -614,11 +616,19 @@ async fn change(
     let Ok(permit) = Arc::clone(&control.changing).try_acquire_owned() else {
         return busy();
     };
-    let (reply, answer) = oneshot::channel();
+    let what = match &change {
+        SecretChange::Write(_) => What::SetSecret(secret),
+        SecretChange::Clear => What::ClearSecret(secret),
+    };
+    let begun = match acts::begin(state, &by, what).await {
+        Ok(begun) => begun,
+        Err(problem) => return problem.into_response(),
+    };
+    let (reply, answer, untaken) = begun.relay(change_ended);
     let ask = SecretAsk::Change(ChangeAsk {
         secret,
         change,
-        actor,
+        actor: by.id().to_owned(),
         reply,
         permit,
         deadline: tokio::time::Instant::now() + control.wait,
@@ -627,16 +637,22 @@ async fn change(
     match control.ask(ask, answer).await {
         Asked::Answered(answered) => answer_of(answered),
         // Nothing took the change, and its permit went back with it.
-        Asked::Closed => unwritten(
-            "the change did not reach the writer of the secrets, so the value of before stands. \
-             The server is stopping",
-        )
-        .into_response(),
-        Asked::Full => unwritten(
-            "the change did not reach the writer of the secrets, which was busy for the whole \
-             wait, so the value of before stands. Send it again",
-        )
-        .into_response(),
+        Asked::Closed => {
+            untaken.because("not-taken");
+            unwritten(
+                "the change did not reach the writer of the secrets, so the value of before \
+                 stands. The server is stopping",
+            )
+            .into_response()
+        }
+        Asked::Full => {
+            untaken.because("not-taken");
+            unwritten(
+                "the change did not reach the writer of the secrets, which was busy for the whole \
+                 wait, so the value of before stands. Send it again",
+            )
+            .into_response()
+        }
         // Taken, and no result: the wait passed, or the task that hands it on ended.
         Asked::Unanswered => uncertain(
             "the writer of the secrets took the change, and its result did not come: the wait \
@@ -644,6 +660,24 @@ async fn change(
              it may still finish or not. The list shows what is in place",
         )
         .into_response(),
+    }
+}
+
+/// How a change ended for the audit. A value that is in place and not synced can be lost by a crash,
+/// so nobody knows its end yet.
+fn change_ended(answered: &ChangeAnswer) -> Ended {
+    match answered {
+        Ok(ChangeDone { durable: true, .. }) => Ended::Done,
+        Ok(ChangeDone { durable: false, .. }) | Err(ChangeFailed::Unknown | ChangeFailed::Lost) => {
+            Ended::Unknown
+        }
+        Err(ChangeFailed::BadValue(_)) => Ended::Failed("bad-value"),
+        Err(ChangeFailed::Refused(_)) => Ended::Failed("secret-refused"),
+        Err(ChangeFailed::Unwritten) => Ended::Failed("unwritten"),
+        Err(ChangeFailed::Stopping) => Ended::Failed("stopping"),
+        Err(ChangeFailed::Pending(_)) => Ended::Failed("pkcs12-pending"),
+        Err(ChangeFailed::Busy) => Ended::Failed("busy"),
+        Err(ChangeFailed::LockMissing) => Ended::Failed("lock-missing"),
     }
 }
 

@@ -256,3 +256,22 @@ fn a_long_old_name_does_not_stop_a_login() {
         assert_eq!(row.actor, alice.id);
     }
 }
+
+/// The alarm about guessed logins is a row of the server at the account, and an account that is gone gets
+/// none. Break: write the row with no look at the accounts.
+#[test]
+fn guessed_logins_are_a_row_of_the_server() {
+    let (_dir, store) = store();
+    let alice = account(&store, "alice", Role::Admin);
+    assert!(store.login_guessed(&alice.id, 100, NOW).unwrap());
+    assert!(!store.login_guessed("gone", 100, NOW).unwrap());
+    let rows = store.session_acts(10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].action, "login-guessed");
+    assert_eq!(rows[0].account, alice.id);
+    assert_eq!(
+        rows[0].detail.as_deref(),
+        Some("100 failed logins in an hour")
+    );
+    assert_eq!((rows[0].how, rows[0].client), (Some(WayIn::Server), None));
+}

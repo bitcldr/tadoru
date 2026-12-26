@@ -36,6 +36,34 @@ pub struct SigningHandle<'a> {
     pub(in crate::command) manager: &'a ConfigManager,
 }
 
+/// The rows of the acts that are no command. It writes no revision and takes no lock of the applier.
+#[derive(Clone, Copy)]
+pub struct ActsHandle<'a> {
+    pub(in crate::command) manager: &'a ConfigManager,
+}
+
+impl ActsHandle<'_> {
+    /// [`ControlStore::begin_act`]: where it gives an error, the act must not run.
+    pub fn begin(self, act: &state::NewAct<'_>) -> Result<Option<state::ActId>, state::StoreError> {
+        self.manager.control.begin_act(act)
+    }
+
+    /// [`ControlStore::end_act`]: the end of an act that is known to have ended.
+    pub fn end(
+        self,
+        id: state::ActId,
+        ended: Result<Option<&str>, &str>,
+        now: tadoru_core::UnixSeconds,
+    ) -> Result<(), state::StoreError> {
+        self.manager.control.end_act(id, ended, now)
+    }
+
+    /// The acts, newest first, at most `limit`.
+    pub fn recent(self, limit: usize) -> Result<Vec<state::Act>, state::StoreError> {
+        self.manager.control.acts(limit)
+    }
+}
+
 impl<'a> ZonesHandle<'a> {
     /// The signing of the zones.
     pub const fn signing(self) -> SigningHandle<'a> {
@@ -56,6 +84,11 @@ impl ConfigManager {
         WitnessHandle { manager: self }
     }
 
+    /// The rows of the acts that are no command, such as a flush of the cache.
+    pub const fn acts(&self) -> ActsHandle<'_> {
+        ActsHandle { manager: self }
+    }
+
     /// What runs on this manager with the server stopped.
     pub const fn stopped(&self) -> StoppedHandle<'_> {
         StoppedHandle { manager: self }
@@ -66,4 +99,5 @@ impl ConfigManager {
 const _: () = assert!(size_of::<ZonesHandle<'static>>() == size_of::<&ConfigManager>());
 const _: () = assert!(size_of::<WitnessHandle<'static>>() == size_of::<&ConfigManager>());
 const _: () = assert!(size_of::<SigningHandle<'static>>() == size_of::<&ConfigManager>());
+const _: () = assert!(size_of::<ActsHandle<'static>>() == size_of::<&ConfigManager>());
 const _: () = assert!(size_of::<StoppedHandle<'static>>() == size_of::<&ConfigManager>());

@@ -2138,6 +2138,7 @@ const PART_WRITES: &[PartWrite] = &[
                 "crates/api/src/tsig_keys/tests.rs",
                 "through ApiState::auth",
             ),
+            ("crates/api/src/acts/tests.rs", "through ApiState::auth"),
             (
                 "crates/api/src/routes/account_failures_tests.rs",
                 "a test that builds the store",
@@ -2289,6 +2290,10 @@ const PART_WRITES: &[PartWrite] = &[
         "ControlStore",
         "control",
         &[
+            (
+                "crates/api/src/acts/tests.rs",
+                "a test that makes the ledger refuse the row of an act",
+            ),
             (
                 "crates/config/src/lib.rs",
                 "the crate re-exports the types of the one write path that carry the ledger",

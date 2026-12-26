@@ -6,6 +6,7 @@
 //! `pipeline`, and the delegation store in force is one only the policy knows, so a pointer the API
 //! held would name a store nothing reads after a reload.
 
+use crate::acts::{self, Ended, Reach, What};
 use crate::guard::Needs;
 use std::sync::Arc;
 use std::time::Duration;
@@ -449,8 +450,8 @@ pub(crate) async fn browse(
         permit,
     });
     let survey = match ask(&control, asked, answer).await {
-        Some(survey) => survey,
-        None => {
+        Ok(survey) => survey,
+        Err(_) => {
             return Problem::unavailable("the browse outlasted the wait, and nothing answered")
                 .into_response();
         }
@@ -506,7 +507,8 @@ fn limit_of(limit: Option<&str>) -> Result<usize, String> {
 /// second flush of one name leaves what the first left. So it takes no `If-Match` and no
 /// `Idempotency-Key`. Each name above the one flushed also loses what answers it from above: a
 /// denial of a whole name, a DNAME, and the closest zone cut unless that is the root's. The answer
-/// counts what went. The record of a flush is a log line with the caller and the counts.
+/// counts what went. The audit has a row for each flush, which never holds the
+/// name, and the log has a line with the counts.
 #[utoipa::path(
     post,
     path = "/api/cache/flush",
@@ -564,13 +566,34 @@ pub(crate) async fn flush(
     let Ok(permit) = Arc::clone(&control.flushing).try_acquire_owned() else {
         return busy("another flush is running");
     };
-    let (reply, answer) = oneshot::channel();
+    let reach = match &flush {
+        Flush::Name(_) => Reach::Name,
+        Flush::Below(_) => Reach::Below,
+        Flush::All => Reach::All,
+    };
+    let begun = match acts::begin(&state, &caller.acting, What::Flush(reach)).await {
+        Ok(begun) => begun,
+        Err(problem) => return problem.into_response(),
+    };
+    let (reply, answer, untaken) = begun.relay(|outcome: &FlushOutcome| match outcome.on_disk {
+        OnDisk::Removed => Ended::Done,
+        // The memory is flushed, and the next start can load the entries again.
+        OnDisk::Unconfirmed => Ended::Unknown,
+    });
     let asked = CacheAsk::Flush(FlushAsk {
         flush: flush.clone(),
         reply,
         permit,
     });
-    let Some(outcome) = ask(&control, asked, answer).await else {
+    let outcome = match ask(&control, asked, answer).await {
+        Ok(outcome) => Some(outcome),
+        Err(Lost::Unsent) => {
+            untaken.because("not-taken");
+            None
+        }
+        Err(Lost::Unanswered) => None,
+    };
+    let Some(outcome) = outcome else {
         tracing::warn!(caller = %caller.id, "a cache flush outlasted the wait");
         return Problem::unavailable(
             "the flush outlasted the wait, so whether it ran is unknown. A second flush is safe",
@@ -674,18 +697,30 @@ fn label_of(text: &str) -> Option<Label> {
     }
 }
 
+/// Why a request has no answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lost {
+    /// It never got into the queue, so nothing ran.
+    Unsent,
+    /// It was sent, and no answer came in time.
+    Unanswered,
+}
+
 /// Send one request and wait for its answer, at most the control's wait.
 async fn ask<T>(
     control: &CacheControl,
     asked: CacheAsk,
     answer: oneshot::Receiver<T>,
-) -> Option<T> {
-    let waited = tokio::time::timeout(control.wait, async {
-        control.asks.send(asked).await.ok()?;
-        answer.await.ok()
-    })
-    .await;
-    waited.ok().flatten()
+) -> Result<T, Lost> {
+    let until = tokio::time::Instant::now() + control.wait;
+    match tokio::time::timeout_at(until, control.asks.send(asked)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) | Err(_) => return Err(Lost::Unsent),
+    }
+    match tokio::time::timeout_at(until, answer).await {
+        Ok(Ok(answer)) => Ok(answer),
+        Ok(Err(_)) | Err(_) => Err(Lost::Unanswered),
+    }
 }
 
 fn nobody_answers() -> Problem {

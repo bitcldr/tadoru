@@ -224,7 +224,9 @@ impl Accounts {
     /// A failed login at `account`, its id and its stored name, or at a name with no account, at
     /// `now`. The count that is at [`ACCOUNT_FAILURES`] or more in the sliding hour writes one line
     /// at `warn` and counts one alarm, and no other line comes for that account in the hour after.
-    pub(crate) fn failed(&self, account: Option<(&str, &str)>, now: Instant) {
+    /// With the alarm of an account, it gives the failures, for the row of the audit.
+    pub(crate) fn failed(&self, account: Option<(&str, &str)>, now: Instant) -> Option<u32> {
+        let known = account.is_some();
         let (key, name) = account.unwrap_or((UNKNOWN, UNKNOWN_NAME));
         let bucket = self.bucket(now);
         // The lock is released at the end of this block, before the line is written.
@@ -256,7 +258,10 @@ impl Accounts {
                  address together"
             );
             metrics::counter!(crate::telemetry::ACCOUNTS_GUESSED).increment(1);
+            // The names with no account share one count, and no account has a row for it.
+            return known.then_some(failures);
         }
+        None
     }
 
     /// A failed login at `typed`, a name that no account has, at `now`, in the count of that name.

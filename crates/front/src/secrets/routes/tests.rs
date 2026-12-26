@@ -585,8 +585,8 @@ async fn put_owning_its_connection(socket: &Path, value: &str) -> u16 {
 }
 
 /// A client that closes its connection while its write is held, inside the wait of its route.
-/// The write is let go only after the server saw it: the task of this module logs that the reply
-/// of the change closed, which is the handler gone with its connection. That is a handshake
+/// The write is let go only after the server saw it: the task that waits for the end of the change
+/// logs that nobody takes its answer, which is the handler gone with its connection. That is a handshake
 /// with the server, so the order is fixed. The change still finishes, is logged with its actor,
 /// and frees its permit. Break: drop the change when the reply
 /// closes.
@@ -616,7 +616,7 @@ fn a_client_that_closes_its_connection_does_not_stop_its_change() {
         );
         // The server side: the handler is gone, and its reply with it.
         tokio::time::timeout(DEADLINE, async {
-            while !log.text().contains("went away, and the change goes on") {
+            while !log.text().contains("went away, and the act goes on") {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
