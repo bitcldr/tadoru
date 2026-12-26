@@ -1323,6 +1323,7 @@ fn a_held_soa_of_a_stopped_zone_answers_servfail() {
                         rcode: Rcode::NOERROR,
                         answers: vec![cname.clone()],
                         authorities: authorities.clone(),
+                        proofs: None,
                     })),
                     source: Source::Cache,
                     ..Answer::code(Rcode::SERVFAIL)

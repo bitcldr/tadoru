@@ -405,10 +405,7 @@ pub(crate) fn written<'a>(
             )
         });
     }
-    let positive = answer.rcode == Rcode::NOERROR
-        && answer.records.iter().any(|record| {
-            qtype.is_some_and(|qtype| record.record_type() == qtype || qtype == RecordType::ANY)
-        });
+    let positive = qtype.is_some_and(|qtype| is_positive(&answer, qtype));
     // A positive answer that was judged goes out with no authority records but the proof of a
     // set that a wildcard made. Nobody judged the state of the rest, so AD covers what is sent. An
     // answer with validation off keeps them, as it did.
@@ -536,6 +533,30 @@ fn cut_behind(records: &mut Vec<Record<'_>>, clash: &Clash) -> bool {
         at <= alias + 1 || of_alias(record)
     });
     true
+}
+
+/// Whether `answer` holds records of the type `qtype` that was asked for.
+fn is_positive(answer: &Answer<'_>, qtype: RecordType) -> bool {
+    answer.rcode == Rcode::NOERROR
+        && answer
+            .records
+            .iter()
+            .any(|record| record.record_type() == qtype || qtype == RecordType::ANY)
+}
+
+/// The authority section that the failure entry of `answer` holds: what a fresh reply to a client
+/// with CD set keeps of it, so a later reply from the entry sends no other set.
+pub(crate) fn replayed_authorities(answer: &Answer<'_>, qtype: RecordType) -> Vec<Record<'static>> {
+    let proofs = match &answer.verdict {
+        Some(verdict) if is_positive(answer, qtype) => Some(proofs_of(verdict, answer.source)),
+        _ => None,
+    };
+    answer
+        .authorities
+        .iter()
+        .filter(|record| proofs.as_ref().is_none_or(|proofs| proofs.keeps(record)))
+        .map(|record| record.clone().into_owned())
+        .collect()
 }
 
 /// The authority records a judged positive answer keeps: the proof of each set that a wildcard

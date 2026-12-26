@@ -1,6 +1,7 @@
 //! The chase of an alias across routes: its state, which carries the budget of the question
 //! (`resolver::Spend`), the holds of a failed chase, the alias chain and its rewrites.
 
+use crate::answer::merged;
 use crate::forward::Forwarder;
 use crate::policy::Policy;
 use crate::route::{ChainRoute, Route, RouteKind, RouteWalk};
@@ -14,6 +15,7 @@ mod holds_tests;
 pub(crate) mod parent;
 use crate::answer::{Answer, Cost};
 use crate::cached::{bypassed, from_cache};
+use crate::reply;
 use crate::reply::Asked;
 #[cfg(test)]
 use crate::tests;
@@ -375,6 +377,7 @@ impl ChaseHolds {
                 rcode: Rcode::SERVFAIL,
                 records: Vec::new(),
                 authorities: Vec::new(),
+                hops: None,
                 freshness: cache::Freshness::Fresh,
                 held: bad,
                 claimed: false,
@@ -384,6 +387,20 @@ impl ChaseHolds {
             Source::Cache,
         ))
     }
+}
+
+/// The most octets of proofs that the hold of one failed chase keeps. One large set can stand
+/// beside each of 16 aliases, so a hold above this keeps no proof, and the table of holds stays
+/// bound by the count of its entries.
+const MOST_PROOF_OCTETS: usize = 64 * 1024;
+
+/// `bad` as a hold keeps it.
+pub(crate) fn within_hold(mut bad: tadoru_core::BadAnswer) -> tadoru_core::BadAnswer {
+    let large = |proofs: &tadoru_core::hops::HopProofs| proofs.heap_size() > MOST_PROOF_OCTETS;
+    if bad.proofs.as_deref().is_some_and(large) {
+        bad.proofs = None;
+    }
+    bad
 }
 
 /// The part of `held` that the route that answered may say: its chain from `from` up to the first
@@ -419,11 +436,20 @@ pub(crate) fn held_within(
                             && owners.contains(&record.name))
                 })
                 .map(|(_, record)| record.clone())
-                .collect();
+                .collect::<Vec<_>>();
+            // The authority section goes, and with it the proof of an alias that stays.
+            let taken = resolver::hop_proofs(&answers, &held.authorities, &[]);
+            let mut proofs = merged(held.proofs, taken.map(Box::new));
+            // The proof of an alias that was cut goes with it.
+            if let Some(proofs) = &mut proofs {
+                proofs.retain(&answers);
+            }
+            let proofs = proofs.filter(|proofs| !proofs.is_empty());
             return Some(tadoru_core::BadAnswer {
                 rcode: Rcode::NOERROR,
                 answers,
                 authorities: Vec::new(),
+                proofs,
             });
         }
         name = next;
@@ -448,7 +474,8 @@ pub(crate) fn joined_chain<'a>(mut prefix: Answer<'a>, chased: Answer<'a>) -> An
     let upstream = joined_upstream(&prefix, &chased);
     let path = joined_path(prefix.path.as_deref(), chased.path.as_deref());
     let verdict = joined_verdict(prefix.verdict, chased.verdict.clone());
-    let held = chased.held.map(|held| {
+    let held = chased.held.map(|mut held| {
+        held.proofs = merged(prefix.hops.clone(), held.proofs.take());
         Box::new(tadoru_core::BadAnswer {
             answers: prefix
                 .records
@@ -472,7 +499,7 @@ pub(crate) fn joined_chain<'a>(mut prefix: Answer<'a>, chased: Answer<'a>) -> An
         authorities: chased.authorities,
         // Still true about the question's name, whoever answered for the target.
         authoritative: prefix.authoritative,
-        hops: crate::answer::merged(prefix.hops, chased.hops),
+        hops: merged(prefix.hops, chased.hops),
         verdict,
         held,
         // The upstream that each half named itself, and not one read again from the joined path,
@@ -2688,14 +2715,11 @@ impl DnsService {
                         .iter()
                         .map(|record| record.clone().into_owned())
                         .collect(),
-                    authorities: chased
-                        .authorities
-                        .iter()
-                        .map(|record| record.clone().into_owned())
-                        .collect(),
+                    authorities: reply::replayed_authorities(chased, question.qtype),
+                    proofs: chased.proofs(),
                 },
             };
-            (fault, bad)
+            (fault, within_hold(bad))
         });
         let now = Instant::now();
         let key = (

@@ -7,6 +7,7 @@ use crate::chase::{
     upstream_of_walk, without_unread_bindings, without_volunteered,
 };
 use crate::policy::Policy;
+use crate::reply;
 use crate::route::{RouteKind, RouteWalk};
 use crate::stop::Clock;
 use crate::{
@@ -697,18 +698,20 @@ impl Forwarder {
             Some(_) => Rcode::NOERROR,
             None => reply.rcode(),
         };
-        // A chain that leaves drops the authority section, so the proof of an alias that stays
-        // is taken from it first.
-        let (records, authorities, hops) = match &exit {
-            Some(exit) => {
-                let records = kept_before(&reply.answers, &exit.used);
-                let judged = verdict.as_ref().map_or(&[][..], |verdict| &verdict.sets);
-                let hops = resolver::hop_proofs(&records, &reply.authorities, judged);
-                (records, Vec::new(), hops.map(Box::new))
-            }
-            None => (reply.answers, reply.authorities, None),
+        let records = match &exit {
+            Some(exit) => kept_before(&reply.answers, &exit.used),
+            None => reply.answers,
         };
+        // The proof of each alias that a wildcard made is taken before the authority section
+        // ages, so its TTL counts from the arrival, as the time of every proof does. A chain that
+        // leaves drops that section, so this also keeps the proof of an alias that stays.
+        let judged = verdict.as_ref().map_or(&[][..], |verdict| &verdict.sets);
+        let hops = resolver::hop_proofs(&records, &reply.authorities, judged).map(Box::new);
         let hops = crate::answer::read_by(hops, Some(arrived));
+        let authorities = match &exit {
+            Some(_) => Vec::new(),
+            None => reply.authorities,
+        };
         let failure = match (failed, bogus(verdict.as_ref())) {
             (true, _) => Some(Failure::Code),
             (false, true) => Some(Failure::Bogus),
@@ -1241,6 +1244,13 @@ impl DnsService {
             });
         // A Bogus answer that a server tailored to one network is not a failure of every network.
         let tailored_answer = tailored.is_some();
+        // A reply of one route holds the proof of a wildcard alias in its authority section, and
+        // a cached set has to keep it. Where no alias has one, this reads and allocates nothing.
+        let mut proofs = answer.proofs();
+        if let Some(proofs) = &mut proofs {
+            // What each proof has left when the entry begins to live.
+            proofs.settle(arrived);
+        }
         if let Some((stored, matches)) = tailored {
             // The bounds the plain cache puts on every answer, applied here because this store
             // holds its answers apart from it. The first version stored them as they arrived, so a
@@ -1251,6 +1261,7 @@ impl DnsService {
             // set bounds it as it bounds the plain cache, and a Bogus answer is not stored here
             // either.
             let limits = self.inner.cache.limits();
+            let mut secure = Vec::new();
             let bounded: Option<Vec<RecordSet>> = answer
                 .cacheable
                 .iter()
@@ -1260,8 +1271,12 @@ impl DnsService {
                     match set.ttl() == Ttl::ZERO {
                         true => None,
                         false => {
+                            if kept.validation() == tadoru_core::Validation::Secure {
+                                secure.push(set.name().clone());
+                            }
+                            let (set, kept) = answer.proved(set, kept, proofs.as_deref());
                             let ttl = cache::kept_ttl(limits.clamp(set.ttl()), kept);
-                            Some(answer.proved(set).with_ttl(ttl))
+                            Some(set.with_ttl(ttl))
                         }
                     }
                 })
@@ -1285,7 +1300,10 @@ impl DnsService {
                     stored,
                     matches,
                     sets,
-                    answer.validation(),
+                    scoped::States {
+                        validation: answer.validation(),
+                        secure,
+                    },
                     arrived,
                 );
             }
@@ -1307,9 +1325,10 @@ impl DnsService {
                 if let Some(kept) =
                     answer.kept(set.name(), set.class(), Some(set.rtype()), unsigned)
                 {
+                    let (proved, capped) = answer.proved(set, kept, proofs.as_deref());
                     self.inner
                         .cache
-                        .insert(partition.clone(), answer.proved(set), kept, arrived);
+                        .insert(partition.clone(), proved, capped, arrived);
                     if kept.validation() == tadoru_core::Validation::Secure
                         && let Some(source) = set.clone().into_source()
                     {
@@ -1395,7 +1414,8 @@ impl DnsService {
             let bad = tadoru_core::BadAnswer {
                 rcode: answer.rcode,
                 answers: answer.records.clone(),
-                authorities: answer.authorities.clone(),
+                authorities: reply::replayed_authorities(&answer, request.question.qtype),
+                proofs,
             };
             if let Some(lifetime) = lifetime
                 && unflushed()

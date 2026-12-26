@@ -427,6 +427,7 @@ fn the_snapshot_holds_the_states_a_load_can_keep() {
         rcode: dns_proto::Rcode::NOERROR,
         answers: Vec::new(),
         authorities: Vec::new(),
+        proofs: None,
     };
     assert!(cache.fail_bogus(
         Generation::INITIAL,
@@ -503,6 +504,7 @@ fn a_bogus_answer_is_held_as_a_failure() {
         rcode: dns_proto::Rcode::NOERROR,
         answers: addresses(EXAMPLE, 300, 1).to_records(Ttl::new(300).unwrap()),
         authorities: Vec::new(),
+        proofs: None,
     };
     let week = Ttl::new(7 * 86_400).unwrap();
     assert!(cache.fail_bogus(

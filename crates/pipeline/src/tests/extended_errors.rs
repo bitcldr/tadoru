@@ -676,6 +676,7 @@ fn stale_read(state: tadoru_core::Validation) -> Answer<'static> {
             rcode: Rcode::NOERROR,
             records: vec![a_record("www.example")],
             authorities: Vec::new(),
+            hops: None,
             freshness: cache::Freshness::Stale,
             held: None,
             claimed: false,

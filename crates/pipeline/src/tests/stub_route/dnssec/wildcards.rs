@@ -4,10 +4,10 @@
 
 use super::*;
 
-const FIRST: [u8; 20] = [0; 20];
-const LAST: [u8; 20] = [0xff; 20];
+pub(super) const FIRST: [u8; 20] = [0; 20];
+pub(super) const LAST: [u8; 20] = [0xff; 20];
 
-fn hashed(owner: &str) -> [u8; 20] {
+pub(super) fn hashed(owner: &str) -> [u8; 20] {
     let sha1 = |octets: &[u8]| {
         let digest = ring::digest::digest(&ring::digest::SHA1_FOR_LEGACY_USE_ONLY, octets);
         <[u8; 20]>::try_from(digest.as_ref())
@@ -16,11 +16,22 @@ fn hashed(owner: &str) -> [u8; 20] {
 }
 
 /// The signed NSEC3 record of `zone` for the hashes from `owner` to `next`.
-fn span(zone: &Signed, owner: [u8; 20], next: [u8; 20]) -> Vec<Record<'static>> {
+pub(super) fn span(zone: &Signed, owner: [u8; 20], next: [u8; 20]) -> Vec<Record<'static>> {
+    span_with(zone, owner, next, 300, RecordType::DNSKEY)
+}
+
+/// [`span`], with a TTL of `seconds` and `third` as the type beside NS, SOA and RRSIG.
+pub(super) fn span_with(
+    zone: &Signed,
+    owner: [u8; 20],
+    next: [u8; 20],
+    seconds: u32,
+    third: RecordType,
+) -> Vec<Record<'static>> {
     let types = dns_proto::TypeBitmap::from_types(&[
         RecordType::NS,
         RecordType::SOA,
-        RecordType::DNSKEY,
+        third,
         RecordType::RRSIG,
     ]);
     let nsec3 = dns_proto::Nsec3::new(
@@ -33,12 +44,12 @@ fn span(zone: &Signed, owner: [u8; 20], next: [u8; 20]) -> Vec<Record<'static>> 
     )
     .expect("an NSEC3");
     let at = dns_proto::Nsec3::owner_of(&owner, &zone.apex).expect("a name");
-    let ttl = Ttl::new(300).expect("a TTL");
+    let ttl = Ttl::new(seconds).expect("a TTL");
     zone.sign(vec![Record::new(at, Class::IN, ttl, RData::Nsec3(nsec3))])
 }
 
 /// The owner of the NSEC3 record of `hash` in `corp.test`, as a reply prints it.
-fn at(hash: [u8; 20]) -> String {
+pub(super) fn at(hash: [u8; 20]) -> String {
     let owner = dns_proto::Nsec3::owner_of(&hash, &name("corp.test")).expect("a name");
     owner.to_string()
 }
@@ -46,23 +57,44 @@ fn at(hash: [u8; 20]) -> String {
 /// The authority section of an NXDOMAIN of `zone` for any name under its apex: the SOA, and the
 /// two spans that meet at the hash of the apex.
 fn no_name(zone: &Signed) -> Vec<Record<'static>> {
+    no_name_with(zone, RecordType::DNSKEY)
+}
+
+/// [`no_name`], with `third` as a type of each of its spans, so two of them are two versions.
+pub(super) fn no_name_with(zone: &Signed, third: RecordType) -> Vec<Record<'static>> {
     let apex = hashed(&zone.apex.to_string());
     let mut denial = zone.sign(vec![soa_at(&zone.apex)]);
-    denial.extend(span(zone, apex, LAST));
+    denial.extend(span_with(zone, apex, LAST, 300, third));
     let mut low = FIRST;
     low[19] = 1;
-    denial.extend(span(zone, low, apex));
+    denial.extend(span_with(zone, low, apex, 300, third));
     denial
 }
 
 /// The alias `asked` to `target` that the wildcard `*.w.corp.test` of `zone` made.
 fn made(zone: &Signed, asked: &str, target: &str) -> Vec<Record<'static>> {
-    made_by("*.w.corp.test", zone, asked, target)
+    made_for(zone, asked, target, 300)
+}
+
+/// [`made`], with a TTL of `seconds`.
+pub(super) fn made_for(
+    zone: &Signed,
+    asked: &str,
+    target: &str,
+    seconds: u32,
+) -> Vec<Record<'static>> {
+    made_by("*.w.corp.test", zone, asked, target, seconds)
 }
 
 /// [`made`], with `wildcard` as the name that made the alias.
-fn made_by(wildcard: &str, zone: &Signed, asked: &str, target: &str) -> Vec<Record<'static>> {
-    let ttl = Ttl::new(300).expect("a TTL");
+fn made_by(
+    wildcard: &str,
+    zone: &Signed,
+    asked: &str,
+    target: &str,
+    seconds: u32,
+) -> Vec<Record<'static>> {
+    let ttl = Ttl::new(seconds).expect("a TTL");
     let cname = RData::Cname(name(target));
     let mut records = zone.sign(vec![Record::new(name(wildcard), Class::IN, ttl, cname)]);
     for record in &mut records {
@@ -93,7 +125,7 @@ async fn corp_stub() -> (Signed, Served, DnsService) {
     (corp, dc, service)
 }
 
-fn sized(qname: &[u8], size: u16) -> Vec<u8> {
+pub(super) fn sized(qname: &[u8], size: u16) -> Vec<u8> {
     let mut query = query_with_edns(qname, RecordType::A, size);
     let ttl = query.len() - 6;
     query[ttl..ttl + 4].copy_from_slice(&0x0000_8000u32.to_be_bytes());
@@ -101,7 +133,7 @@ fn sized(qname: &[u8], size: u16) -> Vec<u8> {
 }
 
 /// The owners of the NSEC3 records of `message`, in order.
-fn spans_of(message: &Message<'_>) -> Vec<String> {
+pub(super) fn spans_of(message: &Message<'_>) -> Vec<String> {
     message
         .authorities
         .iter()
@@ -110,7 +142,7 @@ fn spans_of(message: &Message<'_>) -> Vec<String> {
         .collect()
 }
 
-const X_W_CORP: &[u8] = b"\x01x\x01w\x04corp\x04test\x00";
+pub(super) const X_W_CORP: &[u8] = b"\x01x\x01w\x04corp\x04test\x00";
 
 /// Ask `service` for `x.w.corp.test`, expect AD, the proof of the alias and `rcode`, and then the
 /// first UDP size that the reply does not fit, which sets TC.
@@ -371,6 +403,7 @@ async fn a_chain_of_a_validating_stub_ends_where_two_zones_sign_one_name() {
         &corp,
         "d.corp.test",
         "child.corp.test",
+        300,
     ));
     let parents = [T::NS, T::DS, T::RRSIG, T::NSEC];
     let proof = nsec(&corp, "child.corp.test", "corp.test", &parents);

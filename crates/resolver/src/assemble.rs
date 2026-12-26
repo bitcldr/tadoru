@@ -10,6 +10,7 @@ use std::time::{Instant, SystemTime};
 
 use cache::{Cache, ClientRead, Freshness, LookupMode, LookupResult};
 use dns_proto::{Class, Name, Question, RData, Rcode, Record, RecordType, Ttl};
+use tadoru_core::hops::HopProofs;
 use tadoru_core::{
     CacheKey, NegativeAnchors, Partition, Prefetch, RecordSet, Validation, Value, Via,
 };
@@ -33,6 +34,9 @@ pub struct CachedAnswer {
     /// The SOA of a negative answer. RFC 2308 section 6 requires a cached
     /// negative reply to carry it, so a client can cache the denial too.
     pub authorities: Vec<Record<'static>>,
+    /// The proof of each alias of the chain that a wildcard made. The writer puts each set behind
+    /// the authority section one time, and fails the reply where two parts differ.
+    pub hops: Option<Box<HopProofs>>,
     /// `Stale` where any link of the chain was past its time to live, which only
     /// [`assemble_stale`] builds.
     pub freshness: Freshness,
@@ -286,7 +290,7 @@ fn lookup(
     let mut records: Vec<Record<'static>> = Vec::new();
     // The proof of each link that a wildcard made, for the authority section. A validator behind
     // this server cannot judge such a link without it.
-    let mut proofs: Vec<Record<'static>> = Vec::new();
+    let mut hops = HopProofs::default();
     // Borrowed from the question, and then owned by each alias target in turn, so no hop copies
     // the name it reads.
     let mut wanted = question.name.borrowed();
@@ -357,7 +361,6 @@ fn lookup(
                     // The signatures over the set, which travel inside it. The writer takes them
                     // out for a client with DO clear.
                     records.extend(set.signature_records(hit.ttl));
-                    proofs.extend(set.proof_records(hit.ttl));
                     // The read claimed this link where it was the first due one. Where a link
                     // before it was due, that one takes the claim.
                     let claimed = match due {
@@ -367,7 +370,8 @@ fn lookup(
                     CachedAnswer {
                         rcode: Rcode::NOERROR,
                         records,
-                        authorities: proofs,
+                        authorities: set.proof_records(hit.ttl),
+                        hops: hops.boxed(),
                         freshness,
                         held: None,
                         claimed,
@@ -383,7 +387,8 @@ fn lookup(
                 Value::NameDoesNotExist(denial) => CachedAnswer {
                     rcode: Rcode::NXDOMAIN,
                     records,
-                    authorities: [proof_of(&denial, hit.ttl), proofs].concat(),
+                    authorities: proof_of(&denial, hit.ttl),
+                    hops: hops.boxed(),
                     freshness,
                     held: None,
                     claimed: false,
@@ -393,7 +398,8 @@ fn lookup(
                 Value::NoRecordsOfThisType(denial) => CachedAnswer {
                     rcode: Rcode::NOERROR,
                     records,
-                    authorities: [proof_of(&denial, hit.ttl), proofs].concat(),
+                    authorities: proof_of(&denial, hit.ttl),
+                    hops: hops.boxed(),
                     freshness,
                     held: None,
                     claimed: false,
@@ -411,6 +417,7 @@ fn lookup(
                     rcode: Rcode::SERVFAIL,
                     records: Vec::new(),
                     authorities: Vec::new(),
+                    hops: None,
                     freshness,
                     held: None,
                     claimed: false,
@@ -424,6 +431,7 @@ fn lookup(
                     rcode: Rcode::SERVFAIL,
                     records: Vec::new(),
                     authorities: Vec::new(),
+                    hops: None,
                     freshness,
                     held: Some(Box::new(tadoru_core::BadAnswer {
                         rcode: bad.rcode,
@@ -432,11 +440,20 @@ fn lookup(
                             .into_iter()
                             .map(|record| with_ttl(record, hit.ttl))
                             .collect(),
+                        // A set of the proofs can have less left than the entry, so it keeps
+                        // its own.
                         authorities: bad
                             .authorities
                             .into_iter()
-                            .map(|record| with_ttl(record, hit.ttl))
+                            .map(|record| {
+                                let ttl = record.ttl.min(hit.ttl);
+                                with_ttl(record, ttl)
+                            })
                             .collect(),
+                        proofs: bad.proofs.map(|mut proofs| {
+                            proofs.set_ttl(hit.ttl);
+                            proofs
+                        }),
                     })),
                     claimed: false,
                     synthesized: false,
@@ -470,7 +487,8 @@ fn lookup(
                         CachedAnswer {
                             rcode: denied.rcode,
                             records,
-                            authorities: [proof_of(&denied.denial, denied.ttl), proofs].concat(),
+                            authorities: proof_of(&denied.denial, denied.ttl),
+                            hops: hops.boxed(),
                             freshness,
                             held: None,
                             claimed: false,
@@ -486,12 +504,12 @@ fn lookup(
                     if let Some(set) = expanded(cache, &wildcard, question, partition, now) {
                         records.extend(set.to_records(set.ttl()));
                         records.extend(set.signature_records(set.ttl()));
-                        proofs.extend(set.proof_records(set.ttl()));
                         return Some(mark_first(
                             CachedAnswer {
                                 rcode: Rcode::NOERROR,
                                 records,
-                                authorities: proofs,
+                                authorities: set.proof_records(set.ttl()),
+                                hops: hops.boxed(),
                                 freshness,
                                 held: None,
                                 claimed: false,
@@ -509,7 +527,8 @@ fn lookup(
                 CachedAnswer {
                     rcode: Rcode::NXDOMAIN,
                     records,
-                    authorities: [proof, proofs].concat(),
+                    authorities: proof,
+                    hops: hops.boxed(),
                     freshness,
                     held: None,
                     claimed: false,
@@ -558,7 +577,8 @@ fn lookup(
         }
 
         records.extend(links);
-        proofs.extend(signed.proof_records(alias.ttl));
+        let secure = alias.validation == Validation::Secure;
+        hops.push_stored(signed, alias.ttl, secure, now);
         wanted = target;
     }
 

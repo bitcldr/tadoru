@@ -13,6 +13,7 @@ use std::time::Instant;
 
 use dns_proto::{Class, IpNet, Name, RecordType, Ttl};
 use tadoru_core::cached::{BelowNames, Flush, TailoredAnswer, TailoredTotals};
+use tadoru_core::hops::HopProofs;
 use tadoru_core::{Partition, Prefetch, RecordSet, Validation};
 
 #[cfg(test)]
@@ -51,6 +52,23 @@ pub enum Match {
     ExactSource(u8),
 }
 
+/// The DNSSEC state of an answer as it goes into the store: the state of the whole, and the
+/// owners of its Secure sets where the whole is not Secure.
+#[derive(Debug)]
+pub struct States {
+    pub validation: Validation,
+    pub secure: Vec<Name<'static>>,
+}
+
+impl From<Validation> for States {
+    fn from(validation: Validation) -> Self {
+        Self {
+            validation,
+            secure: Vec::new(),
+        }
+    }
+}
+
 /// One tailored answer.
 #[derive(Debug, Clone)]
 struct Tailored {
@@ -60,6 +78,9 @@ struct Tailored {
     sets: Vec<RecordSet>,
     /// The DNSSEC state of the answer, which the writer reads for every client that hits it.
     validation: Validation,
+    /// The owners of the sets that are Secure where the answer as a whole is not, so a hit
+    /// takes the checked copy of the proof of such an alias, as the direct reply does.
+    secure: Vec<Name<'static>>,
     /// When the answer arrived, which the times to live count down from.
     arrived: Instant,
     /// The shortest time to live among the sets, past which the whole answer is gone.
@@ -91,9 +112,11 @@ pub struct Found {
     /// Whether this read claimed the one prefetch of the answer's life, so the caller refreshes the
     /// question. Only a read given a rule claims.
     pub claimed: bool,
-    /// The proof of each set that a wildcard made, for the authority section of an answer to a
-    /// client with DO.
+    /// The proof of the set that was asked for, where a wildcard made it, for the authority
+    /// section of an answer to a client with DO.
     pub authorities: Vec<dns_proto::Record<'static>>,
+    /// The same for each alias in front of it.
+    pub hops: Option<Box<HopProofs>>,
 }
 
 #[derive(Debug, Default)]
@@ -139,9 +162,10 @@ impl Scoped {
         stored: IpNet,
         matches: Match,
         sets: Vec<RecordSet>,
-        validation: Validation,
+        states: impl Into<States>,
         now: Instant,
     ) {
+        let States { validation, secure } = states.into();
         let Some(shortest) = sets.iter().map(|set| set.ttl().seconds()).min() else {
             return;
         };
@@ -149,6 +173,7 @@ impl Scoped {
         // The key holds the name of its route too, the suffix of a forward, so the bound counts it.
         // Review found it left out.
         let bytes = sets.iter().map(RecordSet::heap_size).sum::<usize>()
+            + secure.iter().map(Name::wire_len).sum::<usize>()
             + name.wire_len()
             + part.route.top().map_or(0, Name::wire_len);
         if bytes > MOST_BYTES {
@@ -167,6 +192,7 @@ impl Scoped {
             matches,
             sets,
             validation,
+            secure,
             arrived: now,
             expires: now + std::time::Duration::from_secs(u64::from(shortest)),
             stored_ttl: Ttl::new(shortest).unwrap_or(Ttl::ZERO),
@@ -251,12 +277,14 @@ impl Scoped {
             )
         }) && !std::mem::replace(&mut found.claimed, true);
         let (_, records) = found.left(now);
+        let (authorities, hops) = found.proofs(qtype, now);
         Some(Found {
             records,
             scope: found.stored.prefix(),
             validation: found.validation,
             claimed,
-            authorities: found.proofs(now),
+            authorities,
+            hops,
         })
     }
 
@@ -409,16 +437,27 @@ impl Tailored {
     }
 
     /// The proof of each set that carries one, each record with what is left of the set's time to
-    /// live.
-    fn proofs(&self, now: Instant) -> Vec<dns_proto::Record<'static>> {
+    /// live: that of an alias in front of the records asked for by `qtype` beside its alias, and
+    /// each other one for the authority section.
+    fn proofs(
+        &self,
+        qtype: RecordType,
+        now: Instant,
+    ) -> (Vec<dns_proto::Record<'static>>, Option<Box<HopProofs>>) {
         let spent = self.spent(now);
-        self.sets
-            .iter()
-            .flat_map(|set| {
-                let left = Ttl::new(set.ttl().seconds().saturating_sub(spent)).unwrap_or(Ttl::ZERO);
-                set.proof_records(left)
-            })
-            .collect()
+        let mut authorities = Vec::new();
+        let mut links = HopProofs::default();
+        for set in &self.sets {
+            let left = Ttl::new(set.ttl().seconds().saturating_sub(spent)).unwrap_or(Ttl::ZERO);
+            if set.rtype() == RecordType::CNAME && qtype != RecordType::CNAME {
+                let secure =
+                    self.validation == Validation::Secure || self.secure.contains(set.name());
+                links.push_stored(set, left, secure, now);
+            } else {
+                authorities.extend(set.proof_records(left));
+            }
+        }
+        (authorities, links.boxed())
     }
 
     /// The seconds since the answer arrived.
@@ -539,6 +578,86 @@ mod tests {
             vec![set(address, 300)],
             tadoru_core::Validation::Unchecked,
             now,
+        );
+    }
+
+    /// The NSEC set at `owner` and its signature with `inception`, as records.
+    fn denial(owner: &str, inception: u32) -> [Record<'static>; 2] {
+        let nsec = RData::Nsec(dns_proto::Nsec {
+            next_domain_name: name("z.example.com"),
+            type_bit_maps: dns_proto::TypeBitmap::from_types(&[RecordType::A]),
+        });
+        let rrsig = dns_proto::Rrsig::new(
+            RecordType::NSEC,
+            dns_proto::Algorithm::ED25519,
+            3,
+            300,
+            u32::MAX,
+            inception,
+            7,
+            name("example.com"),
+            vec![1; 64],
+        );
+        [nsec, RData::Rrsig(rrsig)]
+            .map(|rdata| Record::new(name(owner), Class::IN, Ttl::new(300).unwrap(), rdata))
+    }
+
+    /// The alias of `owner` with `denial` as the proof that a wildcard made it.
+    fn alias(owner: &str, denial: &[Record<'static>; 2]) -> RecordSet {
+        let [set, signature] = denial.clone();
+        let proof = RecordSet::new(vec![set]).unwrap();
+        let proof = proof.with_signatures(vec![signature]).unwrap();
+        let cname = RData::Cname(name("www.example.com"));
+        let ttl = Ttl::new(300).unwrap();
+        RecordSet::new(vec![Record::new(name(owner), Class::IN, ttl, cname)])
+            .unwrap()
+            .with_proof(tadoru_core::Evidence::new(vec![proof], Vec::new()).unwrap())
+    }
+
+    /// In an answer that is not Secure as a whole, the proof of a Secure alias is still a checked
+    /// one: its signature takes the place of another over the same record.
+    #[test]
+    fn each_alias_keeps_the_state_of_its_own_proof() {
+        let (store, now) = (Scoped::default(), Instant::now());
+        let asked = name("x.example.com");
+        let (secure, unsigned) = (denial("a.example.com", 1), denial("b.example.com", 1));
+        store.insert(
+            &asked,
+            RecordType::A,
+            Class::IN,
+            Generation::INITIAL,
+            net("192.0.2.0/24"),
+            Match::Inside,
+            vec![
+                alias("x.example.com", &secure),
+                alias("y.example.com", &unsigned),
+            ],
+            States {
+                validation: Validation::Insecure(tadoru_core::Unsigned::OptOut),
+                secure: vec![name("x.example.com")],
+            },
+            now,
+        );
+        let part: Partition<'_> = Generation::INITIAL.into();
+        let asker = ask("192.0.2.1", None);
+        let found = store.get(&asked, RecordType::A, Class::IN, part, asker, None, now);
+        let hops = found.expect("a hit").hops.expect("the proofs");
+        let mut held = [denial("a.example.com", 2), denial("b.example.com", 2)].concat();
+        let added = hops.additions(&held).expect("one version of each set");
+        added.put(&mut held);
+        let inception = |owner: &str| {
+            held.iter()
+                .find_map(|record| match &record.rdata {
+                    RData::Rrsig(rrsig) if record.name == name(owner) => {
+                        Some(rrsig.signature_inception())
+                    }
+                    _ => None,
+                })
+                .expect("a signature")
+        };
+        assert_eq!(
+            (inception("a.example.com"), inception("b.example.com")),
+            (1, 2)
         );
     }
 

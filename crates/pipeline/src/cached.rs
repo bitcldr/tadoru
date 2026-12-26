@@ -91,7 +91,8 @@ impl DnsService {
                 None if client.is_none() => {}
                 None => {
                     self.note_late(request, policy, forwarder);
-                    stale = self.stale(request, policy, forwarder);
+                    // Boxed, because it is kept across the wait of every query that misses.
+                    stale = self.stale(request, policy, forwarder).map(Box::new);
                     if stale.is_none() {
                         counter!(cache::telemetry::MISSES).increment(1);
                     }
@@ -134,7 +135,7 @@ impl DnsService {
                 )
                 .increment(1);
                 counter!(cache::telemetry::STALE_SERVED, "reason" => "refused").increment(1);
-                return from_cache(old, Source::Stale);
+                return from_cache(*old, Source::Stale);
             }
             return Answer::code(Rcode::SERVFAIL);
         }
@@ -401,7 +402,7 @@ impl DnsService {
         policy: &Arc<Policy>,
         client: std::net::IpAddr,
         asker: Option<scoped::Asker>,
-        old: resolver::CachedAnswer,
+        old: Box<resolver::CachedAnswer>,
         spend: Option<&Arc<Spend>>,
         clock: &Clock,
     ) -> Answer<'static> {
@@ -409,7 +410,7 @@ impl DnsService {
         let request = request.clone().into_owned();
         let served = |reason: &'static str| {
             counter!(cache::telemetry::STALE_SERVED, "reason" => reason).increment(1);
-            from_cache(old.clone(), Source::Stale)
+            from_cache((*old).clone(), Source::Stale)
         };
         let trigger = Trigger::Stale { client };
         let refreshed = self.refresh(
@@ -768,6 +769,7 @@ impl DnsService {
             arrived: None,
             records: found.records,
             authorities: found.authorities,
+            hops: found.hops,
             source: Source::Cache,
             scope: found.scope,
             // The state it was stored with. No set of it is judged again.
@@ -1129,7 +1131,7 @@ pub(crate) fn from_cache(found: resolver::CachedAnswer, source: Source) -> Answe
         timed_out: false,
         touched: false,
         unproven: false,
-        hops: None,
+        hops: found.hops,
         note: None,
         expire: None,
         costly: None,

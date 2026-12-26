@@ -88,7 +88,7 @@ pub use update::{
     UpdateRequest, UpdateResult,
 };
 
-use answer::{Answer, Cost};
+use answer::{Answer, Cost, with_held};
 use arc_swap::ArcSwap;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 use chase::upstream_of;
@@ -97,7 +97,9 @@ use forward::{Forwarder, Running, build_ordinary};
 use policy::{Blocked, BuiltIn, Hit, Judged, Policy, built_in, judged};
 use relayed::admit_under;
 pub use relayed::{HttpClaim, Relays};
-use reply::{Asked, limited_response};
+#[cfg(test)]
+use reply::Asked;
+use reply::limited_response;
 use route::{
     ChainRoute, Epochs, Route, RouteWalk, build_stub_routes, build_suffix_forwarders, renew_chains,
     route_stub_servers, stubs_in_force_of,
@@ -2631,25 +2633,6 @@ fn on_budget(verdict: &resolver::Verdict) -> bool {
 /// Whether a verdict says the answer failed validation.
 fn bogus(verdict: Option<&resolver::Verdict>) -> bool {
     verdict.is_some_and(|verdict| matches!(verdict.validation, tadoru_core::Validation::Bogus(_)))
-}
-
-/// The answer a client with CD set reads in place of the SERVFAIL of a name that failed
-/// validation: what the failure entry holds (RFC 4035 section 3.2.2). Every other client reads the
-/// answer as it is, which is that SERVFAIL.
-fn with_held(mut answer: Answer<'_>, asked: Asked) -> Answer<'_> {
-    if let Some(held) = answer.held.take()
-        && asked.checking_disabled
-    {
-        let tadoru_core::BadAnswer {
-            rcode,
-            answers,
-            authorities,
-        } = *held;
-        answer.rcode = rcode;
-        answer.records = answers;
-        answer.authorities = authorities;
-    }
-    answer
 }
 
 /// `records` with `seconds` taken off each time to live, and none below zero.

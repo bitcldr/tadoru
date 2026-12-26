@@ -164,6 +164,12 @@ impl<'e> Plan<'e> {
         &self.uses
     }
 
+    /// Whether the chain has more iterations than this build computes. The set of such a plan
+    /// proves nothing about the claim: it is there for its signature alone.
+    pub(crate) fn over_limit(&self) -> bool {
+        matches!(self.reach, Reach::Iterations(_))
+    }
+
     /// The zone whose keys check the plan: a signer of every set it uses.
     pub fn zone(&self) -> &Name<'static> {
         &self.zone

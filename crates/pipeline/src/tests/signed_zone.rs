@@ -980,6 +980,52 @@ fn the_choice_of_the_chase_keeps_the_order_of_the_chain() {
     assert_eq!(owners, ["xchosen.home.test.", "ystep.home.test."]);
 }
 
+/// A set that the validator found Secure takes the proof that the validator chose, and none where
+/// it chose none: the proof that nobody judged stays out of the cache.
+#[test]
+fn a_secure_set_takes_no_proof_that_nobody_judged() {
+    let name = |text: &str| Name::from_text(text).expect("a name");
+    let alias = wildcard_alias("x.home.test", "y.home.test", "home.test")[..2].to_vec();
+    let set = tadoru_core::RecordSet::new(alias[..1].to_vec()).expect("a set");
+    let unjudged = tadoru_core::RecordSet::new(vec![denial("a.home.test", "z.home.test")]);
+    let mut proofs = tadoru_core::hops::HopProofs::default();
+    proofs.push(tadoru_core::hops::HopProof {
+        owner: name("x.home.test"),
+        class: Class::IN,
+        covered: RecordType::CNAME,
+        judged: false,
+        sets: tadoru_core::Evidence::new(vec![unjudged.expect("a set")], Vec::new())
+            .expect("evidence"),
+        read: Instant::now(),
+    });
+    for validation in [
+        tadoru_core::Validation::Secure,
+        tadoru_core::Validation::Insecure(tadoru_core::Unsigned::OptOut),
+    ] {
+        let mut answer = Answer::authoritative(alias.clone());
+        answer.verdict = Some(resolver::Verdict::of(vec![resolver::Judged {
+            owner: name("x.home.test"),
+            class: Class::IN,
+            rtype: Some(RecordType::CNAME),
+            validation,
+            ttl: None,
+            negative: None,
+            proof: tadoru_core::Evidence::default(),
+            spans: None,
+            by: None,
+        }]));
+        let kept = answer
+            .kept(set.name(), set.class(), Some(set.rtype()), false)
+            .expect("kept");
+        let stored = answer.proved(&set, kept, Some(&proofs));
+        assert_eq!(
+            stored.0.proof().is_none(),
+            validation == tadoru_core::Validation::Secure,
+            "{validation:?}"
+        );
+    }
+}
+
 /// A join of two parts of a chain holds the proofs of both.
 #[test]
 fn a_join_holds_the_proofs_of_both_parts() {

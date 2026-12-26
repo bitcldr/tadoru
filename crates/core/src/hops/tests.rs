@@ -346,3 +346,38 @@ fn a_clash_with_no_signer_above_the_set_names_no_zone() {
         assert_eq!((clash.zone, clash.two_zones), (Name::root(), true));
     }
 }
+
+/// A set keeps a shorter time of its own, and each set loses the time since it was read.
+#[test]
+fn a_ttl_for_the_proofs_never_lengthens_a_set() {
+    let entry = Ttl::new(30).unwrap();
+    for (ttl, waited, left) in [(300, 0, 30), (5, 0, 5), (60, 10, 30), (12, 10, 2)] {
+        let mut one = proof("x.example", false, &[nsec("a.example", "c.example")]);
+        let set = one.sets.sets()[0].clone().with_ttl(Ttl::new(ttl).unwrap());
+        one.sets = Evidence::new(vec![set], Vec::new()).unwrap();
+        one.read -= std::time::Duration::from_secs(waited);
+        let mut held = proofs(&[one]);
+        held.set_ttl(entry);
+        let added = held.additions(&[]).unwrap();
+        assert_eq!(
+            added.records[0].ttl,
+            Ttl::new(left).unwrap(),
+            "{ttl} {waited}"
+        );
+    }
+}
+
+/// The part of a second that one settle leaves counts at the next one.
+#[test]
+fn two_settles_keep_the_part_of_a_second() {
+    let mut one = proof("x.example", false, &[nsec("a.example", "c.example")]);
+    let set = one.sets.sets()[0].clone().with_ttl(Ttl::new(5).unwrap());
+    one.sets = Evidence::new(vec![set], Vec::new()).unwrap();
+    let read = one.read;
+    let mut held = proofs(&[one]);
+    for (after, left) in [(600, 5), (1_200, 4)] {
+        held.settle(read + std::time::Duration::from_millis(after));
+        let added = held.additions(&[]).unwrap();
+        assert_eq!(added.records[0].ttl, Ttl::new(left).unwrap(), "{after}");
+    }
+}

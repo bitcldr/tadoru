@@ -1,5 +1,6 @@
 //! What the cache holds for one name.
 
+use crate::hops::HopProofs;
 use std::sync::Arc;
 
 use dns_proto::{
@@ -377,6 +378,9 @@ pub struct BadAnswer {
     pub rcode: Rcode,
     pub answers: Vec<Record<'static>>,
     pub authorities: Vec<Record<'static>>,
+    /// The proofs of the aliases of `answers` that a wildcard made, which the authority section
+    /// of the reply can lack.
+    pub proofs: Option<Box<HopProofs>>,
 }
 
 impl BadAnswer {
@@ -389,7 +393,11 @@ impl BadAnswer {
                     .map(|record| record.name.wire_len() + record.rdata.heap_size())
                     .sum::<usize>()
         };
-        records(&self.answers) + records(&self.authorities)
+        let proofs = self
+            .proofs
+            .as_deref()
+            .map_or(0, |proofs| size_of::<HopProofs>() + proofs.heap_size());
+        records(&self.answers) + records(&self.authorities) + proofs
     }
 }
 

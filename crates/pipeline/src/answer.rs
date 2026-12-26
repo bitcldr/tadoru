@@ -10,6 +10,8 @@ use metrics::counter;
 use query_log::Source;
 use tadoru_core::Transport;
 use tadoru_core::hops::{HopProof, HopProofs};
+
+use crate::reply::Asked;
 use tadoru_core::{NegativeAnswer, RecordSet};
 
 use crate::policy::{Blocked, Hit, Report, blocked_record, report_of, report_record};
@@ -242,6 +244,27 @@ pub(crate) fn merged(
     }
 }
 
+/// The answer a client with CD set reads in place of the SERVFAIL of a name that failed
+/// validation: what the failure entry holds (RFC 4035 section 3.2.2). Every other client reads the
+/// answer as it is, which is that SERVFAIL.
+pub(crate) fn with_held(mut answer: Answer<'_>, asked: Asked) -> Answer<'_> {
+    if let Some(held) = answer.held.take()
+        && asked.checking_disabled
+    {
+        let tadoru_core::BadAnswer {
+            rcode,
+            answers,
+            authorities,
+            proofs,
+        } = *held;
+        answer.rcode = rcode;
+        answer.records = answers;
+        answer.authorities = authorities;
+        answer.hops = proofs;
+    }
+    answer
+}
+
 /// The proofs of the reply of a walk whose earliest reply arrived at `arrived`. Where the route
 /// judged the reply, after the walk, and `chosen` says that the verdict stands, each alias that the
 /// verdict found Secure has the proof that the chase chose, or none, and the proofs of the steps
@@ -264,7 +287,7 @@ pub(crate) fn walked_hops(
                         && set.rtype == Some(proof.covered)
                 })
             };
-            let chose = resolver::hop_proofs(&reply.answers, &[], &verdict.sets);
+            let chose = resolver::hop_proofs(&reply.answers, &reply.authorities, &verdict.sets);
             // The choice takes its place in the chain first, and then the proofs that nobody
             // judged go, of the aliases that the verdict found Secure.
             let mut all = merged(hops, chose.map(Box::new));
@@ -318,16 +341,24 @@ impl<'a> Answer<'a> {
         self
     }
 
-    /// The answer with the proof of each alias that a wildcard made, taken from its authority
-    /// section before that section goes.
-    pub(crate) fn proven(self) -> Self {
+    /// The proofs of the aliases that a wildcard made: those that the answer holds already, and
+    /// those that its authority section gives.
+    pub(crate) fn proofs(&self) -> Option<Box<HopProofs>> {
         let judged = self
             .verdict
             .as_ref()
             .map_or(&[][..], |verdict| &verdict.sets);
-        let hops = resolver::hop_proofs(&self.records, &self.authorities, judged).map(Box::new);
-        let hops = read_by(hops, self.arrived);
-        self.with_hops(hops)
+        let taken = resolver::hop_proofs(&self.records, &self.authorities, judged);
+        merged(
+            self.hops.clone(),
+            read_by(taken.map(Box::new), self.arrived),
+        )
+    }
+
+    /// The answer with those proofs, before its authority section goes.
+    pub(crate) fn proven(mut self) -> Self {
+        self.hops = self.proofs();
+        self
     }
 
     /// The weakest state of the answer, or `Unchecked` where no route validated it.
@@ -379,9 +410,28 @@ impl<'a> Answer<'a> {
         Some(kept.with_synthesized(synthesized))
     }
 
-    /// The set as the cache stores it: with the proof the chase judged, where a wildcard made it,
-    /// so a later hit gives a client with DO the proof as well.
-    pub(crate) fn proved(&self, set: &RecordSet) -> RecordSet {
+    /// The set as the cache stores it, with the proof that a wildcard made it, so a later hit
+    /// gives a client with DO the proof as well. A set that the validator found Secure takes the
+    /// proof that the validator chose and nothing else. Any other set takes its entry of
+    /// `proofs`, which nobody judged. The state that comes back with it is the one the store gets:
+    /// the chase gave no end for such a proof, so the entry lives no longer than any set of it.
+    pub(crate) fn proved(
+        &self,
+        set: &RecordSet,
+        kept: tadoru_core::Kept,
+        proofs: Option<&HopProofs>,
+    ) -> (RecordSet, tadoru_core::Kept) {
+        if kept.validation() != tadoru_core::Validation::Secure
+            && let Some(sets) =
+                proofs.and_then(|proofs| proofs.of(set.name(), set.class(), set.rtype()))
+        {
+            let ends = sets.sets().iter().map(RecordSet::ttl).chain(kept.ttl());
+            let kept = match ends.min() {
+                Some(least) => kept.with_ttl(least),
+                None => kept,
+            };
+            return (set.clone().with_proof(sets.clone()), kept);
+        }
         let judged = self.verdict.as_ref().and_then(|verdict| {
             verdict.sets.iter().find(|judged| {
                 judged.owner == *set.name()
@@ -390,10 +440,11 @@ impl<'a> Answer<'a> {
                     && !judged.proof.is_empty()
             })
         });
-        match judged {
+        let set = match judged {
             Some(judged) => set.clone().with_proof(judged.proof.clone()),
             None => set.clone(),
-        }
+        };
+        (set, kept)
     }
 
     pub(crate) fn code(rcode: Rcode) -> Self {

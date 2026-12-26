@@ -92,6 +92,9 @@ pub(crate) fn proofs_from(
                 let Ok(planned) = plan_in(&zone, claim, of_reply, &mut budget) else {
                     continue;
                 };
+                if planned.over_limit() {
+                    continue;
+                }
                 let used = planned.uses().iter().map(|set| (*set).clone()).collect();
                 let Some(used) = Evidence::new(used, Vec::new()) else {
                     continue;

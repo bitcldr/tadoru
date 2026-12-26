@@ -165,3 +165,16 @@ fn a_judged_proof_lasts_no_longer_than_its_set() {
     let proofs = hop_proofs(&kept, &[], &[held]).unwrap();
     assert_eq!(proofs.additions(&[]).unwrap().records[0].ttl.seconds(), 50);
 }
+
+/// A chain with more iterations than this build computes proves nothing, so the alias takes no
+/// set of it: the one set of such a plan can be of any name.
+#[test]
+fn a_chain_past_the_iteration_bound_gives_no_proof() {
+    let taken = |iterations: u16| {
+        let evidence = || crate::denial::tests_zone(0, iterations);
+        // A name that the zone of the example does not hold, under its wildcard.
+        proofs_from(&alias("q.w.example", 2), evidence, &[])
+    };
+    assert!(taken(12).is_some());
+    assert_eq!(taken(crate::nsec3::MAX_ITERATIONS + 1), None);
+}

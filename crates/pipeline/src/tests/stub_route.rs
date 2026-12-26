@@ -2054,6 +2054,10 @@ mod dnssec {
     /// the fixtures of this module, in `src/tests/stub_route/dnssec/wildcards.rs`.
     mod wildcards;
 
+    /// The proof of a wildcard alias in the stores of a validating forward, with the fixtures of
+    /// this module, in `src/tests/stub_route/dnssec/stores.rs`.
+    mod stores;
+
     type Table = std::collections::HashMap<(Name<'static>, RecordType), Vec<Record<'static>>>;
 
     type Heard = Vec<(Name<'static>, RecordType, bool, bool)>;
@@ -2351,7 +2355,11 @@ mod dnssec {
                 .lock()
                 .unwrap()
                 .iter()
-                .find(|(apex, ..)| question.name.is_subdomain_of(apex))
+                .find(|(apex, ..)| {
+                    // The DS set of the apex belongs to the zone here (RFC 4035 section 3.1.4.1).
+                    question.name.is_subdomain_of(apex)
+                        && !(question.qtype == RecordType::DS && question.name == *apex)
+                })
                 .cloned();
             if let Some((_, servers, glue)) = referral {
                 reply.authorities = servers;
@@ -8626,6 +8634,7 @@ fn a_held_answer_keeps_the_aliases_in_front() {
             rcode: Rcode::NOERROR,
             answers: vec![target],
             authorities: Vec::new(),
+            proofs: None,
         })),
         ..Answer::code(Rcode::SERVFAIL)
     };
@@ -9592,6 +9601,7 @@ fn a_held_answer_stops_at_another_route() {
             ),
         ],
         authorities: Vec::new(),
+        proofs: None,
     };
     let from = name("www.example.net");
     let under_stub = |next: &Name<'_>| next.is_subdomain_of(&name("corp.example"));
@@ -9605,6 +9615,83 @@ fn a_held_answer_stops_at_another_route() {
     assert_eq!(whole.answers.len(), 2);
     let looped = ChaseState::starting_at(&name("back.corp.example"));
     assert!(held_within(held, &from, Class::IN, looped, |_: &Name<'_>| false).is_none());
+}
+
+/// A proof of the alias at `owner` with `signatures` signatures over its one set.
+fn hop_of(owner: &str, signatures: usize) -> tadoru_core::hops::HopProof {
+    let next_domain_name = name("z.example.net");
+    let type_bit_maps = dns_proto::TypeBitmap::from_types(&[RecordType::A]);
+    let nsec = RData::Nsec(dns_proto::Nsec {
+        next_domain_name,
+        type_bit_maps,
+    });
+    // Each with an inception of its own, so the set keeps every one.
+    let signature = |inception: usize| {
+        let rrsig = dns_proto::Rrsig::new(
+            RecordType::NSEC,
+            dns_proto::Algorithm::ED25519,
+            3,
+            300,
+            u32::MAX,
+            u32::try_from(inception).expect("a count"),
+            7,
+            name("example.net"),
+            vec![1; 64],
+        );
+        record("a.example.net", RData::Rrsig(rrsig))
+    };
+    let signed = tadoru_core::RecordSet::new(vec![record("a.example.net", nsec)])
+        .expect("a set")
+        .with_signatures((0..signatures).map(signature).collect())
+        .expect("signatures");
+    tadoru_core::hops::HopProof {
+        owner: name(owner),
+        class: Class::IN,
+        covered: RecordType::CNAME,
+        judged: false,
+        sets: tadoru_core::Evidence::new(vec![signed], Vec::new()).expect("evidence"),
+        read: Instant::now(),
+    }
+}
+
+/// The hold of a failed chase keeps small proofs, and none where 16 aliases stand beside one
+/// large set. A held answer that stops at another route drops the proof of each alias that it cut.
+#[test]
+fn a_held_answer_bounds_its_proofs() {
+    let held = |signatures: usize| {
+        let mut proofs = tadoru_core::hops::HopProofs::default();
+        for alias in 0..16 {
+            proofs.push(hop_of(&format!("a{alias}.example.net"), signatures));
+        }
+        tadoru_core::BadAnswer {
+            rcode: Rcode::NOERROR,
+            answers: Vec::new(),
+            authorities: Vec::new(),
+            proofs: proofs.boxed(),
+        }
+    };
+    assert!(crate::chase::within_hold(held(1)).proofs.is_some());
+    assert!(crate::chase::within_hold(held(100)).proofs.is_none());
+
+    let mut proofs = tadoru_core::hops::HopProofs::default();
+    proofs.push(hop_of("www.example.net", 1));
+    proofs.push(hop_of("back.corp.example", 1));
+    let held = tadoru_core::BadAnswer {
+        rcode: Rcode::NOERROR,
+        answers: vec![
+            record("www.example.net", RData::Cname(name("back.corp.example"))),
+            record("back.corp.example", RData::Cname(name("end.example.net"))),
+        ],
+        authorities: Vec::new(),
+        proofs: proofs.boxed(),
+    };
+    let under_stub = |next: &Name<'_>| next.is_subdomain_of(&name("corp.example"));
+    let state = ChaseState::starting_at(&name("www.corp.example"));
+    let from = name("www.example.net");
+    let cut = held_within(held, &from, Class::IN, state, under_stub).expect("a chain");
+    let proofs = cut.proofs.expect("the proof of the alias that stays");
+    let of = |owner: &str| proofs.of(&name(owner), Class::IN, RecordType::CNAME);
+    assert!(of("www.example.net").is_some() && of("back.corp.example").is_none());
 }
 
 /// A chain of a stub that goes through a zone of this server to a name with nobody to ask is
@@ -10557,6 +10644,7 @@ async fn a_stub_answer_with_no_alias_skips_the_chain_and_is_what_the_chain_makes
             rcode: Rcode::SERVFAIL,
             answers: Vec::new(),
             authorities: Vec::new(),
+            proofs: None,
         }))
     };
     // Each answer that the check leaves is the answer that the chain makes of it.

@@ -168,6 +168,7 @@ fn a_span_read_counts_by_its_kind() {
         rcode,
         records,
         authorities,
+        hops: None,
         freshness: cache::Freshness::Fresh,
         held: None,
         claimed: false,

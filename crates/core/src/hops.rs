@@ -5,11 +5,11 @@
 //! written.
 
 use std::collections::HashSet;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dns_proto::{Class, Name, RData, Record, RecordType, Ttl};
 
-use crate::value::Evidence;
+use crate::value::{Evidence, RecordSet};
 
 /// The proof of one alias that a wildcard made (RFC 4035 section 3.1.3.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -114,6 +114,30 @@ impl HopProofs {
         self.0.is_empty()
     }
 
+    /// The proofs as an answer holds them: `None` where there is none.
+    pub fn boxed(self) -> Option<Box<Self>> {
+        (!self.is_empty()).then(|| Box::new(self))
+    }
+
+    /// Keep the proof that `alias`, a set of a store, holds, for a reply that goes out with `ttl`
+    /// left, read at `now`. A set with no proof adds nothing.
+    pub fn push_stored(&mut self, alias: &RecordSet, ttl: Ttl, judged: bool, now: Instant) {
+        let Some(proof) = alias.proof() else {
+            return;
+        };
+        let sets = proof.sets().iter().map(|set| set.clone().with_ttl(ttl));
+        if let Some(sets) = Evidence::new(sets.collect(), Vec::new()) {
+            self.push(HopProof {
+                owner: alias.name().clone(),
+                class: alias.class(),
+                covered: alias.rtype(),
+                judged,
+                sets,
+                read: now,
+            });
+        }
+    }
+
     /// Keep `proof`. Where its alias has a proof already, a judged one replaces one that was not.
     pub fn push(&mut self, proof: HopProof) {
         match self.0.iter_mut().find(|held| {
@@ -139,6 +163,26 @@ impl HopProofs {
             .map(|proof| &proof.sets)
     }
 
+    /// Settle the proofs now, and give no set more than `ttl`, for a proof that goes out beside an
+    /// entry with `ttl` left. A set with less of its own keeps it.
+    pub fn set_ttl(&mut self, ttl: Ttl) {
+        self.settle(Instant::now());
+        for proof in &mut self.0 {
+            let sets = proof
+                .sets
+                .sets()
+                .iter()
+                .map(|set| {
+                    let left = set.ttl().min(ttl);
+                    set.clone().with_ttl(left)
+                })
+                .collect();
+            if let Some(capped) = Evidence::new(sets, Vec::new()) {
+                proof.sets = capped;
+            }
+        }
+    }
+
     /// Say that the sets were read at `when` at the latest, for proofs taken after their reply
     /// arrived.
     pub fn read_by(&mut self, when: Instant) {
@@ -152,8 +196,8 @@ impl HopProofs {
     /// out on the way goes out with a TTL of 0.
     pub fn settle(&mut self, now: Instant) {
         for proof in &mut self.0 {
-            let waited = now.saturating_duration_since(proof.read).as_secs();
-            let waited = u32::try_from(waited).unwrap_or(u32::MAX);
+            let whole = now.saturating_duration_since(proof.read).as_secs();
+            let waited = u32::try_from(whole).unwrap_or(u32::MAX);
             let sets = proof
                 .sets
                 .sets()
@@ -165,7 +209,9 @@ impl HopProofs {
                 .collect();
             if let Some(settled) = Evidence::new(sets, Vec::new()) {
                 proof.sets = settled;
-                proof.read = now;
+                // By the seconds that came off alone, so the part of a second is not lost and
+                // counts at the next settle.
+                proof.read += Duration::from_secs(whole);
             }
         }
     }
@@ -173,6 +219,16 @@ impl HopProofs {
     /// Drop the proofs that `drop` names.
     pub fn drop_where(&mut self, drop: impl Fn(&HopProof) -> bool) {
         self.0.retain(|proof| !drop(proof));
+    }
+
+    /// Bytes it owns, for the memory bound.
+    pub fn heap_size(&self) -> usize {
+        self.0.capacity() * size_of::<HopProof>()
+            + self
+                .0
+                .iter()
+                .map(|proof| proof.owner.wire_len() + proof.sets.heap_size())
+                .sum::<usize>()
     }
 
     /// Drop each proof whose alias is not in `records`.
