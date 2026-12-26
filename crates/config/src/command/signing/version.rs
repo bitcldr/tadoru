@@ -41,6 +41,7 @@ pub(super) mod hooks {
     }
 
     /// Have at most `most` records in a signed zone for `f`, on this thread.
+    #[cfg(debug_assertions)]
     pub(in crate::command::signing) fn with_most<T>(most: usize, f: impl FnOnce() -> T) -> T {
         MOST.set(Some(most));
         let given = f();

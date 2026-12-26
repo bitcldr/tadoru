@@ -859,6 +859,7 @@ fn again(count: &mut usize) -> Result<(), NotRun> {
 pub(super) mod hooks {
     use std::cell::RefCell;
 
+    #[cfg(debug_assertions)]
     use super::{Hands, TurnBudget};
 
     type Part = Box<dyn FnMut(&'static str)>;
@@ -868,6 +869,7 @@ pub(super) mod hooks {
     }
 
     /// Call `f` with the name of each part of a run as it begins.
+    #[cfg(debug_assertions)]
     pub(in crate::command::signing) fn at_each_part(f: impl FnMut(&'static str) + 'static) {
         PART.set(Some(Box::new(f)));
     }
@@ -880,6 +882,7 @@ pub(super) mod hooks {
         });
     }
 
+    #[cfg(debug_assertions)]
     impl TurnBudget {
         /// For a turn whose looks at a source and whose versions have `records` records at most.
         pub(in crate::command::signing) const fn of_records(records: usize) -> Self {
@@ -891,6 +894,7 @@ pub(super) mod hooks {
         }
     }
 
+    #[cfg(debug_assertions)]
     impl Hands {
         /// For a turn that has nothing, can make nothing under the lock, and takes the digest of a source
         /// with at most `walked` records there.

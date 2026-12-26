@@ -105,6 +105,7 @@ pub(in crate::command) fn clock_that(
 }
 
 /// [`clock_with`] at a synchronized gate, `boot` seconds after the boot of the host.
+#[cfg(debug_assertions)]
 pub(in crate::command) fn clock_later(wall: u64, boot: u64) -> (tempfile::TempDir, SharedClock) {
     let dir = tempfile::tempdir().unwrap();
     let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(wall);

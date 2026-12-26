@@ -384,7 +384,9 @@ impl From<NoPass> for CommandError {
 pub(in crate::command) mod hooks {
     use std::cell::{Cell, RefCell};
 
-    use super::{ConfigManager, Hands, Turn, TurnBudget};
+    #[cfg(debug_assertions)]
+    use super::Hands;
+    use super::{ConfigManager, Turn, TurnBudget};
 
     type Run = Box<dyn FnMut(&ConfigManager)>;
     type Look = Box<dyn FnMut(&ConfigManager, &Turn<'_>)>;
@@ -400,16 +402,19 @@ pub(in crate::command) mod hooks {
     }
 
     /// Have `budget` for each turn of this thread.
+    #[cfg(debug_assertions)]
     pub(in crate::command::signing) fn set_budget(budget: Option<TurnBudget>) {
         BUDGET.set(budget);
     }
 
     /// Call `f` right before each run of a command or a renewal, with no lock held.
+    #[cfg(debug_assertions)]
     pub(in crate::command::signing) fn before_each_run(f: impl FnMut(&ConfigManager) + 'static) {
         RUN.set(Some(Box::new(f)));
     }
 
     /// Call `f` right before a command gets its row, once its look is done, with the lock held.
+    #[cfg(debug_assertions)]
     pub(in crate::command::signing) fn after_each_look(
         f: impl FnMut(&ConfigManager, &Turn<'_>) + 'static,
     ) {
@@ -417,6 +422,7 @@ pub(in crate::command) mod hooks {
     }
 
     /// Take each hook of this thread away.
+    #[cfg(debug_assertions)]
     pub(in crate::command::signing) fn clear() {
         BUDGET.set(None);
         RUN.take();
@@ -441,6 +447,7 @@ pub(in crate::command) mod hooks {
         }
     }
 
+    #[cfg(debug_assertions)]
     impl Turn<'_> {
         /// Lose each version that the turn found, as a fault of its look does, and the digest of each
         /// source with more than `walked` records.

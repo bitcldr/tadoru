@@ -357,6 +357,7 @@ pub(crate) mod hooks {
     }
 
     /// How long this thread had a gate each time since the last call, for a measure.
+    #[cfg(debug_assertions)]
     pub(crate) fn take_holds() -> Vec<Duration> {
         HOLDS.take()
     }

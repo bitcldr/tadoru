@@ -14,6 +14,7 @@ impl Room {
     }
 }
 
+#[cfg(debug_assertions)]
 impl Admission {
     /// How many callers wait for room.
     pub(in crate::command) fn waits_for_room(&self) -> usize {
