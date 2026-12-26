@@ -190,6 +190,60 @@ fn a_new_administrator_reads_where_a_group_does_not() {
     );
 }
 
+/// The list shows the role and each group of an account, also a group whose role this build does not know,
+/// one whose name is no text, and one that is not there, because the host is where a person mends it. No
+/// control character of a damaged file reaches the terminal. Break: read the groups with their rights, or
+/// print a text as the store has it.
+#[test]
+fn the_list_shows_the_groups_of_an_account() {
+    use tadoru_core::Role;
+
+    let (_dir, roots, _) = two_accounts();
+    let by = state::Actor::nobody("test");
+    let now = UnixSeconds::new(100);
+    let store = AuthStore::open(&roots.state.path).unwrap();
+    let alice = store.account_named("alice").unwrap().unwrap();
+    for (name, role) in [("ops", Role::Operator), ("dns", Role::Limited)] {
+        let made = store.create_account_group(name, role, &by, now);
+        let Ok(state::GroupMade::Applied(group)) = made else {
+            panic!("{made:?}");
+        };
+        store
+            .add_group_member(&group.id, &alice.id, &by, now)
+            .unwrap();
+    }
+    let shown = super::lines(&store).unwrap();
+    assert!(shown[0].starts_with("alice "), "{shown:?}");
+    assert!(
+        shown[0].ends_with("  in dns (limited), ops (operator)"),
+        "{shown:?}"
+    );
+    assert!(!shown[1].contains("  in "), "{shown:?}");
+    drop(store);
+    rusqlite::Connection::open(roots.state.path.join(state::publish::FILE))
+        .unwrap()
+        .execute_batch(&format!(
+            "PRAGMA foreign_keys = OFF;
+             UPDATE account_groups SET role = 'own' || char(27) || 'er' WHERE name = 'dns';
+             UPDATE account_groups SET name = CAST(x'6fff73' AS TEXT) WHERE name = 'ops';
+             UPDATE accounts SET display = 'A' || char(27) || 'l' WHERE name = 'alice';
+             INSERT INTO group_members (account_group, account) VALUES ('gone', '{}');",
+            alice.id
+        ))
+        .unwrap();
+    with_store(AccountCommand::List, &roots, 200).unwrap();
+    let store = AuthStore::open(&roots.state.path).unwrap();
+    let shown = super::lines(&store).unwrap();
+    assert!(shown[0].contains("  (A?l)  in "), "{shown:?}");
+    for part in [
+        "dns (own?er)",
+        "o\u{fffd}s (operator)",
+        "gone (a group that is not there)",
+    ] {
+        assert!(shown[0].contains(part), "{part}: {shown:?}");
+    }
+}
+
 /// Drop the table of the times of the state file of `roots`, so the next start salvages the file.
 fn damage_times(roots: &Roots) {
     rusqlite::Connection::open(roots.state.path.join(state::publish::FILE))

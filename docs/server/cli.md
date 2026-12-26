@@ -428,7 +428,7 @@ These commands work on a state root that a start of the server made. On a new da
 start the server once, then add accounts.
 
 ```bash
-# Who has an account, and what they may do.
+# Who has an account, with the role and the groups of each.
 tadoru accounts list
 
 # Make one. The password comes from a file, not an argument.
@@ -448,6 +448,10 @@ tadoru accounts remove alice
 | `role <name> <role>` | Both     |                                                      |
 | `password <name>`    | A name   | `--password-file PATH`                               |
 | `remove <name>`      | A name   |                                                      |
+
+`ROLE` is `admin`, `operator`, `viewer` or `limited`. The list shows the role of each account and, after `in`, each
+group that it is in with the role of the group. A group can have rights too, which the list does not show:
+`GET /api/accounts/{account}/rights` does. The API changes the groups and the rights, and these commands do not.
 
 A password comes from a file rather than an argument, because an argument is in the process
 list and in the shell's history. `add` without one makes an account that cannot log in

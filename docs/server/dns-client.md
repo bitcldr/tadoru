@@ -10,7 +10,8 @@ A shell runs [`tadoru dig`](cli.md#tadoru-dig), which asks from its own process 
 
 ## Who can ask
 
-An operator or an admin. A viewer gets `403`. A session sends its forgery token in
+An operator or an admin, or an account with the [right](accounts.md#groups-and-rights) `modify` on `dns_client`. Every other
+account gets `403`. A session sends its forgery token in
 `x-csrf-token`, as for every change. On the management socket, the server does not take the word of
 the operating system for this route: the socket needs a token too. [Accounts](accounts.md) has the
 roles.

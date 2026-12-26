@@ -99,7 +99,8 @@ goes to standard output or the ring.
 
 ## Read the recent lines
 
-An operator or an admin reads the lines of the ring with `GET /api/logs`. A viewer gets `403`. On
+An operator or an admin reads the lines of the ring with `GET /api/logs`, and so does an account with the
+[right](accounts.md#groups-and-rights) `view` on `logs`. Every other account gets `403`. On
 the socket the route needs a token or a session too. The lines hold the names of accounts, the
 addresses of clients and the paths of files.
 
@@ -131,8 +132,8 @@ addresses of clients and the paths of files.
 ## Read what a report of a bug needs
 
 `GET /api/debug-report` gives the version, the counters and the places of the warnings and errors in
-one answer. The API socket alone serves it, to an operator, to an admin, and to root or the user of
-the server with no credential.
+one answer. The API socket alone serves it, to an operator, to an admin, to an account with the
+[right](accounts.md#groups-and-rights) `view` on `logs`, and to root or the user of the server with no credential.
 
 ```bash
 sudo curl -s --unix-socket /run/tadoru/api.sock http://localhost/api/debug-report

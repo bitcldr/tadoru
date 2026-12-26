@@ -915,7 +915,8 @@ A redaction cannot reach these:
 - `telemetry.sqlite` of an older build, its side files, and a `telemetry.sqlite.damaged-<time>`
   file. This build never opens them. Delete them to clear their values.
 
-Only an operator or an administrator clears a column.
+Only an operator, an administrator, or an account with the [right](accounts.md#groups-and-rights) `delete` on
+`queries` clears a column.
 
 ## Keeping one row in N
 

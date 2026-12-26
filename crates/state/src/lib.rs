@@ -54,9 +54,9 @@ pub use state_file::testing;
 pub mod witness;
 
 pub use auth::groups::{
-    AccountGroup, AccountRights, GrantProblem, Grants, GroupChanged, GroupMade, GroupMember,
-    Holder, MAX_GROUPS, MAX_GROUPS_OF_ACCOUNT, MAX_ZONE_RIGHTS, MAX_ZONES_OF_HOLDER, MemberAdded,
-    RightsSet, WholeGroup,
+    AccountGroup, AccountRights, GrantProblem, Grants, GroupChanged, GroupLabel, GroupMade,
+    GroupMember, Holder, MAX_GROUPS, MAX_GROUPS_OF_ACCOUNT, MAX_ZONE_RIGHTS, MAX_ZONES_OF_HOLDER,
+    MemberAdded, RightsSet, WholeGroup,
 };
 pub use auth::{
     Account, AccountAction, AccountChange, Actor, AuthStore, Change, Changed, LogCut, Removed,

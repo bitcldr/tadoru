@@ -1,19 +1,22 @@
 # Accounts
 
-An account is what the management API authenticates. There are three roles, an account is
-not configuration, and there is no account file: the whole of one lives in the part `auth` of `state.sqlite`
-inside the [state root](glossary.md#state-root). The name, the role, the password verifier, the API tokens and the
-sessions have one lifecycle, so they live in one place.
+An account is what the management API authenticates. It has one of four roles, and it can have
+rights on parts of the server beside the role. An account is not configuration, and there is no
+account file: the whole of one lives in the part `auth` of `state.sqlite` inside the
+[state root](glossary.md#state-root). The name, the role, the password verifier, the API tokens and
+the sessions have one lifecycle, so they live in one place.
 
-## The three roles
+## The roles
 
 | Role       | Can do                                                                                                                                                                                             |
 | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `admin`    | Anything, including the accounts and setting somebody else's password                                                                                                                              |
 | `operator` | Changes settings, rolls back, changes zones and their records, reads the configuration, the query log, the statistics and the recent lines of the log, clears the query log, flushes the cache, and asks any DNS server through the DNS client |
 | `viewer`   | Reads the configuration, the zones and their records, the query log, the statistics and the cache                                                                                                  |
+| `limited`  | Its own account: the session, the password and its own tokens. Everything else needs a [right](#groups-and-rights)                                                                                 |
 
-There will not be a fourth.
+A person who works on one zone is `limited` with a right on that zone. The other three roles read or
+change the whole server.
 
 Some routes need no account on the machine itself. That is for a caller on the management socket
 whose user is the one the server runs as, or root. The server takes the operating system's word for who
@@ -23,8 +26,8 @@ and the zone routes: the list, a zone, its records and its export, making, chang
 zone, its import, its freeze, its thaw, its checkpoint, and a change of its records. It holds for
 the three routes of the secrets of the node too, below. Every other route wants a token or a
 session. Only an administrator reads the account list, so a viewer does
-not learn who exists. An operator sees the names of accounts in the recent lines of the log, such
-as the line of a failed login or of a change, so an operator can learn who exists there.
+not learn who exists. Whoever reads the recent lines of the log sees the names of accounts there, such
+as in the line of a failed login or of a change, so an operator can learn who exists.
 
 The server takes the word of the operating system only for a request that a browser cannot have
 sent. Such a request has these three properties:
@@ -41,7 +44,8 @@ route. So a request from a browser through a bridge to the socket, such as `soca
 browser adds these headers itself, and a page cannot remove them.
 
 The secrets of the node, such as the password of a PKCS #12 file, have three routes.
-`GET /api/node/secrets` says which secrets are set and readable, and needs an operator or an admin.
+`GET /api/node/secrets` says which secrets are set and readable, and needs the
+right `modify` on `node`, which an operator and an admin have.
 `PUT` and `DELETE /api/node/secrets/{name}` write and clear one, and need an admin. On the
 management socket, root and the user of the server use all three with no account, because they can
 write the files of the secrets on the disk already. The socket does what an admin does in four
@@ -66,8 +70,8 @@ answer of the configuration that the next request meets.
 
 The client identity of transfers is the certificate that this node shows to a primary that asks
 for one. `GET /api/node/transfer-identity` shows its pin, its certificate and its dates, and needs
-an operator or an admin. `POST /api/node/transfer-identity` makes it, and with `{"replace": true}`
-makes a new one with a new pin, and needs an admin. On the management socket, root and the user of
+the right `modify` on `node`, which an operator and an admin have. `POST /api/node/transfer-identity`
+makes it, and with `{"replace": true}` makes a new one with a new pin, and needs an admin. On the management socket, root and the user of
 the server use both with no account, because they can write `pki/transfer-client/` on the disk
 already. A token or a session on the socket is judged by its role, so an operator's token there
 cannot make one. A replace changes the pin, and each primary that pins the old one refuses this node
@@ -96,22 +100,103 @@ global address of the house that no prefix of `rebind_inside` names is public to
 ([Blocking](blocking.md)), and the forwarders that go through the outbound proxy are outside this
 rule. The DNS client below can still probe the network, 60 targets a minute.
 
-The DNS client, `POST /api/dns-client`, needs an operator or an admin, with a token or a session on
-the socket too. It makes this server send a question to a server that the caller names, so a
-viewer cannot ask, and the limits of [The DNS client](dns-client.md) hold for every caller.
+The DNS client, `POST /api/dns-client`, needs the right `modify` on `dns_client`, which an operator and an
+admin have, with a token or a session on the socket too. It makes this server send a question to a server
+that the caller names, so a viewer has no such right, and the limits of [The DNS client](dns-client.md) hold for every caller.
 
-The recent lines of the log, `GET /api/logs`, need an operator or an admin, with a token or a
-session on the socket too. The lines hold the names of accounts, the addresses of clients and the
+The recent lines of the log, `GET /api/logs`, need the right `view` on `logs`, which an operator and an
+admin have, with a token or a session on the socket too. The lines hold the names of accounts, the addresses of clients and the
 paths of files. With `store_names` off, a line at `info` or `warn` names no query. At `debug` and
 `trace` the log names queries whatever `store_names` says, and the route shows what the log wrote.
 [Observability](observability.md) says more.
 
 `GET /api/debug-report` answers on the socket alone, and `console_listen` and `api_listen` answer
-`404`. It needs an operator or an admin, or the server's own uid or root with no credential. The
+`404`. It needs the right `view` on `logs` too, or the server's own uid or root with no credential. The
 answer holds the counters with their real labels, such as the address of an upstream and the ID of a
 zone. It names the lines of the source that logged a warning or an error. With `log_text=true` it also
 holds the text of those lines, which can name accounts, clients and zones. It holds no line of another
 level.
+
+## Groups and rights
+
+A right is a level on one part of the server, or on one zone. An admin gives rights to an account, or to
+a group of accounts. A group has a role of its own too. What an account can do is the sum of its role, its
+own rights, and the role and the rights of each group that it is in. No entry takes a right away, so the
+order of the groups has no meaning.
+
+A level holds the levels before it: `view`, then `modify`, then `delete`. Each part has the levels of its
+row, and no other.
+
+| Section      | `view`                                             | `modify`                                                             | `delete`            |
+| ------------ | -------------------------------------------------- | -------------------------------------------------------------------- | ------------------- |
+| `zones`      | Each zone, its records and its export              | Make, change, import, convert, freeze and thaw a zone, and its records | Delete a zone       |
+| `blocking`   | The lists, the sources, the switch, and the search by an address | Change `blocking.toml`, the list files and the switch, refresh a list | None                |
+| `clients`    | The clients and their groups                       | Change `clients.toml`                                                | None                |
+| `resolver`   | The settings of `server.toml`                      | Change `server.toml`                                                 | None                |
+| `node`       | The settings of `node.toml`, and the health report | Change `node.toml`, and read which secrets and keys are there        | None                |
+| `cache`      | The cache and its names                            | Flush the cache                                                      | None                |
+| `queries`    | The query log and the statistics                   | None                                                                 | Clear the query log |
+| `logs`       | The recent lines of the log, and the debug report  | None                                                                 | None                |
+| `dns_client` | None                                               | Ask a DNS server a question through this server                      | None                |
+| `history`    | The revisions and what each one changed            | Roll back, with the right on each part that it changes back          | None                |
+
+A right on one zone names the zone by its name:
+
+- `view` reads the zone, its records and its export.
+- `modify` changes its records, imports its records, and freezes, thaws and checkpoints it. It refreshes a secondary
+  zone too. The refresh of a stub zone or of the local root needs `modify` on the section `zones`.
+- `delete` deletes it.
+
+Where a block list reads a file of the zone, a change of its records and its delete need `modify` on `blocking` too.
+
+A right on `home.lan` says nothing about `sub.home.lan`, which is a zone of its own. The settings of a zone, such
+as its primaries, need `modify` on the section `zones`. The right stays where the zone goes, and holds again for a
+new zone of that name.
+
+No right gives what only an admin does: the accounts, the groups and the rights, the tokens of other
+accounts, a change of a secret, of a TSIG key or of the client identity of transfers, and the three grants of a list.
+
+### What an account does not see
+
+An account with a right on one zone does not learn that other zones are there:
+
+- `GET /api/zones` lists the zones that the account can view. Every other zone answers `404`, as a zone that
+  does not exist.
+- The history shows the parts that the account can view. `hidden` is `true` where a revision changed something
+  else too, and the answer does not say what.
+- A refusal can come from a rule that reads another part. The account then reads fixed words with the same status. An
+  account that can view all of the configuration reads the reason in the answer to the same change.
+- The warnings of a change and the health report hold what the account can view.
+
+Two rights are different. `view` on `logs` shows the recent lines of the log as they are, and those lines name zones,
+clients and accounts of the whole server. `view` on `queries` shows the names that every client asked for, with the
+client, also the names of other zones. So give these two only to a person who can know all of these names.
+
+A block list can name a file outside `blocklists/`, and the search then shows lines of that file. So a new source with
+such a `path` needs `view` on the part of that file too, and on the section `zones` for a file of a zone. A file that
+belongs to no part, such as `lists/house.txt`, needs `view` on `zones`, `blocking`, `clients`, `resolver` and `node`.
+
+### Give a right
+
+`POST /api/account-groups` makes a group, and `PUT /api/account-groups/{group}/members/{account}` puts an account into
+it. `PUT /api/account-groups/{group}/rights` sets all rights of the group, and `PUT /api/accounts/{account}/rights` all
+own rights of an account. The body is the whole set, so a right that it leaves out goes. This gives an account one zone:
+
+```bash
+curl -X PUT https://dns1.lan:5343/api/accounts/b470dfe3a6d01b92/rights \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"sections": [], "zones": [{"zone": "home.lan", "level": "modify"}]}'
+```
+
+The answer has a `tag`. Send it as `If-Match` with the next change of the same set. If somebody else changed the set in
+between, the answer is `409`, and nothing changed.
+
+`GET /api/accounts/{account}/rights` shows the sum and which role, right and group gives each part. An account can read
+its own. The next request of an account uses the new rights, and no session ends.
+
+A server holds 256 groups at most. An account is in 64 groups at most. One account or one group has rights on 1,000
+zones at most, and all of them together on 10,000. A right on the section `zones` holds for each zone and counts for
+none of these.
 
 ## The first administrator
 
@@ -306,11 +391,11 @@ identifier.
 
 ## API tokens
 
-A token acts as the account that made it, with that account's role. It is shown once, at
+A token acts as the account that made it, with that account's role and rights. It is shown once, at
 the moment it is made, and stored as a hash. A token that is lost is revoked and replaced
 rather than recovered.
 
-Every role can make a token for itself and revoke its own. An administrator sees and
+Every account can make a token for itself and revoke its own. An administrator sees and
 revokes anybody's.
 
 A new token needs the current password of your account, as `password` in the body of

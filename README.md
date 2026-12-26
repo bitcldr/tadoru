@@ -18,7 +18,7 @@ runtime, TLS, QUIC and HTTP.
 - Configuration is TOML text that you can edit over SSH. Every change is a revision with an audit trail, and a bad edit
   never takes DNS down.
 - A management API runs on a local socket, and over TLS on the addresses of `api_listen`, with an OpenAPI schema, API
-  tokens and three roles.
+  tokens, roles, and rights on single zones.
 - A Prometheus metrics endpoint is built in.
 
 Tadoru is early. A release is a Linux binary for amd64 and arm64, a macOS binary for Apple silicon, an image and a
@@ -44,7 +44,7 @@ The web console lives in the `console/` directory of this repository. [Tadoru Co
 - TSIG keys (RFC 8945) that sign and check zone transfers and NOTIFY, and check updates, with rules by key.
 - A query log in files of its own, with hourly aggregates and redaction decided at write time.
 - Configuration that changes while the server runs, with no restart.
-- Accounts with three roles, API tokens and session cookies.
+- Accounts with roles, groups and rights on parts of the server, API tokens and session cookies.
 - Backup and restore, with a checksum for every file and the secrets encrypted under a passphrase.
 - A container image and a systemd unit.
 

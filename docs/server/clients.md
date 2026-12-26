@@ -302,7 +302,8 @@ Without a key, the same text sent again against the same revision is the same ch
 text sent again answers 409 `already-refused` until something changes.
 
 On the machine this needs no token, as for the read. From anywhere else it needs an operator's or
-an administrator's credentials, and a viewer is refused with 403.
+an administrator's credentials, or those of an account with the [right](accounts.md#groups-and-rights) `modify` on
+`clients`. Every other account is refused with 403.
 
 To find out whether the server takes a change, without making it, send it to the check:
 
@@ -331,7 +332,8 @@ A check waits for the same lock as a save. At most four checks wait at once. Pas
 answers 503 `too-many-changes` at once, so a save keeps at least four places. Send the check again
 in a moment.
 
-An operator or an administrator can check a change, and a viewer is refused with 403. On the
+An operator or an administrator can check a change, and so can an account with the
+[right](accounts.md#groups-and-rights) `modify` on `clients`. Every other account is refused with 403. On the
 machine, the server's own user and root check with no token.
 
 ## Reading the name back

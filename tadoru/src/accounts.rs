@@ -25,7 +25,7 @@ use tadoru_core::Role;
 /// What `tadoru accounts` can do.
 #[derive(Debug, Clone, clap::Subcommand)]
 pub enum AccountCommand {
-    /// List who has an account, and what they may do.
+    /// List who has an account, with the role and the groups of each.
     List,
     /// Make an account.
     Add {
@@ -298,28 +298,73 @@ fn held_for_tests() {
 }
 
 fn list(store: &AuthStore) -> Result<(), String> {
-    let accounts = store.accounts().map_err(|error| error.to_string())?;
-    if accounts.is_empty() {
-        println!("nobody has an account. A start writes a setup token for that");
-        return Ok(());
-    }
-    for account in accounts {
-        println!(
-            "{:<20} {:<9} {}{}",
-            account.name,
-            account.role.label(),
-            if account.can_log_in() {
-                "has a password"
-            } else {
-                "no password yet"
-            },
-            account
-                .display
-                .map(|display| format!("  ({display})"))
-                .unwrap_or_default()
-        );
+    for line in lines(store)? {
+        println!("{line}");
     }
     Ok(())
+}
+
+/// The lines of the list, one for each account.
+fn lines(store: &AuthStore) -> Result<Vec<String>, String> {
+    let accounts = store
+        .accounts_with_groups()
+        .map_err(|error| error.to_string())?;
+    if accounts.is_empty() {
+        let nobody = "nobody has an account. A start writes a setup token for that";
+        return Ok(vec![String::from(nobody)]);
+    }
+    Ok(accounts
+        .iter()
+        .map(|(account, groups)| listed(account, groups))
+        .collect())
+}
+
+/// The line of one account in the list: its name, its own role, whether it can log in, the name to show,
+/// and each group that it is in with the role of the group. A group adds its role and its rights to those
+/// of the account, so the role alone does not say all that the account can do.
+fn listed(account: &state::Account, groups: &[state::GroupLabel]) -> String {
+    use state::GroupLabel;
+
+    let mut named: Vec<String> = groups
+        .iter()
+        .take(state::MAX_GROUPS_OF_ACCOUNT)
+        .map(|group| match group {
+            GroupLabel::There { name, role } => format!("{} ({})", plain(name), plain(role)),
+            GroupLabel::Gone { id } => format!("{} (a group that is not there)", plain(id)),
+        })
+        .collect();
+    if groups.len() > state::MAX_GROUPS_OF_ACCOUNT {
+        named.push(String::from("and more than an account can have"));
+    }
+    let groups = match named.is_empty() {
+        true => String::new(),
+        false => format!("  in {}", named.join(", ")),
+    };
+    format!(
+        "{:<20} {:<9} {}{}{groups}",
+        plain(&account.name),
+        account.role.label(),
+        if account.can_log_in() {
+            "has a password"
+        } else {
+            "no password yet"
+        },
+        account
+            .display
+            .as_deref()
+            .map(|display| format!("  ({})", plain(display)))
+            .unwrap_or_default(),
+    )
+}
+
+/// `text` of the store with no control character, which a damaged file can hold and a terminal obeys.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|sign| match sign.is_control() {
+            true => '?',
+            false => sign,
+        })
+        .collect()
 }
 
 fn add(

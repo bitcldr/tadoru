@@ -189,6 +189,19 @@ pub struct WholeGroup {
     pub members: Vec<GroupMember>,
 }
 
+/// A group as the store has it, for a list that judges nothing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GroupLabel {
+    There {
+        name: String,
+        role: String,
+    },
+    /// A member of a group that is not there, which only a damaged file holds.
+    Gone {
+        id: String,
+    },
+}
+
 /// An account with everything that gives it a right, from one read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountRights {
@@ -596,6 +609,53 @@ impl AuthStore {
                 .collect::<Result<_, StoreError>>()?,
             account,
         }))
+    }
+
+    /// Every account by name, each with the names of its groups, in one read. It judges no group, so a list
+    /// on the host shows a group whose role this build does not know, and a member of a group that is not
+    /// there. An account past [`MAX_GROUPS_OF_ACCOUNT`] has one more than that, and the list says so.
+    ///
+    /// # Errors
+    ///
+    /// The errors of the store, and those of a role of an account.
+    pub fn accounts_with_groups(&self) -> Result<Vec<(Account, Vec<GroupLabel>)>, StoreError> {
+        let connection = self.locked();
+        let snapshot = snapshot(&connection)?;
+        let failed = |error| StoreError::failed("reading the groups of the accounts", &error);
+        let mut statement = snapshot
+            .prepare(&format!(
+                "SELECT group_members.account_group, account_groups.name, account_groups.role
+                 FROM group_members
+                 LEFT JOIN account_groups ON account_groups.id = group_members.account_group
+                 WHERE group_members.account = ?1 ORDER BY account_groups.name LIMIT {}",
+                MAX_GROUPS_OF_ACCOUNT + 1
+            ))
+            .map_err(failed)?;
+        // The text as it is: a damaged file can hold octets that are no text.
+        let text = |value: rusqlite::types::ValueRef<'_>| match value {
+            rusqlite::types::ValueRef::Text(octets) => {
+                Some(String::from_utf8_lossy(octets).into_owned())
+            }
+            _ => None,
+        };
+        let accounts = super::every_account(&snapshot)?;
+        accounts
+            .into_iter()
+            .map(|account| {
+                let groups = statement
+                    .query_map(params![account.id], |row| {
+                        let id = text(row.get_ref(0)?).unwrap_or_default();
+                        let named = text(row.get_ref(1)?).zip(text(row.get_ref(2)?));
+                        Ok(match named {
+                            Some((name, role)) => GroupLabel::There { name, role },
+                            None => GroupLabel::Gone { id },
+                        })
+                    })
+                    .and_then(Iterator::collect)
+                    .map_err(failed)?;
+                Ok((account, groups))
+            })
+            .collect()
     }
 
     /// Every group by name, each with its rights and its members, in one read.

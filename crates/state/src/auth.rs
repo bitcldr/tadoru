@@ -605,6 +605,23 @@ impl AccountAction {
     }
 }
 
+/// Every account in `connection`, by name.
+fn every_account(connection: &Connection) -> Result<Vec<Account>, StoreError> {
+    let failed = |error| StoreError::failed("listing the accounts", &error);
+    let mut statement = connection
+        .prepare(
+            "SELECT id, name, role, display, verifier, created_at, updated_at
+             FROM accounts ORDER BY name",
+        )
+        .map_err(failed)?;
+    let rows = statement.query_map([], read_account).map_err(failed)?;
+    let mut accounts = Vec::new();
+    for row in rows {
+        accounts.push(row.map_err(failed)??);
+    }
+    Ok(accounts)
+}
+
 /// Something that was done to an account.
 ///
 /// The audit of the accounts, which used to come free from the generation history
@@ -947,23 +964,7 @@ impl AuthStore {
 
     /// Every account, by name.
     pub fn accounts(&self) -> Result<Vec<Account>, StoreError> {
-        let connection = self.locked();
-        let mut statement = connection
-            .prepare(
-                "SELECT id, name, role, display, verifier, created_at, updated_at
-                 FROM accounts ORDER BY name",
-            )
-            .map_err(|error| StoreError::failed("listing the accounts", &error))?;
-        let rows = statement
-            .query_map([], read_account)
-            .map_err(|error| StoreError::failed("listing the accounts", &error))?;
-
-        let mut accounts = Vec::new();
-        for row in rows {
-            accounts
-                .push(row.map_err(|error| StoreError::failed("listing the accounts", &error))??);
-        }
-        Ok(accounts)
+        every_account(&self.locked())
     }
 
     /// What was done to the accounts, newest first.

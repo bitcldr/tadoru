@@ -706,7 +706,8 @@ A check waits for the same lock as a save. At most four checks wait at once. Pas
 answers 503 `too-many-changes` at once, so a save keeps at least four places. Send the check again
 in a moment.
 
-A viewer can read the file, and only an operator or an admin can change or check it. On the machine,
+A viewer can read the file. An operator or an admin can change or check it, and so can an account with the
+[right](accounts.md#groups-and-rights) `modify` on `blocking`. On the machine,
 the server's own user and root do both with no token.
 
 ## The lists that the server knows
@@ -887,7 +888,8 @@ curl -s -X POST --unix-socket ./data/run/api.sock -H "authorization: Bearer $TOK
   http://localhost/api/blocking/refresh
 ```
 
-This needs the token or the session of an operator or an admin, and a session also sends
+This needs the token or the session of an operator, of an admin, or of an account with the
+[right](accounts.md#groups-and-rights) `modify` on `blocking`, and a session also sends
 `x-csrf-token`. Here the server does not take the operating system's word for who connected, so
 the call sends a token on the socket too. No command of the command line uses this route.
 
@@ -1231,8 +1233,8 @@ disable. `enabled` is the setting `enabled` of `blocking.toml` in the running re
 changes the switch alone. `GET /api/health` gives the same object as `blocking_disabled` while
 blocking is not in force, and leaves the field out while it is.
 
-Reading needs the credentials of a viewer, an operator or an admin, and changing it needs an operator's, the same as a
-blocklist refresh. On the machine itself the server takes the operating system's word for who
+Reading needs the credentials of a viewer, an operator or an admin, and changing it needs those of an operator or an
+admin, the same as a blocklist refresh. The [right](accounts.md#groups-and-rights) `view` or `modify` on `blocking` opens each of them too. On the machine itself the server takes the operating system's word for who
 connected, for the account it runs as and for root.
 
 The body takes `disabled` and `seconds` and no other field. A misspelled field is refused with
