@@ -208,6 +208,9 @@ pub(in crate::command) fn journaled_commands(
         scan.journals.insert(name.clone(), read);
         for frame in &reading.frames {
             if wanted.contains(&frame.command) {
+                if frame.kind != zone::journal::Kind::Freeze {
+                    scan.changing.insert(frame.command);
+                }
                 scan.places.entry(frame.command).or_default().push((
                     name.clone(),
                     JournalPlace {

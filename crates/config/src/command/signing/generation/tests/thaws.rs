@@ -4,11 +4,11 @@
 use std::collections::BTreeMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use state::JournalPlace;
+use state::{ControlStore, JournalPlace};
 use tadoru_core::rights::Authority;
 use zone::journal::Kind;
 use zone::sign::RunRoom;
-use zone_store::journal::{FAIL_NEXT_APPEND, FAIL_NEXT_SYNC};
+use zone_store::journal::{FAIL_NEXT_APPEND, FAIL_NEXT_SYNC, KEEP_NEXT_TAIL};
 
 use super::faults::{held, let_proofs, stop_proofs};
 use super::starts::pass;
@@ -372,6 +372,109 @@ fn the_serial_of_a_thaw_counts_from_the_freeze() {
         frozen.text = records_at(APEX, 2, 9);
         frozen.is_made_here(&server, "bump", "bumped");
     }
+}
+
+/// A freeze whose frame is on the disk and whose command never ended, as a crash leaves the two.
+fn crashed_freeze() -> Disk {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    FAIL_NEXT_SYNC.set(true);
+    KEEP_NEXT_TAIL.set(true);
+    let by = (
+        crate::command::tests::by_hand(),
+        Authority::Socket,
+        tadoru_core::Acting::server(),
+    );
+    let name = CommandId::new("freeze").unwrap();
+    let made = with_later_build(|| server.manager.zones().freeze(&id(), name, by, at(15)));
+    made.unwrap_err();
+    assert_eq!(server.state("freeze"), CommandState::Received);
+    disk
+}
+
+/// A start ends the command of a freeze whose frame is in the journal, also in a held zone, whose thaw
+/// waits for that end. Where the ledger does not take it, or a step of the signing is open, the server
+/// starts, the command waits, and a later start ends it.
+/// Breaks: the freeze of a held zone waits for a version. A failed write of the ledger ends the start.
+/// No look at an open step.
+#[test]
+fn a_start_ends_the_freeze_that_a_crash_left() {
+    for is_held in [false, true] {
+        for fault in ["none", "ledger", "step"] {
+            let case = format!("{is_held}, {fault}");
+            let disk = crashed_freeze();
+            if is_held {
+                hold(&disk.dir, APEX);
+            }
+            if fault == "step" {
+                let apex: String = wire(APEX)
+                    .iter()
+                    .map(|octet| format!("{octet:02x}"))
+                    .collect();
+                disk.outside(&format!(
+                    "INSERT INTO signing_decisions (command, kind, decided_at)
+                         VALUES ('d1', 'leave', 1);
+                         INSERT INTO signing_targets
+                         (command, apex, name, zone_id, row, fact, ends_hold, audit, cleanup, state)
+                         VALUES ('d1', x'{apex}', '{APEX}', 'z', 'stays', 'end', 0, zeroblob(16),
+                                 'none', 'owed')"
+                ));
+            }
+            let ledger = (fault == "ledger").then(|| {
+                let fails = "CREATE TEMP TRIGGER stops BEFORE UPDATE ON commands
+                             WHEN NEW.state = 'activated'
+                             BEGIN SELECT RAISE(ABORT, 'a ledger that fails'); END";
+                ControlStore::on_each_open_for_tests(&state_root(&disk.dir), fails)
+            });
+            let mut server = disk.start(T0);
+            drop(ledger);
+            assert!(server.has_lab(), "{case}");
+            if fault != "none" {
+                assert_eq!(server.state("freeze"), CommandState::Received, "{case}");
+                drop(server);
+                if fault == "step" {
+                    disk.outside("DELETE FROM signing_targets; DELETE FROM signing_decisions");
+                }
+                server = disk.start(T0);
+            }
+            assert_eq!(server.state("freeze"), CommandState::Activated, "{case}");
+            // The hold stops the zone, and a stopped zone answers for no freeze.
+            assert_eq!(server.zone().frozen().is_some(), !is_held, "{case}");
+            let made = thaw(&server, "thaw", ThawSerial::AsWritten);
+            assert!(matches!(made, Ok(Thaw::Made(_))), "{case}: {made:?}");
+        }
+    }
+}
+
+/// The command of an update of a held zone waits for the end of the hold, and the refusal of a freeze
+/// says so.
+/// Break: each command with a frame in the journal ends.
+#[test]
+fn a_start_leaves_the_update_of_a_held_zone() {
+    let disk = Disk::new();
+    let server = disk.start(T0);
+    FAIL_NEXT_SYNC.set(true);
+    KEEP_NEXT_TAIL.set(true);
+    server.update("u1", 7).unwrap_err();
+    drop(server);
+    hold(&disk.dir, "lab.test");
+    let server = disk.start(T0);
+    assert_eq!(server.state("u1"), CommandState::Received);
+    let by = (
+        crate::command::tests::by_hand(),
+        Authority::Socket,
+        tadoru_core::Acting::server(),
+    );
+    let (lab, name) = (
+        ZoneId::new("lab-test").unwrap(),
+        CommandId::new("f").unwrap(),
+    );
+    let refused = with_later_build(|| server.manager.zones().freeze(&lab, name, by, at(15)));
+    let refused = refused.unwrap_err().to_string();
+    assert!(
+        refused.contains("after the hold of the zone ends"),
+        "{refused}"
+    );
 }
 
 /// The serial and the state of the row of `example.test`, where it has one.

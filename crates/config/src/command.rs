@@ -5879,8 +5879,8 @@ impl ConfigManager {
                         continue;
                     }
                     // The change of a signed zone is served only with its signature, so its command
-                    // stays as it is. A command that no journal holds changed nothing, and ends
-                    // below as that of any other zone.
+                    // stays as it is, but for the frame of a freeze. A command that no journal
+                    // holds changed nothing, and ends below as that of any other zone.
                     let places = scan.places_in(&digest, &zones);
                     let barred = zones
                         .iter()
@@ -5888,6 +5888,27 @@ impl ConfigManager {
                         .filter(|_| !places.is_empty())
                         .filter_map(|zone| zone::ZoneId::new(zone).ok())
                         .find_map(|zone| bars.of(&zone));
+                    if barred.is_some()
+                        && !scan.changing.contains(&digest)
+                        && found.iter().all(|zone| zones.contains(zone))
+                        && self.ends_as_a_freeze(&command.id, &zones)
+                    {
+                        match self.finish_placed(&command.id, &places, now) {
+                            Ok(None) => {
+                                recovered.journaled.push(command.id);
+                                continue;
+                            }
+                            Ok(Some(reason)) => {
+                                recovered.unfinishable.push((command.id, reason));
+                                continue;
+                            }
+                            Err(error) => tracing::error!(
+                                command = command.id.as_str(),
+                                error = error.to_string(),
+                                "the ledger did not take the end of a freeze"
+                            ),
+                        }
+                    }
                     if let Some(reason) = barred {
                         tracing::warn!(
                             command = command.id.as_str(),

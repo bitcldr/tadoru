@@ -808,6 +808,14 @@ impl ConfigManager {
         })
     }
 
+    /// Whether the zone `id` is held.
+    pub(in crate::command) fn is_held(&self, id: &ZoneId) -> bool {
+        let named = self
+            .served_zone(id)
+            .or_else(|| self.last_said(id).named.ok());
+        named.is_some_and(|named| self.protected().is_held(&named.apex))
+    }
+
     /// Each zone of `zones` whose journal the replay of a start at most proves, with why: the bar of
     /// [`ConfigManager::signing_bar`], from the zones that the start is about to serve. The start
     /// works it out before the first write of the replay, and each step takes it.

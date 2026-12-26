@@ -633,8 +633,13 @@ impl ConfigManager {
         except: Option<&CommandId>,
     ) -> Result<Option<String>, CommandError> {
         Ok(self.waiting_row(zone, except)?.map(|command| {
+            // No start ends the change of a zone that nothing can sign.
+            let when = match command.revision.is_none() && self.is_held(zone) {
+                true => "after the hold of the zone ends",
+                false => "first",
+            };
             format!(
-                "command {} is {}, and a start settles it first",
+                "command {} is {}, and a start settles it {when}",
                 command.id,
                 command.state.label()
             )

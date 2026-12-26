@@ -567,9 +567,10 @@ pub(in crate::command) fn row_digest(
 /// What a scan of the journals of the zones found for the commands that wait at `received`.
 #[derive(Debug, Default)]
 pub(in crate::command) struct Scan {
-    /// Every place of each wanted command, by the digest of its id, with the zone of its
-    /// directory, in order and once each.
+    /// Each place of each wanted command, by the digest of its id, with its zone, in order and once.
     pub places: std::collections::HashMap<[u8; 16], Vec<(String, JournalPlace)>>,
+    /// The digest of each wanted command with a frame that is no freeze.
+    pub changing: std::collections::HashSet<[u8; 16]>,
     /// The zones, by the name of their directory, whose scan is incomplete. The journal
     /// could not be synced or read, its header is damaged or names another zone, it is damaged
     /// after its header, its sequence is past what the ledger holds, or it is a link to nothing.
@@ -578,9 +579,8 @@ pub(in crate::command) struct Scan {
     /// The zones, by the name of their directory, whose journal the scan read whole, each with the
     /// id of the journal and its last sequence.
     pub journals: BTreeMap<String, JournalPlace>,
-    /// Whether the directory of the zones could not be synced or listed whole, the kind of an entry
-    /// in it could not be read, or the ledger could not list the zones of its journals where a
-    /// command names no zone.
+    /// Whether the directory of the zones did not sync or list whole, the kind of an entry in it did
+    /// not read, or the ledger did not list the zones of its journals where a command names no zone.
     pub unlisted: bool,
     /// Whether the pointer or the record of the running generation could not be read, or the
     /// pointer is gone where the store of the generations is not known to be empty, so the marks

@@ -469,6 +469,21 @@ impl ConfigManager {
         }
     }
 
+    /// Whether a start ends `command`, whose every frame is a freeze in a journal of `zones`, also
+    /// where the bar of the signed zones stands. A freeze changes no record, so its end needs no
+    /// signature, and the thaw of a held zone waits for it. A statement has its own end, which looks
+    /// at its place too, and a zone with an open step of its signing keeps each command.
+    pub(in crate::command) fn ends_as_a_freeze(
+        &self,
+        command: &CommandId,
+        zones: &[String],
+    ) -> bool {
+        let is_open = |zone: &String| {
+            zone::ZoneId::new(zone).map_or(true, |id| self.signing_can_be_open(&id))
+        };
+        matches!(self.statement_of(command), Ok(None)) && !zones.iter().any(is_open)
+    }
+
     /// What a refusal adds for the unfinished `command`, after its advice to start the server: where
     /// the command is a statement that a start can fail to settle, the command line that settles
     /// it. Else nothing.

@@ -82,6 +82,7 @@ crates/config/src/command.rs	%file	8
 crates/config/src/command.rs	%problem	2
 crates/config/src/command.rs	%reason	2
 crates/config/src/command.rs	%zone	1
+crates/config/src/command.rs	.to_string()error	1
 crates/config/src/command.rs	?unread	1
 crates/config/src/command.rs	?zones	2
 crates/config/src/command/copies.rs	%from	1
