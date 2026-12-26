@@ -625,6 +625,17 @@ pub fn settle_placed(placed: &Placed) -> Result<(), PlacedError> {
     }
 }
 
+/// Whether the file that this process placed stands at `signed.next`, or at `signed.zone` after
+/// [`settle_placed`], by its identity, its length and its header. It reads no body and writes nothing.
+///
+/// # Errors
+///
+/// A look that failed.
+pub fn is_there(placed: &Placed) -> Result<bool, SettleError> {
+    let is_at = |name| placed.0.is_at(name).map_err(settle_error);
+    Ok(is_at(NEXT)? || is_at(COMMITTED)?)
+}
+
 /// The header of the version `which` of the zone `id`, or `None` where no file stands there. It
 /// proves nothing about the body, so it serves to find a candidate.
 ///

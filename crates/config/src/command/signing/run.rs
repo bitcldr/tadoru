@@ -879,7 +879,7 @@ pub(super) mod hooks {
         PART.set(Some(Box::new(f)));
     }
 
-    pub(super) fn part(name: &'static str) {
+    pub(in crate::command::signing) fn part(name: &'static str) {
         PART.with_borrow_mut(|f| {
             if let Some(f) = f {
                 f(name);
@@ -914,9 +914,9 @@ pub(super) mod hooks {
 }
 /// The bodies of the hooks in a build that is no test.
 #[cfg(not(test))]
-mod hooks {
+pub(super) mod hooks {
     #[inline(always)]
-    pub(super) fn part(_name: &'static str) {}
+    pub(in crate::command::signing) fn part(_name: &'static str) {}
 }
 
 #[cfg(all(test, debug_assertions))]

@@ -27,6 +27,7 @@ mod beside;
 mod dry;
 mod faults;
 mod keys;
+mod last;
 mod leftovers;
 #[cfg(target_os = "linux")]
 mod measure;

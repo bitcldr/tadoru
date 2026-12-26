@@ -12,6 +12,7 @@
 //! (`signing/generation.rs`), and not again here.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use dns_proto::Name;
 use settings::error::ConfigError;
@@ -22,13 +23,14 @@ use state::{
 };
 use tadoru_core::{CommandId, Revision, UnixSeconds};
 use zone::ZoneId;
-use zone::signed_file::{Change, FailureClass, SignedFile};
-use zone_store::signed_zones::{SignedUnread, Which, read as read_version};
+use zone::signed_file::{Change, FailureClass, Header};
+use zone_store::signed_zones::{SignedUnread, Which, is_there, read as read_version};
 
 use super::end;
 use super::key_look::{self, KeyConflict, KeyLook};
 use super::key_swap::{self, KeyChange};
 use super::source::{How, NoSource};
+use super::version::NamedFile;
 use crate::command::journal::updates::{Unreplayed, ZoneRecord};
 use crate::command::witness::apex_key;
 use crate::command::{
@@ -132,6 +134,36 @@ struct Side {
     served: Snapshot,
     /// Each zone of a target with a source, at the files of the generation.
     at_files: Vec<zone::Zone>,
+    /// What this process proved of its own change before the decision. Empty for each other one.
+    own: OwnProof,
+}
+
+/// What the save of a change proved right before its decision, in the same process: its targets and
+/// the files of its new versions. It saves the whole reading of the sources and the bodies. What
+/// differs from it is no proof of anything, and gets the whole reading.
+#[derive(Default)]
+pub(super) struct OwnProof {
+    /// The targets as they were made from the set that the save judged.
+    pub(super) targets: Vec<SigningTarget>,
+    pub(super) files: Vec<(ZoneId, Arc<NamedFile>)>,
+}
+
+impl OwnProof {
+    /// Whether the save made exactly `target`, so its source is the one of the set that was judged.
+    /// The frame of a thaw is in no journal at that time, so its target always gets the whole reading.
+    fn has(&self, target: &SigningTarget) -> bool {
+        target.frames.is_none() && self.targets.contains(target)
+    }
+
+    /// Whether the file of the version of `target` is the one that this process put there.
+    fn has_file(&self, command: &CommandId, target: &SigningTarget, id: &ZoneId) -> bool {
+        let is_it = |file: &NamedFile| {
+            let placed = file.placed.as_ref();
+            is_version(&file.header, command, target)
+                && placed.is_some_and(|placed| is_there(placed).unwrap_or(false))
+        };
+        self.has(target) && (self.files.iter()).any(|(zone, file)| zone == id && is_it(file))
+    }
 }
 
 /// Why the generation of a decision does not give its set.
@@ -599,6 +631,20 @@ impl Locked<'_> {
             Judged::Conflict(error) => return Err(Unserved::Wrong(error.to_string())),
             Judged::Unread(error) => return Err(unknown(error.into())),
         }
+        // Each file has the digest that the save recorded, so the set that it judged is the one that
+        // these files give. A target that the save did not make needs its zone at the files.
+        if let Some((served, own)) = self.own_proof(&decision.head.command, &generation)
+            && (decision.targets.iter().map(|one| &one.target))
+                .all(|one| own.has(one) && self.journal_is_marked(one, &generation))
+        {
+            return Ok(Side {
+                generation,
+                served,
+                at_files: Vec::new(),
+                own,
+            });
+        }
+        super::run::hooks::part("set");
         let files = self
             .generations
             .files(revision)
@@ -632,6 +678,7 @@ impl Locked<'_> {
             generation,
             served,
             at_files,
+            own: OwnProof::default(),
         })
     }
 
@@ -748,6 +795,10 @@ impl Locked<'_> {
         if !matches!(target.row, TargetRow::Signed(_)) {
             return Ok(());
         }
+        if side.own.has_file(command, target, id) {
+            return Ok(());
+        }
+        super::run::hooks::part("body");
         match self.version_there(command, target, (id, apex)) {
             Ok(true) => Ok(()),
             Ok(false) => Err(wrong("its signed version is not there")),
@@ -763,15 +814,18 @@ impl Locked<'_> {
         }
         let id = &target.zone_id;
         let named = |problem: String| format!("zone {id}: {problem}");
-        let Some(files) = side.at_files.iter().find(|zone| zone.id().as_str() == id) else {
-            return Err(NoSource::Wrong {
-                problem: named(String::from("its records are not the ones of the change")),
-                journal: false,
-            });
+        let gone = || NoSource::Wrong {
+            problem: named(String::from("its records are not the ones of the change")),
+            journal: false,
         };
-        let recorded = ZoneRecord::in_generation(&side.generation, files.id());
+        let zone = ZoneId::new(id).map_err(|_| gone())?;
+        let files = side.at_files.iter().find(|one| *one.id() == zone);
+        if files.is_none() && !side.own.has(target) {
+            return Err(gone());
+        }
+        let recorded = ZoneRecord::in_generation(&side.generation, &zone);
         let revision = side.generation.revision;
-        self.target_source(target, files, (recorded, revision), how)
+        self.target_source(target, (&zone, files), (recorded, revision), how)
             .map_err(|why| match why {
                 NoSource::Wrong { problem, journal } => NoSource::Wrong {
                     problem: named(problem),
@@ -816,7 +870,7 @@ impl Locked<'_> {
         let mut unread = None;
         for which in [Which::Next, Which::Committed] {
             match read_version(&self.roots.state.path, id, apex, which) {
-                Ok(Some(file)) if is_version(&file, command, target) => return Ok(true),
+                Ok(Some(file)) if is_version(file.header(), command, target) => return Ok(true),
                 Ok(_) => {}
                 Err(error) if end::is_no_version(&error) => {}
                 Err(error) if error.class() == FailureClass::Temporary => {
@@ -958,11 +1012,11 @@ fn way_out(keys: &dyn KeyFiles, id: &ZoneId, change: &KeyChange, why: KeyConflic
 }
 
 /// Whether `file` is the version that `command` made for `target`.
-fn is_version(file: &SignedFile, command: &CommandId, target: &SigningTarget) -> bool {
+fn is_version(header: &Header, command: &CommandId, target: &SigningTarget) -> bool {
     let TargetRow::Signed(new) = target.row else {
         return false;
     };
-    let (header, version) = (file.header(), file.header().version());
+    let version = header.version();
     let made = header.made();
     version.serial == new.serial
         && version.digest.octets() == new.digest

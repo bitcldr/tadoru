@@ -37,7 +37,7 @@ use super::transition::{self, Pair, Side, Transition};
 use super::turn::{Turn, source_key};
 use super::unsettled::Open;
 use super::version::{NamedFile, NewVersion, NotMade, Sources};
-use super::walk::{Waits, is_settled};
+use super::walk::{OwnProof, Waits, is_settled};
 use crate::command::applying::owner::State;
 use crate::command::copies::STOP_EXPIRED;
 use crate::command::journal::updates::GenerationReplay;
@@ -173,6 +173,8 @@ struct Pending {
     apex: Vec<u8>,
     flipped: Flipped,
     lines: UnmovedLines,
+    /// The targets of the decision, as the set that was judged gave them.
+    targets: Vec<SigningTarget>,
     filled: Vec<Arc<Filled>>,
     /// Why the write of the decision has no known end.
     problem: String,
@@ -1111,6 +1113,7 @@ impl Locked<'_> {
             apex,
             flipped,
             lines,
+            targets: decision.targets.clone(),
             filled,
             problem: String::new(),
         });
@@ -1538,6 +1541,26 @@ impl Locked<'_> {
             ),
         }
         true
+    }
+
+    /// The set of the change `command` with what this process proved of it, where it made exactly
+    /// `generation` for it. `None` for a change that a start found.
+    pub(super) fn own_proof(
+        &self,
+        command: &CommandId,
+        generation: &ConfigGeneration,
+    ) -> Option<(Snapshot, OwnProof)> {
+        let pending = self.change_book().pending();
+        let own = pending.as_ref()?;
+        if own.command != *command || own.flipped.generation != *generation {
+            return None;
+        }
+        let file = |one: &Arc<Filled>| (one.source.id().clone(), Arc::clone(&one.file));
+        let proof = OwnProof {
+            targets: own.targets.clone(),
+            files: own.filled.iter().map(file).collect(),
+        };
+        Some((own.flipped.snapshot.clone(), proof))
     }
 
     fn change_book(&self) -> &ChangeBook {

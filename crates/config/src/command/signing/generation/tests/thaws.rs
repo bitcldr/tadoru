@@ -11,6 +11,7 @@ use zone::sign::RunRoom;
 use zone_store::journal::{FAIL_NEXT_APPEND, FAIL_NEXT_SYNC, KEEP_NEXT_TAIL};
 
 use super::faults::{held, let_proofs, stop_proofs};
+use super::last::Reads;
 use super::starts::pass;
 use super::*;
 use crate::command::applying::owner::State;
@@ -195,6 +196,7 @@ impl Frozen {
 /// and a restart after it keep all of it.
 /// Breaks: a thaw with no edit makes no decision, so no start writes its frame. The row of the signed
 /// version judges the serial of the files. The hold ends. The head of the journal stays at the freeze.
+/// The save counts as a proof of the records that the frame of the journal gives.
 #[test]
 fn a_thaw_of_a_signed_zone_is_a_decision() {
     for is in EACH {
@@ -203,8 +205,11 @@ fn a_thaw_of_a_signed_zone_is_a_decision() {
         frozen.serves_before(&server, "frozen");
         let row = frozen.disk.row(APEX);
         let octets = std::fs::read(frozen.disk.path(Which::Committed)).unwrap();
+        let reads = Reads::count();
         let made = thaw(&server, "thaw", ThawSerial::AsWritten);
         assert!(matches!(made, Ok(Thaw::Made(_))), "{is:?}: {made:?}");
+        let [sets, sources, _] = reads.take();
+        assert!(sets > 0 && sources > 0, "{is:?}");
         frozen.is_made_here(&server, "thaw", "made");
         assert_eq!(server.looks() > 0, is == Is::Edited, "{is:?}");
         if is != Is::Edited {

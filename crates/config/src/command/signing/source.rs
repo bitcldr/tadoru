@@ -20,7 +20,7 @@ use crate::command::ConfigManager;
 use crate::command::journal::updates::{
     Head, OneReplay, ReadFor, Stop, ZoneRecord, history_of, history_step, thaw_pending,
 };
-use crate::generation::ThawRecord;
+use crate::generation::{ConfigGeneration, ThawRecord};
 
 /// What [`ConfigManager::target_source`] does where the records are there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,8 +236,26 @@ impl<'a> Bound<'a> {
 }
 
 impl ConfigManager {
-    /// Whether the records of `target` are there, where `files` is its zone at the files of
-    /// `revision` and `recorded` is what that revision records of its journal.
+    /// Whether the zone of `target` has a journal only where `generation` marks one. Without a mark
+    /// nothing but the whole reading says what a journal there means.
+    pub(super) fn journal_is_marked(
+        &self,
+        target: &SigningTarget,
+        generation: &ConfigGeneration,
+    ) -> bool {
+        let Ok(id) = ZoneId::new(&target.zone_id) else {
+            return false;
+        };
+        let zones = self.roots.state.path.join(crate::ZONES_DIR);
+        ZoneRecord::in_generation(generation, &id).marks.is_some()
+            || matches!(Journal::open_octets(&zones, &id), Ok(None))
+    }
+
+    /// Whether the records of the zone `id` of `target` are there, where `files` is that zone at the
+    /// files of `revision` and `recorded` is what that revision records of its journal.
+    ///
+    /// With no `files`, the save of this process made the target from the same files and the same
+    /// journal. Then the journal is only compared by its frames, and no record of the zone is read.
     ///
     /// [`How::Append`] first takes back what an earlier try wrote, because the cache can hold a
     /// frame that the disk does not. Nobody saw it: the row of the target moves after this. It opens
@@ -245,22 +263,25 @@ impl ConfigManager {
     pub(super) fn target_source(
         &self,
         target: &SigningTarget,
-        files: &zone::Zone,
+        (id, files): (&ZoneId, Option<&zone::Zone>),
         (recorded, revision): (ZoneRecord<'_>, Revision),
         how: How,
     ) -> Result<(), NoSource> {
+        let gives = |octets| match files {
+            Some(files) => self.gives(target, files, (recorded, revision), octets),
+            None => Ok(()),
+        };
         let Some(bound) = Bound::of(target.frames.as_ref(), recorded)? else {
-            return self.gives(target, files, (recorded, revision), None);
+            return gives(None);
         };
         let zones = self.roots.state.path.join(crate::ZONES_DIR);
-        let id = files.id();
         let Some((mut journal, octets, reading)) = Journal::open_octets(&zones, id)? else {
             return Err(NoSource::damaged("no file is at its place"));
         };
         let whole = bound.whole(recorded, (&octets, reading), how)?;
         drop(octets);
         let octets = Some((bound.journal, whole.octets.as_slice()));
-        self.gives(target, files, (recorded, revision), octets)?;
+        gives(octets)?;
         if how != How::Append {
             return Ok(());
         }
@@ -304,6 +325,7 @@ impl ConfigManager {
         (recorded, revision): (ZoneRecord<'_>, Revision),
         octets: Option<([u8; 16], &[u8])>,
     ) -> Result<(), NoSource> {
+        super::run::hooks::part("source");
         let read = self.read_source(files, recorded, revision, octets.map(|(_, octets)| octets))?;
         let is_bound = match octets {
             Some((journal, _)) => !read.is_at_files() && read.read_journal() == Some(journal),
