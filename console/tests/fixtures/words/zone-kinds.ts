@@ -247,7 +247,7 @@ export const ZONE_KINDS_WORDS: readonly (readonly [string, string])[] = [
   ["zones.secondary.zonemd.label", "ZONEMD check"],
   [
     "zones.secondary.zonemd.help",
-    "A ZONEMD record holds a digest of the whole zone, from its publisher. Verify checks a copy that has one against it. Require refuses a copy without one that matches. Off checks nothing.",
+    "A ZONEMD record holds a digest of the whole zone, from its publisher. Verify checks a copy that has one against it. Require refuses a copy without one that matches, and asks the parent zone, the zone above it, which keys must sign the copy. Off checks nothing.",
   ],
   ["zones.secondary.zonemd.of", "Copy with serial {{serial}}, checked {{time}}"],
   ["zones.secondary.zonemd.outcome.verified", "Matches its ZONEMD record"],
@@ -262,6 +262,50 @@ export const ZONE_KINDS_WORDS: readonly (readonly [string, string])[] = [
   ["zones.secondary.zonemd.refused.twice", "Refused: two ZONEMD records have the same scheme and algorithm"],
   ["zones.secondary.zonemd.refused.malformed", "Refused: a ZONEMD record is too short"],
   ["zones.secondary.zonemd.refused.soa", "Refused: the copy has no single SOA record at its apex"],
+  ["zones.secondary.zonemd.refused.keys", "Refused: the copy holds no key that its parent zone names"],
+  ["zones.secondary.zonemd.refused.signature", "Refused: a signature in the copy is wrong or expired"],
+  [
+    "zones.secondary.zonemd.refused.missing",
+    "Refused: a signed record says that the zone has a ZONEMD record, and the copy holds none",
+  ],
+  [
+    "zones.secondary.zonemd.refused.unproved",
+    "Refused: the copy holds no ZONEMD record, and no signed record proves that the zone has none",
+  ],
+  [
+    "zones.secondary.zonemd.refused.clock",
+    "Refused: this server does not trust its clock, so it cannot check the signatures",
+  ],
+  ["zones.secondary.zonemd.refused.budget", "Refused: the check of the signatures needs too much work"],
+  [
+    "zones.secondary.zonemd.refused.parent-unknown",
+    "Refused: the parent zone did not prove which keys must sign the copy",
+  ],
+  [
+    "zones.secondary.zonemd.todo.keys",
+    "DS records at the parent zone name the keys of a zone. If this zone is not signed, take its DS records out at the parent zone, or set zonemd to verify in the zone.toml of this zone. This version takes no signed copy yet.",
+  ],
+  ["zones.secondary.zonemd.todo.signature", "Sign the zone again at its publisher."],
+  [
+    "zones.secondary.zonemd.todo.missing",
+    "Something took the record out. Look at the primary, and at the path from it to this server.",
+  ],
+  [
+    "zones.secondary.zonemd.todo.unproved",
+    "Correct the NSEC or NSEC3 records at the publisher of the zone. They prove which records a zone does not have.",
+  ],
+  [
+    "zones.secondary.zonemd.todo.clock",
+    "Set the clock of the machine, or start a time client, a program that sets the clock from the internet.",
+  ],
+  [
+    "zones.secondary.zonemd.todo.budget",
+    "At the publisher of the zone, take out the keys and the signatures that nobody needs.",
+  ],
+  [
+    "zones.secondary.zonemd.todo.parent-unknown",
+    'Make sure that "Check DNSSEC signatures" is on in DNS, and that this server can reach the servers of the parent zone. If this server is the primary of the parent zone, add the delegation of this zone there. Or set zonemd to verify in the zone.toml of this zone.',
+  ],
   ["zones.secondary.zonemd.refused.other", "Refused: {{reason}}"],
   ["zones.secondary.zonemd.off", "Off: no copy is checked"],
   ["zones.secondary.zonemd.notYet", "No check yet in this run of the server"],

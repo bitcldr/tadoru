@@ -168,6 +168,7 @@ test("the last ZONEMD check gives its outcome, the copy that it checked, the wor
     check: { word: { key: "zones.secondary.zonemd.outcome.verified", values: {} }, color: "pine" },
     of: { serial: 1, at: "2026-12-23 14:44:17" },
     detail: "the SHA-384 digest of 3 records matches",
+    todo: null,
     setting: {
       key: "zones.secondary.zonemd.inFile",
       policy: { key: "zones.secondary.zonemd.policy.require", values: {} },
@@ -189,16 +190,41 @@ test("the last ZONEMD check gives its outcome, the copy that it checked, the wor
   })
 })
 
-test("a refused copy names its reason, and a reason of the check of the root shows as it comes", () => {
+test("a refused copy names its reason, and a reason of the check of its record gives no way out", () => {
   for (const reason of ["absent", "unsupported", "digest", "serial", "length", "twice", "malformed", "soa"] as const) {
     const line = zonemdLine({ ...COPIED, verification: { ...CHECKED, outcome: "refused", reason } }, null)
     assert.deepEqual(line.check, {
       word: { key: `zones.secondary.zonemd.refused.${reason}`, values: {} },
       color: "crimson",
     })
+    assert.equal(line.todo, null, reason)
   }
-  const root = zonemdLine({ ...COPIED, verification: { ...CHECKED, outcome: "refused", reason: "signature" } }, null)
-  assert.deepEqual(root.check.word, { key: "zones.secondary.zonemd.refused.other", values: { reason: "signature" } })
+})
+
+test("a refusal of the DNSSEC check names its reason and what to do", () => {
+  const reasons = ["keys", "signature", "missing", "unproved", "clock", "budget", "parent-unknown"] as const
+  for (const reason of reasons) {
+    const line = zonemdLine({ ...COPIED, verification: { ...CHECKED, outcome: "refused", reason } }, null)
+    assert.deepEqual(line.check, {
+      word: { key: `zones.secondary.zonemd.refused.${reason}`, values: {} },
+      color: "crimson",
+    })
+    assert.deepEqual(line.todo, { key: `zones.secondary.zonemd.todo.${reason}`, values: {} })
+  }
+})
+
+test("a reason that the console does not know shows as it comes, with the words of the server", () => {
+  // The second word is a name that every object has, so a plain lookup would find it.
+  for (const reason of ["parent-gone", "constructor"]) {
+    const verification = { ...CHECKED, outcome: "refused" as const, reason: reason as "keys" }
+    const line = zonemdLine({ ...COPIED, verification }, null)
+    assert.deepEqual(line.check, {
+      word: { key: "zones.secondary.zonemd.refused.other", values: { reason } },
+      color: "crimson",
+    })
+    assert.equal(line.detail, CHECKED.detail)
+    assert.equal(line.todo, null)
+  }
 })
 
 test("with no check, the row says Off where the setting in force is off, and No check yet else", () => {

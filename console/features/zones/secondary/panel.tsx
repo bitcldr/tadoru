@@ -100,7 +100,8 @@ export function SecondaryPanel({ panel, refresh }: { panel: Panel; refresh?: Ref
 }
 
 // The last ZONEMD check of a copy: what it decided, the copy that it checked and when, the words
-// of the server, and the setting in force with where it comes from.
+// of the server, what to do after a refusal of the DNSSEC check, and the setting in force with where
+// it comes from.
 function ZonemdRow({ line }: { line: ZonemdLine }) {
   const { t } = useTranslation()
   const { setting } = line
@@ -113,6 +114,7 @@ function ZonemdRow({ line }: { line: ZonemdLine }) {
         </p>
       )}
       {line.detail === null ? null : <p className="text-muted-foreground mt-1 wrap-anywhere">{line.detail}</p>}
+      {line.todo === null ? null : <p className="text-muted-foreground mt-1">{textOf(line.todo, t)}</p>}
       <p className="text-muted-foreground mt-1">
         {t(setting.key, setting.policy === null ? {} : { policy: textOf(setting.policy, t) })}
       </p>

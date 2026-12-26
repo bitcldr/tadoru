@@ -210,7 +210,12 @@ fields are for a secondary zone:
     settings, also after a change of that setting. This is the first choice.
   - `verify`: a copy with a ZONEMD record that the server can check must match it. A copy with no
     ZONEMD record loads.
-  - `require`: only a copy that matches its ZONEMD record loads.
+  - `require`: only a copy that matches its ZONEMD record loads. The server also asks the parent zone,
+    the zone above this one, which keys must sign the copy. If DNSSEC does not prove the answer, no
+    copy loads. If the parent zone proves that this zone has no keys, the ZONEMD record alone decides.
+    This version takes no signed copy yet, so a zone with DS records at its parent zone does not load
+    with `require`. [The parent of the zone](../server/configuration.md#the-parent-of-the-zone) gives
+    each case.
   - `off`: the server checks nothing.
 - "Certificate pins of the primaries": the pins of the certificates of primaries over TLS or QUIC,
   one on each line, 8 at most. A pin is the SHA-256 of the public key of a certificate in base64, 44
@@ -559,7 +564,9 @@ that waits for the refresh task, has no tries, so these rows are not there:
   - "Not checked: this server cannot check its ZONEMD records" in yellow-brown: the records use a
     scheme or an algorithm that this server does not check, and the setting lets the copy load.
   - "Refused" in red, with the reason, such as "Refused: the digest does not match the records".
-    The zone keeps the copy that it had. [A copy fails its ZONEMD
+    The zone keeps the copy that it had. Some refusals come from the DNSSEC check of the copy, such
+    as "Refused: the parent zone did not prove which keys must sign the copy". For these, a gray line
+    under the words of the server says what to do. [A copy fails its ZONEMD
     verification](../server/troubleshooting.md#a-copy-fails-its-zonemd-verification) says what to
     do for each reason.
   - "Off: no copy is checked": the setting in force is Off.
@@ -567,7 +574,8 @@ that waits for the refresh task, has no tries, so these rows are not there:
 
   Under it are the serial of the copy that it checked, the time of the check, and the words of the
   server. The last line names the setting in force: "Verify" checks a copy that has a ZONEMD
-  record, "Require" refuses a copy without one that matches, and "Off" checks nothing. The line
+  record. "Require" refuses a copy without one that matches, and asks the parent zone which keys
+  must sign the copy. "Off" checks nothing. The line
   says whether it comes from `zone.toml` of the zone or from the DNS settings.
 
 ### Refresh a secondary zone now

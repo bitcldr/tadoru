@@ -393,6 +393,16 @@ test("the ZONEMD check shows its outcome, its copy and the setting of the DNS se
   await waitFor(() => assert.equal(text().includes(setting), true))
 })
 
+test("a copy that its parent zone does not prove says why it is refused and what to do", async () => {
+  const detail = "the DS set of the parent of the zone is not known: DNSSEC validation is off"
+  const verification = { at: AT, serial: 2, outcome: "refused", reason: "parent-unknown", dnssec: false, detail }
+  await showPage({ ...COPIED, secondary: { ...COPIED.secondary, zonemd: "require", verification } })
+  const text = row("zones.secondary.zonemd.label").textContent ?? ""
+  assert.equal(text.includes(words("zones.secondary.zonemd.refused.parent-unknown")), true)
+  assert.equal(text.includes(detail), true)
+  assert.equal(text.includes(words("zones.secondary.zonemd.todo.parent-unknown")), true)
+})
+
 test("a zone whose zone.toml turns ZONEMD off says that no copy is checked", async () => {
   const off = { ...COPIED, secondary: { ...COPIED.secondary, zonemd: "off", verification: undefined } }
   await showPage(off)

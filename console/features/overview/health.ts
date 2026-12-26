@@ -194,7 +194,8 @@ const EXPOSURE_SETTINGS = new Set<string>(["allow_recursion", "rate_bypass"] sat
 
 // The states of a zone that takes no update, each with its line of help: a
 // zone turned off answers no name, a stopped zone answers SERVFAIL, and the
-// others answer from their files or as before. A newer state gets `other`.
+// others answer from their files or as before. A newer state gets `other`. The states of the copy of
+// a secondary zone have lines of their own.
 const ZONE_STATES = new Set(["stopped", "at_files", "unsettled", "frozen"])
 
 // The causes of a stop of the serial witness, the record of the serials that each zone served. Each
@@ -263,6 +264,18 @@ export function healthProblems(health: Health, now: number, current: Switch | nu
         values: { zone: zone.zone },
         zone: zone.zone,
         help: { key: "overview.health.help.zoneCopy", values: {} },
+      })
+      continue
+    }
+    // A secondary zone whose signed copy loaded with no check answers as before, so "takes no update"
+    // does not say it, and nothing fails.
+    if (zone.state === "zonemd_off") {
+      problems.push({
+        key: "overview.health.zoneUnchecked",
+        level: "degraded",
+        values: { zone: zone.zone },
+        zone: zone.zone,
+        help: { key: "overview.health.help.zoneUnchecked", values: {} },
       })
       continue
     }

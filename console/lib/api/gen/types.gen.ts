@@ -3475,7 +3475,9 @@ export type Health = {
      * can hold an update that did not finish. A secondary zone with no copy yet, or whose copy
      * expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen
      * zone answers as before until its thaw, and carries a note where it has been frozen for more
-     * than a day. None of them takes a dynamic update. Absent where every zone takes updates.
+     * than a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded
+     * with `zonemd` `off` answers from it, as `zonemd_off` says. Absent where no zone has a
+     * state to name.
      */
     zones?: Array<ZoneHealth>;
 };
@@ -10459,7 +10461,8 @@ export type ZoneExpiryRow = {
 };
 
 /**
- * A zone that takes no dynamic update as its journal says, or a zone that `zone.toml` turns off.
+ * A zone that takes no dynamic update as its journal says, a zone that `zone.toml` turns off, or a
+ * secondary zone whose signed copy nothing checked.
  */
 export type ZoneHealth = {
     /**
@@ -10475,7 +10478,7 @@ export type ZoneHealth = {
     reason: string;
     /**
      * What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it
-     * off, or a freeze.
+     * off, or a freeze. Or `zonemd_off`, for a copy that nothing checked.
      */
     state: ZoneHealthState;
     /**
@@ -10494,7 +10497,7 @@ export type ZoneHealth = {
  * `serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
  * says `frozen`: a zone row says that in its `state`.
  */
-export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'unloaded' | 'expired' | 'frozen';
+export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'unloaded' | 'expired' | 'frozen' | 'zonemd_off';
 
 /**
  * What kind of zone it is.
@@ -10757,7 +10760,7 @@ export type ZonemdPolicy = 'off' | 'verify' | 'require';
 /**
  * Why a ZONEMD verification refused a copy.
  */
-export type ZonemdReason = 'absent' | 'unsupported' | 'digest' | 'serial' | 'length' | 'twice' | 'malformed' | 'soa' | 'keys' | 'signature' | 'missing' | 'unproved' | 'clock' | 'budget';
+export type ZonemdReason = 'absent' | 'unsupported' | 'digest' | 'serial' | 'length' | 'twice' | 'malformed' | 'soa' | 'keys' | 'signature' | 'missing' | 'unproved' | 'clock' | 'budget' | 'parent-unknown';
 
 /**
  * What a ZONEMD verification of a copy decided.
@@ -10782,8 +10785,10 @@ export type ZonemdVerificationRow = {
      */
     detail: string;
     /**
-     * Whether DNSSEC proved the apex of the copy. A secondary zone runs no DNSSEC part, so it
-     * reads `false`.
+     * Whether DNSSEC proved the apex of the copy: against the DS set that its parent proves for a
+     * secondary zone, and against the trust anchors for the local root. `false` where the parent
+     * proves that the zone is unsigned, for a copy that needs no word of its parent, and at a
+     * start.
      */
     dnssec: boolean;
     /**

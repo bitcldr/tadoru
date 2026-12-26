@@ -1093,7 +1093,7 @@
         "zonemd": {
           "label": "ZONEMD check of a secondary zone",
           "short": "What a copy of a secondary zone needs of its ZONEMD record before it loads.",
-          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. A ZONEMD record (RFC 8976) holds a check value of all the records of the zone, so the server can see that a copy is complete and unchanged. With \"verify\", a copy with no ZONEMD record loads, and a copy whose record the server can check must match it. With \"require\", only a copy that matches its ZONEMD record loads. With \"off\", the server checks nothing. A secondary zone that names its own value in its zone.toml uses that value. The server checks each copy that it takes from the primary, and each saved copy as it starts. After a change of this setting, the zone keeps its copy, and the server takes the whole zone from the primary again."
+          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. A ZONEMD record (RFC 8976) holds a check value of all the records of the zone, so the server can see that a copy is complete and unchanged. With \"verify\", a copy with no ZONEMD record loads, and a copy whose record the server can check must match it. With \"require\", only a copy that matches its ZONEMD record loads. The server then also asks the parent zone, the zone above it, which keys must sign the copy, and it needs an answer that DNSSEC proves. With \"off\", the server checks nothing. A secondary zone that names its own value in its zone.toml uses that value. The server checks each copy that it takes from the primary, and each saved copy as it starts. After a change of this setting, the zone keeps its copy, and the server takes the whole zone from the primary again."
         },
         "serial": {
           "label": "Serial number scheme",
@@ -1876,6 +1876,7 @@
         "unloaded": "The zone {{zone}} has no copy yet, so it cannot answer",
         "expired": "The copy of the zone {{zone}} expired, so it cannot answer"
       },
+      "zoneUnchecked": "The copy of the zone {{zone}} loaded with no check",
       "zone": "The zone {{zone}} takes no update: {{reason}}",
       "secret": {
         "link": "The server cannot read the secret {{name}}: its file is a symbolic link",
@@ -2018,6 +2019,7 @@
         "clock": "The clock of this machine is earlier than this release of Tadoru. While \"Check DNSSEC signatures\" is on, names with signatures can fail with SERVFAIL, the code that says the server could not get an answer, and the server orders no ACME certificate. Set the time, or start a time client, a program that sets the clock from the internet, such as systemd-timesyncd.",
         "discovery": "Some devices ask this server for its encrypted addresses, and then move to encrypted DNS by themselves. This server does not name all of them now, for example because no certificate serves yet. Check \"Server name\" in This node, and that a certificate serves.",
         "zoneCopy": "Each name of the zone gets an error until a copy from its primaries loads. Make sure that a primary runs, and that it allows this server to transfer the zone.",
+        "zoneUnchecked": "The zone answers from its copy. The copy has signatures, but the ZONEMD check was off when it loaded, so the server did not check that the copy is real. To check it, set \"ZONEMD check of a secondary zone\" in DNS to verify. If the zone.toml of the zone names its own zonemd, change it there. This line goes away when a new copy passes the check. If no new copy passes the check, the zone stops answering when its copy expires. So look at the page of the zone after the change.",
         "zone": {
           "stopped": "A stopped zone answers SERVFAIL, the code that says the server could not get an answer, for every name in it. For example, its journal, the file of its dynamic updates, does not read or does not match its files. The words after the colon say why.",
           "at_files": "The zone answers from its files, and takes no dynamic update. A dynamic update is a change that a program sends over DNS, such as a DHCP server, the program that gives each device its address. The words after the colon say why.",
@@ -3681,7 +3683,7 @@
       "zonemdInfo": {
         "default": "The zone uses the check of the DNS settings, also after a change of those settings.",
         "verify": "A copy with a ZONEMD record that the server can check must match it. A copy with no ZONEMD record loads.",
-        "require": "Only a copy that matches its ZONEMD record loads.",
+        "require": "Only a copy that matches its ZONEMD record loads. The server also asks the parent zone, the zone above this one, which keys must sign the copy. If DNSSEC does not prove the answer, no copy loads. If the parent zone proves that this zone has no keys, the ZONEMD record alone decides.",
         "off": "The server checks nothing."
       },
       "pins": "Certificate pins of the primaries",
@@ -4744,7 +4746,7 @@
       },
       "zonemd": {
         "label": "ZONEMD check",
-        "help": "A ZONEMD record holds a digest of the whole zone, from its publisher. Verify checks a copy that has one against it. Require refuses a copy without one that matches. Off checks nothing.",
+        "help": "A ZONEMD record holds a digest of the whole zone, from its publisher. Verify checks a copy that has one against it. Require refuses a copy without one that matches, and asks the parent zone, the zone above it, which keys must sign the copy. Off checks nothing.",
         "of": "Copy with serial {{serial}}, checked {{time}}",
         "outcome": {
           "verified": "Matches its ZONEMD record",
@@ -4761,7 +4763,23 @@
           "twice": "Refused: two ZONEMD records have the same scheme and algorithm",
           "malformed": "Refused: a ZONEMD record is too short",
           "soa": "Refused: the copy has no single SOA record at its apex",
+          "keys": "Refused: the copy holds no key that its parent zone names",
+          "signature": "Refused: a signature in the copy is wrong or expired",
+          "missing": "Refused: a signed record says that the zone has a ZONEMD record, and the copy holds none",
+          "unproved": "Refused: the copy holds no ZONEMD record, and no signed record proves that the zone has none",
+          "clock": "Refused: this server does not trust its clock, so it cannot check the signatures",
+          "budget": "Refused: the check of the signatures needs too much work",
+          "parent-unknown": "Refused: the parent zone did not prove which keys must sign the copy",
           "other": "Refused: {{reason}}"
+        },
+        "todo": {
+          "keys": "DS records at the parent zone name the keys of a zone. If this zone is not signed, take its DS records out at the parent zone, or set zonemd to verify in the zone.toml of this zone. This version takes no signed copy yet.",
+          "signature": "Sign the zone again at its publisher.",
+          "missing": "Something took the record out. Look at the primary, and at the path from it to this server.",
+          "unproved": "Correct the NSEC or NSEC3 records at the publisher of the zone. They prove which records a zone does not have.",
+          "clock": "Set the clock of the machine, or start a time client, a program that sets the clock from the internet.",
+          "budget": "At the publisher of the zone, take out the keys and the signatures that nobody needs.",
+          "parent-unknown": "Make sure that \"Check DNSSEC signatures\" is on in DNS, and that this server can reach the servers of the parent zone. If this server is the primary of the parent zone, add the delegation of this zone there. Or set zonemd to verify in the zone.toml of this zone."
         },
         "off": "Off: no copy is checked",
         "notYet": "No check yet in this run of the server",

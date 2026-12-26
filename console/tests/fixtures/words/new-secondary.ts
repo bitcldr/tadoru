@@ -33,7 +33,10 @@ export const NEW_SECONDARY_WORDS: readonly (readonly [string, string])[] = [
     "zones.newSecondary.zonemdInfo.verify",
     "A copy with a ZONEMD record that the server can check must match it. A copy with no ZONEMD record loads.",
   ],
-  ["zones.newSecondary.zonemdInfo.require", "Only a copy that matches its ZONEMD record loads."],
+  [
+    "zones.newSecondary.zonemdInfo.require",
+    "Only a copy that matches its ZONEMD record loads. The server also asks the parent zone, the zone above this one, which keys must sign the copy. If DNSSEC does not prove the answer, no copy loads. If the parent zone proves that this zone has no keys, the ZONEMD record alone decides.",
+  ],
   ["zones.newSecondary.zonemdInfo.off", "The server checks nothing."],
   ["zones.newSecondary.pins", "Certificate pins of the primaries"],
   [

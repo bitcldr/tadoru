@@ -1554,6 +1554,21 @@ test("a secondary zone with no copy fails, because it answers no name", () => {
   }
 })
 
+test("a secondary zone whose copy nothing checked needs a look and does not fail, because it answers", () => {
+  const health: Health = { ...BASE, zones: [{ zone: "partner", state: "zonemd_off", reason: "a reason" }] }
+  const problems = healthProblems(health, NOW, null)
+  assert.deepEqual(problems, [
+    {
+      key: "overview.health.zoneUnchecked",
+      level: "degraded",
+      values: { zone: "partner" },
+      zone: "partner",
+      help: { key: "overview.health.help.zoneUnchecked", values: {} },
+    },
+  ])
+  assert.equal(healthLevel(problems), "degraded")
+})
+
 test("the box lists what fails first, and no more than four problems", () => {
   const problem = (key: string, level: "failing" | "degraded") => ({ key, level, values: {} })
   const all = [problem("a", "degraded"), problem("b", "failing"), problem("c", "degraded")]

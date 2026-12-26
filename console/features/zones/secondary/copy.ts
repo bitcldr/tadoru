@@ -51,12 +51,14 @@ export type SecondaryPanel = {
 //   force checks nothing, or "No check yet" before the first check of this run of the server.
 // - `of`: the serial of the copy that it checked and the time of the check, or null with no check.
 // - `detail`: the words of the server, or null with no check.
+// - `todo`: what a person can do after a refusal of the DNSSEC check, or null for every other check.
 // - `setting`: where the setting in force comes from, as the key of its line, and its word:
 //   zone.toml, or the DNS settings, whose word is null while their read runs or failed.
 export type ZonemdLine = {
   check: StateWord
   of: { serial: number; at: string } | null
   detail: string | null
+  todo: Phrase | null
   setting: { key: string; policy: Phrase | null }
 }
 
@@ -85,9 +87,31 @@ const ZONEMD_OUTCOMES: Readonly<Record<string, StateWord["color"]>> = {
   unsupported: "ochre",
 }
 
-// The reasons of a refusal that a secondary zone meets. The reasons of the DNSSEC check of a copy
-// of the root, and a reason that a newer server sends, show as they come.
-const ZONEMD_REASONS = new Set(["absent", "unsupported", "digest", "serial", "length", "twice", "malformed", "soa"])
+type ZonemdReason = NonNullable<NonNullable<SecondaryRow["verification"]>["reason"]>
+
+// Each reason of a refusal, and the check that gives it: the check of the ZONEMD record and its
+// digest, or the DNSSEC check of the copy against the keys that its parent zone names. The cause
+// and the way out of a DNSSEC refusal are often not in the zone itself, so it says what to do. A
+// reason that a newer server sends shows as it comes.
+const ZONEMD_REASONS: Readonly<Record<ZonemdReason, "record" | "dnssec">> = {
+  absent: "record",
+  unsupported: "record",
+  digest: "record",
+  serial: "record",
+  length: "record",
+  twice: "record",
+  malformed: "record",
+  soa: "record",
+  keys: "dnssec",
+  signature: "dnssec",
+  missing: "dnssec",
+  unproved: "dnssec",
+  clock: "dnssec",
+  budget: "dnssec",
+  "parent-unknown": "dnssec",
+}
+
+const isReason = (reason: string): reason is ZonemdReason => Object.hasOwn(ZONEMD_REASONS, reason)
 
 const POLICIES = new Set(["off", "verify", "require"])
 
@@ -114,21 +138,25 @@ export function zonemdLine(row: SecondaryRow, inDns: ZonemdPolicy | null): Zonem
   const check = row.verification
   if (check === undefined) {
     const key = inForce === "off" ? "zones.secondary.zonemd.off" : "zones.secondary.zonemd.notYet"
-    return { check: { word: { key, values: {} }, color: null }, of: null, detail: null, setting }
+    return { check: { word: { key, values: {} }, color: null }, of: null, detail: null, todo: null, setting }
   }
   const of = { serial: check.serial, at: formatDateTime(check.at * SECOND_MS) }
   if (check.outcome === "refused") {
     // Each reason words the whole refusal, such as "Refused: the digest does not match".
     const reason = check.reason ?? ""
-    const word: Phrase = ZONEMD_REASONS.has(reason)
+    const known = isReason(reason)
+    const word: Phrase = known
       ? { key: `zones.secondary.zonemd.refused.${reason}`, values: {} }
       : { key: "zones.secondary.zonemd.refused.other", values: { reason } }
-    return { check: { word, color: "crimson" }, of, detail: check.detail, setting }
+    const todo: Phrase | null =
+      known && ZONEMD_REASONS[reason] === "dnssec" ? { key: `zones.secondary.zonemd.todo.${reason}`, values: {} } : null
+    return { check: { word, color: "crimson" }, of, detail: check.detail, todo, setting }
   }
   return {
     check: stateOf("zones.secondary.zonemd.outcome", ZONEMD_OUTCOMES, check.outcome),
     of,
     detail: check.detail,
+    todo: null,
     setting,
   }
 }

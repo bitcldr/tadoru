@@ -608,6 +608,11 @@ export const OVERVIEW_WORDS: readonly (readonly [string, string])[] = [
   ["overview.nextSteps.askWhy", "to see that the server answers."],
   ["overview.health.details", "Details"],
   ["overview.health.showAll", "Show all {{total, number}}"],
+  ["overview.health.zoneUnchecked", "The copy of the zone {{zone}} loaded with no check"],
+  [
+    "overview.health.help.zoneUnchecked",
+    'The zone answers from its copy. The copy has signatures, but the ZONEMD check was off when it loaded, so the server did not check that the copy is real. To check it, set "ZONEMD check of a secondary zone" in DNS to verify. If the zone.toml of the zone names its own zonemd, change it there. This line goes away when a new copy passes the check. If no new copy passes the check, the zone stops answering when its copy expires. So look at the page of the zone after the change.',
+  ],
   ["overview.health.zoneCopy.unloaded", "The zone {{zone}} has no copy yet, so it cannot answer"],
   ["overview.health.zoneCopy.expired", "The copy of the zone {{zone}} expired, so it cannot answer"],
   [

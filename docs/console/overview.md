@@ -74,6 +74,7 @@ failing, and "Blocking is off until 21:40" needs your attention.
 | "The resolver does not use its local copy of the root ..."  | The copy of the root zone is out of use for more than 15 minutes for a fault, so the resolver asks the root servers            |
 | "The zone partner has no copy yet, so it cannot answer"     | A secondary zone waits for its first copy from its primaries                                                                   |
 | "The copy of the zone partner expired, so it cannot answer" | No primary answered for too long, so the old copy no longer serves                                                             |
+| "The copy of the zone partner loaded with no check"         | The zone answers, but nothing checked the signed copy of this secondary zone                                                   |
 | "The resolver answers every public address in 0.0.0.0/0"    | "Who can use the resolver" lets in every public address of that range, and the server listens at a public address              |
 | "No rate limit holds any public address in ::/0"            | "No rate limit for" holds every public address of that range, so no limit holds those clients                                  |
 | "A change was refused"                                      | The server refused the last change of its settings                                                                             |
@@ -108,7 +109,11 @@ do. For example, under "DNSSEC validation fails", it says that DNSSEC is the che
 signatures that prove that an answer is real, and that names with signatures can fail with
 SERVFAIL. Under a zone that takes no update, the line follows the state of the zone: a stopped
 zone answers SERVFAIL for every name in it. A zone that somebody turned off is not a problem, so it
-does not show here. Under the
+does not show here. Under "The copy of the zone partner loaded with no check", the zone still
+answers. The ZONEMD check was off when this signed copy loaded, so the line says where to turn the
+check on. It goes away when a new copy passes the check. If no new copy passes, the zone stops
+answering when its copy expires, so look at the page of the zone after the change. This version loads
+no signed copy yet, so this line does not show. Under the
 local root, the words of the server say why the resolver does not read the copy.
 
 The server records the serials that each zone served, in its serial witness. A serial is the number
