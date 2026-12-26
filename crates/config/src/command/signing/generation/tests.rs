@@ -110,17 +110,20 @@ struct Disk {
 
 impl Disk {
     fn new() -> Self {
+        Self::with(&[])
+    }
+
+    /// A disk whose first start also adopts `files`, in place of the ones at the same path.
+    fn with(files: &[(&str, &str)]) -> Self {
         let open = settings::open_signing_for_tests();
         let lab = records_at("lab.test", 1, 8);
         let keys = Files::new();
         keys.put(&id(), &key(APEX).0);
-        let dir = adopted(
-            PLAIN,
-            &[
-                ("zones/lab-test/zone.toml", LAB),
-                ("zones/lab-test/records.zone", &lab),
-            ],
-        );
+        let labs = [
+            ("zones/lab-test/zone.toml", LAB),
+            ("zones/lab-test/records.zone", &lab),
+        ];
+        let dir = adopted(PLAIN, &[&labs, files].concat());
         Self {
             dir,
             keys,

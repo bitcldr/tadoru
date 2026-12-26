@@ -374,6 +374,205 @@ fn the_serial_of_a_thaw_counts_from_the_freeze() {
     }
 }
 
+/// Half the serial space: two serials at this distance have no order.
+const HALF: u32 = 1 << 31;
+
+/// One thaw of a signed zone.
+struct Apart {
+    name: &'static str,
+    /// The first serial of the zone.
+    first: u32,
+    /// The serials of the files that serve after it, before the freeze.
+    edits: &'static [u32],
+    /// The serial that a person gives the row in the freeze. The zone then waits for a renewal.
+    raised: Option<u32>,
+    renewals: u64,
+    /// The serial of the freeze, and the serial of the row right before the thaw.
+    head: u32,
+    row: u32,
+    /// The serial in the edited text, where it is edited, and the word on it.
+    edit: Option<u32>,
+    word: ThawSerial,
+    /// The serial of the files and the served one after the thaw, or a refusal.
+    after: Option<(u32, u32)>,
+}
+
+/// A zone whose first serial is 1, frozen at it, with a row that no renewal moved since.
+const PLAIN_APART: Apart = Apart {
+    name: "plain",
+    first: 1,
+    edits: &[],
+    raised: None,
+    renewals: 0,
+    head: 1,
+    row: 2,
+    edit: Some(2),
+    word: ThawSerial::AsWritten,
+    after: Some((2, 3)),
+};
+
+/// The serial of the files counts from the freeze alone, and the served one from the row alone,
+/// however far they are from each other. An edit that is ahead of the row and inside the bound gives
+/// its serial to the version. Any other edit gives the one after the row, and no edit leaves the
+/// version. A restart after the thaw changes nothing.
+/// Breaks: the serial of the files is judged against the row. The version takes the serial of the
+/// files, or the one after it.
+#[test]
+fn the_two_serials_of_a_thaw_do_not_meet() {
+    let cases = [
+        PLAIN_APART,
+        Apart {
+            name: "no edit",
+            renewals: 1,
+            row: 3,
+            edit: None,
+            after: Some((1, 3)),
+            ..PLAIN_APART
+        },
+        Apart {
+            name: "behind the row by one renewal",
+            renewals: 1,
+            row: 3,
+            after: Some((2, 4)),
+            ..PLAIN_APART
+        },
+        Apart {
+            name: "behind the row by nearly half the space",
+            raised: Some(2_147_483_549),
+            renewals: 1,
+            row: 2_147_483_550,
+            after: Some((2, 2_147_483_551)),
+            ..PLAIN_APART
+        },
+        Apart {
+            name: "the last serial of the row",
+            raised: Some(2_147_483_646),
+            renewals: 1,
+            row: 2_147_483_647,
+            after: Some((2, 2_147_483_648)),
+            ..PLAIN_APART
+        },
+        Apart {
+            name: "a row with no serial left",
+            raised: Some(2_147_483_647),
+            renewals: 1,
+            row: 2_147_483_648,
+            after: None,
+            ..PLAIN_APART
+        },
+        Apart {
+            name: "ahead of the row and inside the bound",
+            edit: Some(501),
+            after: Some((501, 501)),
+            ..PLAIN_APART
+        },
+        Apart {
+            name: "ahead of the row and past the bound, a row outside the forward half of the freeze",
+            edits: &[2_147_482_649, 4_294_966_296],
+            head: 4_294_966_296,
+            row: 2_147_482_650,
+            edit: Some(4_294_966_297),
+            after: Some((4_294_966_297, 2_147_482_651)),
+            ..PLAIN_APART
+        },
+        Apart {
+            name: "at half the space from the row",
+            edits: &[2_147_482_649, 4_294_966_296, 4_294_966_298],
+            head: 4_294_966_298,
+            row: 2_147_482_651,
+            edit: Some(4_294_966_299),
+            after: Some((4_294_966_299, 2_147_482_652)),
+            ..PLAIN_APART
+        },
+        Apart {
+            name: "at half the space from the freeze",
+            edit: Some(1 + HALF),
+            after: None,
+            ..PLAIN_APART
+        },
+        Apart {
+            name: "over the wrap",
+            first: 4_294_967_294,
+            head: 4_294_967_294,
+            row: 4_294_967_295,
+            edit: Some(2),
+            after: Some((2, 2)),
+            ..PLAIN_APART
+        },
+        Apart {
+            name: "a bump beside the row",
+            edit: Some(1),
+            word: ThawSerial::Bump,
+            ..PLAIN_APART
+        },
+        Apart {
+            name: "a bump far behind the row",
+            raised: Some(2_147_483_549),
+            renewals: 1,
+            row: 2_147_483_550,
+            edit: Some(1),
+            word: ThawSerial::Bump,
+            after: Some((2, 2_147_483_551)),
+            ..PLAIN_APART
+        },
+    ];
+    for case in cases {
+        thaws_apart(&case);
+    }
+}
+
+fn thaws_apart(case: &Apart) {
+    let name = case.name;
+    let disk = Disk::with(&[(RECORDS, &records_at(APEX, case.first, 1))]);
+    let server = disk.start(T0);
+    server
+        .save("policy", replace(META, &signed_for(14)))
+        .unwrap();
+    for (edit, serial) in case.edits.iter().enumerate() {
+        let last = u8::try_from(edit + 2).unwrap();
+        server.edit(&format!("e-{edit}"), *serial, last).unwrap();
+    }
+    with_later_build(|| freeze(&server));
+    drop(server);
+    if let Some(to) = case.raised {
+        let manager = ConfigManager::open(&roots_of(&disk.dir)).unwrap();
+        let to = dns_proto::Serial::new(to);
+        let raised = (manager.witness()).raise_witness(APEX, to, None, None, "uid:1000", at(12));
+        raised.unwrap();
+    }
+    let mut server = disk.start(T0);
+    for renewal in 1..=case.renewals {
+        let renewed = server.renew(T0 + 9 * renewal * DAY);
+        let moved = matches!(renewed, crate::command::Renewed::Moved { .. });
+        assert!(moved, "{name}: {renewed:?}");
+    }
+    assert_eq!(server.serves(), Ok(case.row), "{name}");
+    assert_eq!(server.zone().soa().serial.value(), case.head, "{name}");
+    let file = disk.dir.path().join("config").join(RECORDS);
+    if let Some(serial) = case.edit {
+        std::fs::write(&file, records_at(APEX, serial, 9)).unwrap();
+    }
+    let made = thaw(&server, "thaw", case.word);
+    let Some((source, served)) = case.after else {
+        assert!(!matches!(made, Ok(Thaw::Made(_))), "{name}: {made:?}");
+        assert_eq!(server.serves(), Ok(case.row), "{name}");
+        assert!(server.zone().frozen().is_some(), "{name}");
+        return;
+    };
+    assert!(matches!(made, Ok(Thaw::Made(_))), "{name}: {made:?}");
+    for restarts in [false, true] {
+        if restarts {
+            drop(server);
+            server = disk.start(T0);
+        }
+        assert_eq!(server.serves(), Ok(served), "{name}, {restarts}");
+        assert_eq!(disk.row(APEX).serial.value(), served, "{name}");
+        let zone = server.zone();
+        assert_eq!(zone.soa().serial.value(), source, "{name}, {restarts}");
+        assert!(zone.frozen().is_none(), "{name}, {restarts}");
+    }
+}
+
 /// A freeze whose frame is on the disk and whose command never ended, as a crash leaves the two.
 fn crashed_freeze() -> Disk {
     let (disk, _) = Disk::signed();
