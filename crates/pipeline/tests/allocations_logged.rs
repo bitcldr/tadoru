@@ -24,6 +24,10 @@
 // A test panics where a program would answer.
 #![allow(clippy::expect_used)]
 
+#[path = "support/least.rs"]
+mod least;
+
+use least::least;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -149,27 +153,31 @@ fn the_row_of_a_cached_answer_costs_the_name_alone() {
     // The warm-up: the first query grows what every later one finds ready.
     let response = runtime.block_on(service.handle(&query, context(), &mut out));
     assert!(matches!(response, Response::Answered));
+    let cached = least(|| {
+        out.clear();
+        let ctx = context();
+        let future = Box::pin(service.handle(&query, ctx, &mut out));
+        let before = dhat::HeapStats::get();
+        let response = runtime.block_on(future);
+        let after = dhat::HeapStats::get();
+        assert!(matches!(response, Response::Answered));
+        after.total_blocks - before.total_blocks
+    });
     out.clear();
-
-    let ctx = context();
-    let future = Box::pin(service.handle(&query, ctx, &mut out));
-    let before = dhat::HeapStats::get();
-    let response = runtime.block_on(future);
-    let after = dhat::HeapStats::get();
-    assert!(matches!(response, Response::Answered));
-    let cached = after.total_blocks - before.total_blocks;
 
     // The upstream of an answer, as the pipeline takes it, and a clone of each, as a chase that
     // joins two halves makes.
-    let before = dhat::HeapStats::get();
-    let address = pipeline::upstream_of_for_tests(&path);
-    let name = pipeline::upstream_of_for_tests(&by_name);
-    let copies = (address.clone(), name.clone());
-    let after = dhat::HeapStats::get();
-    assert_eq!(copies, (address.clone(), name.clone()));
-    let upstream = after.total_blocks - before.total_blocks;
-    assert!(matches!(address, Some(Destination::Address(_))));
-    assert!(matches!(name, Some(Destination::Name { .. })));
+    let upstream = least(|| {
+        let before = dhat::HeapStats::get();
+        let address = pipeline::upstream_of_for_tests(&path);
+        let name = pipeline::upstream_of_for_tests(&by_name);
+        let copies = (address.clone(), name.clone());
+        let after = dhat::HeapStats::get();
+        assert_eq!(copies, (address.clone(), name.clone()));
+        assert!(matches!(address, Some(Destination::Address(_))));
+        assert!(matches!(name, Some(Destination::Name { .. })));
+        after.total_blocks - before.total_blocks
+    });
 
     println!("a cached answer with a log: {cached} blocks; the upstream: {upstream} blocks");
     assert_eq!(upstream, 0, "a clone of the upstream allocated");
@@ -198,7 +206,8 @@ fn the_row_of_a_cached_answer_costs_the_name_alone() {
         out.clear();
         after.total_blocks - before.total_blocks
     };
-    let (kept, counted) = (blocks(), blocks());
+    // The questions take turns, so each round has one of each kind.
+    let (kept, counted) = least(|| (blocks(), blocks()));
     println!("at one in 2: a kept question {kept} blocks, a counted one {counted}");
     assert_eq!(
         (kept, counted),

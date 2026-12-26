@@ -16,6 +16,10 @@
 // A test panics where a program would answer.
 #![allow(clippy::expect_used)]
 
+#[path = "support/least.rs"]
+mod least;
+
+use least::least;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::Instant;
@@ -70,9 +74,11 @@ fn a_lookup_that_finds_nothing_allocates_nothing() {
     let _profiler = dhat::Profiler::builder().testing().build();
     let asked = question(missed);
     let request = Request::new(question(missed));
-    let suppression = blocks(|| assert!(!suppressed.holds(client, &asked, FIRST, now)));
-    let single_flight = blocks(|| {
-        assert!(matches!(flight.join(&request), Joined::Refused));
+    let suppression = least(|| blocks(|| assert!(!suppressed.holds(client, &asked, FIRST, now))));
+    let single_flight = least(|| {
+        blocks(|| {
+            assert!(matches!(flight.join(&request), Joined::Refused));
+        })
     });
     let hold = blocks(|| suppressed.hold(client, &asked, FIRST, now));
     println!(

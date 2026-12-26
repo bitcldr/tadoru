@@ -15,6 +15,10 @@
 // A test panics where a program would answer.
 #![allow(clippy::expect_used)]
 
+#[path = "support/least.rs"]
+mod least;
+
+use least::least;
 use std::net::SocketAddr;
 
 use pipeline::{
@@ -70,21 +74,25 @@ fn a_ds_question_with_do_for_home_arpa_stays_within_its_budget() {
     // The warm-up: the first query grows what every later one finds ready.
     let response = runtime.block_on(service.handle(&query, context(), &mut out));
     assert!(matches!(response, Response::Answered));
-    out.clear();
 
-    let ctx = context();
-    let future = Box::pin(service.handle(&query, ctx, &mut out));
-    let before = dhat::HeapStats::get();
-    let response = runtime.block_on(future);
-    let after = dhat::HeapStats::get();
-    assert!(matches!(response, Response::Answered));
+    let (blocks, bytes) = least(|| {
+        out.clear();
+        let ctx = context();
+        let future = Box::pin(service.handle(&query, ctx, &mut out));
+        let before = dhat::HeapStats::get();
+        let response = runtime.block_on(future);
+        let after = dhat::HeapStats::get();
+        assert!(matches!(response, Response::Answered));
+        (
+            after.total_blocks - before.total_blocks,
+            after.total_bytes - before.total_bytes,
+        )
+    });
     // The answer is read after the count, so the parse is not in it.
     let message = dns_proto::Message::parse(&out).expect("the answer parses");
     assert_eq!(message.rcode(), dns_proto::Rcode::REFUSED);
     assert!(message.answers.is_empty());
 
-    let blocks = after.total_blocks - before.total_blocks;
-    let bytes = after.total_bytes - before.total_bytes;
     println!(
         "allocations of one DS question with DO for home.arpa: {blocks} blocks, {bytes} bytes"
     );

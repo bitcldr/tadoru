@@ -15,6 +15,10 @@
 // A test panics where a program would answer.
 #![allow(clippy::expect_used)]
 
+#[path = "support/least.rs"]
+mod least;
+
+use least::least;
 use std::net::SocketAddr;
 use std::sync::Arc;
 
@@ -118,14 +122,20 @@ fn each_answer_from_an_unsigned_zone_stays_within_its_budget() {
             out.clear();
             let response = runtime.block_on(service.handle(&query, context(), &mut out));
             assert!(matches!(response, Response::Answered));
-            out.clear();
 
-            let ctx = context();
-            let future = Box::pin(service.handle(&query, ctx, &mut out));
-            let before = dhat::HeapStats::get();
-            let response = runtime.block_on(future);
-            let after = dhat::HeapStats::get();
-            assert!(matches!(response, Response::Answered));
+            let (blocks, bytes) = least(|| {
+                out.clear();
+                let ctx = context();
+                let future = Box::pin(service.handle(&query, ctx, &mut out));
+                let before = dhat::HeapStats::get();
+                let response = runtime.block_on(future);
+                let after = dhat::HeapStats::get();
+                assert!(matches!(response, Response::Answered));
+                (
+                    after.total_blocks - before.total_blocks,
+                    after.total_bytes - before.total_bytes,
+                )
+            });
             // The answer is read after the count, so the parse is not in it.
             let message = dns_proto::Message::parse(&out).expect("the answer parses");
             let held = (
@@ -137,8 +147,7 @@ fn each_answer_from_an_unsigned_zone_stays_within_its_budget() {
             let wanted = (*rcode, *authoritative, *answers, *authorities);
             assert_eq!(held, wanted, "{name} {qtype:?}, DO {dnssec_ok}");
 
-            *count = after.total_blocks - before.total_blocks;
-            let bytes = after.total_bytes - before.total_bytes;
+            *count = blocks;
             println!("{name} {qtype:?}, DO {dnssec_ok}: {count} blocks, {bytes} bytes");
         }
     }

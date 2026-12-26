@@ -23,6 +23,20 @@ fn counted<T>(run: impl FnOnce() -> T) -> (T, u64, usize) {
     (answer, stats.total_blocks, stats.max_bytes)
 }
 
+/// How many times the test counts the blocks of a check that makes none. One check takes far longer
+/// than the harness needs, so its blocks fall into the first count at most.
+const ROUNDS: usize = 3;
+
+/// [`counted`] of the run with the fewest blocks. The profiler counts every thread, and the main
+/// thread of the harness makes a few blocks just after it starts the test, then waits. Such a block
+/// can only add to a count, and a block of `run` is in every count.
+fn least<T>(run: impl Fn() -> T) -> (T, u64, usize) {
+    (0..ROUNDS)
+        .map(|_| counted(&run))
+        .min_by_key(|(_, blocks, _)| *blocks)
+        .unwrap()
+}
+
 /// A manifest of revision 1 with an entry at each path, each a secret where it lies in `secrets/`.
 fn manifest_of(paths: Vec<String>) -> Manifest {
     Manifest {
@@ -71,7 +85,7 @@ fn the_check_of_the_names_copies_no_path() {
             .map(|at| deep("secrets", 400, &format!("k{at}")))
             .collect(),
     );
-    let (checked, calls, _) = counted(|| names::entries_checked(&short));
+    let (checked, calls, _) = least(|| names::entries_checked(&short));
     checked.unwrap();
     assert_eq!(calls, 0, "the checks of the entries allocated");
 
@@ -79,7 +93,7 @@ fn the_check_of_the_names_copies_no_path() {
         deep("secrets", 4_000, "a"),
         deep("secrets", 4_000, "keys.sqlite"),
     ]);
-    let (checked, calls, peak) = counted(|| names::entries_checked(&long));
+    let (checked, calls, peak) = least(|| names::entries_checked(&long));
     checked.unwrap();
     assert_eq!(calls, 0, "the checks of the deep entries allocated");
     assert!(

@@ -4,9 +4,13 @@
 //! dhat counts the allocations of the whole process, so this file holds one test.
 #![allow(clippy::expect_used)]
 
+#[path = "support/least.rs"]
+mod least;
+
 use dns_proto::{
     Algorithm, Class, Dnskey, DnskeyFlags, Name, RData, Record, RecordType, Serial, Ttl,
 };
+use least::least;
 
 #[global_allocator]
 static ALLOCATOR: dhat::Alloc = dhat::Alloc;
@@ -47,9 +51,13 @@ fn a_lookup_at_the_apex_of_a_signed_zone_allocates_nothing() {
 
     let _profiler = dhat::Profiler::builder().testing().build();
     for rtype in [RecordType::DNSKEY, RecordType::SOA, RecordType::ANY] {
-        let before = dhat::HeapStats::get().total_blocks;
-        let found = zone.look_up(&name, rtype);
-        assert_eq!(dhat::HeapStats::get().total_blocks, before, "{rtype}");
-        assert!(matches!(found, zone::Found::Data(_)), "{rtype}: {found:?}");
+        let blocks = least(|| {
+            let before = dhat::HeapStats::get().total_blocks;
+            let found = zone.look_up(&name, rtype);
+            let after = dhat::HeapStats::get().total_blocks;
+            assert!(matches!(found, zone::Found::Data(_)), "{rtype}: {found:?}");
+            after - before
+        });
+        assert_eq!(blocks, 0, "{rtype}");
     }
 }

@@ -12,7 +12,9 @@
 //! another test on another thread would add its allocations to the count. The query runs on the
 //! thread of the test, in a runtime of one thread, so the count holds the work of that query only.
 //! The first query is a warm-up and is not counted, because it grows the buffers and the tables
-//! that every later one finds ready.
+//! that every later one finds ready. The main thread of the test harness makes a few blocks of its
+//! own just after it starts the test, so the test counts many queries and holds the least count to
+//! the budget. `tests/support/least.rs` says why that is the count of the query.
 //!
 //! The service has the settings of a server in the two places that this path reads: prefetch is on
 //! with the default of `server.toml`, and a Prometheus recorder is installed, so the counters and
@@ -25,6 +27,10 @@
 // A test panics where a program would answer.
 #![allow(clippy::expect_used)]
 
+#[path = "support/least.rs"]
+mod least;
+
+use least::least;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 use std::time::Instant;
@@ -109,14 +115,20 @@ fn a_cached_a_answer_over_udp_stays_within_its_budget() {
     // The warm-up: the first query grows what every later one finds ready.
     let response = runtime.block_on(service.handle(&query, context(), &mut out));
     assert!(matches!(response, Response::Answered));
-    out.clear();
 
-    let ctx = context();
-    let future = Box::pin(service.handle(&query, ctx, &mut out));
-    let before = dhat::HeapStats::get();
-    let response = runtime.block_on(future);
-    let after = dhat::HeapStats::get();
-    assert!(matches!(response, Response::Answered));
+    let (blocks, bytes) = least(|| {
+        out.clear();
+        let ctx = context();
+        let future = Box::pin(service.handle(&query, ctx, &mut out));
+        let before = dhat::HeapStats::get();
+        let response = runtime.block_on(future);
+        let after = dhat::HeapStats::get();
+        assert!(matches!(response, Response::Answered));
+        (
+            after.total_blocks - before.total_blocks,
+            after.total_bytes - before.total_bytes,
+        )
+    });
     // The answer is read after the count, so the parse is not in it.
     let message = dns_proto::Message::parse(&out).expect("the answer parses");
     assert_eq!(message.rcode(), dns_proto::Rcode::NOERROR);
@@ -129,8 +141,6 @@ fn a_cached_a_answer_over_udp_stays_within_its_budget() {
     assert_eq!(answer.class, Class::IN);
     assert_eq!(answer.rdata, RData::A(Ipv4Addr::new(192, 0, 2, 1)));
 
-    let blocks = after.total_blocks - before.total_blocks;
-    let bytes = after.total_bytes - before.total_bytes;
     println!("allocations of one cached A answer over UDP: {blocks} blocks, {bytes} bytes");
     assert_eq!(
         blocks, BUDGET,

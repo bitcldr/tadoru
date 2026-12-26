@@ -9,10 +9,14 @@
 
 #![allow(clippy::expect_used)]
 
+#[path = "support/least.rs"]
+mod least;
+
 #[path = "support/signed_zone.rs"]
 mod signed_zone;
 
 use dns_proto::{Message, RecordType};
+use least::least;
 use pipeline::Transport;
 use signed_zone::{DO, EXAMPLE, Server, TestKey, query, signed};
 use zone::signed_file::Denial;
@@ -66,14 +70,20 @@ fn counted<const N: usize>(denial: Denial, mut cases: [Case; N]) -> [Case; N] {
     for (asked, qtype, held, count) in &mut cases {
         let query = query(asked, *qtype, DO);
         server.ask(&query, Transport::Udp);
-        let before = dhat::HeapStats::get();
-        let reply = server.ask(&query, Transport::Udp);
-        let after = dhat::HeapStats::get();
+        let mut reply = Vec::new();
+        let (blocks, bytes) = least(|| {
+            let before = dhat::HeapStats::get();
+            reply = server.ask(&query, Transport::Udp);
+            let after = dhat::HeapStats::get();
+            (
+                after.total_blocks - before.total_blocks,
+                after.total_bytes - before.total_bytes,
+            )
+        });
         let message = Message::parse(&reply).expect("the answer parses");
         let sections = [message.answers.len(), message.authorities.len()];
         assert_eq!(sections, *held, "{asked} {qtype}");
-        *count = after.total_blocks - before.total_blocks;
-        let bytes = after.total_bytes - before.total_bytes;
+        *count = blocks;
         println!("{asked} {qtype}: {count} blocks, {bytes} bytes");
     }
     cases

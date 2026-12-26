@@ -10,6 +10,10 @@
 // A test panics where a program would answer.
 #![allow(clippy::expect_used)]
 
+#[path = "support/least.rs"]
+mod least;
+
+use least::least;
 use std::net::SocketAddr;
 use std::time::Duration;
 
@@ -37,17 +41,24 @@ fn blocks(work: impl FnOnce()) -> u64 {
 fn an_attempt_allocates_its_labels_alone() {
     let socket = SocketAddr::from(([192, 0, 2, 1], 53));
     let peer = Destination::Address(socket);
-    let health = UpstreamHealth::new(&[Upstream::udp([socket])]);
+    let upstreams = [Upstream::udp([socket])];
     let rtt = Duration::from_millis(15);
     let _profiler = dhat::Profiler::builder().testing().build();
-    // The first attempt of all, then one more in the same 5 minutes.
-    for attempt in ["first", "second"] {
-        let answered = blocks(|| health.record(0, 0, &peer, "udp", rtt));
-        let unanswered = blocks(|| health.record_unanswered(0, 0, &peer, "udp", rtt));
-        assert_eq!(
-            (answered, unanswered),
-            (ANSWERED, UNANSWERED),
-            "the {attempt} attempt: a rise is a regression, and a fall is a gain that lowers these"
-        );
-    }
+    // The first attempt of all, then one more in the same 5 minutes. Each round has a health of its
+    // own, so the first attempt is the first in each.
+    let counts = least(|| {
+        let health = UpstreamHealth::new(&upstreams);
+        [(); 2].map(|()| {
+            (
+                blocks(|| health.record(0, 0, &peer, "udp", rtt)),
+                blocks(|| health.record_unanswered(0, 0, &peer, "udp", rtt)),
+            )
+        })
+    });
+    assert_eq!(
+        counts,
+        [(ANSWERED, UNANSWERED); 2],
+        "the first and the second attempt: a rise is a regression, and a fall is a gain that \
+         lowers these"
+    );
 }
