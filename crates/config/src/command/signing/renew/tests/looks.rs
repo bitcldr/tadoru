@@ -56,6 +56,9 @@ fn a_look_says_when_a_zone_is_due() {
     let mut seen = SeenVersions::default();
     let first = run.look(&mut seen, T0);
     assert_eq!((first.due, first.ends), (RenewalDue::Now, None));
+    let served = run.manager.live.as_ref().unwrap().snapshot();
+    let zone = served.zones.iter().find(|zone| *zone.id() == id());
+    assert_eq!(first.apex, *zone.unwrap().apex());
     let facts = |found: &Renewal| (found.serial, found.newest_inception, found.half);
     assert_eq!(facts(&first), (None, None, None));
     let serial = moved(&run.renew(T0));

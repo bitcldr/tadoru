@@ -80,6 +80,7 @@ fn set(zones: Vec<zone::Zone>) -> zone::Zones {
 /// What the task knew of a version at [`SERVED`] with 10 days left and nothing wrong.
 fn healthy() -> ZoneSigningReport {
     ZoneSigningReport {
+        apex: String::from("a.test."),
         serial: Some(SERVED),
         first_end: Some(at(NOW + 10 * DAY)),
         newest_inception: Some(at(NOW - 20 * DAY)),
@@ -179,6 +180,7 @@ fn a_stopped_zone_has_no_entry_after_the_task_failed() {
 fn a_waiting_zone_says_that_the_task_failed() {
     let waits = || vec![asked(plain("a", "a.test"))];
     let known = ZoneSigningReport {
+        apex: String::from("a.test."),
         due_at: Some(at(NOW)),
         ..ZoneSigningReport::default()
     };
@@ -215,6 +217,45 @@ fn an_entry_of_another_version_does_not_judge_the_zone() {
     assert_eq!(listed(zones(), &SigningReport::default()), []);
 }
 
+/// The zone that the task knew is gone, and another one has its id and by chance its serial. Neither
+/// route takes the entry of the old one for it. Break: one of the two compares no apex.
+#[test]
+fn an_entry_of_another_apex_does_not_judge_the_zone() {
+    let ended = ZoneSigningReport {
+        first_end: Some(at(NOW - 1)),
+        ..healthy()
+    };
+    let known = report(SigningTask::Running, &[("a", ended)]);
+    let id = zone::ZoneId::new("a").unwrap();
+    for (apex, is_known) in [("a.test", true), ("b.test", false)] {
+        let zone = signed(plain("a", apex), SERVED);
+        let shown = crate::zone_signing::tests::signed_at(apex, SERVED);
+        assert_eq!(listed(vec![zone], &known).len(), usize::from(is_known));
+        let answer = crate::zone_signing::ZoneSigning::of(&id, &shown).with_renewal(&known);
+        assert_eq!(answer.signatures_end.is_some(), is_known, "{apex}");
+        assert_eq!(answer.renewal.is_some(), is_known, "{apex}");
+    }
+}
+
+/// A signed zone that is turned off is in the configuration, and its name answers SERVFAIL, so the
+/// name is here. The name of a zone that is on is not. Break: the name of a zone that is off is left
+/// out.
+#[test]
+fn the_name_of_a_zone_that_is_off_is_held_back() {
+    let zones = set(vec![
+        signed(plain("off", "off.test"), SERVED).with_enabled(false),
+        signed(plain("a", "a.test"), SERVED),
+    ]);
+    let why = || Arc::from("signing-off: a word");
+    let name = |apex| Name::from_text(apex).unwrap();
+    let zones = zones.with_withheld(&[(name("off.test"), why()), (name("a.test"), why())]);
+    let names: Vec<String> = withheld_of(&zones)
+        .into_iter()
+        .map(|held| held.name)
+        .collect();
+    assert_eq!(names, ["off.test."]);
+}
+
 /// A zone that is off, one with no `[signing]` table and an entry with no zone give nothing. Break: any
 /// of the filters is gone.
 #[test]
@@ -245,9 +286,16 @@ fn served(known: ZoneSigningReport) -> (tempfile::TempDir, ApiState) {
     let why = Arc::from("signing-lost: secrets/dnssec/gone/keys.toml");
     let zones = zones.with_withheld(&[(gone, why)]);
     state.live.publish_zones(Arc::new(zones), |_| {});
+    let known_at = |apex: &str| ZoneSigningReport {
+        apex: apex.to_owned(),
+        ..known.clone()
+    };
     let report = report(
         SigningTask::Running,
-        &[("static-zone", known.clone()), ("dynamic-zone", known)],
+        &[
+            ("static-zone", known_at("static.test.")),
+            ("dynamic-zone", known_at("dynamic.test.")),
+        ],
     );
     state.signing = Some(crate::Published::new(Arc::new(
         arc_swap::ArcSwap::from_pointee(report),
@@ -350,6 +398,30 @@ async fn an_account_of_one_zone_reads_that_zone_alone() {
     assert!(room.contains("123456") && room.contains("99999"), "{room}");
     assert_eq!(whole["signing_clock"]["state"], "no-time-witness");
     drop(clock_dir);
+}
+
+/// A change that did not settle holds every zone, so the reason of a journal can name a hidden one. The
+/// reasons of the signing name none, and an account of one zone reads them as they are. Break: they
+/// get the words of the change too.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_hold_of_every_zone_takes_no_reason_of_the_signing() {
+    let (_dir, state) = served(from_now(late(Some(RenewalFault::NoKey))));
+    config::hold_every_zone_for_tests(&state.config);
+    assert!(state.config.zones().held_whole());
+    let apex = Name::from_text("static.test").unwrap();
+    let rights = state::Grants::new([(Section::Node, Level::View)], [(apex, Level::View)]);
+    let (one, _) = limited_with(&state, &rights.unwrap());
+    let router = crate::testing::router(state.clone(), crate::Door::Api);
+    let (_, _, body) = send(&router, &one, (&Method::GET, "/api/health"), &[], "").await;
+    let part: Value = serde_json::from_str(&body).unwrap();
+    let entries = entries_of(&part, "static-zone");
+    let renewal = (entries.iter())
+        .find(|entry| entry["state"] == "renewal_failing")
+        .unwrap();
+    let words = words_of(SigningTrouble::RenewalFailing, Some(RenewalFault::NoKey)).1;
+    assert_eq!(renewal["reason"], words, "{part}");
+    assert_eq!(entries_of(&part, "dynamic-zone").len(), 0, "{part}");
 }
 
 /// The clock is named until a resume, and with no resume after it. Break: the gate alone decides.

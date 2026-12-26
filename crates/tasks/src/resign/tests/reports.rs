@@ -100,6 +100,7 @@ fn a_fault_belongs_to_its_state() {
     let new = serving(2, RenewalDue::At(wall(15 * DAY)));
     let saved = looked(&mut schedule, start, minutes(2), new);
     assert_eq!((saved.last_try, saved.serial), (None, Some(2)));
+    assert_eq!(saved.apex, "own.test.");
 }
 
 /// A zone is late from the first look that finds it late, also through another state, and not after a
@@ -150,7 +151,11 @@ fn a_zone_that_cannot_be_renewed_is_late_too() {
     let since = Some(unix(15 * DAY));
     assert_eq!((late.overdue_since, late.due_at), (since, None));
     let stopped = found(40 * DAY, renewal_of("own", 2));
-    assert_eq!(stopped, ZoneSigningReport::default());
+    let nothing = ZoneSigningReport {
+        apex: String::from("own.test."),
+        ..ZoneSigningReport::default()
+    };
+    assert_eq!(stopped, nothing);
 }
 
 /// A server that was off for 20 days warns an hour after its first look, and at once where less than

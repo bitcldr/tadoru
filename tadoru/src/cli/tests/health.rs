@@ -141,9 +141,9 @@ fn the_health_line_reads_the_states_the_route_writes() {
          signed copy that nothing checked, 1 zone with a signed copy whose signatures end \
          soon, 1 zone with a signed copy whose signatures ended, 1 zone whose own signatures \
          ended, 1 zone with signatures that begin later, 1 zone late with new signatures, 1 zone \
-         with no new signatures before a restart, 1 zone with an EXPIRE too long for the \
+         whose signatures nothing renews, 1 zone with an EXPIRE too long for the \
          signatures, 1 zone with no room for a change of the key, 1 zone frozen, 1 for more than \
-         a day, 1 name held back with no zone there, the signing waits for a proof of the time"
+         a day, 1 name held back with no zone turned on there, the signing waits for a proof of the time"
     );
 }
 

@@ -279,6 +279,13 @@ fn each_code_has_its_word() {
     );
 }
 
+/// What the signing route shows of a zone at `apex` that serves the signed version `serial`.
+pub(crate) fn signed_at(apex: &str, serial: u32) -> SigningShown {
+    let mut shown = bare(apex, ShownState::Signed);
+    shown.serials = Some((Serial::new(serial), Serial::new(1)));
+    shown
+}
+
 /// The end of the signatures and the next renewal come from what the task knew of the served version
 /// alone. A zone that serves nothing has neither. Breaks: the serial is not compared; the fault of a
 /// renewal has the word of another one.
@@ -290,6 +297,7 @@ fn the_renewal_is_the_one_of_the_served_version() {
         let mut shown = bare("a.test", ShownState::Signed);
         shown.serials = serials.map(|serial| (Serial::new(serial), Serial::new(1)));
         let entry = ZoneSigningReport {
+            apex: String::from("a.test."),
             serial: known,
             first_end: Some(UnixSeconds::new(500)),
             due_at: Some(UnixSeconds::new(400)),

@@ -158,7 +158,8 @@ account without the right `view` on `node`, such as one with the role `limited`.
 gets the whole report. An account with that right and not with `view` on each section gets the
 report of the parts that it can view: `blocking` and `blocking_disabled` take `blocking`,
 `upstreams`, `negative_trust_anchors`, `signatures_stripped` and `no_answer` take `resolver`,
-`local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the
+`local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `withheld_names` and
+`signing_clock` take `view` on every zone, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the
 `problem` of `last_failure` is fixed words. A credential that proves nobody is 401 there,
 and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
 socket answers the whole report to every caller.
@@ -7896,7 +7897,7 @@ Whether the server is answering, and what it is answering with.
 | `transfer_identity` | [`TransferIdentityHealth`](#schema-transferidentityhealth) | no | The client identity of zone transfers, while the identity in force does not read: its key does not match its certificate, its chain holds more than one certificate, or `current` of `pki/transfer-client/` under the state root does not name a generation that reads. While it does not, each try of a zone that shows a client certificate fails with `tls-no-identity`. The node never makes a new identity by itself, because a new one has a new pin that no primary knows. A repair by hand that puts back `current` and its generation keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity` with `{"replace": true, "pin": null}` makes a new identity with a new pin, and only while none that reads is in force. `unopened` where the store did not open, such as one that a backup held or one of a wrong mode, while a zone that is on shows the identity: the server opens it again by itself, every 60 seconds at most, and each try of such a zone fails with `tls-no-identity` until it opens. Absent where the node has no identity, where it reads, where no call opened the store yet, where a change of the store is not settled yet, where a failed open meets no zone that is on and shows the identity, and on the answer that needs no credential. |
 | `tsig_keys` | [`TsigKeysHealth`](#schema-tsigkeyshealth) | no | Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read. While it does not, the server holds no TSIG key at all, and a change of the keys is refused until a read of the file passes again. Fix the owner, the mode or the text of the file, or remove it. A fix by hand takes effect at the next start, or at the next change of the keys, which reads the file again first. `unsettled` clears the same way: the next start or the next change of the keys reads the disk again. Absent where the file reads or is absent, and on the answer that needs no credential. |
 | `upstreams` | integer | no | How many upstreams are configured. Absent for an account that cannot view `resolver`. |
-| `withheld_names` | array of [`WithheldName`](#schema-withheldname) | no | Each name that gives SERVFAIL for its signing, with no zone of the configuration there, so no list of zones names it. An account that cannot view every zone does not get the list. Absent where there is no such name. |
+| `withheld_names` | array of [`WithheldName`](#schema-withheldname) | no | Each name that gives SERVFAIL for its signing, with no zone that is on there: the zone is gone or it is turned off. An account that cannot view every zone does not get the list. Absent where there is no such name. |
 | `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded with `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and `signatures_ended` say. A zone that this server signs answers as before, with an entry where its signatures need a look: `zone_signatures_ended`, `signatures_from_the_future`, `renewal_failing`, `not_renewed`, `expire_too_long` or `no_room_for_rollover`. Absent where no zone has a state to name. |
 
 <a id="schema-heldcounts"></a>
@@ -11180,7 +11181,7 @@ One of `transfer_whole_family`, `transfer_wide_network`, `transfer_past_query_fr
 
 ### WithheldName
 
-A name that gives no answer, with no zone of the configuration there.
+A name that gives no answer, with no zone that is on there.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |

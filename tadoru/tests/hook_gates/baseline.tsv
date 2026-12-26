@@ -2003,6 +2003,7 @@ item	crates/config/src/command/hooks.rs	command::hooks::finished_later	fn	all(an
 item	crates/config/src/command/hooks.rs	command::hooks::gate_read	fn	all(any(test, all(debug_assertions, feature = "test-support")), not(test))
 item	crates/config/src/command/hooks.rs	command::hooks::held	fn	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/hooks.rs	command::hooks::hold_applier_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
+item	crates/config/src/command/hooks.rs	command::hooks::hold_every_zone_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/hooks.rs	command::hooks::hold_witness_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/hooks.rs	command::hooks::limit_files_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/hooks.rs	command::hooks::max_files	fn	any(test, all(debug_assertions, feature = "test-support"))

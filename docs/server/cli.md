@@ -2271,7 +2271,7 @@ update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update) says
 means.
 
 The line also counts each zone that this server signs and whose signatures need a look, such as `1
-zone late with new signatures`. It counts the names that the server holds back with no zone there,
+zone late with new signatures`. It counts the names that the server holds back with no zone turned on there,
 and it says where the signing waits for a proof of the time:
 
 ```

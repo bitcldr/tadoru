@@ -236,6 +236,7 @@ impl<S: PartialEq> Schedule<S> {
 /// What a look says of a zone, with nothing of a try and of its lateness.
 fn report_of<S>(renewal: &Renewal<S>) -> ZoneSigningReport {
     ZoneSigningReport {
+        apex: renewal.apex.to_string(),
         serial: renewal.serial,
         first_end: renewal.ends.map(UnixSeconds::of),
         newest_inception: renewal.newest_inception.map(UnixSeconds::of),

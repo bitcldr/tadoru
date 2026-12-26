@@ -90,8 +90,8 @@ pub struct Health {
     /// zone has a state to name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
-    /// Each name that gives SERVFAIL for its signing, with no zone of the configuration there, so no
-    /// list of zones names it. An account that cannot view every zone does not get the list. Absent
+    /// Each name that gives SERVFAIL for its signing, with no zone that is on there: the zone is gone or
+    /// it is turned off. An account that cannot view every zone does not get the list. Absent
     /// where there is no such name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub withheld_names: Vec<crate::signing_health::WithheldName>,
@@ -631,7 +631,9 @@ pub enum ZoneHealthState {
     /// As before: a zone that this server signs has no new signatures an hour after they were due, or
     /// sooner where less than 3 days are left. The old ones still hold.
     RenewalFailing,
-    /// As before: nothing makes new signatures for the zone until a restart of the server.
+    /// As before: nothing makes new signatures for the zone, because the task for it ended or
+    /// cannot look at the zones. Read the log of the server, and restart the server where the state
+    /// is still there after a few minutes.
     NotRenewed,
     /// As before: the EXPIRE of a zone that this server signs is so long that a secondary with no
     /// contact can serve signatures that ended.
@@ -1148,7 +1150,8 @@ pub struct Liveness {
 /// gets the whole report. An account with that right and not with `view` on each section gets the
 /// report of the parts that it can view: `blocking` and `blocking_disabled` take `blocking`,
 /// `upstreams`, `negative_trust_anchors`, `signatures_stripped` and `no_answer` take `resolver`,
-/// `local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the
+/// `local_root` and the parts of `discovery` but `ok` and `name` take `zones`, `withheld_names` and
+/// `signing_clock` take `view` on every zone, `zones`, `catalogs` and `expiry.zones` hold the zones that it can view, and the
 /// `problem` of `last_failure` is fixed words. A credential that proves nobody is 401 there,
 /// and a dead session cookie is cleared, so a monitor with a revoked token fails loudly. The
 /// socket answers the whole report to every caller.
@@ -1290,16 +1293,16 @@ pub(super) async fn health(
         .map(|gate| seconds(gate.report(wall, instant).floor));
     let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
     let zones = with_unchecked(&snapshot.zones, &snapshot.secondaries, zones);
-    let mut zones = with_ends(&snapshot.zones, &snapshot.secondaries, zones, wall);
+    let zones = with_ends(&snapshot.zones, &snapshot.secondaries, zones, wall);
     let views_every_zone = part.as_ref().is_none_or(|caller| caller.views_every_zone());
-    if let Some(report) = &state.signing {
-        zones.extend(crate::signing_health::zones_of(
+    let of_signing = state.signing.as_ref().map(|report| {
+        crate::signing_health::zones_of(
             &snapshot.zones,
             &report.load(),
             UnixSeconds::of(wall),
             views_every_zone,
-        ));
-    }
+        )
+    });
     let zones = zones
         .into_iter()
         .filter(|entry| sees_zone(&entry.zone))
@@ -1314,6 +1317,8 @@ pub(super) async fn health(
                 ..entry
             },
         })
+        // Their reasons are fixed texts that name no other zone, so no words stand in place of them.
+        .chain((of_signing.into_iter().flatten()).filter(|entry| sees_zone(&entry.zone)))
         .collect();
     // The state of the query log, its reports and the health of its flow in one read, so
     // `query_log` and `telemetry` never disagree.

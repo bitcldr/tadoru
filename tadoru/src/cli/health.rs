@@ -335,8 +335,10 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
         .map_or(0, Vec::len)
     {
         0 => {}
-        1 => said.push_str(", 1 name held back with no zone there"),
-        more => said.push_str(&format!(", {more} names held back with no zone there")),
+        1 => said.push_str(", 1 name held back with no zone turned on there"),
+        more => said.push_str(&format!(
+            ", {more} names held back with no zone turned on there"
+        )),
     }
     if health.get("signing_clock").is_some() {
         said.push_str(", the signing waits for a proof of the time");
@@ -363,7 +365,7 @@ const SIGNING_STATES: [(&str, &str); 6] = [
         "with signatures that begin later",
     ),
     ("renewal_failing", "late with new signatures"),
-    ("not_renewed", "with no new signatures before a restart"),
+    ("not_renewed", "whose signatures nothing renews"),
     (
         "expire_too_long",
         "with an EXPIRE too long for the signatures",

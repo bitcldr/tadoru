@@ -1,5 +1,5 @@
 //! The signing in the health report: the zones whose signatures need a look, the names that the server
-//! holds back with no zone there, and the clock that the signing waits for.
+//! holds back while no zone that is on is there, and the clock that the signing waits for.
 //!
 //! The health answers with no credential on the socket. So each reason here is a fixed text for a
 //! word of the report: it names no path, no time and no serial.
@@ -12,7 +12,7 @@ use zone_store::zone_clock::ClockSnapshot;
 use crate::routes::{ZoneHealth, ZoneHealthState};
 use crate::zone_signing::SigningStopCode;
 
-/// A name that gives no answer, with no zone of the configuration there.
+/// A name that gives no answer, with no zone that is on there.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct WithheldName {
     /// The name, with its final dot.
@@ -39,11 +39,12 @@ pub enum SigningClockState {
 }
 
 /// What `report` knows of the version that `zone` serves now. An entry of another version says nothing
-/// of it, for example after a save that signed the zone.
+/// of it, for example after a save that signed the zone, and neither does one of an earlier zone with
+/// this id at another apex. An entry with no serial fits a zone with no signed version.
 fn entry_of<'a>(zone: &zone::Zone, report: &'a SigningReport) -> Option<&'a ZoneSigningReport> {
     let entry = report.zones.get(zone.id().as_str())?;
     let served = zone.signed().map(|_| zone.served_soa().serial.value());
-    (entry.serial == served).then_some(entry)
+    (entry.serial == served && entry.apex == zone.apex().to_string()).then_some(entry)
 }
 
 /// The entries of each zone of `zones` that this server is to sign and that needs a look at `now`. A
@@ -123,7 +124,8 @@ fn words_of(
         SigningTrouble::FromTheFuture => (
             ZoneHealthState::SignaturesFromTheFuture,
             "a signature of the zone begins later than now, so a resolver that validates refuses it. \
-             Set the clock of the host",
+             Make sure that the clock of the host is right. The server then makes new signatures. If \
+             no time client sets the clock, also run `tadoru zone clock resume`",
         ),
         SigningTrouble::RenewalFailing => (
             ZoneHealthState::RenewalFailing,
@@ -178,12 +180,14 @@ fn words_of(
         SigningTrouble::NotRenewed => (
             ZoneHealthState::NotRenewed,
             "nothing makes new signatures for this zone, because the task for it ended or cannot \
-             look at the zones. Restart the server, and read its log",
+             look at the zones. Read the log of the server. If the state is still there after a few \
+             minutes, restart the server",
         ),
     }
 }
 
-/// Each name that the server gives no answer for and at which no zone stands.
+/// Each name that the server gives no answer for and at which no zone that is on stands. The name of a
+/// signed zone that is turned off is here, because the name answers SERVFAIL while the zone is off.
 pub(crate) fn withheld_of(zones: &zone::Zones) -> Vec<WithheldName> {
     let withheld = zones.withheld_alone();
     withheld

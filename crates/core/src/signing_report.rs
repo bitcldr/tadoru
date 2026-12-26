@@ -39,6 +39,9 @@ pub enum SigningTask {
 /// What the task knew of one zone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ZoneSigningReport {
+    /// The apex of the zone as text, with its final dot. A zone can go and its id come back at another
+    /// apex with the same serial, so a reader compares it too.
+    pub apex: String,
     /// The serial of the signed version that the look saw. `None` where the zone serves none.
     pub serial: Option<u32>,
     /// When the first signature of that version ends. `None` where the zone serves none.

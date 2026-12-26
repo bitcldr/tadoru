@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, mpsc};
 
 use config::{LongExpire, NotRenewed, RenewalDue};
+use dns_proto::Name;
 use tadoru_core::{Clock, SigningTask, SigningTrouble, ZoneSigningReport};
 use zone_store::zone_clock::NoSigning;
 
@@ -18,6 +19,11 @@ const T0: Duration = Duration::from_secs(2_000_000_000);
 
 fn id(name: &str) -> ZoneId {
     ZoneId::new(name).unwrap()
+}
+
+/// The apex of a zone of the fake.
+fn apex(zone: &ZoneId) -> Name<'static> {
+    Name::from_text(&format!("{zone}.test")).unwrap()
 }
 
 fn minutes(count: u64) -> Duration {
@@ -107,6 +113,7 @@ impl Signer for FakeServer {
             .iter()
             .map(|(zone, fake)| Renewal {
                 zone: zone.clone(),
+                apex: apex(zone),
                 state: fake.state,
                 due: match (fake.due, fake.ends) {
                     (None, _) => RenewalDue::Never,
@@ -250,6 +257,7 @@ impl Case {
 fn renewal_of(zone: &str, state: u32) -> Renewal<u32> {
     Renewal {
         zone: id(zone),
+        apex: apex(&id(zone)),
         state,
         due: RenewalDue::Never,
         ends: None,

@@ -18,7 +18,7 @@ use config::{
 };
 use serde::Serialize;
 use tadoru_core::rights::Level;
-use tadoru_core::{RenewalFault, SigningReport, UnixSeconds};
+use tadoru_core::{RenewalFault, SigningReport, UnixSeconds, ZoneSigningReport};
 
 use crate::guard::Needs;
 use crate::problem::Problem;
@@ -298,13 +298,14 @@ impl From<RenewalFault> for RenewalFaultCode {
 
 impl ZoneSigning {
     /// This answer with what `report` knows of the version that the zone serves. An entry of another
-    /// version says nothing of it.
+    /// version, or of an earlier zone with this id at another apex, says nothing of it.
     #[must_use]
     pub fn with_renewal(mut self, report: &SigningReport) -> Self {
         let entry = report.zones.get(&self.zone);
-        if let Some(entry) =
-            entry.filter(|entry| self.serial.is_some() && entry.serial == self.serial)
-        {
+        let fits = |entry: &&ZoneSigningReport| {
+            self.serial.is_some() && entry.serial == self.serial && entry.apex == self.name
+        };
+        if let Some(entry) = entry.filter(fits) {
             self.signatures_end = entry.first_end;
             self.renewal = Some(RenewalRow {
                 due_at: entry.due_at,
@@ -553,4 +554,4 @@ fn unread(id: &zone::ZoneId, error: &str) -> axum::response::Response {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
-mod tests;
+pub(crate) mod tests;

@@ -500,6 +500,18 @@ pub fn set_room_for_tests(manager: &ConfigManager, file: u64, set: u64) {
         .caps = super::zone_files::room::Caps { file, set };
 }
 
+/// Make a row of the ledger that does not read hold every zone of `manager`, for a test of what a
+/// reader is told of such a hold.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn hold_every_zone_for_tests(manager: &ConfigManager) {
+    let row = String::from("a test");
+    manager
+        .owed
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(None, super::Owed::Unread { row });
+}
+
 /// Hold the lock of the witness of `manager` until the value goes, as a writer holds it through
 /// its sync, for a test of a reader that must not wait for it.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

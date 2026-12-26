@@ -590,9 +590,9 @@ pub(crate) use hooks::{
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
     admit_any_count_for_tests, crash_next_stage_for_tests, hold_applier_for_tests,
-    hold_witness_for_tests, limit_files_for_tests, note_due_for_tests, open_change_for_tests,
-    publish_view_for_tests, set_checkpoint_limits_for_tests, set_room_for_tests,
-    uncheck_hand_edits_for_tests,
+    hold_every_zone_for_tests, hold_witness_for_tests, limit_files_for_tests, note_due_for_tests,
+    open_change_for_tests, publish_view_for_tests, set_checkpoint_limits_for_tests,
+    set_room_for_tests, uncheck_hand_edits_for_tests,
 };
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use hooks::{older_build_for_tests, refuse_dry_judge_for_tests};

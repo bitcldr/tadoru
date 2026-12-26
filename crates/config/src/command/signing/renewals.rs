@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Instant, SystemTime};
 
+use dns_proto::Name;
 use signer::KeyFileId;
 use tadoru_core::{RenewalFault, UnixSeconds};
 use zone::sign::{SignatureDays, SignatureTimes};
@@ -98,6 +99,8 @@ pub(super) struct Seen {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Renewal<S = RenewalState> {
     pub zone: ZoneId,
+    /// The apex of the zone, because its id can come back at another one.
+    pub apex: Name<'static>,
     pub state: S,
     pub due: RenewalDue,
     /// When the first signature of the version that serves ends. `None` where no version serves.
@@ -249,6 +252,7 @@ impl SigningHandle<'_> {
                 let half = (times.zip(days)).map(|(times, days)| days.due_at(times.earliest_end));
                 Renewal {
                     zone: id.clone(),
+                    apex: zone.apex().clone(),
                     due: due(&state, times, half, now),
                     ends: times.map(|times| times.earliest_end),
                     serial: times.map(|_| zone.served_soa().serial.value()),
