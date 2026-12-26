@@ -117,13 +117,11 @@ pub fn outcome(result: &Result<Proof, Failure>) -> &'static str {
     }
 }
 
-/// The `record` label of `dns_dnssec_proofs_total`: the records that the zone of the proof gave.
+/// The `record` label of `dns_dnssec_proofs_total`: the records that `zone`, the zone of the proof,
+/// gave.
 /// [`plan`] reads NSEC where the zone gave it, and NSEC3 only where it did not. `none` where the
-/// zone gave neither, or no zone signed a set.
-pub fn record(claim: &Claim<'_>, evidence: &Evidence) -> &'static str {
-    let Some(zone) = proof_zone(claim, evidence) else {
-        return "none";
-    };
+/// zone gave neither.
+pub fn record(zone: &Name<'_>, evidence: &Evidence) -> &'static str {
     let group = zone_group(zone, evidence);
     let has = |rtype| group.iter().any(|set| set.rtype() == rtype);
     match (has(RecordType::NSEC), has(RecordType::NSEC3)) {
@@ -140,7 +138,7 @@ pub struct Plan<'e> {
     /// Three sets at most: a match, a cover and a wildcard cover.
     uses: Vec<&'e RecordSet>,
     reach: Reach,
-    /// The signer of every set of `uses`, whose keys check them.
+    /// A signer of every set of `uses`, whose keys check them.
     zone: Name<'static>,
 }
 
@@ -166,7 +164,7 @@ impl<'e> Plan<'e> {
         &self.uses
     }
 
-    /// The zone whose keys check the plan: the signer of every set it uses.
+    /// The zone whose keys check the plan: a signer of every set it uses.
     pub fn zone(&self) -> &Name<'static> {
         &self.zone
     }
@@ -269,29 +267,103 @@ impl<'e> Plan<'e> {
 /// The zone whose sets [`plan`] reads for `claim`, with no hash and no signature spent: the longest
 /// signer that is an ancestor of the name, or the name itself. For DS and for an unsigned cut it is
 /// the longest proper ancestor. The chase establishes this zone before it plans.
+///
+/// A set with signatures of several signers gives one of them at most, by [`likely_signer`]. The
+/// choice proves nothing: the keys of the zone still have to verify each set that the plan uses.
+/// Where the keys that must verify the proof are known, [`plan_in`] takes their zone instead.
 pub fn proof_zone<'e>(claim: &Claim<'_>, evidence: &'e Evidence) -> Option<&'e Name<'static>> {
     let name = claim.name();
     // The root has no parent, so the root zone itself answers for DS at the root.
     let parent_side = claim.proved_by_the_parent() && !name.is_root();
+    let speaks = |signer: &Name<'_>| match parent_side {
+        true => name != signer && name.is_subdomain_of(signer),
+        false => name.is_subdomain_of(signer),
+    };
+    // Each signature over the SOA has the owner of the SOA, which is the apex of its zone.
+    let apex = evidence.soa_signatures().first().map(|record| &record.name);
     evidence
         .sets()
         .iter()
-        .filter_map(|set| set.signatures().first().map(|rrsig| rrsig.signer_name()))
-        .filter(|signer| match parent_side {
-            true => name != *signer && name.is_subdomain_of(signer),
-            false => name.is_subdomain_of(signer),
-        })
+        .filter_map(|set| likely_signer(set, apex, speaks))
         .max_by_key(|signer| signer.label_count())
+}
+
+/// The signer that most likely made `set`, out of the ones that `speaks` allows. Anybody can put a
+/// signature in front of the real one or after it, so the place of a signature says nothing.
+///
+/// Where the set has several signers, only one that the shape of the record fits counts ([`fits`]),
+/// so the set can give none. Of several that fit, the owner of the SOA of the reply comes first, then
+/// the longest name.
+fn likely_signer<'e>(
+    set: &'e RecordSet,
+    apex: Option<&Name<'_>>,
+    speaks: impl Fn(&Name<'_>) -> bool,
+) -> Option<&'e Name<'static>> {
+    likely_of(signers_of(set), apex, speaks, |signer| fits(set, signer))
+}
+
+/// [`likely_signer`] over the signers of a set, where `fits` says if its record fits one. It reads
+/// the signers twice, however many they are, because no budget counts this work.
+fn likely_of<'e>(
+    signers: impl Iterator<Item = &'e Name<'static>> + Clone,
+    apex: Option<&Name<'_>>,
+    speaks: impl Fn(&Name<'_>) -> bool,
+    fits: impl Fn(&Name<'_>) -> bool,
+) -> Option<&'e Name<'static>> {
+    let several = are_several(signers.clone());
+    signers
+        .filter(|signer| speaks(signer) && (!several || fits(signer)))
+        .max_by_key(|signer| (apex == Some(*signer), signer.label_count()))
+}
+
+/// The zone that each signature over `set` names.
+fn signers_of(set: &RecordSet) -> impl Iterator<Item = &Name<'static>> + Clone {
+    set.signatures().iter().map(|rrsig| rrsig.signer_name())
+}
+
+/// Whether `signers` name more than one zone. One of them is then foreign to the set, and the shape
+/// of the record says which zones it can be of. The only signer of a set is taken as it is, and the
+/// keys of its zone judge it.
+fn are_several<'e>(mut signers: impl Iterator<Item = &'e Name<'static>>) -> bool {
+    let first = signers.next();
+    signers.any(|signer| Some(signer) != first)
+}
+
+/// Whether the denial record of `set` can be one of `zone`. The owner of an NSEC3 is one label below
+/// its zone (RFC 5155 section 3). An NSEC has its owner and its next name inside the zone, and its
+/// SOA bit is set at the apex and nowhere else.
+fn fits(set: &RecordSet, zone: &Name<'_>) -> bool {
+    match set.rdata().first() {
+        Some(RData::Nsec(nsec)) => {
+            set.name().is_subdomain_of(zone)
+                && nsec.next_domain_name.is_subdomain_of(zone)
+                && nsec.type_bit_maps.contains(RecordType::SOA) == (set.name() == zone)
+        }
+        Some(RData::Nsec3(_)) => set.name().parent().is_some_and(|parent| parent == *zone),
+        _ => false,
+    }
 }
 
 /// Which sets would prove `claim`. No signature is checked here.
 ///
-/// One zone per proof. The sets are grouped by the Signer's Name of their signatures, and the group
-/// whose signer is the longest ancestor of the name, or the name itself, is the one read. For DS and
-/// for an unsigned cut it is the longest proper ancestor, because DS lives in the parent. The rest
-/// are ignored, so a reply that mixes the parent's records with the child's cannot build a proof out
-/// of both halves. A set with no signature has no signer, and it proves nothing.
+/// One zone per proof, the one of [`proof_zone`]. The sets of that zone are read: the ones with a
+/// signature of it, wherever it stands among the others, that can be of the zone. The rest are
+/// ignored, so a reply that mixes the parent's records with the child's cannot build a proof out of
+/// both halves. A set with no signature has no signer, and it proves nothing.
 pub fn plan<'e>(
+    claim: Claim<'_>,
+    evidence: &'e Evidence,
+    budget: &mut CryptoBudget,
+) -> Result<Plan<'e>, Unproven> {
+    let zone = proof_zone(&claim, evidence).ok_or(Unproven::Missing)?;
+    plan_in(zone, claim, evidence, budget)
+}
+
+/// [`plan`] in `zone`, whose keys will check the proof, whatever other signers the evidence names.
+/// The proof of a wildcard answer is one of the zone that signed the answer, so no signature on the
+/// evidence picks another zone for it.
+pub fn plan_in<'e>(
+    zone: &Name<'static>,
     claim: Claim<'_>,
     evidence: &'e Evidence,
     budget: &mut CryptoBudget,
@@ -304,7 +376,6 @@ pub fn plan<'e>(
     {
         return Err(Unproven::Missing);
     }
-    let zone = proof_zone(&claim, evidence).ok_or(Unproven::Missing)?;
     let group = zone_group(zone, evidence);
     let nsec: Vec<(&'e RecordSet, &'e Nsec<'static>)> = group
         .iter()
@@ -342,17 +413,20 @@ pub fn plan<'e>(
     nsec3_plan(claim, &chain, budget).map(|plan| plan.in_zone(zone))
 }
 
-/// The sets of the evidence that `zone` signed, which are the ones a proof in that zone reads. A
-/// denial set holds one record. Two at one owner are ambiguous: the signature covers the set in
+/// The sets of the evidence that a proof in `zone` reads: each has a signature that names the zone,
+/// and where it has several signers, its record fits the zone ([`fits`]). A set of another zone with
+/// a foreign signature that names this one stays out, so it hides no record of this zone. The
+/// signatures of other signers cost no crypto call, because the check passes over them.
+///
+/// A denial set holds one record. Two at one owner are ambiguous: the signature covers the set in
 /// canonical order, and which record a reader takes first is the order of the reply.
 fn zone_group<'e>(zone: &Name<'_>, evidence: &'e Evidence) -> Vec<&'e RecordSet> {
     evidence
         .sets()
         .iter()
         .filter(|set| {
-            set.signatures()
-                .first()
-                .is_some_and(|rrsig| rrsig.signer_name() == zone)
+            signers_of(set).any(|signer| signer == zone)
+                && (!are_several(signers_of(set)) || fits(set, zone))
         })
         .filter(|set| set.count() == 1)
         .collect()
@@ -747,5 +821,7 @@ pub(crate) fn tests_zone(flags: u8, iterations: u16) -> Evidence {
     tests::rfc_5155_zone(flags, iterations)
 }
 
+#[cfg(test)]
+mod signer_tests;
 #[cfg(test)]
 pub(crate) mod tests;

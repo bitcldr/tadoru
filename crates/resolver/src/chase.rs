@@ -1004,13 +1004,15 @@ impl Chase {
                 closest_encloser,
             };
             let evidence = self.evidence.clone();
-            let (checked, used) = match self.prove(claim, &evidence, true, trust, now)? {
-                Ok((checked, _, _, used)) => (checked, used),
-                Err(state) => return Ok(alone(state)),
+            // The zone that signed the answer proves it, with the keys that verified it. The
+            // evidence picks no zone here: a foreign signature on it could name an unsigned zone
+            // below, and the answer would then read Insecure with no proof at all.
+            let checked = self.check(claim, &evidence, &keys, trust);
+            self.tally = Some(tally_of(signer, &evidence, &checked));
+            let (checked, used) = match checked {
+                Ok(proved) => proved,
+                Err(failure) => return Ok(alone(failed(failure, trust.wall))),
             };
-            // The proof can be of a zone below the signer, and the keys of the signer decide the
-            // set.
-            self.decided(|| DecidedBy::Keys(signer.clone()));
             // The sets are NSEC and NSEC3 sets of the evidence, so `Evidence::new` takes them. An
             // empty proof here would send the answer with AD set and no proof, as before this rule.
             proof =
@@ -1208,14 +1210,14 @@ impl Chase {
             return Ok(
                 match self.unsigned_zone(name, soa.as_ref(), *ds, trust, now)? {
                     Zone::Secure { .. } => {
-                        self.tally = Some(tally_missing(&claim, evidence));
+                        self.tally = Some(tally_missing());
                         (denial::validation(&Err(Unproven::Missing)), None, None)
                     }
                     other => (unsigned_state(&other), None, None),
                 },
             );
         }
-        let (proof, keys, expires_at, used) = match self.prove(claim, evidence, true, trust, now)? {
+        let (proof, keys, expires_at, used) = match self.prove(claim, evidence, trust, now)? {
             Ok(proved) => proved,
             Err(state) => return Ok((state, None, None)),
         };
@@ -1249,22 +1251,20 @@ impl Chase {
     }
 
     /// Establish the zone of a proof, then plan and check it with that zone's keys. The outer
-    /// `Err` is what the chase needs first, and the inner one the state where the proof fails. An
-    /// answer's proof comes from the zone asked or below it, where the walk asked; `bound` says so.
+    /// `Err` is what the chase needs first, and the inner one the state where the proof fails. The
+    /// proof comes from the zone asked or below it, where the walk asked.
     fn prove<'e>(
         &mut self,
         claim: Claim<'_>,
         evidence: &'e Evidence,
-        bound: bool,
         trust: &Trust<'_>,
         now: Instant,
     ) -> Result<Result<Checked<'e>, Validation>, Need> {
         let Some(zone) = denial::proof_zone(&claim, evidence).cloned() else {
-            // The answer that needs this proof is Secure, so a proof is missing.
-            self.tally = Some(tally_missing(&claim, evidence));
+            self.tally = Some(tally_missing());
             return Ok(Err(denial::validation(&Err(Unproven::Missing))));
         };
-        if let (true, Speaker::Zone(asked)) = (bound, &self.speaker)
+        if let Speaker::Zone(asked) = &self.speaker
             && !zone.is_subdomain_of(asked)
         {
             return Ok(Err(Validation::Bogus(Fault::SignerOutside)));
@@ -1275,15 +1275,15 @@ impl Chase {
             other => return Ok(Err(unsigned_state(&other))),
         };
         let checked = self.check(claim, evidence, &keys, trust);
-        self.tally = Some(tally_of(&claim, evidence, &checked));
+        self.tally = Some(tally_of(keys.zone(), evidence, &checked));
         Ok(match checked {
             Ok((proof, used)) => Ok((proof, keys, expires_at, used)),
             Err(failure) => Err(failed(failure, trust.wall)),
         })
     }
 
-    /// Plan a proof and check its signatures with `keys`, and give the sets it used. `verify`
-    /// consumes the plan, so the sets are read before it runs.
+    /// Plan a proof in the zone of `keys` and check its signatures with them, and give the sets it
+    /// used. `verify` consumes the plan, so the sets are read before it runs.
     fn check<'e>(
         &mut self,
         claim: Claim<'_>,
@@ -1291,7 +1291,8 @@ impl Chase {
         keys: &ZoneKeys,
         trust: &Trust<'_>,
     ) -> Result<(Proof, Vec<&'e RecordSet>), Failure> {
-        let plan = denial::plan(claim, evidence, &mut self.budget).map_err(Failure::Unproven)?;
+        let plan = denial::plan_in(keys.zone(), claim, evidence, &mut self.budget)
+            .map_err(Failure::Unproven)?;
         let used = plan.uses().to_vec();
         let proof = plan.verify(keys, serial_of(trust.wall), &mut self.budget)?;
         Ok((proof, used))
@@ -1933,7 +1934,7 @@ impl Chase {
                     .any(|rrsig| rrsig.signer_name() == zone)
             });
             if matches!(state, Zone::Secure { .. }) {
-                count(tally_missing(&claim, evidence));
+                count(tally_missing());
             }
             let (state, failed) = match state {
                 Zone::Secure { .. } if own_side => (Zone::Bogus(Fault::NsecMissing), true),
@@ -1967,7 +1968,7 @@ impl Chase {
         // claim, so the first counts only where it decides.
         let checked = self.check(claim, evidence, &keys, trust);
         if !matches!(checked, Err(Failure::Unproven(_))) {
-            count(tally_of(&claim, evidence, &checked));
+            count(tally_of(keys.zone(), evidence, &checked));
         }
         Ok(match checked {
             Ok((proof, _)) => proved(proof, parent),
@@ -1979,7 +1980,7 @@ impl Chase {
                     qtype: RecordType::DS,
                 };
                 let checked = self.check(claim, evidence, &keys, trust);
-                count(tally_of(&claim, evidence, &checked));
+                count(tally_of(keys.zone(), evidence, &checked));
                 match checked.map(|(proof, _)| proof) {
                     Ok(Proof::Proven { ttl }) => Established::under(
                         Zone::Inside(parent.clone()),
@@ -2173,14 +2174,13 @@ fn state_zone(state: Validation) -> Zone {
 }
 
 /// The tally of a proof that a Secure zone owes and that no signed set offers.
-fn tally_missing(claim: &Claim<'_>, evidence: &Evidence) -> Tally {
-    let missing: Result<(Proof, ()), _> = Err(Failure::Unproven(Unproven::Missing));
-    tally_of(claim, evidence, &missing)
+fn tally_missing() -> Tally {
+    ("none", Unproven::Missing.label())
 }
 
-/// The tally of a checked proof: the records the zone gave, and what the check found.
+/// The tally of a checked proof in `zone`: the records the zone gave, and what the check found.
 fn tally_of<T>(
-    claim: &Claim<'_>,
+    zone: &Name<'_>,
     evidence: &Evidence,
     checked: &Result<(Proof, T), Failure>,
 ) -> Tally {
@@ -2188,7 +2188,7 @@ fn tally_of<T>(
         .as_ref()
         .map(|(proof, _)| *proof)
         .map_err(|failure| *failure);
-    (denial::record(claim, evidence), denial::outcome(&result))
+    (denial::record(zone, evidence), denial::outcome(&result))
 }
 
 /// Count a proof in `dns_dnssec_proofs_total`.

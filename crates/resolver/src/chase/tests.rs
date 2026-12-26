@@ -2666,6 +2666,97 @@ fn a_wildcard_answer_needs_its_proof() {
     assert_eq!(proof.sets()[0].signatures().len(), 1);
 }
 
+/// The signatures alone of `signed` over `records`.
+fn signatures_of(signed: &Signed, records: Vec<Record<'static>>) -> Vec<Record<'static>> {
+    let mut all = signed.sign(records);
+    all.retain(|record| record.record_type() == RecordType::RRSIG);
+    all
+}
+
+/// The proof of a wildcard answer is one of the zone that signed the answer. A foreign signature on
+/// the denial set that names an unsigned zone below picks no other zone: the answer stays Bogus with
+/// no proof, and with one it stays Secure, in both orders of the signatures. The chase asks nothing
+/// about the foreign signer. Each case has a store of its own, because a store that knows the cut
+/// refuses the answer before its proof. Break: the zone of the proof taken from the evidence, which
+/// gives Insecure with no proof.
+#[test]
+fn a_foreign_signer_picks_no_zone_for_a_wildcard_proof() {
+    // What the denial set says: a cut above the name, which proves no wildcard, or its absence.
+    let cut = || nsec("sub.example", "z.example", &[RecordType::NS]);
+    let gap = || nsec("a.example", "z.example", &[RecordType::A]);
+    let missing = Validation::Bogus(Fault::NsecMissing);
+    let cases = [
+        ("foreign alone", true, false, None),
+        ("foreign first", true, true, Some(true)),
+        ("foreign last", true, true, Some(false)),
+        ("no foreign", false, true, None),
+    ];
+    for speaker in [Speaker::Resolver, Speaker::Zone(name("example"))] {
+        for (case, foreign, ours, foreign_first) in cases {
+            for proves in [false, true] {
+                let mut world = World::new();
+                let sub = Signed::new("sub.example");
+                let mut denial = world.example.sign(vec![cut()]);
+                denial.extend(world.example.sign(vec![soa("example")]));
+                let reply = message(
+                    "sub.example",
+                    RecordType::DS,
+                    Rcode::NOERROR,
+                    vec![],
+                    denial,
+                );
+                world.reply("sub.example", RecordType::DS, reply);
+                let expanded = world
+                    .example
+                    .sign(vec![a("*.example")])
+                    .into_iter()
+                    .map(|mut record| {
+                        record.name = name("www.sub.example");
+                        record
+                    })
+                    .collect();
+                let set = if proves { gap() } else { cut() };
+                let mut signed = Vec::new();
+                if ours {
+                    signed.push(signatures_of(&world.example, vec![set.clone()]));
+                }
+                if foreign {
+                    let at = if foreign_first == Some(false) { 1 } else { 0 };
+                    signed.insert(at, signatures_of(&sub, vec![set.clone()]));
+                }
+                let mut authority = vec![set];
+                authority.extend(signed.into_iter().flatten());
+                let reply = message(
+                    "www.sub.example",
+                    RecordType::A,
+                    Rcode::NOERROR,
+                    expanded,
+                    authority,
+                );
+                let (verdict, asked) = world.judge(&reply, speaker.clone());
+                let case = format!("{case}, proves {proves}, {speaker:?}");
+                match proves && ours {
+                    true => assert_eq!(verdict.validation, Validation::Secure, "{case}"),
+                    false => assert!(
+                        matches!(verdict.validation, Validation::Bogus(_)),
+                        "{case}: {:?}",
+                        verdict.validation
+                    ),
+                }
+                if !ours {
+                    assert_eq!(verdict.validation, missing, "{case}");
+                }
+                assert!(
+                    asked
+                        .iter()
+                        .all(|question| question.name != name("sub.example")),
+                    "{case}: {asked:?}"
+                );
+            }
+        }
+    }
+}
+
 /// The wildcard answer of RFC 5155 appendix B.4: a.z.w.example from *.w.example. An opt-out
 /// record covers the next closer name, so the answer is Insecure. It lives 60 seconds, as its
 /// proof does, and not the 3600 of its A record.

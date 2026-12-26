@@ -5,7 +5,7 @@ use crate::serial_time::SerialTime;
 use crate::signature::Expansion;
 use dns_proto::{Algorithm, Class, Nsec3, Nsec3Hash, Record, Rrsig, TypeBitmap};
 
-fn name(text: &str) -> Name<'static> {
+pub(super) fn name(text: &str) -> Name<'static> {
     Name::from_text(text).unwrap()
 }
 
@@ -35,7 +35,7 @@ fn signed(record: Record<'static>, signer: &str) -> RecordSet {
         .unwrap()
 }
 
-fn nsec(owner: &str, next: &str, types: &[RecordType], signer: &str) -> RecordSet {
+pub(super) fn nsec(owner: &str, next: &str, types: &[RecordType], signer: &str) -> RecordSet {
     let mut all = types.to_vec();
     all.extend([RecordType::NSEC, RecordType::RRSIG]);
     let nsec = Nsec {
@@ -55,7 +55,7 @@ fn nsec(owner: &str, next: &str, types: &[RecordType], signer: &str) -> RecordSe
 
 /// A zone written for the test: an apex, an address, an empty non-terminal `c` above `b.c`, a
 /// DNAME, an unsigned delegation `sub`, a wildcard under the empty non-terminal `w`, and `z`.
-fn zone() -> Evidence {
+pub(super) fn zone() -> Evidence {
     use RecordType as T;
     let sets = vec![
         nsec(
@@ -642,6 +642,28 @@ fn seeds_for_plan_denial() {
         "c.example.com",
         RecordType::A,
         &nsec,
+    );
+    // Each set with a signature of another signer in front of its own.
+    let two_signers = nsec
+        .sets()
+        .iter()
+        .map(|set| {
+            let ttl = set.ttl();
+            let own = set.signature_records(ttl);
+            let foreign = set.signatures()[0].clone().with_signer_name(name("com"));
+            let owner = set.name().clone();
+            let first = Record::new(owner, Class::IN, ttl, RData::Rrsig(foreign));
+            set.clone()
+                .with_signatures([vec![first], own].concat())
+                .unwrap()
+        })
+        .collect();
+    write(
+        "nsec_two_signers",
+        0,
+        "nope.example.com",
+        RecordType::A,
+        &Evidence::new(two_signers, vec![]).unwrap(),
     );
     write("nsec_wildcard", 2, "q.w.example.com", RecordType::A, &nsec);
     write(

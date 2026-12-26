@@ -4,7 +4,8 @@
 //! answer, and 3 is an unsigned cut. The rest of the byte says how many labels above the name the
 //! wildcard's encloser sits, one at the least. The rest is a reply. Its question names
 //! the claim's name and type, and its authority section is the evidence. `plan` never panics,
-//! never spends past the hash bound, and never names more than three sets.
+//! never spends past the hash bound, never names more than three sets, and names no set without a
+//! signature of its zone.
 
 #![no_main]
 
@@ -59,6 +60,11 @@ fuzz_target!(|data: &[u8]| {
     let limits = budget.limits();
     if let Ok(plan) = plan(claim, &evidence, &mut budget) {
         assert!(plan.uses().len() <= 3, "{} sets", plan.uses().len());
+        let signed = |set: &RecordSet| {
+            let mut signatures = set.signatures().iter();
+            signatures.any(|rrsig| rrsig.signer_name() == plan.zone())
+        };
+        assert!(plan.uses().iter().all(|set| signed(set)), "a set of another zone");
     }
     assert!(
         budget.hashes() <= limits.hashes,
