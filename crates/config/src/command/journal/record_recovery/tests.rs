@@ -25,13 +25,19 @@ use crate::command::journal::updates::tests::{
 use settings::live::Live;
 use zone_store::journal::{Journal, new_id};
 
+#[cfg(debug_assertions)]
+mod absent;
 mod held_place;
-mod pending;
+pub(in crate::command) mod pending;
+mod proven;
 mod replay;
 mod signed;
 // Its tests draw the ids of a change through a hook that a release build does not hold.
 #[cfg(debug_assertions)]
 mod twin;
+// It makes the disk fail through a hook that a release build does not hold.
+#[cfg(debug_assertions)]
+mod undurable;
 mod way_out;
 
 pub(super) fn id() -> zone::ZoneId {
@@ -317,7 +323,7 @@ pub(super) fn two_zones() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
 
 /// A change of records of example-test under `key` whose landing crashed right after its whole
 /// frame, at sequence 2: the row is pending, and its command at `received`.
-pub(super) fn crashed_after_its_frame(
+pub(in crate::command) fn crashed_after_its_frame(
     manager: &ConfigManager,
     key: &str,
 ) -> (state::RecordKey, CommandId) {
@@ -357,7 +363,7 @@ pub(super) fn settled_by_another(
 /// Put `command` back at `received`, past the trigger that holds the state of a command to its
 /// result, as a settlement that broke the order leaves it, and put the trigger back.
 #[cfg(debug_assertions)]
-pub(super) fn left_received(manager: &ConfigManager, command: &CommandId) {
+pub(in crate::command) fn left_received(manager: &ConfigManager, command: &CommandId) {
     let connection = manager.control.lock_for_tests();
     let trigger: String = connection
         .query_row(

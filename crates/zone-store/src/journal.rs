@@ -23,7 +23,10 @@ pub mod held;
 mod hooks;
 pub mod lost;
 pub mod prune;
+mod retract;
 pub mod rewrite;
+
+pub use retract::Before;
 
 /// The name of the journal in the directory of its zone.
 pub const FILE: &str = "updates.jnl";
@@ -377,6 +380,7 @@ impl core::fmt::Display for Tail {
 pub struct Journal {
     file: File,
     path: PathBuf,
+    id: [u8; 16],
     /// The sequence number of the last whole transaction, or the base of the header.
     sequence: u64,
     /// The octets of the header and the whole transactions.
@@ -473,6 +477,7 @@ impl Journal {
         Ok(Self {
             file,
             path,
+            id: header.id.octets(),
             sequence: header.base,
             end: offset(bytes.len()),
             tail: Tail::None,
@@ -529,6 +534,7 @@ impl Journal {
                 found: header.zone.clone(),
             });
         }
+        let id = header.id.octets();
         let (end, tail) = match *end {
             End::Whole => (bytes.len(), Tail::None),
             End::Short { offset } => (offset, Tail::Short),
@@ -537,6 +543,7 @@ impl Journal {
         let journal = Self {
             file,
             path,
+            id,
             sequence,
             end: offset(end),
             tail,
@@ -883,6 +890,11 @@ mod hooks {
     use std::path::Path;
 
     #[inline(always)]
+    pub(super) fn retract_fails() -> std::io::Result<()> {
+        Ok(())
+    }
+
+    #[inline(always)]
     pub(super) fn append_fails() -> bool {
         false
     }
@@ -948,7 +960,7 @@ mod hooks {
 
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use hooks::{
-    FAIL_NEXT_APPEND, FAIL_NEXT_SYNC, KEEP_NEXT_TAIL, TEAR_NEXT_APPEND,
+    FAIL_NEXT_APPEND, FAIL_NEXT_SYNC, KEEP_NEXT_TAIL, RETRACT_FAILS_AT, TEAR_NEXT_APPEND,
     fail_next_new_journal_for_tests,
 };
 
@@ -959,11 +971,11 @@ mod tests {
     use dns_proto::{Class, Name, RData, Record, Ttl};
     use zone::journal::{Added, Addition, Kind};
 
-    fn zone() -> ZoneId {
+    pub(super) fn zone() -> ZoneId {
         ZoneId::new("home-arpa").unwrap()
     }
 
-    fn header() -> Header {
+    pub(super) fn header() -> Header {
         Header {
             zone: zone(),
             id: new_id(),
@@ -973,7 +985,7 @@ mod tests {
         }
     }
 
-    fn transaction(sequence: u64) -> Transaction {
+    pub(super) fn transaction(sequence: u64) -> Transaction {
         let name = Name::from_text("laptop.home.arpa").unwrap();
         let ttl = Ttl::new(300).unwrap();
         let record = Record::new(name, Class::IN, ttl, RData::A([192, 0, 2, 5].into()));

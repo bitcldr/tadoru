@@ -1751,6 +1751,40 @@ cannot hold. The reason names the record and ends in one of these:
 - `past the last time that a mark can hold`
 - `and the SOA never ages`
 
+A zone that this server served signed is `stopped` where the server `could not confirm at the start
+what the disk keeps of the journal of this zone`. The server proves at each start where that journal
+ends. A write or a sync of that proof failed, so the disk can keep the old end or the new one. The
+other zones answer. An update that the last run did not finish stays undecided where the server
+could not prove its result. Make sure that the disk is healthy, then restart the server.
+
+The log line `a command waits for the next start, because the disk does not say that no journal holds
+it` names a command of an earlier run whose result has no proof. The field `why` names the zone and
+the cause. If the journal of that zone is gone, put its file back from a copy of the state root, then
+restart the server. If the disk or a generation did not read, correct that cause, then restart the
+server. While a command that names no zone waits, no zone takes a freeze or a checkpoint, and the
+server prunes no journal.
+
+A signed zone is `stopped` with a reason that starts with `signing-files` where the server could not
+tell at the start which signed version of the zone counts. The other zones answer, and each file of
+the signed version stays as it is. The reason names the cause:
+
+- The disk did not give a file, or did not take the sync of the pointer to the running generation.
+  Make sure that the disk is healthy, then restart the server.
+- A signed version waits at `signed.next`, and the file `signed.zone` beside it must stay. The reason
+  says why. Where `signed.zone` belongs to another zone or to another build, move it out of the
+  directory of the zone. Then restart the server.
+- The signed version does not fit into the set of zones, for example because the set has too many
+  records. Remove records or zones that you do not need, then restart the server.
+- A change of the signing of the zone did not end at the start. The running server does not try it
+  again. Read the cause in the log, correct it, and restart the server. If the log says that this
+  build does not know the change, start the build that made it.
+- The server state does not let the signed version take the place of the one before it, or it is at a
+  limit of its rows. The reason says why. A restart alone does not change that.
+
+If the server cannot prove or write the row of a signed zone in the server state, it does not start,
+and its last error names that step. No zone answers then. Make sure that the disk is healthy, then
+start the server again.
+
 A zone is `stopped` for its journal, too, where an update in it holds a note of a record, its
 comment and its expiry time, that a zone cannot hold. The reason names the record and ends in one
 of these:

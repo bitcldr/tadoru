@@ -1726,7 +1726,7 @@ fn stop_of(live: &Live) -> Option<Option<String>> {
 
 /// A journal of `example.test` made by hand, with no row in the ledger.
 #[cfg(debug_assertions)]
-fn hand_made_journal(dir: &tempfile::TempDir) {
+pub(in crate::command) fn hand_made_journal(dir: &tempfile::TempDir) {
     let header = Header {
         zone: example_test(),
         id: new_id(),

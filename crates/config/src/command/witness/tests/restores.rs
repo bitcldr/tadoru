@@ -471,7 +471,7 @@ fn a_restore_writes_the_witness_and_its_mark_only_where_a_store_stands_or_comes(
 /// `copy` into the build at `now` with the ledger of the state file in `ledger_root` as the one
 /// that the restore puts in place, the check of the build, and its publication. The open entries
 /// of the build settle by the audit rows of the ledger of the node. It gives what the merge did.
-pub(super) fn built(
+pub(in crate::command) fn built(
     dir: &tempfile::TempDir,
     ledger_root: &std::path::Path,
     copy: Option<&SerialWitness>,

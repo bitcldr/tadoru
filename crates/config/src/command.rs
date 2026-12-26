@@ -5424,6 +5424,7 @@ impl ConfigManager {
         // The zones that every later step leaves as they are. The commands with a revision come
         // first and ask for none, so each answer reads the generation that runs after them.
         let bars = self.start_bars();
+        let mut absence = crate::command::journal::updates::Absence::new(self, &bars, &wanted);
         for command in unfinished {
             if command.revision.is_none() && between.is_none() {
                 between = Some(
@@ -5645,46 +5646,26 @@ impl ConfigManager {
                         continue;
                     }
                     if let places @ [_, ..] = &places[..] {
-                        match self.control.finish_in_journals(
-                            &command.id,
-                            CommandState::Activated,
-                            None,
-                            now,
-                            places,
-                        ) {
-                            Ok(()) => {
-                                tracing::warn!(
-                                    command = %command.id,
-                                    places = places.len(),
-                                    "finished a command whose transaction the last run wrote to \
-                                     a journal"
-                                );
-                                recovered.journaled.push(command.id);
-                            }
-                            // Its place is another command's, which only a journal changed by
-                            // hand can make. It is written off with the reason.
-                            Err(error @ StoreError::PlaceHeld { .. }) => {
-                                let reason = error.to_string();
-                                self.control.set_state(
-                                    &command.id,
-                                    CommandState::Failed,
-                                    Some(&reason),
-                                    now,
-                                )?;
-                                tracing::error!(
-                                    command = %command.id,
-                                    %reason,
-                                    "a command found in a journal could not be finished"
-                                );
-                                recovered.unfinishable.push((command.id, reason));
-                            }
-                            // Any other failure of the ledger leaves the command at `received`
-                            // for the next start: the transaction is on disk, and a write-off
-                            // would deny a change that was made. Review found a transient error
-                            // writing one off.
-                            Err(error) => return Err(error.into()),
+                        // A failure of the ledger leaves the command at `received` for the next
+                        // start: the transaction is on disk, and a write-off would deny a change
+                        // that was made. Review found a transient error writing one off.
+                        match self.finish_placed(&command.id, places, now)? {
+                            None => recovered.journaled.push(command.id),
+                            Some(reason) => recovered.unfinishable.push((command.id, reason)),
                         }
                     } else {
+                        // A change of records with no row can have its frame in any journal.
+                        let named = if records { &[] } else { &zones[..] };
+                        if let Err(why) = absence.of(&digest, named, scan) {
+                            tracing::error!(
+                                command = command.id.as_str(),
+                                why,
+                                "a command waits for the next start, because the disk does not \
+                                 say that no journal holds it"
+                            );
+                            recovered.waiting.push(command.id);
+                            continue;
+                        }
                         let reason = "the last run stopped before this finished, and no journal \
                                       holds its transaction";
                         // Only a change of records takes the prefix, and its row went: the ledger

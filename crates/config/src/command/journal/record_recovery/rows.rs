@@ -246,6 +246,11 @@ impl crate::command::Locked<'_> {
         }
         match (zone.decides && zone.bars.of(&id).is_none(), stops) {
             (true, false) => self.decide_pending(now, &id, &pending, &reading, recovered),
+            // A frame of a signed zone counts only once the zone serves it, and no frame only once
+            // the replay proves the end of the journal, so its row waits for both. No other row of
+            // such a zone is decided here.
+            (false, false)
+                if zone.decides && self.wait_for_the_proof(&id, &pending, &reading, recovered) => {}
             (false, _) => self.hold_rows(Some(&id), pending, recovered),
             (true, true) => {
                 for row in &pending {

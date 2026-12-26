@@ -209,7 +209,7 @@ impl ConfigManager {
         // answered transaction of a journal that replays. The remake refuses that zone too, so
         // this refusal does not name it.
         let reading = match reader {
-            ReadFor::Start => self.read_of_start(read),
+            ReadFor::Start | ReadFor::Proof => self.read_of_start(read),
             ReadFor::Generation => self.read_of_generation(read),
         };
         // Only a zone that the start does not stop for its journal can be read whole.

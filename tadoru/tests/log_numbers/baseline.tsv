@@ -72,13 +72,13 @@ crates/blocklist-sources/src/store.rs	%named	1
 crates/blocklist-sources/src/store.rs	%path	5
 crates/blocklist-sources/src/store.rs	%reason	9
 crates/blocklist-sources/src/store.rs	?state	1
-crates/config/src/command.rs	%command	19
+crates/config/src/command.rs	%command	17
 crates/config/src/command.rs	%copy	2
 crates/config/src/command.rs	%deletion	1
 crates/config/src/command.rs	%error	13
 crates/config/src/command.rs	%file	8
 crates/config/src/command.rs	%problem	2
-crates/config/src/command.rs	%reason	3
+crates/config/src/command.rs	%reason	2
 crates/config/src/command.rs	%zone	2
 crates/config/src/command.rs	?unread	1
 crates/config/src/command.rs	?zones	2
@@ -179,6 +179,9 @@ crates/config/src/command/row_changes.rs	%error	2
 crates/config/src/command/signing/owed.rs	%command	6
 crates/config/src/command/signing/owed.rs	%error	1
 crates/config/src/command/signing/owed.rs	%zone	1
+crates/config/src/command/signing/published.rs	.to_string()error	1
+crates/config/src/command/signing/start.rs	.to_string()error	2
+crates/config/src/command/signing/start.rs	.to_string()why	1
 crates/config/src/command/signing/walk.rs	%error	1
 crates/config/src/command/stopped/remake.rs	%zone	3
 crates/config/src/command/stopped/statement.rs	%command	2

@@ -11,7 +11,7 @@ use super::{BaseRow, MAX_ZONE_ID, NewRow, SigningBasis, decide, read};
 use crate::error::StoreError;
 use crate::witness::{
     SerialWitness, WitnessRow, WitnessState, WitnessWrite, apex_text, apply, hex, inside_bound,
-    serve_allows, stored, upsert,
+    rolled_back, serve_allows, stored, upsert,
 };
 
 /// A signed version of a zone whose row moves to it.
@@ -53,25 +53,7 @@ impl SerialWitness {
         now: UnixSeconds,
     ) -> Result<Vec<WitnessRow>, StoreError> {
         self.signing_write(decide::length_of(serves.len()), |transaction| {
-            decide::stands(transaction, basis)?;
-            if basis.lost.is_some() {
-                return Err(refused(
-                    &[],
-                    "the facts of the signing are lost, and a start holds each zone first",
-                ));
-            }
-            let lost = decide::history_lost(transaction)?;
-            let mut apexes = BTreeSet::new();
-            for serve in serves {
-                if !apexes.insert(&serve.apex) {
-                    return Err(refused(&serve.apex, "the apex has two versions"));
-                }
-                if serve.judged_in != basis.active {
-                    return Err(decide::REVISION);
-                }
-                served(transaction, serve, lost, now)?;
-            }
-            decide::within_limits(transaction)?;
+            all_served(transaction, serves, basis, now)?;
             serves
                 .iter()
                 .map(|serve| {
@@ -80,6 +62,25 @@ impl SerialWitness {
                     })
                 })
                 .collect()
+        })
+    }
+
+    /// Whether [`SerialWitness::serve_signed`] takes `serves` together now, each limit included. It
+    /// keeps nothing. A start asks it before a version takes the room of another one.
+    ///
+    /// # Errors
+    ///
+    /// The errors of [`SerialWitness::serve_signed`].
+    pub fn would_serve(
+        &self,
+        serves: &[SignedServe],
+        basis: &SigningBasis,
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
+        self.queued(decide::length_of(serves.len()), |transaction| {
+            rolled_back(transaction, |transaction| {
+                all_served(transaction, serves, basis, now)
+            })
         })
     }
 
@@ -122,6 +123,34 @@ pub(super) fn refused(apex: &[u8], problem: &str) -> StoreError {
         apex: apex_text(apex).unwrap_or_default(),
         problem: problem.to_owned(),
     }
+}
+
+/// Move the row of each version of `serves`, by the checks of [`SerialWitness::serve_signed`].
+fn all_served(
+    transaction: &Transaction<'_>,
+    serves: &[SignedServe],
+    basis: &SigningBasis,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    decide::stands(transaction, basis)?;
+    if basis.lost.is_some() {
+        return Err(refused(
+            &[],
+            "the facts of the signing are lost, and a start holds each zone first",
+        ));
+    }
+    let lost = decide::history_lost(transaction)?;
+    let mut apexes = BTreeSet::new();
+    for serve in serves {
+        if !apexes.insert(&serve.apex) {
+            return Err(refused(&serve.apex, "the apex has two versions"));
+        }
+        if serve.judged_in != basis.active {
+            return Err(decide::REVISION);
+        }
+        served(transaction, serve, lost, now)?;
+    }
+    decide::within_limits(transaction)
 }
 
 /// Move the row of `serve` and set "served signed": see [`SerialWitness::serve_signed`].

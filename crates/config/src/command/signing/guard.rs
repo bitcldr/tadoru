@@ -22,7 +22,7 @@ use std::sync::Arc;
 use dns_proto::Name;
 use settings::Snapshot;
 use settings::error::ConfigError;
-use state::DecisionHead;
+use state::{DecisionHead, WitnessRow};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::{Origin, Zone, ZoneId, Zones};
 
@@ -35,12 +35,20 @@ use crate::generation::{ConfigGeneration, FileSet};
 pub(in crate::command) mod tests;
 
 #[cfg(test)]
-mod hooks;
+pub(in crate::command) mod hooks;
 /// The body of each hook in a build that is no test.
 #[cfg(not(test))]
 mod hooks {
     #[inline(always)]
     pub(super) fn parent_read() {}
+
+    #[inline(always)]
+    pub(super) fn witness_looked() {}
+
+    #[inline(always)]
+    pub(super) fn passes() -> bool {
+        false
+    }
 }
 
 /// The first word of the reason of a name with a hold.
@@ -90,6 +98,16 @@ const UNKNOWN: &str = "can be one that was served signed, because nothing that t
 
 /// What a refusal says after "which" of a primary while nothing says which names were served signed.
 const LOST: &str = "can be one that was served signed, because the facts of the signing are lost";
+
+/// Why a start leaves the journal and the commands of a zone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::command) struct Bar {
+    pub(in crate::command) reason: String,
+    /// Whether the start can take back what follows the last whole transaction of the journal, to
+    /// prove what the disk holds. Where only the lost facts of the signing bar the zone, nothing
+    /// says that it is a signed one, so the start writes nothing to its journal.
+    pub(in crate::command) proves: bool,
+}
 
 /// The name of a zone and its signing policy, or `None` for a zone that is not signed.
 type Named = (Name<'static>, Option<zone::SigningPolicy>);
@@ -235,11 +253,26 @@ impl Protected {
         says_of(signed, self.cause(name)).or(self.open.as_ref().map(|_| LOST))
     }
 
+    /// Whether a fact of its own bars the zone at `name`, whose policy `signed` says is there, and
+    /// not only the loss of the facts.
+    fn knows(&self, name: &Name<'_>, signed: bool) -> bool {
+        says_of(signed, self.cause(name)).is_some()
+    }
+
     /// Whether the guard can hold any zone. Where it cannot, no name is protected and no
     /// `zone.toml` gives a policy, so no file has to be read, and a file that does not read bars
     /// nothing.
     fn can_bar(&self) -> bool {
         !self.is_empty() || settings::zones::signing_is_open()
+    }
+
+    /// Whether the zone `id` can be the one of a protected name: a row of `rows` at such a name gives
+    /// it this id, or such a name has its row past the bound, which says no id.
+    fn ties(&self, id: &ZoneId, (rows, past_bound): &(Vec<&WitnessRow>, Vec<&[u8]>)) -> bool {
+        let own = |row: &&WitnessRow| {
+            row.zone_id.as_deref() == Some(id.as_str()) && self.names.contains_key(&row.apex)
+        };
+        rows.iter().any(own) || past_bound.iter().any(|apex| self.names.contains_key(*apex))
     }
 
     fn cause(&self, name: &Name<'_>) -> Option<Cause> {
@@ -437,6 +470,7 @@ impl ConfigManager {
         if let Some(held) = self.witness_lock().as_ref() {
             return held.protected();
         }
+        hooks::witness_looked();
         match state::SerialWitness::look(&self.roots.state.path) {
             Ok(state::WitnessLook::Store { rows, .. }) => Arc::new(Protected::of(&rows.signing)),
             Ok(_) => Arc::default(),
@@ -489,7 +523,7 @@ impl ConfigManager {
     pub(in crate::command) fn signing_bar(&self, id: &ZoneId) -> Option<String> {
         match self.served_zone(id) {
             Some((name, policy)) => self.bar_at(id, &name, policy.is_some()),
-            None => self.bar_in_files(id).0,
+            None => self.bar_in_files(id).0.map(|bar| bar.reason),
         }
     }
 
@@ -497,19 +531,85 @@ impl ConfigManager {
     /// read that failed can work for the next step. Where nothing says which name the zone has, it
     /// is barred, because it can be a zone that was served signed. A server that protects no name
     /// and signs nothing reads no file, and bars nothing.
-    fn bar_in_files(&self, id: &ZoneId) -> (Option<String>, bool) {
+    fn bar_in_files(&self, id: &ZoneId) -> (Option<Bar>, bool) {
         let protected = self.protected();
         if !protected.can_bar() {
             return (None, true);
         }
         let said = self.last_said(id);
-        let reason = match said.named {
-            Ok((name, policy)) => protected
-                .bars(&name, policy.is_some())
-                .map(|says| barred(id, Some(&name), says)),
-            Err(problem) => Some(format!("{} ({problem})", barred(id, None, UNKNOWN))),
+        let bar = match said.named {
+            Ok((name, policy)) => protected.bars(&name, policy.is_some()).map(|says| Bar {
+                reason: barred(id, Some(&name), says),
+                proves: protected.knows(&name, policy.is_some()),
+            }),
+            Err(problem) => Some(Bar {
+                reason: format!("{} ({problem})", barred(id, None, UNKNOWN)),
+                proves: protected.open.is_none(),
+            }),
         };
-        (reason, said.stays)
+        (bar, said.stays)
+    }
+
+    /// Whether the zone `id` can come back or was served signed: a generation on the disk holds it,
+    /// or a row of the serial witness gives its id to a protected name. A deleted zone keeps its
+    /// journals in the ledger, and a restore on another machine brings the ledger and no journal.
+    /// No start replays the journal of a zone that is neither.
+    ///
+    /// # Errors
+    ///
+    /// Why nothing says it: the pointer, the record of the running generation, an entry of the
+    /// store of the generations or the facts of the signing do not read.
+    pub(in crate::command) fn can_come_back(&self, id: &ZoneId) -> Result<bool, String> {
+        Ok(self.any_generation_holds(id)? || self.is_tied(id)?)
+    }
+
+    /// Whether the running generation holds the zone `id`, by its record, or any generation on the
+    /// disk does, by its files. A rollback can bring back each of them.
+    fn any_generation_holds(&self, id: &ZoneId) -> Result<bool, String> {
+        let zone = Path::new(crate::ZONES_DIR).join(id.as_str());
+        let running = self.generations.current();
+        if let Some(running) = running.map_err(|error| error.to_string())? {
+            let record = self.recorded_generation(running);
+            let record = record
+                .map_err(|error| error.to_string())?
+                .ok_or_else(|| format!("revision {running} has no record that reads"))?;
+            let mut paths = record.manifest.iter().map(|entry| &entry.path);
+            if paths.any(|path| path.starts_with(&zone)) {
+                return Ok(true);
+            }
+        }
+        let revisions = self.generations.try_revisions();
+        for revision in revisions.map_err(|error| error.to_string())? {
+            let path = self.generations.directory(revision).join(&zone);
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => return Ok(true),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(format!("{}: {error}", path.display())),
+            }
+        }
+        Ok(false)
+    }
+
+    /// Whether a fact ties the zone `id` to a protected name.
+    fn is_tied(&self, id: &ZoneId) -> Result<bool, String> {
+        const LOST: &str = "the facts of the signing do not read";
+        if let Some(held) = self.witness_lock().as_ref() {
+            let protected = held.protected();
+            return match protected.open.is_some() || held.is_behind() {
+                true => Err(String::from(LOST)),
+                false => Ok(protected.ties(id, &held.all_rows())),
+            };
+        }
+        match state::SerialWitness::look(&self.roots.state.path) {
+            Ok(state::WitnessLook::Store { rows, .. }) if rows.signing.lost.is_none() => {
+                let past = rows.past_bound.iter().map(|row| row.apex.as_slice());
+                let all = (rows.rows.iter().collect(), past.collect());
+                Ok(Protected::of(&rows.signing).ties(id, &all))
+            }
+            Ok(state::WitnessLook::Absent) => Ok(false),
+            Ok(_) => Err(String::from(LOST)),
+            Err(error) => Err(format!("{LOST}: {error}")),
+        }
     }
 
     /// The zones that this start leaves as they are, for its steps under the lock of the applier.
@@ -560,13 +660,13 @@ impl ConfigManager {
         says.map(|says| barred(id, Some(name), says))
     }
 
-    /// Each zone of `zones` that the replay of a start leaves as it is, with why: the bar of
+    /// Each zone of `zones` whose journal the replay of a start at most proves, with why: the bar of
     /// [`ConfigManager::signing_bar`], from the zones that the start is about to serve. The start
     /// works it out before the first write of the replay, and each step takes it.
     pub(in crate::command) fn barred_of(
         &self,
         zones: &zone::UncheckedZones,
-    ) -> BTreeMap<ZoneId, String> {
+    ) -> BTreeMap<ZoneId, Bar> {
         let protected = self.protected();
         zones
             .iter()
@@ -577,10 +677,11 @@ impl ConfigManager {
                     true => protected.bars(zone.apex(), signed),
                     false => says_of(signed, protected.cause(zone.apex())),
                 }?;
-                Some((
-                    zone.id().clone(),
-                    barred(zone.id(), Some(zone.apex()), says),
-                ))
+                let bar = Bar {
+                    reason: barred(zone.id(), Some(zone.apex()), says),
+                    proves: protected.knows(zone.apex(), signed),
+                };
+                Some((zone.id().clone(), bar))
             })
             .collect()
     }
@@ -731,27 +832,33 @@ impl ConfigManager {
 /// server with nothing to recover, or with nothing protected, reads no file.
 pub(in crate::command) struct StartBars<'m> {
     manager: &'m ConfigManager,
-    known: RefCell<BTreeMap<ZoneId, Option<String>>>,
+    known: RefCell<BTreeMap<ZoneId, Option<Bar>>>,
 }
 
 impl StartBars<'_> {
     /// Why the start writes no journal and ends no command of the zone `id`, or `None`.
     pub(in crate::command) fn of(&self, id: &ZoneId) -> Option<String> {
+        self.bar(id).map(|bar| bar.reason)
+    }
+
+    /// [`StartBars::of`], with what the start can prove of the journal.
+    pub(in crate::command) fn bar(&self, id: &ZoneId) -> Option<Bar> {
         if let Some(known) = self.known.borrow().get(id) {
             return known.clone();
         }
-        let (reason, stays) = self.manager.bar_in_files(id);
-        if let Some(reason) = &reason {
+        let (bar, stays) = self.manager.bar_in_files(id);
+        if let Some(bar) = &bar {
             tracing::warn!(
                 zone = id.as_str(),
-                reason,
-                "the start leaves the journal and the commands of a zone as they are"
+                reason = bar.reason,
+                "the start adds nothing to the journal of a zone, and it ends no change of it that a \
+                 journal can hold"
             );
         }
         if stays {
-            self.known.borrow_mut().insert(id.clone(), reason.clone());
+            self.known.borrow_mut().insert(id.clone(), bar.clone());
         }
-        reason
+        bar
     }
 }
 
@@ -774,6 +881,9 @@ impl Locked<'_> {
         zones: &zone::UncheckedZones,
         files: &FileSet,
     ) -> Result<Vec<ZoneId>, GuardRefused> {
+        if hooks::passes() {
+            return Ok(Vec::new());
+        }
         let parent = match parent {
             Parent::First => return Ok(Vec::new()),
             Parent::Unread => None,

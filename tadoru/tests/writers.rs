@@ -371,20 +371,32 @@ const WRITES: &[Write] = &[
     (
         "signed_zones",
         "settle",
-        &[], // no crate outside the owners until the signing engine calls it
-    ),
-    (
-        "signed_zones",
-        "discard_next",
         &[(
-            "crates/config/src/command/signing/end.rs",
-            "the end of a change of signed zones deletes the version that it prepared",
+            "crates/config/src/command/signing/start.rs",
+            "the start gives a version its name after its row is proven",
         )],
     ),
     (
         "signed_zones",
+        "discard_next",
+        &[
+            (
+                "crates/config/src/command/signing/end.rs",
+                "the end of a change of signed zones deletes the version that it prepared",
+            ),
+            (
+                "crates/config/src/command/signing/start.rs",
+                "the start deletes a prepared version that is of no more use",
+            ),
+        ],
+    ),
+    (
+        "signed_zones",
         "set_aside",
-        &[], // no crate outside the owners until the signing engine calls it
+        &[(
+            "crates/config/src/command/signing/start.rs",
+            "the start moves a damaged signed version aside",
+        )],
     ),
     (
         "signed_zones",
@@ -399,7 +411,10 @@ const WRITES: &[Write] = &[
     (
         "signed_zones",
         "remove_strays",
-        &[], // no crate outside the owners until the signing engine calls it
+        &[(
+            "crates/config/src/command/signing/start.rs",
+            "the start deletes the temporary files of a zone that it judged",
+        )],
     ),
 ];
 

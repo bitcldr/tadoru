@@ -1201,6 +1201,7 @@ finding	g	crates/config/src/gate.rs	-	fn held_on_this_thread under not(debug_ass
 finding	g	crates/config/src/generation.rs	-	mod pointer_sync under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/generation.rs	-	mod pointer_sync under not(any(test, all(debug_assertions, feature = "test-support"))) outside a module hooks
 finding	g	crates/config/src/generation.rs	pointer_sync	fn fail_pointer_sync_for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
+finding	g	crates/config/src/generation.rs	pointer_sync	fn taken under all(test, debug_assertions) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, any(test, feature = "test-support")) outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, feature = "test-support") outside a module hooks
 finding	g	crates/config/src/lib.rs	-	use command under all(debug_assertions, feature = "test-support") outside a module hooks
@@ -1331,7 +1332,12 @@ call	crates/config/src/command/prune/journal_prune.rs	takes	command::prune::hook
 call	crates/config/src/command/prune/ledger_prune.rs	ledger_batch	command::prune::hooks::at_point	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/prune/ledger_prune.rs	ledger_batch	command::prune::hooks::at_point	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/prune/prune_rounds.rs	batch_of	command::prune::hooks::fake_arm	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/signing/guard.rs	guard_signing	command::signing::guard::hooks::passes	not(test)
 call	crates/config/src/command/signing/guard.rs	meta_in	command::signing::guard::hooks::parent_read	not(test)
+call	crates/config/src/command/signing/guard.rs	protected	command::signing::guard::hooks::witness_looked	not(test)
+call	crates/config/src/command/signing/start.rs	admit_each	command::signing::start::hooks::read_room	not(test)
+call	crates/config/src/command/signing/start.rs	header_of	command::signing::start::hooks::unread	not(test)
+call	crates/config/src/command/signing/start.rs	signing_start	command::signing::start::hooks::read_room	not(test)
 call	crates/config/src/command/stopped/remake.rs	put_in_place	command::stopped::hooks::step_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/stopped/remake.rs	put_in_place	command::stopped::hooks::step_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/stopped/remake.rs	recorded	command::stopped::hooks::step_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
@@ -1589,6 +1595,8 @@ call	crates/zone-store/src/journal.rs	append_encoded	journal::hooks::sync_fails	
 call	crates/zone-store/src/journal.rs	create_named	journal::hooks::new_journal_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/zone-store/src/journal/copy.rs	write_kept	journal::hooks::after_copy	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/zone-store/src/journal/held.rs	os::open	journal::held::hooks::looked	not(test)
+call	crates/zone-store/src/journal/retract.rs	set_length	journal::hooks::retract_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/zone-store/src/journal/retract.rs	sync	journal::hooks::retract_fails	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/zone-store/src/journal/rewrite.rs	append	journal::hooks::failure	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/zone-store/src/journal/rewrite.rs	append	journal::hooks::note_read	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/zone-store/src/journal/rewrite.rs	check	journal::hooks::before_check	any(test, all(debug_assertions, feature = "test-support")) | not(any(test, all(debug_assertions, feature = "test-support")))
@@ -1759,6 +1767,7 @@ gated	crates/config/src/gate.rs	gate::held_on_this_thread	fn	not(debug_assertion
 gated	crates/config/src/generation.rs	generation::pointer_sync	mod	any(test, all(debug_assertions, feature = "test-support"))
 gated	crates/config/src/generation.rs	generation::pointer_sync	mod	not(any(test, all(debug_assertions, feature = "test-support")))
 gated	crates/config/src/generation.rs	generation::pointer_sync::fail_pointer_sync_for_tests	fn	all(any(test, all(debug_assertions, feature = "test-support")), any(test, all(debug_assertions, feature = "test-support")))
+gated	crates/config/src/generation.rs	generation::pointer_sync::taken	fn	all(any(test, all(debug_assertions, feature = "test-support")), all(test, debug_assertions))
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, any(test, feature = "test-support"))
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test-support")
 gated	crates/config/src/lib.rs	command	use	all(debug_assertions, feature = "test-support")
@@ -2037,6 +2046,11 @@ item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::scanned_who
 item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/prune/hooks.rs	command::prune::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/config/src/command/signing/guard.rs	command::signing::guard::hooks::parent_read	fn	not(test)
+item	crates/config/src/command/signing/guard.rs	command::signing::guard::hooks::passes	fn	not(test)
+item	crates/config/src/command/signing/guard.rs	command::signing::guard::hooks::witness_looked	fn	not(test)
+item	crates/config/src/command/signing/start.rs	command::signing::start::hooks::read_room	fn	not(test)
+item	crates/config/src/command/signing/start.rs	command::signing::start::hooks::unread	fn	not(test)
+item	crates/config/src/command/signing/start.rs	command::signing::start::hooks::zone_store	use	not(test)
 item	crates/config/src/command/stopped.rs	command::stopped::hooks::settle_fails	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/stopped.rs	command::stopped::hooks::spend_stop	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/config/src/command/stopped.rs	command::stopped::hooks::statement_stops	fn	not(any(test, all(debug_assertions, feature = "test-support")))
@@ -2637,6 +2651,7 @@ item	crates/zone-store/src/journal.rs	journal::hooks::keeps_the_tail	fn	not(any(
 item	crates/zone-store/src/journal.rs	journal::hooks::made_a_copy	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/zone-store/src/journal.rs	journal::hooks::new_journal_fails	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/zone-store/src/journal.rs	journal::hooks::note_read	fn	not(any(test, all(debug_assertions, feature = "test-support")))
+item	crates/zone-store/src/journal.rs	journal::hooks::retract_fails	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/zone-store/src/journal.rs	journal::hooks::std	use	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/zone-store/src/journal.rs	journal::hooks::sync_fails	fn	not(any(test, all(debug_assertions, feature = "test-support")))
 item	crates/zone-store/src/journal/held.rs	journal::held::hooks::looked	fn	not(test)
@@ -2660,6 +2675,7 @@ item	crates/zone-store/src/journal/hooks.rs	journal::hooks::made_a_copy	fn	any(t
 item	crates/zone-store/src/journal/hooks.rs	journal::hooks::new_journal_fails	fn	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/zone-store/src/journal/hooks.rs	journal::hooks::note_read	fn	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/zone-store/src/journal/hooks.rs	journal::hooks::open_reading	fn	any(test, all(debug_assertions, feature = "test-support"))
+item	crates/zone-store/src/journal/hooks.rs	journal::hooks::retract_fails	fn	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/zone-store/src/journal/hooks.rs	journal::hooks::std	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/zone-store/src/journal/hooks.rs	journal::hooks::std	use	any(test, all(debug_assertions, feature = "test-support"))
 item	crates/zone-store/src/journal/hooks.rs	journal::hooks::super	use	any(test, all(debug_assertions, feature = "test-support"))

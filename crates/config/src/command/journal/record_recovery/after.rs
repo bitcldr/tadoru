@@ -8,9 +8,10 @@ use tadoru_core::Revision;
 use super::super::hooks;
 use super::super::record_answer;
 use super::super::updates::{Head, Replayed};
-use super::decide::{TORN_CUT, not_in_journal};
+use super::decide::{NO_FRAME, TORN_CUT, not_in_journal};
 use super::reading::{FileOf, Reading};
 use super::settle::StartSettled;
+use crate::command::signing::published::Published;
 use crate::command::{ConfigManager, Owed, Until};
 use zone_store::journal::chain::{Behind, Chain};
 
@@ -32,11 +33,18 @@ pub(in crate::command) struct Recovering {
 /// What the journal holds at the place of a row that waits for the replay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) enum Waits {
-    /// A whole frame of the change, with this checksum, in the current journal.
-    Candidate { checksum: [u8; 32] },
+    /// A whole frame of the change, with this checksum, in the journal `current`. A cut can have
+    /// copied it there from the journal of the place.
+    Candidate {
+        current: [u8; 16],
+        checksum: [u8; 32],
+    },
     /// The intended journal is current, its last whole frame is just before the place, and a short
     /// frame follows, which the replay cuts.
     Torn,
+    /// The intended journal is current, and it ends right before the place. Only a zone that the
+    /// start can serve only signed waits so: a read alone does not say what the disk holds.
+    NoFrame,
 }
 
 impl Recovering {
@@ -80,7 +88,9 @@ impl crate::command::Locked<'_> {
     /// candidate settles `applied` where the replay serves its change ([`unproved`]), with the
     /// version of its own revision and journal. A torn row settles `failed` with `not-in-journal`
     /// only where the replay cut and synced its short frame, right after the transaction before its
-    /// place ([`cut_its_frame`]). Where a row settles, the replayed head of its zone goes back,
+    /// place ([`cut_its_frame`]). The row of a zone that the start serves only signed settles
+    /// `applied` where the published version has its frame, and `failed` where the replay proved
+    /// that the journal ends right before its place. Where a row settles, the replayed head of its zone goes back,
     /// where the replay serves the zone and no entry holds every zone, and only then its entry
     /// goes. A row that does not settle waits for the next start ([`Owed::Started`]). Gives the
     /// zones that it stops, each with the reason, which the start adds to the zones that its replay
@@ -89,6 +99,7 @@ impl crate::command::Locked<'_> {
         &self,
         replayed: &Replayed,
         revision: u64,
+        published: &Published,
     ) -> Vec<(zone::ZoneId, String)> {
         hooks::recovery::after_heads(self);
         let rows: Vec<Recovering> = self
@@ -111,13 +122,28 @@ impl crate::command::Locked<'_> {
             Ok(None) | Err(_) => None,
         };
         for row in rows {
-            if let Some(reason) = self.signing_bar(&row.zone) {
+            let is_proven = || match row.waits {
+                Waits::Candidate { current, .. } => {
+                    let place = JournalPlace {
+                        journal: current,
+                        ..row.place
+                    };
+                    published.has(&row.zone, place)
+                }
+                Waits::Torn | Waits::NoFrame => {
+                    replayed.source_of(&row.zone).ends_before(row.place)
+                }
+            };
+            if let Some(reason) = self.signing_bar(&row.zone)
+                && !is_proven()
+            {
                 self.wait_again(&row, &reason);
                 continue;
             }
             let settled = match (row.waits, &running) {
-                (Waits::Torn, _) => self.settle_torn(&row, replayed, now),
-                (Waits::Candidate { checksum }, Some(running)) => {
+                (Waits::Torn, _) => self.settle_absent(&row, TORN_CUT, replayed, now),
+                (Waits::NoFrame, _) => self.settle_absent(&row, NO_FRAME, replayed, now),
+                (Waits::Candidate { checksum, .. }, Some(running)) => {
                     self.settle_candidate(&row, checksum, replayed, running, now)
                 }
                 (Waits::Candidate { .. }, None) => Err(format!(
@@ -152,20 +178,22 @@ impl crate::command::Locked<'_> {
 }
 
 impl ConfigManager {
-    /// The settlement of the torn row `row` at `now`, where the replay of `replayed` cut its short
-    /// frame, or why it waits.
-    fn settle_torn(
+    /// The settlement of the row `row` at `now` as one with no frame, for `problem`, where the replay
+    /// of `replayed` cut its short frame or proved that none is there, or why it waits.
+    fn settle_absent(
         &self,
         row: &Recovering,
+        problem: &str,
         replayed: &Replayed,
         now: i64,
     ) -> Result<StartSettled, String> {
-        if !cut_its_frame(row, &replayed.torn) {
+        let ends_before = replayed.source_of(&row.zone).ends_before(row.place);
+        if !ends_before && !cut_its_frame(row, &replayed.torn) {
             return Err(String::from(
                 "the replay of the start did not cut the torn frame at its place",
             ));
         }
-        let settlement = not_in_journal(&row.command, TORN_CUT)
+        let settlement = not_in_journal(&row.command, problem)
             .ok_or_else(|| String::from("the answer of the settlement does not build"))?;
         Ok(self.settle_at_start(&row.key, &row.command, &|_| settlement.clone(), now))
     }

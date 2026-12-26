@@ -1667,6 +1667,13 @@ pub(crate) mod pointer_sync {
 
     thread_local! {
         static FAILS: Cell<bool> = const { Cell::new(false) };
+        static SYNCS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// How many syncs of the pointer this thread asked for by itself, and count from zero again.
+    #[cfg(all(test, debug_assertions))]
+    pub(crate) fn taken() -> usize {
+        SYNCS.with(Cell::take)
     }
 
     /// Make each sync of the pointer of this thread fail while `on`, as a flush of its directory
@@ -1678,6 +1685,7 @@ pub(crate) mod pointer_sync {
 
     /// The fault, where a test set it.
     pub(super) fn fails() -> Option<std::io::Error> {
+        SYNCS.with(|syncs| syncs.set(syncs.get() + 1));
         FAILS
             .with(Cell::get)
             .then(|| std::io::Error::from_raw_os_error(5))

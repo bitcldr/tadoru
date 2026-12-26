@@ -538,6 +538,17 @@ impl Held {
         self.rows.get(apex)
     }
 
+    /// Each good row, and the apex of each row past the bound.
+    pub(super) fn all_rows(&self) -> (Vec<&WitnessRow>, Vec<&[u8]>) {
+        let past = self.past_bound.keys().map(Vec::as_slice);
+        (self.rows.values().collect(), past.collect())
+    }
+
+    /// Whether the row at `apex`, in lowercased wire form, is past the bound, so it is no good one.
+    pub(super) fn is_past_bound(&self, apex: &[u8]) -> bool {
+        self.past_bound.contains_key(apex)
+    }
+
     /// Store the copy of the serials of every row held, past the bound included.
     fn publish_serials(&self) {
         let serials = serials_of(self.rows.values(), self.past_bound.values());

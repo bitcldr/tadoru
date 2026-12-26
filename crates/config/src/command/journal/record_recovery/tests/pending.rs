@@ -74,7 +74,7 @@ fn damage_the_end(dir: &tempfile::TempDir) {
 
 /// `tadoru zone journal cut example-test --at <at>`, with the server stopped, after damage at the
 /// end of the journal, which the cut is for.
-pub(super) fn cut_at(dir: &tempfile::TempDir, at: u64) {
+pub(in crate::command) fn cut_at(dir: &tempfile::TempDir, at: u64) {
     damage_the_end(dir);
     journal_cut(dir, at).unwrap();
 }

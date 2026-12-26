@@ -68,6 +68,17 @@ pub(in crate::command::signing) fn prepare_version(
     key: [u8; 32],
     change: Change,
 ) -> Header {
+    prepare_on(state_root, zone, serial, key, (Base::NoRow, change))
+}
+
+/// [`prepare_version`] on the row `base`.
+pub(in crate::command::signing) fn prepare_on(
+    state_root: &Path,
+    zone: &Zone,
+    serial: u32,
+    key: [u8; 32],
+    (base, change): (Base, Change),
+) -> Header {
     let made = Made {
         key,
         policy: Policy {
@@ -76,7 +87,7 @@ pub(in crate::command::signing) fn prepare_version(
             denial: Denial::Nsec,
             signature_days: 30,
         },
-        base: Base::NoRow,
+        base,
         change,
     };
     let encoded = encoded(zone, serial);

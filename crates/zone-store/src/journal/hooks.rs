@@ -28,8 +28,26 @@ thread_local! {
     /// Set by a test to make the next failed append of this thread leave what it wrote, as a
     /// crash right after the failure leaves it, with no cut back to the last whole transaction.
     pub static KEEP_NEXT_TAIL: Cell<bool> = const { Cell::new(false) };
+    /// Set by a test to make one call of a take-back of this thread fail: 0 for the next call. Each
+    /// take-back makes three, the two lengths and the sync.
+    pub static RETRACT_FAILS_AT: Cell<Option<usize>> = const { Cell::new(None) };
     /// Set by a test to make the next new journal of this thread fail at the write of its header.
     static FAIL_NEXT_NEW: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The error of this call of a take-back, where a test asked it to fail, once.
+pub(super) fn retract_fails() -> std::io::Result<()> {
+    match RETRACT_FAILS_AT.with(Cell::get) {
+        None => Ok(()),
+        Some(0) => {
+            RETRACT_FAILS_AT.with(|at| at.set(None));
+            Err(std::io::Error::other("a take-back that fails for a test"))
+        }
+        Some(calls) => {
+            RETRACT_FAILS_AT.with(|at| at.set(Some(calls - 1)));
+            Ok(())
+        }
+    }
 }
 
 /// Whether a test asked the next append to fail, once.

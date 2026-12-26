@@ -201,6 +201,11 @@ pub(in crate::command) fn journaled_commands(
             unread(&"a sequence past what the ledger records");
             continue;
         }
+        let read = JournalPlace {
+            journal,
+            sequence: last,
+        };
+        scan.journals.insert(name.clone(), read);
         for frame in &reading.frames {
             if wanted.contains(&frame.command) {
                 scan.places.entry(frame.command).or_default().push((

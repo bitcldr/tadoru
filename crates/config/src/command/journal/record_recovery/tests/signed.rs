@@ -1,5 +1,6 @@
-//! The start over a zone that was served signed: no step of it changes a file of the journal of the
-//! zone, its rows in the ledger or a command that waits, whatever a crash left.
+//! The start over a zone that was served signed: no step of it changes its rows in the ledger, a
+//! command that waits, or a file of its journal, whatever a crash left. Only the proof of the
+//! journal takes a frame that was cut short.
 
 use super::*;
 use crate::command::journal::updates::tests::{ledger, thaw_not_appended, tree};
@@ -16,7 +17,7 @@ fn left(dir: &tempfile::TempDir) -> impl PartialEq + std::fmt::Debug + use<> {
 
 /// Append `part` of the octets of the journal of `dir` that come after its header, as a crash in
 /// the middle of an append leaves it.
-fn torn(dir: &tempfile::TempDir, part: usize) {
+pub(super) fn torn(dir: &tempfile::TempDir, part: usize) {
     let path = journal(dir);
     let mut bytes = std::fs::read(&path).unwrap();
     let mut header = Vec::new();
@@ -47,31 +48,22 @@ fn new_journal(dir: &tempfile::TempDir, manager: &ConfigManager) {
         .unwrap();
 }
 
-/// What a crash left of a zone stays as it is over two starts where the zone was served signed: a
-/// receipt with its place and no frame, a frame cut short, a new journal that did not take its
-/// place, the copy of a prune, and a thaw that its generation commits. The control: the start
-/// settles, cuts, moves, deletes and appends for a zone that was never signed.
-/// Breaks: each of `recover_records`, `replay_journals_with`, `finish_row_journals`,
-/// `remove_prune_copies` and `finish_thaws` with no look at the barred zones.
+/// What a crash left of a zone stays as it is over two starts where the zone was served signed: a new
+/// journal that did not take its place, the copy of a prune, and a thaw that its generation commits.
+/// Only a frame cut short goes, because the proof of the journal takes it. The control: the start settles, cuts, moves, deletes and appends for a
+/// zone that was never signed.
+/// Breaks: each of `finish_row_journals`, `remove_prune_copies` and `finish_thaws` with no look at the
+/// barred zones.
 #[test]
 fn a_start_changes_nothing_that_a_crash_left_of_a_signed_zone() {
-    for case in [
-        "a receipt",
-        "a torn frame",
-        "a new journal",
-        "a prune",
-        "a thaw",
-    ] {
+    for case in ["a torn frame", "a new journal", "a prune", "a thaw"] {
         for signed in [true, false] {
             let dir = match case {
                 "a thaw" => thaw_not_appended().0,
                 _ => {
                     let (dir, manager, _live) = two_zones();
                     let sent = submission("example-test", "k1", None, "op");
-                    if case == "a receipt" {
-                        CRASH_AFTER.with(|crash| crash.set(Some(LandStep::Row)));
-                    }
-                    assert_eq!(landed(&answer(&manager, &sent, 200)), case != "a receipt");
+                    assert!(landed(&answer(&manager, &sent, 200)));
                     if case == "a new journal" {
                         new_journal(&dir, &manager);
                     }
@@ -93,14 +85,15 @@ fn a_start_changes_nothing_that_a_crash_left_of_a_signed_zone() {
             let before = left(&dir);
             for start in [1, 2] {
                 drop(restarted_recovered(&dir));
-                assert_eq!(left(&dir) == before, signed, "{case}, start {start}");
+                let stays = signed && case != "a torn frame";
+                assert_eq!(left(&dir) == before, stays, "{case}, start {start}");
             }
         }
     }
 }
 
 /// A plain command of a signed zone that no journal holds changed nothing, so the start ends it as
-/// failed, as it does for any other zone. A change of records with a place and no frame waits.
+/// failed, as it does for any other zone.
 /// Break: the bar before the look for the places of the command.
 #[cfg(debug_assertions)]
 #[test]

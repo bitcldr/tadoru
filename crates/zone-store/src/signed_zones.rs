@@ -63,7 +63,9 @@ pub enum Which {
 }
 
 impl Which {
-    fn name(self) -> &'static str {
+    /// The name of its file.
+    #[must_use]
+    pub fn name(self) -> &'static str {
         match self {
             Self::Committed => COMMITTED,
             Self::Next => NEXT,

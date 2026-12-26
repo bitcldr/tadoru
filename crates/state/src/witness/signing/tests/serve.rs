@@ -89,6 +89,25 @@ fn each_check_of_a_version_refuses_the_whole_call() {
     }
 }
 
+/// The question before a serve gives the answer of the serve, and keeps nothing.
+/// Break: the question commits.
+#[test]
+fn the_question_before_a_serve_keeps_nothing() {
+    let (_dir, store) = store();
+    serve(&store, "a.test", 3, 7);
+    let asks = |versions: &[SignedServe]| store.would_serve(versions, &basis(&store, BEFORE), AT);
+    let good = [
+        version("a.test", Some(base(7)), 8),
+        version("b.test", None, 1),
+    ];
+    let before = dump(&store.lock());
+    asks(&good).unwrap();
+    let old = version("a.test", Some(base(6)), 8);
+    assert!(problem(asks(&[old])).contains("neither the base"));
+    assert_eq!(dump(&store.lock()), before);
+    serves(&store, &good).unwrap();
+}
+
 /// A held apex, an apex that a decision owes, and an apex with a cleanup that is left take no
 /// version.
 /// Breaks: the look at the hold, at the open decision, or at the cleanup alone, left out.

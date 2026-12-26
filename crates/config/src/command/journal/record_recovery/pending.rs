@@ -4,7 +4,7 @@
 use state::PlacedRecordChange;
 
 use super::after::{Recovering, Waits};
-use super::decide::{Decision, decide, not_in_journal, unknown};
+use super::decide::{Decision, NO_FRAME, decide, not_in_journal, unknown};
 use super::reading::{Reading, stop_reason};
 use super::rows::RecordsRecovered;
 use super::settle::StartSettled;
@@ -75,6 +75,35 @@ impl ConfigManager {
         }
     }
 
+    /// Let the one row of `rows`, of the barred zone `id`, wait for the replay of the start, where
+    /// the journal ends right before its place or holds its frame there. An earlier start can have
+    /// taken the short frame away and not settled the row, so no frame counts too. It writes nothing
+    /// to the ledger. `false` where the rows are of any other state.
+    pub(super) fn wait_for_the_proof(
+        &self,
+        id: &zone::ZoneId,
+        rows: &[&PlacedRecordChange],
+        reading: &Reading,
+        recovered: &mut RecordsRecovered,
+    ) -> bool {
+        let [row] = rows else {
+            return false;
+        };
+        let waits = match self.decision_of(row, reading) {
+            Decision::Candidate { current, checksum } => Waits::Candidate { current, checksum },
+            Decision::Torn => Waits::Torn,
+            Decision::Failed(NO_FRAME) => Waits::NoFrame,
+            _ => return false,
+        };
+        tracing::warn!(
+            command = row.command().as_str(),
+            zone = id.as_str(),
+            "a pending change of records of a signed zone waits for the replay of the start"
+        );
+        self.wait_for_the_replay(row, id, waits, recovered);
+        true
+    }
+
     /// What the journal of the zone, as `reading` holds it, decides of the pending row `row`.
     pub(super) fn decision_of(&self, row: &PlacedRecordChange, reading: &Reading) -> Decision {
         let holder_of = |place| {
@@ -136,7 +165,12 @@ impl crate::command::Locked<'_> {
             }
             Decision::Candidate { current, checksum } => {
                 tracing::warn!(%command, zone = %id, journal = hex(&current), "the journal holds the frame of a pending change of records, which the start settles after its replay");
-                return self.wait_for_the_replay(row, id, Waits::Candidate { checksum }, recovered);
+                return self.wait_for_the_replay(
+                    row,
+                    id,
+                    Waits::Candidate { current, checksum },
+                    recovered,
+                );
             }
             Decision::Torn => {
                 tracing::warn!(%command, zone = %id, "a torn frame is at the place of a pending change of records, which the start settles after its replay");

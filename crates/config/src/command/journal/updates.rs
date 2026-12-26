@@ -21,6 +21,8 @@ use super::hooks::updates::FILES_ALONE;
 use crate::command::ZonesHandle;
 use crate::command::applying::{Applying, Purpose};
 use crate::command::secondaries::Journalless;
+use crate::command::signing::guard::Bar;
+use crate::command::signing::published::Published;
 use crate::command::zone_files::{checkpoint, room};
 use crate::command::{Command, CommandError, ConfigManager, Payload, Run, summarize, witness};
 use replay::Step;
@@ -225,7 +227,7 @@ impl ConfigManager {
     ///
     /// The copy of a zone of `barred` stays, as each file of its journal does. A directory whose zone
     /// is in no set asks the generations which name the zone had.
-    fn remove_prune_copies(&self, barred: &BTreeMap<ZoneId, String>) {
+    fn remove_prune_copies(&self, barred: &BTreeMap<ZoneId, Bar>) {
         let bars = self.start_bars();
         let zones_dir = self.roots.state.path.join(crate::ZONES_DIR);
         let entries = match std::fs::read_dir(&zones_dir) {
@@ -573,6 +575,9 @@ pub(in crate::command) struct Scan {
     /// after its header, its sequence is past what the ledger holds, or it is a link to nothing.
     /// Or the judge of `journaled_commands` gave a reason: the journal is lost, for example.
     pub unread: std::collections::BTreeSet<String>,
+    /// The zones, by the name of their directory, whose journal the scan read whole, each with the
+    /// id of the journal and its last sequence.
+    pub journals: BTreeMap<String, JournalPlace>,
     /// Whether the directory of the zones could not be synced or listed whole, the kind of an entry
     /// in it could not be read, or the ledger could not list the zones of its journals where a
     /// command names no zone.
@@ -758,11 +763,15 @@ impl ConfigManager {
         // no zone, or whose zones the ledger cannot give, names every zone.
         let mut named = std::collections::BTreeSet::new();
         let mut every_zone = false;
+        // A change of records with no row can have its frame in any journal. One with a row costs
+        // the same look, and no more.
+        let mut lists_all = false;
         match self.control.unfinished() {
             Ok(unfinished) => {
                 for command in unfinished.iter().filter(|command| {
                     command.revision.is_none() && command.state == CommandState::Received
                 }) {
+                    lists_all |= command.id.as_str().starts_with("records:");
                     match self.control.zones_of(&command.id) {
                         Ok(zones) if !zones.is_empty() => named.extend(zones),
                         _ => every_zone = true,
@@ -773,7 +782,7 @@ impl ConfigManager {
         }
         expected.extend(named.iter().cloned());
         let mut ledger_unlisted = false;
-        if every_zone {
+        if every_zone || lists_all {
             match self.control.zones_with_journals() {
                 Ok(zones) => expected.extend(zones),
                 Err(error) => {
@@ -1807,9 +1816,13 @@ impl ConfigManager {
     fn replay_journals(
         &self,
         unserved: settings::Unserved,
-        barred: &BTreeMap<ZoneId, String>,
+        barred: &BTreeMap<ZoneId, Bar>,
     ) -> Result<(Snapshot, Replayed), CommandError> {
-        self.replay_journals_with(unserved, ReadFor::Start, barred)
+        let (snapshot, mut replayed) =
+            self.replay_journals_with(unserved, ReadFor::Start, barred)?;
+        let proofs = std::mem::take(&mut replayed.proofs);
+        replayed.sources = proof::sources(proofs, &snapshot.zones);
+        Ok((snapshot, replayed))
     }
 
     /// [`ConfigManager::replay_journals`] with the journals read by `reader`. The export of a
@@ -1823,14 +1836,15 @@ impl ConfigManager {
         self.replay_journals_with(unserved, reader, &BTreeMap::new())
     }
 
-    /// [`ConfigManager::replay_journals_as`], where the journal of each zone of `barred` is read
-    /// with no write whoever reads: a torn append and a header cut short stay for the build that
-    /// signs the zone, and the ledger takes no base of its file. Another stop holds such a zone.
+    /// [`ConfigManager::replay_journals_as`], where the start proves what it read of the journal of
+    /// each zone of `barred` ([`OneReplay::proven`]), and stops the zone where the disk does not
+    /// take it. The ledger takes no base of its file, and a header cut short stays in its place. A
+    /// zone that only the lost facts of the signing bar is read with no write at all.
     fn replay_journals_with(
         &self,
         unserved: settings::Unserved,
         reader: ReadFor,
-        barred: &BTreeMap<ZoneId, String>,
+        barred: &BTreeMap<ZoneId, Bar>,
     ) -> Result<(Snapshot, Replayed), CommandError> {
         let unserved = settings::live::reserved(self.live.as_deref(), unserved);
         let revision = unserved.revision;
@@ -1865,11 +1879,20 @@ impl ConfigManager {
             if reader == ReadFor::Start {
                 replayed.read.push(id.clone());
             }
-            let reader = match barred.contains_key(&id) {
-                true => ReadFor::Generation,
-                false => reader,
+            let reads = match (reader, barred.get(&id)) {
+                (ReadFor::Start, Some(bar)) if bar.proves => ReadFor::Proof,
+                (ReadFor::Start, Some(_)) => ReadFor::Generation,
+                _ => reader,
             };
-            match self.replay_one(&zones_dir, served, recorded, revision.value(), reader) {
+            let read = self
+                .replay_one(&zones_dir, served, recorded, revision.value(), reads)
+                .and_then(|mut one| {
+                    if reads == ReadFor::Proof {
+                        replayed.proofs.push((id.clone(), one.proven(self, &id)?));
+                    }
+                    Ok(one)
+                });
+            match read {
                 Ok(one) => {
                     // A journal that is gone, or one that a cut or a remake made and did not read
                     // what it replaced. A command of the command line reads the doubt
@@ -2684,11 +2707,11 @@ impl ZonesHandle<'_> {
             .map_err(CommandError::from)?;
         // The zones that no step below writes for, known before the first one.
         let barred = self.manager.barred_of(&unserved.zones);
-        for (id, reason) in &barred {
+        for (id, bar) in &barred {
             tracing::warn!(
                 zone = id.as_str(),
-                reason,
-                "the start leaves the journal of a zone as it is"
+                reason = bar.reason,
+                "the start changes no transaction of the journal of a zone"
             );
         }
         self.manager.remove_prune_copies(&barred);
@@ -2786,6 +2809,14 @@ impl ZonesHandle<'_> {
             .filter(|zone| zone.origin() == Origin::Operator && zone.stopped().is_none())
             .map(|zone| (zone.id().clone(), zone.policy().is_some()))
             .collect();
+        // The signed version of each zone with a signing policy, on the set that passed the checks.
+        // Its rows are written here, before the publish.
+        let signing = applying.locked().signing_start(
+            &mut snapshot,
+            &replayed,
+            UnixSeconds::new(self.manager.wall_now()),
+        )?;
+        replayed.stopped.extend(signing.stops.iter().cloned());
         // The seed and the mark of a first start, after the checks and before the publish, so no
         // zone serves before its row. A generation of the start that
         // published a zone waiting for its row is published away here.
@@ -2805,9 +2836,11 @@ impl ZonesHandle<'_> {
         // start. Both read the set with the copies in it.
         self.manager.log_spent_at_start(&snapshot.zones);
         self.manager.log_arc_at_start(&snapshot.zones);
+        let mut published = Published::default();
         if waited
             || !copies.is_empty()
             || gate.changes_the_publish()
+            || signing.changes_the_publish()
             || replayed.needs_publish(live, revision.value())
         {
             // Every list of differences starts empty at a start (`command/witness/lists.rs`).
@@ -2819,8 +2852,10 @@ impl ZonesHandle<'_> {
                 snapshot.zones = Arc::new(listed.zones);
                 emptied = listed.emptied;
             }
+            let zones = Arc::clone(&snapshot.zones);
             publish(snapshot)?;
             emptied.log(applying.locked());
+            published = Published::of(&replayed, &zones);
         }
         applying.locked().keep_start_copies(copies);
         applying.locked().settle_replayed(&replayed);
@@ -2828,8 +2863,12 @@ impl ZonesHandle<'_> {
         // against what this call published, with every head of a zone that owes held already.
         let stopped = applying
             .locked()
-            .settle_recovering(&replayed, revision.value());
+            .settle_recovering(&replayed, revision.value(), &published);
         replayed.stopped.extend(stopped);
+        // The commands whose change a signed zone serves now.
+        applying
+            .locked()
+            .end_commands(&published, UnixSeconds::new(self.manager.wall_now()));
         self.manager.record_raised(&replayed);
         self.manager.note_due_at_start(revision.value(), &operators);
         Ok(replayed)
@@ -2982,6 +3021,7 @@ impl ConfigManager {
         // The proof of a cut of a short frame after transaction `last`, which `Journal::cut`
         // synced, for the torn row of a change of records that the start settles.
         let torn = cut.map(|_| (journal_id, last));
+        let end = proof::End::of(reading);
         // A reading that writes nothing leaves the cut for the next start.
         let repair = (tail == Tail::Short && journal.is_none()).then_some("cuts a torn append");
         let raised = one.raised(current_row, reading);
@@ -2997,6 +3037,7 @@ impl ConfigManager {
             raised,
             gone: false,
             journal: Some(journal_id),
+            held: journal.map(|journal| (journal, end)),
         })
     }
 
@@ -4157,9 +4198,19 @@ pub struct Replayed {
     /// Each zone whose freeze state the reading found not certain, with why. Every reader finds
     /// it, and the start keeps it.
     pub(in crate::command) doubts: Vec<(ZoneId, witness::FreezeDoubt)>,
+    /// What the reading of each barred zone proved, until the set is known.
+    proofs: Vec<(ZoneId, proof::Proof)>,
+    /// The source of each barred zone that the replay of the start read. One that is not here
+    /// proves nothing.
+    sources: BTreeMap<ZoneId, Source>,
 }
 
 impl Replayed {
+    /// The source that the replay of the start proved for the barred zone `id`.
+    pub(in crate::command) fn source_of(&self, id: &ZoneId) -> &Source {
+        self.sources.get(id).unwrap_or(&Source::Unknown)
+    }
+
     /// The head that the replay of the start gives zone `id`, where it replayed the zone.
     pub(in crate::command) fn head_of(&self, id: &ZoneId) -> Option<Head> {
         self.heads
@@ -4181,66 +4232,15 @@ impl Replayed {
     }
 }
 
-/// A journal as `replay_one` reads it: the last sequence and what follows it, and the decoded
-/// reading, every record with the outline. The journal opened for its appends comes with them
-/// where the reader opened one.
-type Opened = ((u64, Tail), zone::journal::Decoded, Option<Journal>);
-
-/// The journal of zone `id` under `zones_dir` as `Journal::open_decoded` reads it, every record
-/// with the outline, for the replay of a generation. It opens the file for
-/// writing and each directory that the start syncs, as the start does, through held directories
-/// with no link followed and only where it is a regular file. It writes and syncs
-/// nothing. So it gives no failed write or sync of the start. Those are the cut of a torn append,
-/// a move aside, and the sync of a directory. No journal comes back.
-fn read_without_writes(
-    zones_dir: &std::path::Path,
-    id: &ZoneId,
-) -> Result<Opened, zone_store::journal::JournalFileError> {
-    let directory = zones_dir.join(id.as_str());
-    let path = &directory.join(FILE);
-    use zone_store::journal::JournalFileError;
-    // Opened for writing, as the start opens it, so a file that the start cannot append to fails
-    // here too, and so does a place that the start refuses. Nothing is written, and no directory
-    // is synced.
-    let (_, bytes) = zone_store::journal::open_held(zones_dir, id)?;
-    let state = match zones_dir.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => std::path::Path::new("."),
-    };
-    for opened in [directory.as_path(), zones_dir, state] {
-        held::open_directory(opened).map_err(|source| JournalFileError::Io {
-            path: opened.to_path_buf(),
-            doing: "open the directory",
-            source,
-        })?;
-    }
-    let decoded = zone::journal::decode(&bytes).map_err(|source| JournalFileError::Header {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let reading = decoded.outline();
-    if reading.header.zone != *id {
-        return Err(JournalFileError::OtherZone {
-            path: path.to_path_buf(),
-            expected: id.clone(),
-            found: reading.header.zone.clone(),
-        });
-    }
-    let tail = match reading.end {
-        zone::journal::End::Whole => Tail::None,
-        zone::journal::End::Short { .. } => Tail::Short,
-        zone::journal::End::Damaged { .. } => Tail::Damaged,
-    };
-    let last = reading.sequence();
-    Ok(((last, tail), decoded, None))
-}
-
 /// Who reads a journal through `ConfigManager::replay_one`. The start can cut a torn append and
 /// move a header cut short aside. The check of a generation runs while the server serves, and
 /// writes nothing: it answers as the start would after those writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::command) enum ReadFor {
     Start,
+    /// The start, for a zone that it can serve only signed. It cuts a torn append, which the proof
+    /// of the journal takes anyway. A header cut short stays, and the ledger takes no base.
+    Proof,
     Generation,
 }
 
@@ -4516,6 +4516,8 @@ pub(in crate::command) struct OneReplay {
     gone: bool,
     /// The id of the journal that the reading read whole, whose writer the ledger says.
     journal: Option<[u8; 16]>,
+    /// The journal that the start read and opened for its appends, with its last frame.
+    held: Option<(Journal, proof::End)>,
 }
 
 impl OneReplay {
@@ -4895,6 +4897,8 @@ mod testing {
 mod barrier;
 mod generation_replay;
 pub(in crate::command) mod held_set;
+mod proof;
+pub(in crate::command) use proof::{Absence, Frame, Source};
 mod replay;
 mod scan;
 #[cfg(test)]

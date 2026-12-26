@@ -9,13 +9,13 @@ use zone_store::journal::held::Unread;
 use zone::ZoneId;
 use zone::journal::{Header, Outline, Transaction};
 use zone_store::journal::chain::Chain;
-use zone_store::journal::held::Name;
+use zone_store::journal::held::{self, Name};
 use zone_store::journal::lost::{FileReading, Known, Lost, lost, lost_without_ledger};
-use zone_store::journal::{BasePair, Journal, Tail, base_pair};
+use zone_store::journal::{BasePair, FILE, Journal, Tail, base_pair};
 
 use super::{
-    AtFilesReason, Head, OneReplay, Opened, ReadFor, Stop, frame_in, frozen_of, history_of,
-    move_aside, read_without_writes, thaw_pending, unheld_by_file,
+    AtFilesReason, Head, OneReplay, ReadFor, Stop, frame_in, frozen_of, history_of, move_aside,
+    thaw_pending, unheld_by_file,
 };
 use crate::command::ConfigManager;
 use state::JournalPlace;
@@ -232,7 +232,7 @@ impl<'a> OneZone<'a> {
                     repair: Some("appends the thaw that its revision commits"),
                     ..OneReplay::default()
                 })),
-                ReadFor::Start => Err(Stop::thaw_not_appended()),
+                ReadFor::Start | ReadFor::Proof => Err(Stop::thaw_not_appended()),
             };
         }
         let short = bytes.as_deref().is_some_and(|bytes| {
@@ -373,7 +373,7 @@ impl<'a> OneZone<'a> {
                 }
                 return Ok(Some(OneReplay {
                     cut: (reader == ReadFor::Start).then_some("a header cut short, moved aside"),
-                    repair: (reader == ReadFor::Generation)
+                    repair: (reader != ReadFor::Start)
                         .then_some("moves aside a journal header cut short"),
                     at_files: (marks.is_some() || listed).then_some(AtFilesReason::JournalMissing),
                     gone: marks.is_some() || listed,
@@ -494,9 +494,11 @@ impl<'a> OneZone<'a> {
         // The start opens the journal for its appends. The check of a generation opens it as the
         // start does, and writes nothing.
         let opened = match reader {
-            ReadFor::Start => Journal::open_decoded(zones_dir, id).map(|(journal, decoded)| {
-                ((journal.sequence(), journal.tail()), decoded, Some(journal))
-            }),
+            ReadFor::Start | ReadFor::Proof => {
+                Journal::open_decoded(zones_dir, id).map(|(journal, decoded)| {
+                    ((journal.sequence(), journal.tail()), decoded, Some(journal))
+                })
+            }
             ReadFor::Generation => read_without_writes(zones_dir, id),
         };
         let ((last, tail), decoded, journal) = match opened {
@@ -518,7 +520,7 @@ impl<'a> OneZone<'a> {
                 }
                 return Ok(Step::Done(OneReplay {
                     cut: (reader == ReadFor::Start).then_some("a header cut short, moved aside"),
-                    repair: (reader == ReadFor::Generation)
+                    repair: (reader != ReadFor::Start)
                         .then_some("moves aside a journal header cut short"),
                     ..OneReplay::default()
                 }));
@@ -763,4 +765,58 @@ impl<'a> OneZone<'a> {
             (zone, head)
         })
     }
+}
+
+/// A journal as `replay_one` reads it: the last sequence and what follows it, and the decoded
+/// reading, every record with the outline. The journal opened for its appends comes with them
+/// where the reader opened one.
+pub(super) type Opened = ((u64, Tail), zone::journal::Decoded, Option<Journal>);
+
+/// The journal of zone `id` under `zones_dir` as `Journal::open_decoded` reads it, every record
+/// with the outline, for the replay of a generation. It opens the file for
+/// writing and each directory that the start syncs, as the start does, through held directories
+/// with no link followed and only where it is a regular file. It writes and syncs
+/// nothing. So it gives no failed write or sync of the start. Those are the cut of a torn append,
+/// a move aside, and the sync of a directory. No journal comes back.
+fn read_without_writes(
+    zones_dir: &std::path::Path,
+    id: &ZoneId,
+) -> Result<Opened, zone_store::journal::JournalFileError> {
+    let directory = zones_dir.join(id.as_str());
+    let path = &directory.join(FILE);
+    use zone_store::journal::JournalFileError;
+    // Opened for writing, as the start opens it, so a file that the start cannot append to fails
+    // here too, and so does a place that the start refuses. Nothing is written, and no directory
+    // is synced.
+    let (_, bytes) = zone_store::journal::open_held(zones_dir, id)?;
+    let state = match zones_dir.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    for opened in [directory.as_path(), zones_dir, state] {
+        held::open_directory(opened).map_err(|source| JournalFileError::Io {
+            path: opened.to_path_buf(),
+            doing: "open the directory",
+            source,
+        })?;
+    }
+    let decoded = zone::journal::decode(&bytes).map_err(|source| JournalFileError::Header {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let reading = decoded.outline();
+    if reading.header.zone != *id {
+        return Err(JournalFileError::OtherZone {
+            path: path.to_path_buf(),
+            expected: id.clone(),
+            found: reading.header.zone.clone(),
+        });
+    }
+    let tail = match reading.end {
+        zone::journal::End::Whole => Tail::None,
+        zone::journal::End::Short { .. } => Tail::Short,
+        zone::journal::End::Damaged { .. } => Tail::Damaged,
+    };
+    let last = reading.sequence();
+    Ok(((last, tail), decoded, None))
 }
