@@ -1044,7 +1044,8 @@ impl ConfigManager {
     /// the thaw is left alone. A journal that is not the one the marks name, that does not end in
     /// the freeze of the thaw, or past which the ledger knows a transaction, is left to the
     /// replay, which stops the zone for its reason. A torn frame after the freeze is the torn
-    /// append of the thaw, and is cut first. The journal of a zone of `bars` is left as it is.
+    /// append of the thaw, and is cut first. `bars` says which thaw is not of this step
+    /// ([`StartBars::leaves_thaw`]).
     pub(in crate::command) fn finish_thaws(
         &self,
         generation: &crate::generation::ConfigGeneration,
@@ -1055,7 +1056,7 @@ impl ConfigManager {
             let Ok(zone) = zone::ZoneId::new(&thaw.zone) else {
                 continue;
             };
-            if bars.of(&zone).is_some() {
+            if bars.leaves_thaw(&zone, generation.revision) {
                 continue;
             }
             match self.append_waiting_thaw(&zone, thaw, generation) {
@@ -1410,17 +1411,16 @@ impl ConfigManager {
         Ok(!unheld.is_empty() && unheld.iter().all(|(zone, _, _)| !self.journal_here(zone)))
     }
 
-    /// Refuse a change while a thaw waits for the start ([`ZonesHandle::waiting_thaw`]). No start
-    /// appends the thaw of a zone that the guard of the signed zones bars, so the refusal gives that
-    /// reason and asks for no restart.
+    /// Refuse a change while a thaw waits for the start ([`ZonesHandle::waiting_thaw`]). Where no
+    /// start appends it before the facts of the signing are known again, the refusal says so.
     pub(in crate::command) fn no_waiting_thaw(&self) -> Result<(), CommandError> {
         let Some((zone, why)) = self.zones().waiting_thaw()? else {
             return Ok(());
         };
-        let problem = match self.signing_bar(&zone) {
+        let problem = match self.thaw_bar(&zone) {
             Some(barred) => format!(
-                "a thaw of zone {zone} waits ({why}), and no start appends it: {barred}. No change \
-                 of the configuration comes before the thaw"
+                "a thaw of zone {zone} waits ({why}), and no start appends it while the facts of the \
+                 signing are lost: {barred}. No change of the configuration comes before the thaw"
             ),
             None => format!(
                 "a thaw of zone {zone} waits for the start to append it ({why}), so no change of the \

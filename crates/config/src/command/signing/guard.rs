@@ -25,7 +25,7 @@ use settings::Snapshot;
 use settings::error::ConfigError;
 pub(super) use settings::zones::SigningKind as Kind;
 use signer::KeyFileId;
-use state::{DecisionHead, WitnessRow};
+use state::{DecisionHead, DecisionKind, WitnessRow};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::{Origin, Zone, ZoneId, Zones};
 
@@ -696,6 +696,26 @@ impl ConfigManager {
         }
     }
 
+    /// Whether an open decision can move the pointer to `revision`: the store has one, or its rows do
+    /// not read.
+    fn can_be_decided(&self, revision: Revision) -> bool {
+        let moves_to = |decision: &DecisionHead| {
+            let DecisionKind::Generation { revision: to, .. } = decision.kind else {
+                return false;
+            };
+            decision.end.is_none() && to == revision.value()
+        };
+        let known = self.protected_if_known();
+        known.is_none_or(|protected| protected.decisions().iter().any(moves_to))
+    }
+
+    /// Why no start appends the thaw of the zone `id` that the running generation commits, or `None`
+    /// where the next one does ([`StartBars::leaves_thaw`]).
+    pub(in crate::command) fn thaw_bar(&self, id: &ZoneId) -> Option<String> {
+        let bar = self.bar_in_files(id).0?;
+        (!bar.proves).then_some(bar.reason)
+    }
+
     /// The refusal of a freeze, a thaw or a checkpoint of the zone `zone`, where the bar stands.
     ///
     /// # Errors
@@ -1040,14 +1060,24 @@ impl StartBars<'_> {
             tracing::warn!(
                 zone = id.as_str(),
                 reason = bar.reason,
-                "the start adds nothing to the journal of a zone, and it ends no change of it that a \
-                 journal can hold"
+                "the start adds nothing but a committed thaw to the journal of a zone, and it ends \
+                 no change of it that a journal can hold"
             );
         }
         if stays {
             self.known.borrow_mut().insert(id.clone(), bar.clone());
         }
         bar
+    }
+
+    /// Whether the thaw of the zone `id` that the running `revision` commits stays out of its journal
+    /// here. The walk of the start appends the one of an open decision, and moves the row with it. A
+    /// thaw that no decision names has only this start: it is a part of the running generation, and it
+    /// changes no answer of a zone that is stopped. Where only the lost facts of the signing bar the
+    /// zone, nothing says which of the two it is.
+    pub(in crate::command) fn leaves_thaw(&self, id: &ZoneId, revision: Revision) -> bool {
+        self.bar(id)
+            .is_some_and(|bar| !bar.proves || self.manager.can_be_decided(revision))
     }
 }
 

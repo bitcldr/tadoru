@@ -1911,6 +1911,11 @@ whose transaction could not be written stops the zone with `the thaw could not b
 next start appends it`, and the server takes no other change of the configuration until it is
 restarted.
 
+A start appends the thaw of a held zone too, and the zone stays held. Only while the facts of the
+signing are lost does the thaw wait, and each refusal then says `no start appends it while the facts
+of the signing are lost`. The log of the start names the key file that does not say its name.
+Correct that file, then start the server again.
+
 While the directory of a frozen zone is gone from the configuration root, every new zone directory
 there waits, and the log says `the directory of a frozen zone is gone and a new zone is there`, or
 `it is not clear which moved where` for more than one. A command that makes a zone meanwhile, such

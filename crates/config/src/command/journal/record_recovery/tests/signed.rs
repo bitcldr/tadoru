@@ -1,6 +1,7 @@
 //! The start over a zone that was served signed: no step of it changes its rows in the ledger, a
 //! command that waits, or a file of its journal, whatever a crash left. Only the proof of the
-//! journal takes a frame that was cut short.
+//! journal takes a frame that was cut short, and a thaw that the running generation commits and that
+//! no decision names goes in.
 
 use super::*;
 use crate::command::journal::updates::tests::{ledger, thaw_not_appended, tree};
@@ -50,10 +51,11 @@ fn new_journal(dir: &tempfile::TempDir, manager: &ConfigManager) {
 
 /// What a crash left of a zone stays as it is over two starts where the zone was served signed: a new
 /// journal that did not take its place, the copy of a prune, and a thaw that its generation commits.
-/// Only a frame cut short goes, because the proof of the journal takes it. The control: the start settles, cuts, moves, deletes and appends for a
-/// zone that was never signed.
-/// Breaks: each of `finish_row_journals`, `remove_prune_copies` and `finish_thaws` with no look at the
-/// barred zones.
+/// A frame cut short goes, because the proof of the journal takes it, and the thaw goes in, because no
+/// decision names it. The control: the start settles, cuts, moves, deletes and appends for a zone that
+/// was never signed.
+/// Breaks: each of `finish_row_journals` and `remove_prune_copies` with no look at the barred zones.
+/// The bar skips the thaw.
 #[test]
 fn a_start_changes_nothing_that_a_crash_left_of_a_signed_zone() {
     for case in ["a torn frame", "a new journal", "a prune", "a thaw"] {
@@ -85,7 +87,7 @@ fn a_start_changes_nothing_that_a_crash_left_of_a_signed_zone() {
             let before = left(&dir);
             for start in [1, 2] {
                 drop(restarted_recovered(&dir));
-                let stays = signed && case != "a torn frame";
+                let stays = signed && ["a new journal", "a prune"].contains(&case);
                 assert_eq!(left(&dir) == before, stays, "{case}, start {start}");
             }
         }
@@ -171,21 +173,69 @@ fn a_start_settles_no_row_of_a_zone_whose_file_does_not_read() {
     }
 }
 
+/// An ordinary thaw moved the pointer and its append failed, and then the facts of the signing are
+/// lost. While a key file does not say its name, nothing says what the zone is: the thaw waits, and
+/// each change of the configuration is refused with that reason. The start that knows the names holds
+/// the zone, and the thaw goes in: the frame is there, the hold stays, and another change is taken.
+/// The start after it changes nothing.
+/// Breaks: the bar skips the waiting thaw. The thaw goes in while the facts are lost.
+#[test]
+fn a_waiting_thaw_of_a_held_zone_goes_in() {
+    use crate::command::signing::guard::STOP_HELD;
+    use crate::command::signing::guard::tests::{at, word};
+    use crate::command::signing::lost::tests::{Keys, lose, start_with};
+    let frames = |dir: &tempfile::TempDir| {
+        let octets = std::fs::read(journal(dir)).unwrap();
+        let frames = zone::journal::outline(&octets).unwrap().frames;
+        frames.iter().map(|frame| frame.kind).collect::<Vec<_>>()
+    };
+    let (dir, _) = thaw_not_appended();
+    let waits = frames(&dir);
+    lose(&dir);
+    let (manager, _live) = start_with(&dir, 500, Keys::default().damaged("example-test"));
+    assert_eq!(frames(&dir), waits);
+    let change = |id: &str| crate::command::tests::command(id, note());
+    let refused = manager.submit(change("lost"), UnixSeconds::new(501));
+    let refused = refused.unwrap_err().to_string();
+    assert!(
+        refused.contains("while the facts of the signing are lost"),
+        "{refused}"
+    );
+    drop(manager);
+
+    let keys = || Keys::default().of("example-test", "example.test");
+    for start in [1, 2] {
+        let now = 600 + start;
+        let (manager, live) = start_with(&dir, now, keys());
+        let there = frames(&dir);
+        assert_eq!(there[..waits.len()], waits, "start {start}");
+        assert_eq!(
+            there[waits.len()..],
+            [zone::journal::Kind::Thaw],
+            "start {start}"
+        );
+        if start == 1 {
+            let taken = manager.submit(change("known"), UnixSeconds::new(now));
+            taken.unwrap();
+        }
+        assert_eq!(word(&at(&live, "example.test")), STOP_HELD, "start {start}");
+    }
+}
+
 /// A `zone.toml` that is damaged in each generation of a server that signs nothing keeps no waiting
 /// thaw from the start, so no thaw stands in the way of a rollback. The record of the running
 /// revision says that the zone is a primary, so the rollback lands and the server takes changes.
-/// At a name that was served signed, or that is held, the thaw waits, and the refusal says why,
-/// names no restart and writes nothing.
+/// At a name that was served signed, or that is held, the thaw goes in too, and the server takes changes
+/// again. The rollback writes nothing to the journal of the zone, and the name still answers nothing after
+/// the next start.
 /// Breaks: a bar with nothing protected. A hold that does not protect the name.
 #[test]
 fn a_damaged_file_leaves_the_way_out_of_an_unsigned_server() {
+    use crate::command::signing::guard::tests::{at, word};
+    use crate::command::signing::guard::{STOP_HELD, STOP_UNSIGNED};
+    use crate::command::signing::lost::tests::{Keys, start_with};
     let start = UnixSeconds::new(500);
-    let (served, held) = (
-        "was served signed",
-        "is held, because nothing says which key",
-    );
-    for cause in [None, Some(served), Some(held)] {
-        let signed = cause.is_some();
+    for stop in [None, Some(STOP_UNSIGNED), Some(STOP_HELD)] {
         let dir = thaw_not_appended().0;
         let manager = reopened(&dir);
         let running = manager.generations.current().unwrap().unwrap();
@@ -200,48 +250,32 @@ fn a_damaged_file_leaves_the_way_out_of_an_unsigned_server() {
             damage(&manager, revision);
         }
         drop(manager);
-        match cause {
+        match stop {
             None => {}
-            Some(cause) if cause == held => hold(&dir, "example.test"),
+            Some(STOP_HELD) => hold(&dir, "example.test"),
             Some(_) => serve_signed(&dir, "example.test"),
         }
         let recovered = reopened(&dir).recover(start).unwrap();
-        assert_eq!(recovered.thawed.is_empty(), signed, "{recovered:?}");
+        assert_eq!(recovered.thawed, [id()], "{recovered:?}");
         // The rollback goes to a generation that reads.
         let (file, octets) = good.pop().unwrap();
         for (file, octets) in good {
             std::fs::write(file, octets).unwrap();
         }
-        let before = left(&dir);
         let manager = reopened(&dir);
-        assert_eq!(manager.zones().waiting_thaw().unwrap().is_some(), signed);
+        assert_eq!(manager.zones().waiting_thaw().unwrap(), None);
         let back = crate::command::Payload::Rollback { to: first };
         let octets_before = std::fs::read(journal(&dir)).unwrap();
         let answer = manager.submit(crate::command::tests::command("back", back), start);
         assert_eq!(std::fs::read(journal(&dir)).unwrap(), octets_before);
         let now = manager.generations.current().unwrap().unwrap();
         drop(manager);
-        match cause {
-            None => assert_eq!(answer.unwrap().revision, now),
-            Some(cause) => {
-                let refused = answer.unwrap_err().to_string();
-                assert!(refused.contains(cause), "{refused}");
-                assert!(!refused.contains("Restart the server"), "{refused}");
-                // The refusal wrote nothing.
-                assert_eq!(now, running);
-                assert_eq!(left(&dir), before);
-            }
-        }
+        assert_eq!(answer.unwrap().revision, now);
         std::fs::write(file, octets).unwrap();
-        let (manager, _live, _replayed) = restarted_with(&dir, |_| {});
+        let (manager, live) = start_with(&dir, 600, Keys::default());
         let later = manager.submit(crate::command::tests::command("later", note()), start);
-        match signed {
-            false => drop(later.unwrap()),
-            true => {
-                let refused = later.unwrap_err().to_string();
-                assert!(refused.contains("no start appends it"), "{refused}");
-            }
-        }
+        later.unwrap();
+        assert_eq!(word(&at(&live, "example.test")), stop.unwrap_or("serves"));
     }
 }
 
