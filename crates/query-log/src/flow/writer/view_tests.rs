@@ -360,7 +360,9 @@ fn a_due_view_comes_between_flushes_that_fail() {
         writer.view.last = Some(writer.shared.clock.mono() + crate::flow::FLUSH_EVERY);
         writer.shared.views.built()
     });
-    run.step(crate::flow::FLUSH_EVERY);
+    // The row shows before the clock passes the flush: a flush with no row fails nowhere, and
+    // nothing steps the clock after it.
+    crate::flow::testing::step_shown(&run, crate::flow::FLUSH_EVERY);
     crate::flow::testing::until("twenty flushes", || seen.lock().unwrap().len() >= 20);
     run.flow().shared().before_sync.clear();
     let seen = seen.lock().unwrap().clone();
