@@ -1502,7 +1502,7 @@ tadoru config: ./data/config/zones/home-arpa, setting zones: zone home-arpa take
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `takes dynamic updates`                      | Run `tadoru zone freeze <zone-id>`, which writes the updates into `records.zone`. Edit the files, then run `tadoru zone thaw <zone-id>`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `five minutes after the last change`         | A zone without an update rule took a change through the API or an ACME challenge. The server writes it into `records.zone` five minutes after the last one. Edit the file after that, or freeze the zone first                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| `its journal does not read`, or `is stopped` | The server cannot read the journal of the zone, or it stops the zone, so it cannot say which changes the file lacks, and the zone takes no freeze. [A zone that answers SERVFAIL, or takes no update](#a-zone-that-answers-servfail-or-takes-no-update) has the way out, such as `tadoru zone journal cut` and `tadoru zone journal remake`. A stopped zone whose journal ends in a freeze names `tadoru zone journal cut` where the cut can work: with the server stopped, the cut at the freeze keeps it, and the next start finds the zone frozen, so `tadoru zone thaw` works again. Where the cut cannot work, such as over a journal header that the ledger does not match, the message says `known dead end` and names a backup. A frozen zone whose freeze frame is damaged, or whose journal is gone, is a known dead end in this release: restore it from a backup |
+| `its journal does not read`, or `is stopped` | The server cannot read the journal of the zone, or it stops the zone, so it cannot say which changes the file lacks, and the zone takes no freeze. [A zone that answers SERVFAIL, or takes no update](#a-zone-that-answers-servfail-or-takes-no-update) has the way out, such as `tadoru zone journal cut` and `tadoru zone journal remake`. A stopped zone whose journal ends in a freeze names `tadoru zone journal cut` where the cut can work: with the server stopped, the cut at the freeze keeps it, and the next start finds the zone frozen, so `tadoru zone thaw` works again. Where the cut cannot work, such as over a journal header that the ledger does not match, the message gives the steps of [A frozen zone whose journal has a damaged end](#a-frozen-zone-whose-journal-has-a-damaged-end). Where another cause stops the zone, the message says to clear that cause and to start the server again, and the journal stays. A frozen zone whose freeze frame is damaged, or whose journal is gone, is a known dead end in this release: restore it from a backup |
 
 A frozen zone takes no command that changes one of its files, whatever the file:
 
@@ -2284,7 +2284,7 @@ files with a serial that a secondary does not take. So the start stops such a zo
 
 | Cause         | Why                                                                                                    |
 | ------------- | ------------------------------------------------------------------------------------------------------ |
-| `unread`      | The journal does not read to its end. Cut or remake it first, with the server stopped                  |
+| `unread`      | The journal does not read to its end. Cut or remake it first, with the server stopped. If both refuse, [move the journal away](#a-frozen-zone-whose-journal-has-a-damaged-end) |
 | `gone`        | The journal is gone, and the ledger or the running revision knows that the zone had one                |
 | `cut`         | A cut made the journal, and it could not read what it dropped                                          |
 | `remake`      | A remake made the journal, and it could not read the journal that it replaced                          |
@@ -2326,6 +2326,56 @@ either flag, `--not-frozen` on a journal that ends in a freeze that stands, and 
 serial other than the head of the journal, on a gone journal, on a zone that serves its files, on
 a journal with updates past its files, and where no thaw from that serial can pass the serial
 witness. Each refusal names its way out.
+
+### A frozen zone whose journal has a damaged end
+
+The start stops a frozen zone whose journal has a damaged frame after the freeze. If you did not
+restore over it, `tadoru zone journal cut <zone-id>` cuts the journal back to the freeze, and
+`tadoru zone journal settle-freeze <zone-id> --frozen-at <serial>` states the freeze.
+
+After a restore over such a journal, the cut, the remake and the thaw all refuse it, because the
+restored files are not the files of that freeze. The restore, the reason of the stopped zone and
+the refusals give these steps with the ID of the zone. They give them only where the start stops the
+zone for its journal. If another cause stops the zone, or if a read failed once, the journal can be
+whole: clear that cause, and start the server again.
+
+1. Stop the server. If an old copy of the journal stands in its place and you have the current one,
+   put the current one back, and leave the other steps.
+2. Give the file `zones/<zone-id>/updates.jnl` in the state root another name:
+
+   ```bash
+   mv -n <state-root>/zones/home-arpa/updates.jnl <state-root>/zones/home-arpa/updates.jnl.aside
+   ```
+
+3. Finish or undo each edit of the files of the zone that waits, because the next start takes it in.
+   Then make an empty journal for the files:
+
+   ```bash
+   tadoru zone journal remake home-arpa
+   ```
+
+4. If the remake says that the freeze state of the zone is not certain, state that the zone is not
+   frozen:
+
+   ```bash
+   tadoru zone journal settle-freeze --not-frozen home-arpa
+   ```
+
+   If no restore ran over the zone and you still need the freeze, state it in place of that, with
+   the serial of the files:
+
+   ```bash
+   tadoru zone journal settle-freeze --frozen-at 7 home-arpa
+   ```
+
+5. Start the server.
+
+The zone then serves its files, with no freeze unless you stated one. If you need the freeze, run
+`tadoru zone freeze <zone-id>` again. Keep the renamed file until the zone has the records that you
+expect: its updates are not in the zone.
+
+The same steps are the way out where the journal does not match the ledger, so that the cut refuses
+it with no restore. The zone then serves its files as they are.
 
 ## Change times of records that are not known
 

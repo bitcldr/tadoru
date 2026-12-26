@@ -254,7 +254,7 @@ fn a_statement_after_a_cut_records_the_uid_of_the_process() {
         "{cut}"
     );
     assert!(
-        cut.contains("`tadoru zone journal settle-freeze home-arpa --not-frozen`"),
+        cut.contains("`tadoru zone journal settle-freeze --not-frozen home-arpa`"),
         "{cut}"
     );
 

@@ -512,11 +512,20 @@ fn the_walk_ends_at_a_journal_that_a_statement_binds() {
 
 /// The reason of each doubt names the command with its flags: `--not-frozen` for each, and
 /// `--frozen-at <serial>` for a journal that does not read and for a replaced one, not for a gone
-/// journal, which no freeze can be stated for. Break: the reasons without the flags.
+/// journal, which no freeze can be stated for. Each command takes an ID with a dash in front. Break: the
+/// reasons without the flags.
 #[test]
 fn the_reason_of_each_doubt_names_the_command_with_its_flags() {
+    let dashed = super::super::journal_aside(&zone::ZoneId::new("-x").unwrap());
+    for command in [
+        "remake -- -x`",
+        "settle-freeze --not-frozen -- -x`",
+        "settle-freeze --frozen-at <serial> -- -x`",
+    ] {
+        assert!(dashed.contains(command), "{dashed}");
+    }
     let id = super::waits::example();
-    let command = "tadoru zone journal settle-freeze example-test";
+    let command = "tadoru zone journal settle-freeze";
     for (doubt, frozen_at) in [
         (FreezeDoubt::Unread, true),
         (FreezeDoubt::Gone, false),
@@ -530,11 +539,11 @@ fn the_reason_of_each_doubt_names_the_command_with_its_flags() {
     ] {
         let reason = doubt.reason(&id);
         assert!(
-            reason.contains(&format!("`{command} --not-frozen`")),
+            reason.contains(&format!("`{command} --not-frozen example-test`")),
             "{reason}"
         );
         assert_eq!(
-            reason.contains(&format!("`{command} --frozen-at <serial>`")),
+            reason.contains(&format!("`{command} --frozen-at <serial> example-test`")),
             frozen_at,
             "{reason}"
         );

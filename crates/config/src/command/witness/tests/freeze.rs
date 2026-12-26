@@ -91,7 +91,7 @@ fn a_journal_that_is_gone_stops_its_zone_freeze_uncertain() {
                     );
                     assert!(
                         stop.contains(
-                            "tadoru zone journal settle-freeze example-test --not-frozen"
+                            "tadoru zone journal settle-freeze --not-frozen example-test"
                         )
                     );
                     assert_eq!(manager.witness_wait_of(&super::waits::example()), None);
@@ -256,7 +256,7 @@ fn a_generation_keeps_the_stop_of_an_uncertain_freeze() {
         .to_string();
     assert!(
         refused.contains("is not deleted while its freeze state is not certain")
-            && refused.contains("settle-freeze example-test"),
+            && refused.contains("settle-freeze --not-frozen example-test"),
         "{refused}"
     );
     assert!(uncertain(&live));
@@ -1154,7 +1154,7 @@ fn a_zone_made_again_turned_off_keeps_its_doubt_once_it_is_on() {
             .to_string();
         assert!(
             refused.contains("while its freeze state is not certain")
-                && refused.contains("settle-freeze example-test"),
+                && refused.contains("settle-freeze --not-frozen example-test"),
             "{refused}"
         );
         drop(manager);

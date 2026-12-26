@@ -195,11 +195,16 @@ impl ConfigManager {
         at: Option<u64>,
         reader: ReadFor,
     ) -> Result<Cut, JournalCommandError> {
-        let refused = |problem: String| {
-            Err(JournalCommandError::Refused(format!(
-                "{problem}. `tadoru zone journal remake {id}` makes the journal again"
-            )))
+        // The remake refuses a journal that ends in a freeze.
+        let way = match self.standing_freeze(id, read.bytes.as_deref())? {
+            Some(_) => self.out_of_place(id, read),
+            None => format!(
+                "`{}` makes the journal again",
+                crate::command::witness::PrintedCommand::Remake { zone: id }
+            ),
         };
+        let refused =
+            |problem: String| Err(JournalCommandError::Refused(format!("{problem}. {way}")));
         let Some((chain, journals)) = &read.anchored else {
             return refused(format!(
                 "zone {id} has no anchor, so nothing says which frames its files hold"
@@ -227,7 +232,8 @@ impl ConfigManager {
                 });
                 return Err(JournalCommandError::Refused(format!(
                     "zone {id} has an anchor, and the start does not stop it for its \
-                     journal{reason}"
+                     journal{reason}. The journal stays in its place. If another cause stops the \
+                     zone, clear that one, and start the server again"
                 )));
             }
             Err(
@@ -475,6 +481,38 @@ impl ConfigManager {
             digest,
             freeze_read: crate::command::witness::read_of(whole, certain, kept),
         })
+    }
+}
+
+impl ConfigManager {
+    /// Whether the cut of zone `id`, read as `read` with no write, passes every check and keeps
+    /// `freeze`, the freeze in which its journal ends. The error is the refusal of the cut, which
+    /// names the move of the journal only where the journal itself is the cause.
+    pub(in crate::command) fn cut_at_freeze(
+        &self,
+        id: &zone::ZoneId,
+        read: &Read,
+        freeze: u64,
+    ) -> Result<(), String> {
+        match self.cut_of(id, read, None, ReadFor::Generation) {
+            Ok(cut) if cut.at() == freeze => Ok(()),
+            Ok(cut) => Err(format!("it cuts at transaction {}", cut.at())),
+            Err(refused) => Err(refused.to_string()),
+        }
+    }
+
+    /// The way out of zone `id`, read as `read`, whose journal ends in a freeze that no journal
+    /// command takes: the move of that journal, only where the start stops the zone for it. A whole
+    /// freeze stays, whatever else stops the zone.
+    pub(in crate::command) fn out_of_place(&self, id: &zone::ZoneId, read: &Read) -> String {
+        use crate::command::journal::updates::Stop;
+        match self.read_of_generation(read) {
+            Err(Stop::Journal(_)) => crate::command::witness::journal_aside(id),
+            Ok(_) | Err(Stop::Unread(_) | Stop::Failed(_) | Stop::Differs(_)) => format!(
+                "The start does not stop zone {id} for damage of its journal, so the journal stays \
+                 in its place. Clear the cause of the stop, and start the server again"
+            ),
+        }
     }
 }
 

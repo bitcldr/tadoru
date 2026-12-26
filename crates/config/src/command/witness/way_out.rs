@@ -76,13 +76,6 @@ impl Display for PrintedCommand<'_> {
             Some(rest) => quoted(&format!("\\045{rest}")),
             None => quoted(apex),
         };
-        let id = |zone: &ZoneId| {
-            let dash = match zone.as_str().starts_with('-') {
-                true => "-- ",
-                false => "",
-            };
-            format!("{dash}{}", quoted(zone.as_str()))
-        };
         match self {
             Self::Raise {
                 apex,
@@ -99,9 +92,11 @@ impl Display for PrintedCommand<'_> {
             Self::Reset { apex } => write!(out, "tadoru zone witness reset {}", name(apex)),
             Self::Thaw { zone, bump } => {
                 let bump = if *bump { " --serial-bump" } else { "" };
-                write!(out, "tadoru zone thaw{bump} {}", id(zone))
+                write!(out, "tadoru zone thaw{bump} {}", zone_argument(zone))
             }
-            Self::Remake { zone } => write!(out, "tadoru zone journal remake {}", id(zone)),
+            Self::Remake { zone } => {
+                write!(out, "tadoru zone journal remake {}", zone_argument(zone))
+            }
             Self::Import => out.write_str("tadoru zone signing import"),
             Self::Serve { apex } => {
                 write!(out, "tadoru zone signing override {} --serve", name(apex))
@@ -112,6 +107,35 @@ impl Display for PrintedCommand<'_> {
             Self::Move { from, to } => write!(out, "mv -n -- {} {}", quoted(from), quoted(to)),
         }
     }
+}
+
+/// The ID of `zone` as the last argument of a command, after its flags.
+pub(in crate::command) fn zone_argument(zone: &ZoneId) -> String {
+    // The command line takes an argument with a dash in front for an option.
+    let dash = match zone.as_str().starts_with('-') {
+        true => "-- ",
+        false => "",
+    };
+    format!("{dash}{}", quoted(zone.as_str()))
+}
+
+/// The way out of a stopped zone whose journal ends in a freeze that no cut keeps, as after a
+/// restore over it. The cut, the remake and the thaw all refuse that journal, so it has to leave its
+/// place first. The freeze goes with it, so an edit of the files that waited for the thaw is taken in
+/// at the next start. The renamed file can hold the only copy of updates. Whole sentences, with no
+/// full stop after the last one.
+pub fn journal_aside(id: &ZoneId) -> String {
+    let zone = zone_argument(id);
+    format!(
+        "With the server stopped, give `zones/{id}/updates.jnl` in the state root another name, \
+         and keep that file, because it can hold updates that no other file holds. Finish or undo \
+         each edit of the files of the zone that waits, because the next start takes it in. Run \
+         `{}`. If it says that the freeze state is not certain, run `tadoru zone journal \
+         settle-freeze --not-frozen {zone}`. If no restore ran over the zone and you still need the \
+         freeze, run `tadoru zone journal settle-freeze --frozen-at <serial> {zone}` in its place, \
+         with the serial of the files. Then start the server, which serves the files of the zone",
+        PrintedCommand::Remake { zone: id },
+    )
 }
 
 /// `text` as one argument for a shell, which takes it as it is.

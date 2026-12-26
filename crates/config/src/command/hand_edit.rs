@@ -14,7 +14,6 @@ use super::stub_trace::{made_again, stub_with_journal};
 use super::zone_files::freeze::Held;
 use super::{CommandError, ConfigManager, Payload};
 use crate::command::applying::Purpose;
-use crate::command::journal::updates::ReadFor;
 use crate::generation::{ConfigGeneration, FileSet};
 use settings::error::ConfigError;
 use tadoru_core::Revision;
@@ -1021,14 +1020,14 @@ impl crate::command::Locked<'_> {
                 FreezeCut::Keeps => format!(
                     "zone {id} is stopped ({reason}) and its journal ends in a freeze, so it takes \
                      no hand edit. With the server stopped, cut the journal back to the freeze with \
-                     tadoru zone journal cut {id}: the next start finds the zone frozen, and its \
-                     thaw takes the edit"
+                     tadoru zone journal cut {}: the next start finds the zone frozen, and its \
+                     thaw takes the edit",
+                    super::witness::zone_argument(id)
                 ),
-                FreezeCut::Refused => format!(
+                FreezeCut::Refused(why) => format!(
                     "zone {id} is stopped ({reason}) and its journal ends in a freeze, so it takes \
-                     no hand edit. No journal command keeps that freeze: a remake would drop it, \
-                     and a cut at the freeze does not pass its checks. That is a known dead end, \
-                     and restoring from a backup is the way out"
+                     no hand edit. A remake would drop that freeze, and the cut back to it \
+                     refuses: {why}"
                 ),
                 // The stop of the start for the place gives its words already.
                 FreezeCut::Unread(place) if reason.contains(place.as_str()) => {
@@ -1110,12 +1109,13 @@ impl ConfigManager {
         let Ok(Some(frozen)) = self.standing_freeze(id, bytes.as_deref()) else {
             return FreezeCut::NoFreeze;
         };
-        let Ok(read) = self.read_journal_command(id, Work::Cut) else {
-            return FreezeCut::Refused;
-        };
-        match self.cut_of(id, &read, None, ReadFor::Generation) {
-            Ok(cut) if cut.at() == frozen.sequence => FreezeCut::Keeps,
-            _ => FreezeCut::Refused,
+        let cut = self
+            .read_journal_command(id, Work::Cut)
+            .map_err(|refused| refused.to_string())
+            .and_then(|read| self.cut_at_freeze(id, &read, frozen.sequence));
+        match cut {
+            Ok(()) => FreezeCut::Keeps,
+            Err(why) => FreezeCut::Refused(why),
         }
     }
 
@@ -1202,8 +1202,8 @@ enum FreezeCut {
     NoFreeze,
     /// The cut at the freeze passes every check, and keeps it.
     Keeps,
-    /// The journal ends in a freeze, and a cut at it does not pass its checks.
-    Refused,
+    /// The journal ends in a freeze, and the cut at it refuses in these words, with their way out.
+    Refused(String),
     /// The journal stands at a place that is not read, in these words with their way out, so
     /// nothing says whether it ends in a freeze.
     Unread(String),

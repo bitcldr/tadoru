@@ -120,7 +120,7 @@ pub use command::copies::{
 pub use command::key_file_for_tests;
 pub use command::{
     Archived, HeldFacts, HeldRow, HeldSlot, HeldZone, PrintedCommand, RestoreKeys, hold_steps,
-    key_file_reads,
+    journal_aside, key_file_reads,
 };
 pub use command::{
     DryCopies, FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoredRow, RunningKind,

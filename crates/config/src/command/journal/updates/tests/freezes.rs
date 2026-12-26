@@ -423,7 +423,8 @@ fn a_freeze_cached_by_the_reconcile_goes_where_the_start_stops_the_zone() {
 }
 
 /// A zone whose journal ends in a freeze, and that the rules of the set stop at the start, is
-/// not kept frozen: the start keeps no freeze of a zone that it stops.
+/// not kept frozen: the start keeps no freeze of a zone that it stops. Its journal is whole, so no
+/// refusal gives the steps that move it away. Break: the move for each refusal of the cut.
 #[cfg(debug_assertions)]
 #[test]
 fn a_frozen_zone_that_the_start_stops_is_not_kept_frozen() {
@@ -476,6 +477,31 @@ fn a_frozen_zone_that_the_start_stops_is_not_kept_frozen() {
     assert_eq!(replayed.frozen, [(example_test(), freeze_at(serial))]);
     assert!(manager.frozen.lock().unwrap().is_empty());
     assert_eq!(example_served(&live).frozen(), None);
+
+    let edit = crate::command::tests::replace(
+        "zones/example-test/records.zone",
+        &format!("{ZONE_RECORDS}host IN A 192.0.2.89\n"),
+    );
+    // The check of a hand edit is off on this thread alone.
+    let refused = std::thread::scope(|scope| {
+        let edit = scope.spawn(|| refused_edit(&manager, "whole", edit));
+        edit.join().unwrap()
+    });
+    assert!(refused.contains("ends in a freeze"), "{refused}");
+    drop(manager);
+    let manager = stopped(&dir);
+    let cut = manager.stopped().decide_cut(&example_test(), None);
+    let remake = manager.stopped().decide_remake(&example_test());
+    for text in [
+        refused,
+        cut.map(drop).unwrap_err().to_string(),
+        remake.map(drop).unwrap_err().to_string(),
+    ] {
+        assert!(
+            text.contains("start the server again") && !text.contains("another name"),
+            "{text}"
+        );
+    }
 }
 
 /// A frozen zone takes no checkpoint from a trigger: the start notes it not, though it is past
@@ -600,11 +626,12 @@ fn a_pass_does_not_wait_on_a_pipe_for_the_zone_toml_of_a_frozen_zone() {
 
 /// A zone stopped for a damaged tail after its freeze, whose journal header holds a base
 /// checksum that the ledger does not keep, takes no cut at the freeze: the ledger refuses it.
-/// So the refusal of its hand edit names the dead end and the backup, and no journal command. A
-/// base moved past the freeze leaves no freeze that reads, which is the dead end that the
-/// message of a stopped zone with no freeze names.
+/// So the refusal of its hand edit and that of the cut move the journal away, and neither names a
+/// command that refuses. A base moved past the freeze leaves no freeze that reads, which is the dead
+/// end that the message of a stopped zone with no freeze names. Break: the remake alone after the
+/// refusal of the cut.
 #[test]
-fn a_stopped_frozen_zone_whose_base_checksum_moved_names_only_a_backup() {
+fn a_stopped_frozen_zone_whose_base_checksum_moved_moves_its_journal_away() {
     let (dir, manager, _live, frozen) = frozen_serving();
     drop(manager);
     let bytes = std::fs::read(journal(&dir)).unwrap();
@@ -622,10 +649,9 @@ fn a_stopped_frozen_zone_whose_base_checksum_moved_names_only_a_backup() {
         &format!("{ZONE_RECORDS}host IN A 192.0.2.89\n"),
     );
     let text = refused_edit(&manager, "moved-checksum", edit);
+    let aside = crate::command::witness::journal_aside(&example_test());
     assert!(
-        text.contains("known dead end")
-            && text.contains("backup")
-            && !text.contains("tadoru zone journal"),
+        text.contains(&aside) && !text.contains("tadoru zone journal cut"),
         "{text}"
     );
     drop(manager);
@@ -635,6 +661,7 @@ fn a_stopped_frozen_zone_whose_base_checksum_moved_names_only_a_backup() {
         .map(drop)
         .expect_err("the cut that the message does not name is refused");
     assert!(cut.to_string().contains("the ledger keeps base"), "{cut}");
+    assert!(cut.to_string().ends_with(&aside), "{cut}");
 }
 
 /// A frozen zone whose freeze frame is damaged reads as no freeze, so no journal command keeps

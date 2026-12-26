@@ -120,8 +120,8 @@ fn a_cut_or_a_remake_that_records_unread_names_settle_freeze() {
         format!(
             "the freeze state of zone example-test is not certain after this {made}, so the next \
              start stops the zone with freeze-uncertain. Before that start, state it with `tadoru \
-             zone journal settle-freeze example-test --not-frozen`, or with `tadoru zone journal \
-             settle-freeze example-test --frozen-at <serial>` and the serial at the head of its \
+             zone journal settle-freeze --not-frozen example-test`, or with `tadoru zone journal \
+             settle-freeze --frozen-at <serial> example-test` and the serial at the head of its \
              journal where the zone was frozen"
         )
     };

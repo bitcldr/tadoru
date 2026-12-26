@@ -53,12 +53,13 @@ pub(in crate::command) fn unread_line(
     match read {
         state::FreezeRead::Read | state::FreezeRead::Held => None,
         state::FreezeRead::Unread => {
-            let command = format!("tadoru zone journal settle-freeze {id}");
+            let command = "tadoru zone journal settle-freeze";
+            let zone = crate::command::witness::zone_argument(id);
             Some(format!(
                 "the freeze state of zone {id} is not certain after this {made}, so the next \
                  start stops the zone with {}. Before that start, state it with `{command} \
-                 --not-frozen`, or with `{command} --frozen-at <serial>` and the serial at the \
-                 head of its journal where the zone was frozen",
+                 --not-frozen {zone}`, or with `{command} --frozen-at <serial> {zone}` and the \
+                 serial at the head of its journal where the zone was frozen",
                 crate::command::witness::STOP_FREEZE_UNCERTAIN
             ))
         }
@@ -456,6 +457,7 @@ impl ConfigManager {
         // whose whole frames end in the freeze, cut at the freeze (`decide_cut`), which keeps it.
         // Every other journal command over a freeze that stands is refused here, as before.
         if let Some(frozen) = self.standing_freeze(id, read.bytes.as_deref())? {
+            let aside = || self.out_of_place(id, read);
             let current = read.anchored.as_ref().map(|(chain, _)| chain.current());
             let file = read
                 .bytes
@@ -463,6 +465,15 @@ impl ConfigManager {
                 .and_then(|bytes| Header::read(bytes).ok())
                 .map(|(header, _)| header.id.octets());
             let cut_keeps = current.is_some() && file == current;
+            // An anchor whose journal is another one: the file here can be an old copy.
+            let wrong = match current {
+                Some(current) if !cut_keeps => format!(
+                    "This file is not the current journal of the zone, which is journal {}. If you \
+                     have it, put that file back first. If it is lost: ",
+                    hex(&current)
+                ),
+                _ => String::new(),
+            };
             match work {
                 // A statement decides on a freeze that stands itself.
                 Work::Statement => {}
@@ -470,23 +481,37 @@ impl ConfigManager {
                 Work::Cut => {
                     return refused(format!(
                         "the journal of zone {id} ends in the freeze at serial {}, and a cut \
-                         would drop it. Thaw the zone first",
-                        frozen.serial
+                         would drop it. Thaw the zone first. If the start stops it, no thaw takes \
+                         it. {wrong}{}",
+                        frozen.serial,
+                        aside()
                     ));
                 }
                 Work::Remake if cut_keeps => {
+                    let way = match self.cut_at_freeze(id, read, frozen.sequence) {
+                        Ok(()) => format!(
+                            ", or, where the start stops it, cut the journal back to the freeze with \
+                             tadoru zone journal cut {}",
+                            crate::command::witness::zone_argument(id)
+                        ),
+                        Err(why) => format!(
+                            ". If the start stops it, no thaw takes it, and the cut back to the \
+                             freeze refuses: {why}"
+                        ),
+                    };
                     return refused(format!(
                         "the journal of zone {id} ends in the freeze at serial {}, and a remake \
-                         would drop it. Thaw the zone first, or, where the start stops it, cut the \
-                         journal back to the freeze with tadoru zone journal cut {id}",
+                         would drop it. Thaw the zone first{way}",
                         frozen.serial
                     ));
                 }
                 Work::Remake => {
                     return refused(format!(
                         "the journal of zone {id} ends in the freeze at serial {}, and a remake \
-                         would drop it. Thaw the zone first",
-                        frozen.serial
+                         would drop it. Thaw the zone first. If the start stops it, no thaw takes \
+                         it. {wrong}{}",
+                        frozen.serial,
+                        aside()
                     ));
                 }
             }

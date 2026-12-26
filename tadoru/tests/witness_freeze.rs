@@ -98,7 +98,7 @@ fn a_remake_over_a_damaged_journal_stops_its_zone_until_a_statement() {
             continue;
         }
         assert!(
-            said(&remade).contains("`tadoru zone journal settle-freeze lab-test --not-frozen`"),
+            said(&remade).contains("`tadoru zone journal settle-freeze --not-frozen lab-test`"),
             "{}",
             said(&remade)
         );

@@ -1416,7 +1416,7 @@ cannot say whether the zone was frozen. It prints a last line that says so, and 
 the zone as `freeze-uncertain` until you state it:
 
 ```text
-the freeze state of zone home-arpa is not certain after this cut, so the next start stops the zone with freeze-uncertain. Before that start, state it with `tadoru zone journal settle-freeze home-arpa --not-frozen`, or with `tadoru zone journal settle-freeze home-arpa --frozen-at <serial>` and the serial at the head of its journal where the zone was frozen
+the freeze state of zone home-arpa is not certain after this cut, so the next start stops the zone with freeze-uncertain. Before that start, state it with `tadoru zone journal settle-freeze --not-frozen home-arpa`, or with `tadoru zone journal settle-freeze --frozen-at <serial> home-arpa` and the serial at the head of its journal where the zone was frozen
 ```
 
 `zone journal settle-freeze` states whether a zone that the server stops as `freeze-uncertain` was

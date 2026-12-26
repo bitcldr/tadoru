@@ -515,7 +515,9 @@ fn damaged(zone: &zone::ZoneId, serial: Serial, restored: Holds) -> String {
     match restored {
         Holds::Primary => format!(
             "warning: the journal of zone {zone} ends in the freeze at serial {serial} before a \
-             damaged frame, so the start stops the zone. The restore goes on"
+             damaged frame, so the start stops the zone. The restore goes on. After it, no journal \
+             command and no thaw takes that journal. {}",
+            config::journal_aside(zone)
         ),
         Holds::Stub => format!(
             "warning: the journal of zone {zone} ends in the freeze at serial {serial} before a \

@@ -1936,9 +1936,7 @@ impl ConfigManager {
                     // A thaw of the running generation that the start could not append holds the
                     // freeze state of the zone, thawed, so that stop alone is no doubt.
                     if !stop.is_thaw_not_appended() {
-                        replayed
-                            .doubts
-                            .push((id.clone(), witness::FreezeDoubt::Unread));
+                        replayed.doubts.push((id.clone(), stop.doubt()));
                     }
                     replayed.stopped.push((id, reason));
                 }
@@ -2173,7 +2171,7 @@ impl crate::command::Locked<'_> {
                     Ok(one) => {
                         self.doubt_of_reading(id, one.gone, one.journal, ReadFor::Generation)
                     }
-                    Err(_) => Some(witness::FreezeDoubt::Unread),
+                    Err(stop) => Some(stop.doubt()),
                 };
                 out.fresh.push((id.clone(), doubt));
             }
@@ -4287,6 +4285,15 @@ impl Stop {
     /// freeze state of the zone, thawed.
     fn is_thaw_not_appended(&self) -> bool {
         matches!(self, Self::Journal(reason) if reason == THAW_NOT_APPENDED)
+    }
+
+    /// The doubt of the freeze state of the zone that this stop leaves: a read or a write that
+    /// failed says nothing of the journal, so its way out touches no journal.
+    fn doubt(&self) -> witness::FreezeDoubt {
+        match self {
+            Self::Failed(_) | Self::Unread(_) => witness::FreezeDoubt::Failed,
+            Self::Journal(_) | Self::Differs(_) => witness::FreezeDoubt::Unread,
+        }
     }
 
     /// The words of a refusal of a checkpoint, a freeze or a thaw that this stop is in the way of,

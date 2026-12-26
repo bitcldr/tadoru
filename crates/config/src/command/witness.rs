@@ -76,7 +76,8 @@ pub use restore_keys::{
 };
 pub use serial_move::MoveOutcome;
 pub(super) use thaw::{ThawCause, ThawJudged};
-pub use way_out::{HeldRow, PrintedCommand};
+pub(super) use way_out::zone_argument;
+pub use way_out::{HeldRow, PrintedCommand, journal_aside};
 pub(super) use writer::{Written, log_moved};
 
 /// The reason of a stop for a row past the bound.

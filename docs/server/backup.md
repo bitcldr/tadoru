@@ -997,9 +997,11 @@ A frozen journal inside the reach of a thaw gives a warning, and the restore goe
 says whether the restored revision holds the zone of the journal.
 
 - If it holds the zone as a primary zone, the start after the restore reads the journal. A damaged
-  journal stops the zone. A whole one serves the zone frozen where the restored
-  [ledger](glossary.md#ledger) holds the history of that journal, as in an archive taken after the
-  freeze. Else the start stops the zone until `tadoru zone journal settle-freeze` states its freeze.
+  journal stops the zone, and the warning gives the [steps that bring it
+  back](troubleshooting.md#a-frozen-zone-whose-journal-has-a-damaged-end). A whole one serves the
+  zone frozen where the restored [ledger](glossary.md#ledger) holds the history of that journal, as
+  in an archive taken after the freeze. Else the start stops the zone until `tadoru zone journal
+  settle-freeze` states its freeze.
 - If it holds the zone as a stub zone, the start serves the stub, which reads no journal. The
   journal stays, for a primary zone made at that id.
 - If it does not hold the zone, the journal stays, for a zone made again at that id.

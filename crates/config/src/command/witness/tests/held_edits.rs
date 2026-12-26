@@ -16,13 +16,13 @@ use tadoru_core::UnixSeconds;
 const EDITED: &str = "192.0.2.80";
 
 /// `lab-test`, the static zone of [`seeded_pair`].
-fn lab() -> zone::ZoneId {
+pub(super) fn lab() -> zone::ZoneId {
     zone::ZoneId::new("lab-test").unwrap()
 }
 
 /// Edit `records.zone` of `lab.test` in the configuration root of `dir` with the server stopped:
 /// one record more, and the serial kept.
-fn edit_lab(dir: &tempfile::TempDir) {
+pub(super) fn edit_lab(dir: &tempfile::TempDir) {
     let path = roots_of(dir)
         .config
         .path
@@ -52,7 +52,7 @@ fn edit_waits(dir: &tempfile::TempDir) -> bool {
 }
 
 /// The journal of `lab.test` in `dir`.
-fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
+pub(super) fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
     state_root(dir)
         .join(crate::ZONES_DIR)
         .join("lab-test")
@@ -60,7 +60,7 @@ fn lab_journal(dir: &tempfile::TempDir) -> std::path::PathBuf {
 }
 
 /// Freeze `lab.test` at a start of `dir`, and stop the server.
-fn frozen_lab(dir: &tempfile::TempDir) {
+pub(super) fn frozen_lab(dir: &tempfile::TempDir) {
     let (manager, live, _) = a_start(dir, NOW);
     freeze(&manager, "lab-test", NOW + 10);
     drop((manager, live));
@@ -388,7 +388,7 @@ fn a_command_is_refused_for_a_zone_whose_freeze_state_is_in_doubt() {
                     let refused = answered.unwrap_err().to_string();
                     assert!(
                         refused.contains("while its freeze state is not certain")
-                            && refused.contains("settle-freeze lab-test"),
+                            && refused.contains("settle-freeze --not-frozen lab-test"),
                         "{name}: {refused}"
                     );
                     assert_eq!(manager.generations.current().unwrap(), before, "{name}");

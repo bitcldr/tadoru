@@ -422,7 +422,9 @@ fn damaged_orphan(restored_holds: bool) -> (tempfile::TempDir, Roots, PathBuf) {
 #[test]
 fn a_damaged_journal_of_no_zone_says_what_the_start_does_with_it() {
     let stops = "ends in the freeze at serial 1 before a damaged frame, so the start stops the \
-                 zone. The restore goes on";
+                 zone. The restore goes on. After it, no journal command and no thaw takes that \
+                 journal. With the server stopped, give `zones/home-arpa/updates.jnl` in the state \
+                 root another name";
     let stays = "ends in the freeze at serial 1 before a damaged frame, and the restored revision \
                  holds no such zone. The restore goes on, the journal stays, and a zone made again \
                  at that id stops";
@@ -662,7 +664,7 @@ fn an_orphan_or_a_waiting_thaw_says_what_the_restored_revision_does() {
             _ => {
                 let stopped = zone.stopped().unwrap_or_default();
                 assert!(
-                    stopped.contains("tadoru zone journal settle-freeze home-arpa"),
+                    stopped.contains("tadoru zone journal settle-freeze --not-frozen home-arpa"),
                     "{case}: {stopped}"
                 );
                 assert!(
@@ -1414,4 +1416,60 @@ fn a_frozen_journal_of_no_zone_here_under_a_mark_names_no_thaw() {
             "{yes}: {said}"
         );
     }
+}
+
+/// A frozen zone whose journal has a damaged end, after a restore over it from an archive of before
+/// the freeze and of after it. The report of the restore, the stop of the zone and the refusals of
+/// the cut and the remake give the same steps with the ID of the zone. The test does the steps, the
+/// statement only where the remake asks for it, and the zone serves with no freeze and takes one
+/// again. Break: the steps with no move of the journal, and the remake refuses.
+#[cfg(debug_assertions)]
+#[test]
+fn the_steps_after_a_restore_over_a_damaged_frozen_journal_bring_the_zone_back() {
+    use crate::cli::zone_command as zone;
+    let id = "home-arpa";
+    let stop = |roots: &Roots| {
+        let (_manager, live) = started(roots);
+        let snapshot = live.snapshot();
+        let mut zones = snapshot.zones.iter();
+        let zone = zones.find(|zone| zone.id().as_str() == id).unwrap();
+        assert!(zone.frozen().is_none());
+        zone.stopped().map(String::from)
+    };
+    let steps = config::journal_aside(&::zone::ZoneId::new(id).unwrap());
+    for at in ["remake home-arpa`", "settle-freeze --not-frozen home-arpa`"] {
+        assert!(steps.contains(at), "{steps}");
+    }
+    let mut asked = Vec::new();
+    for after_freeze in [false, true] {
+        let (_dir, roots, archive) = frozen(Kind::Damaged, 1);
+        let journal = roots.state.path.join("zones/home-arpa/updates.jnl");
+        if after_freeze {
+            std::fs::remove_file(&archive).unwrap();
+            let back_up = || backup(&roots, Some(archive.clone()), false, None, "0.1.0");
+            crate::cli::tests::retried(back_up).unwrap();
+        }
+        let mut report = Vec::new();
+        restore_reporting(&roots, &archive, None, true, "0.1.0", &mut report).unwrap();
+        let said = String::from_utf8(report).unwrap();
+        assert!(said.contains(&steps), "{after_freeze}: {said}");
+        let stopped = stop(&roots).expect("the damaged journal stops the zone");
+        assert!(stopped.contains(&steps), "{after_freeze}: {stopped}");
+        let cut = zone::cut_journal(&roots, id, None).unwrap_err();
+        assert!(cut.contains(&steps), "{after_freeze}: {cut}");
+        let remake = zone::remake_journal(&roots, id).unwrap_err();
+        assert!(remake.contains(&steps), "{after_freeze}: {remake}");
+
+        std::fs::rename(&journal, journal.with_extension("jnl.aside")).unwrap();
+        let made = zone::remake_journal(&roots, id).unwrap();
+        let asks =
+            format!("{made:?}").contains("the freeze state of zone home-arpa is not certain");
+        if asks {
+            crate::cli::witness::settle_freeze(&roots, id, config::Stated::NotFrozen).unwrap();
+        }
+        asked.push(asks);
+        assert_eq!(stop(&roots), None, "{after_freeze}");
+        zone::freeze_zone(&roots, id).unwrap();
+    }
+    assert_eq!(asked, [false, true]);
 }

@@ -583,7 +583,7 @@ pub use witness::lists::DifferenceLists;
 pub(crate) use witness::owed_lists::{OwedLists, lists_of};
 pub use witness::{
     Archived, HeldFacts, HeldRow, HeldSlot, HeldZone, PrintedCommand, RestoreKeys, hold_steps,
-    key_file_reads,
+    journal_aside, key_file_reads,
 };
 pub use witness::{
     DryCopies, FrozenPastRestore, RestoreJudgment, RestoreOutcome, RestoredRow, RunningKind,

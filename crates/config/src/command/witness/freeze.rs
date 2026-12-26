@@ -24,8 +24,11 @@ pub const STOP_FREEZE_UNCERTAIN: &str = "freeze-uncertain";
 /// Why the freeze state of a zone is not certain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::command) enum FreezeDoubt {
-    /// The reading of its journal at the start stops the zone for its journal.
+    /// Its journal is damaged, and the start stops the zone for it.
     Unread,
+    /// A read of its journal or of the ledger failed, or a write that the reading makes, which
+    /// proves nothing of the journal.
+    Failed,
     /// Its journal is gone, and the ledger or the running revision knows that it had one.
     Gone,
     /// The journal that it reads was made by a cut or a remake that did not read the journal that
@@ -61,7 +64,7 @@ impl FreezeDoubt {
     /// The words of the log field `cause`.
     fn cause(&self) -> &'static str {
         match self {
-            Self::Unread => "unread",
+            Self::Unread | Self::Failed => "unread",
             Self::Gone => "gone",
             Self::Replaced { by, .. } => match by {
                 ReplacedBy::Cut => "cut",
@@ -76,27 +79,39 @@ impl FreezeDoubt {
     fn journal(&self) -> Option<String> {
         match self {
             Self::Replaced { journal, .. } => Some(super::super::stopped::remake::hex(journal)),
-            Self::Unread | Self::Gone => None,
+            Self::Unread | Self::Failed | Self::Gone => None,
         }
     }
 
     /// The reason of the stop of zone `id`, with its way out: `tadoru zone journal settle-freeze`
     /// with its flags. A gone journal takes `--not-frozen` alone.
     pub(in crate::command) fn reason(&self, id: &zone::ZoneId) -> String {
-        let command = format!("tadoru zone journal settle-freeze {id}");
+        let command = "tadoru zone journal settle-freeze";
+        let zone = super::zone_argument(id);
         let both = format!(
-            "`{command} --not-frozen`, or `{command} --frozen-at <serial>` with the serial at the \
-             head of its journal where it was frozen"
+            "`{command} --not-frozen {zone}`, or `{command} --frozen-at <serial> {zone}` with the \
+             serial at the head of its journal where it was frozen"
         );
         match self {
             Self::Unread => format!(
                 "{STOP_FREEZE_UNCERTAIN}: the journal of zone {id} does not read to its end, so a \
                  freeze in it can be lost. Stop the server, cut or remake the journal, and then \
-                 state the freeze state of the zone with {both}"
+                 state the freeze state of the zone with {both}. If the cut says that the start \
+                 does not stop the zone for its journal, start the server again. If the cut refuses \
+                 the journal itself, and the remake refuses because the journal ends in a freeze, \
+                 the journal has to leave its place. {}",
+                super::journal_aside(id)
+            ),
+            Self::Failed => format!(
+                "{STOP_FREEZE_UNCERTAIN}: this start could not read the journal of zone {id} to its \
+                 end, so a freeze in it is not known. The journal itself can be whole, so leave it \
+                 in its place, and start the server again. If the read fails again, repair the \
+                 cause that the log names, or restore a backup"
             ),
             Self::Gone => format!(
                 "{STOP_FREEZE_UNCERTAIN}: the journal of zone {id} is gone, and it can have held a \
-                 freeze. Stop the server, and state `{command} --not-frozen`, or restore a backup"
+                 freeze. Stop the server, and state `{command} --not-frozen {zone}`, or restore \
+                 a backup"
             ),
             Self::Replaced { journal, by } => {
                 let journal = super::super::stopped::remake::hex(journal);

@@ -1164,6 +1164,7 @@ fn a_settle_that_fails_halfway_names_the_settles_that_stand() {
     );
 }
 
+mod aside;
 #[cfg(debug_assertions)]
 mod commands;
 mod converts;
