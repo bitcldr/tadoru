@@ -32,6 +32,7 @@ pub mod inflight;
 pub mod iterate;
 pub mod keys;
 pub mod local_root;
+pub mod look;
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod lossy;
