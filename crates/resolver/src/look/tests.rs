@@ -9,6 +9,7 @@ use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType
 use super::*;
 use crate::{Delegations, Limits, UpstreamClient};
 
+mod addresses;
 mod parent;
 mod server;
 

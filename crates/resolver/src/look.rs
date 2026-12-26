@@ -29,9 +29,11 @@ use crate::request::{Recursion, Request};
 use crate::selection::Family;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
+mod addresses;
 mod parent;
 mod server;
 
+pub use addresses::{NamedServer, ZoneAddresses};
 pub use parent::{Delegated, Delivery, DsAnswer, LargestTtl, NoValidator, ParentReply};
 pub use server::{ApexDenial, Heard, KeysReply, ServerQuestion, ServerReply, SignedBy};
 
