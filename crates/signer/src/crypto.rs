@@ -170,6 +170,12 @@ pub(crate) fn generate(algorithm: NewKeyAlgorithm) -> Result<Pkcs8, KeyError> {
     Ok(Pkcs8::new(key))
 }
 
+pub(crate) fn sha256(data: &[u8]) -> [u8; 32] {
+    let mut octets = [0; 32];
+    octets.copy_from_slice(digest::digest(&digest::SHA256, data).as_ref());
+    octets
+}
+
 /// The digest of a DS record (RFC 4034 section 5.1.4).
 pub(crate) fn ds_digest(of: DsDigest, data: &[u8]) -> Vec<u8> {
     let algorithm = match of {

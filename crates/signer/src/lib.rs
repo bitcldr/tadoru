@@ -13,6 +13,9 @@
 //!
 //! [`judge_rollover`] reads both for a rollover of a key, and gives the next [`RolloverStep`] or what it waits for.
 //!
+//! [`judge_first_ds`] reads them for a zone that has no DS yet, and says when the first one can go to
+//! the parent.
+//!
 //! No method and no error of this crate gives a private octet. [`Pkcs8`] has no `Debug` and no
 //! public read. The keys leave the crate by [`KeyFile::write_to`] alone, into a file that the
 //! caller made. The crate opens, names, renames and syncs no file, and logs nothing.
@@ -21,6 +24,7 @@ mod base64;
 mod crypto;
 mod error;
 mod evidence;
+mod first_ds;
 mod import;
 mod input;
 mod key;
@@ -36,6 +40,10 @@ pub use error::{
 pub use evidence::{
     DsKeys, DsSet, Finding, KeysSeen, Lengths, Missing, Notice, ParentEvidence, ParentSeen,
     ParentServerSeen, SeenServers, SoaSeen, Word, ZoneAnswers,
+};
+pub use first_ds::{
+    FIRST_DS_WAIT, FirstDs, FirstDsError, FirstDsFacts, FirstDsWait, ZoneSeen, first_ds_key,
+    judge_first_ds,
 };
 pub use import::Import;
 pub use key::{KeyRole, NewKeyAlgorithm, SigningAlgorithm, SigningKey};
