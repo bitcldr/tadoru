@@ -332,13 +332,20 @@ async fn the_keys_of_a_missing_set_sign_nothing() {
 async fn a_job_holds_its_place_until_it_ends() {
     static PLACES: Semaphore = Semaphore::const_new(1);
     let within = |millis| tokio::time::Instant::now() + Duration::from_millis(millis);
+    let (starts, started) = tokio::sync::oneshot::channel();
     let (release, held) = std::sync::mpsc::channel::<()>();
-    let work = move || held.recv().is_ok();
-    assert_eq!(in_place(&PLACES, within(200), work).await, None);
+    let work = move || {
+        let _ = starts.send(());
+        held.recv().is_ok()
+    };
+    let caller = tokio::spawn(in_place(&PLACES, within(60_000), work));
+    started.await.expect("the job runs");
+    caller.abort();
+    assert!(caller.await.is_err());
     assert_eq!(PLACES.available_permits(), 0);
     assert_eq!(in_place(&PLACES, within(50), || true).await, None);
     release.send(()).expect("the job runs");
-    assert_eq!(in_place(&PLACES, within(10_000), || true).await, Some(true));
+    assert_eq!(in_place(&PLACES, within(60_000), || true).await, Some(true));
 }
 
 /// Two keys with one tag.
@@ -359,7 +366,13 @@ fn twins() -> (Signed, Signed) {
 #[tokio::test]
 async fn an_old_signer_of_the_first_soa_stays() {
     let (own, twin) = twins();
-    let old = key();
+    // A third key with the tag takes one of the calls.
+    let old = loop {
+        let old = key();
+        if old.dnskey.key_tag() != own.dnskey.key_tag() {
+            break old;
+        }
+    };
     let records = vec![soa(APEX)];
     let mut signatures: Vec<_> = (0..4)
         .map(|at| own.signature(records.clone(), 3_600 + at))
