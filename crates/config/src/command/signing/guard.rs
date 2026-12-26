@@ -47,7 +47,10 @@ pub(super) mod hooks {
     pub(super) fn parent_read() {}
 
     #[inline(always)]
-    pub(super) fn witness_looked() -> Result<(), String> {
+    pub(in crate::command::signing) fn zones_compared() {}
+
+    #[inline(always)]
+    pub(in crate::command::signing) fn witness_looked() -> Result<(), String> {
         Ok(())
     }
 
@@ -1039,6 +1042,8 @@ pub(in crate::command) struct Policied {
     pub(in crate::command) changed: Vec<Changed>,
     /// Each such name that it changes in another way, which gives no version.
     pub(super) quiet: Vec<Quiet>,
+    /// The names that the store protects, as the guard read them.
+    pub(in crate::command) protected: Arc<Protected>,
 }
 
 impl Policied {

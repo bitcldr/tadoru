@@ -348,6 +348,7 @@ const CODE_WORDS: &[(WarningCode, &str)] = &[
         WarningCode::TransferNoEncryptedListener,
         "transfer_no_encrypted_listener",
     ),
+    (WarningCode::BelowSigned, "below_signed"),
     (WarningCode::ZoneReachDefault, "zone_reach_default"),
     (WarningCode::ZoneReachUncovered, "zone_reach_uncovered"),
     (WarningCode::ExposurePrivateRange, "exposure_private_range"),

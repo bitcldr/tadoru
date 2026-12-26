@@ -2,8 +2,8 @@
 //! of the set, and the snapshot that it serves.
 
 use crate::command::{
-    Command, CommandError, ConfigManager, Judged, NextSet, Payload, Run, UnverifiedParent, escapes,
-    is_hand_edit, signing, validate, zone_files,
+    ChangeOrigin, Command, CommandError, ConfigManager, Judged, NextSet, Payload, Run,
+    UnverifiedParent, escapes, is_hand_edit, signing, validate, zone_files,
 };
 use settings::error::ConfigError;
 use tadoru_core::Revision;
@@ -369,6 +369,11 @@ impl crate::command::Locked<'_> {
             self.replay_for_generation(checked, &marks, &|zone| !unchanged(zone), run)?;
         if let Some(zones) = self.carry_signed(&snapshot.zones, &signed.carried)? {
             snapshot.zones = std::sync::Arc::new(zones);
+        }
+        let is_sync = matches!(command.origin, ChangeOrigin::Catalog { .. });
+        if !is_sync && !matches!(command.payload, Payload::Adopt) {
+            let from = (current, parent.as_ref(), &*files);
+            self.refuse_below_signed((&snapshot.zones, &signed.protected), from)?;
         }
         let changing = self.transitions(&mut snapshot, signed, (files, &replay), turn)?;
         // The verdict of the clock gate, for a turn on that judges a time against `now`, as the

@@ -4542,6 +4542,25 @@ These changes of a zone that was served signed are refused in this release:
 - An edit of the records or of `signature_days` while `keys.toml` is not the key file that signed the
   zone last. The zone serves its last version. Put that key file back.
 
+A signed zone must fit each zone of this server below it. Where the signed zone has no NS records for the
+zone below, a resolver that validates refuses each answer of the zone below. A DS record there promises
+that the zone below is signed. So the server refuses a change that brings one of these about, whichever of
+the two zones it changes:
+
+- A zone below a signed zone that has no NS records for it. First add the NS records to the signed zone.
+- A DS record in the signed zone for a primary zone below that has no signature. Sign that zone first.
+
+For a secondary zone below, a DS record gives a warning and no refusal, because its primary can sign the
+zone. A start with such a pair of zones serves both, and it gives the warning `below_signed`. A change
+of another zone is taken then. The sync of a catalog zone that brings such a pair gives the same warning.
+A signed zone that is stopped or held gives no such warning, because it answers nothing.
+
+With the server stopped, `tadoru config` refuses a change of a zone when the state root does not say which
+zones were served signed, for example after a damage of the state file. A server with no signed zone and no
+key file for one takes the change. If a change is refused for this cause, start the server once, stop it,
+and make the change again. If the change is refused again, the log of that start names the file to
+correct.
+
 You can turn off a signed zone with `enabled = false` at the top of its `zone.toml`. Every name of the
 zone then answers SERVFAIL at once, because a resolver that validates takes no unsigned answer. Each edit
 is taken with no signature while the zone is off. When you turn the zone on again, the server signs it.

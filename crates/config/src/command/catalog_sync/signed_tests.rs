@@ -434,3 +434,74 @@ fn a_refused_sync_beside_a_held_name_says_the_way_out() {
     assert!(server.meta(&id_of(TWO)).is_none());
     assert!(server.meta(&id_of(BEFORE_RESET)).is_some());
 }
+
+/// The member `low.one.partner.example` at the label `m3`, below the member `ONE`.
+const LOW: super::fixture::Listed<'static> = ("m3", "low.one.partner.example", &[]);
+
+/// A primary zone of the operator, `id` at `apex`.
+fn primary(server: &Server, id: &str, apex: &str) {
+    let records = "$TTL 300\n@ IN SOA ns.example. admin.example. ( 1 3600 600 604800 300 )\n\
+                   @ IN NS ns.example.\n";
+    let file = |name: &str, content: String| Payload::CreateFile {
+        path: format!("zones/{id}/{name}").into(),
+        content,
+    };
+    let meta = format!("name = \"{apex}\"\nkind = \"primary\"\n");
+    let files = vec![
+        file("zone.toml", meta),
+        file("records.zone", String::from(records)),
+    ];
+    server.revise(Payload::Batch(files)).unwrap();
+}
+
+/// A sync that brings a zone below a held one which does not fit it applies whole, also where the zone
+/// between the two goes, and where the held name is one of a member. A refusal would hold back each
+/// other member.
+/// Break: a sync is asked as a save is.
+#[test]
+fn a_misfit_below_a_held_name_refuses_no_sync() {
+    for goes in [true, false] {
+        let mut server = Server::new("");
+        let held = if goes {
+            list(&server, 1, &[ONE, TWO]);
+            server.synced();
+            // The zone below a member that goes, and the one above that member.
+            for (id, apex) in [("above", "partner.example"), ("low", LOW.1)] {
+                primary(&server, id, apex);
+            }
+            "partner.example"
+        } else {
+            list(&server, 1, &[ONE]);
+            server.synced();
+            super::tests::load_member(&server, ONE, 5);
+            ONE.1
+        };
+        crate::command::signing::guard::tests::hold(&server.dir, held);
+        server.restart();
+        match goes {
+            true => list(&server, 2, &[BEFORE_RESET]),
+            false => list(&server, 2, &[ONE, LOW, BEFORE_RESET]),
+        }
+        server.synced();
+        assert_eq!(server.meta(&id_of(ONE)).is_none(), goes);
+        assert_eq!(server.meta(&id_of(LOW)).is_some(), !goes);
+        assert!(server.meta(&id_of(BEFORE_RESET)).is_some());
+    }
+}
+
+/// A member below a held zone that is no member is refused alone, and each other member applies.
+/// Break: the plan takes a member below a zone of the operator.
+#[test]
+fn a_member_below_a_held_zone_is_refused_alone() {
+    let mut server = Server::new("");
+    primary(&server, "above", ONE.1);
+    crate::command::signing::guard::tests::hold(&server.dir, ONE.1);
+    server.restart();
+    list(&server, 1, &[LOW, BEFORE_RESET]);
+    let zone = ZoneId::new("above").unwrap();
+    let planned = ready(server.plan());
+    assert_eq!(refusal(&planned, LOW.1), Some(Reason::BelowZone { zone }));
+    server.synced();
+    assert!(server.meta(&id_of(LOW)).is_none());
+    assert!(server.meta(&id_of(BEFORE_RESET)).is_some());
+}

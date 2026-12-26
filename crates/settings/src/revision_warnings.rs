@@ -47,8 +47,8 @@ pub struct RevisionWarning {
 
 /// The kind of a warning of a revision. The list is closed: one code for each case of the
 /// warnings of transfers, of catalog zones, of NOTIFY, of the forwarding of updates, of the zones
-/// that take the default of `query_from` and of the exposures of the node, and one for the entry
-/// that counts the warnings past the cap.
+/// below a signed one, of the zones that take the default of `query_from` and of the exposures of
+/// the node, and one for the entry that counts the warnings past the cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WarningCode {
@@ -103,6 +103,9 @@ pub enum WarningCode {
     TransferPlainCopy,
     /// A transfer rule of the zone needs TLS or QUIC, and this node has no TLS or QUIC listener.
     TransferNoEncryptedListener,
+    /// The zone is below a signed zone of this server that has no NS records for it, or that has a DS
+    /// record for it while this server does not sign it.
+    BelowSigned,
     /// Zones of the operator take the default of `query_from`, which holds the private and local
     /// ranges alone, and more of them than in the revision before, or no revision ran before.
     ZoneReachDefault,
@@ -147,6 +150,7 @@ impl WarningCode {
         Self::TransferUnprovenClient,
         Self::TransferPlainCopy,
         Self::TransferNoEncryptedListener,
+        Self::BelowSigned,
         Self::ZoneReachDefault,
         Self::ZoneReachUncovered,
         Self::ExposurePrivateRange,
@@ -192,6 +196,7 @@ impl WarningCode {
             // Another zone, or a count of zones.
             Self::TransferPastDescendants
             | Self::CatalogAname
+            | Self::BelowSigned
             | Self::ZoneReachDefault
             | Self::ZoneReachUncovered
             | Self::More => &[Section::Zones],
@@ -254,7 +259,8 @@ pub fn held_revision_warnings(
         .collect()
 }
 
-/// The warnings of `snapshot` that name no key: those of its transfers, then of the channel of its
+/// The warnings of `snapshot` that name no key: those of the catalogs whose transfers no key signs,
+/// then of the zones below a signed one, then of its transfers, then of the channel of its
 /// transfers, then of its catalog zones, then of its NOTIFY. `before` is the revision in force
 /// before it, where there is one, which a catalog zone with another name reads.
 pub fn unkeyed_revision_warnings(
@@ -284,7 +290,13 @@ pub fn unkeyed_revision_warnings(
     let notifies = crate::notify::warnings(defaults, &snapshot.node, &snapshot.zones)
         .into_iter()
         .map(|(file, warning)| RevisionWarning::of(file, warning.code(), &warning));
+    // A resolver refuses each answer of such a zone, and nothing of this server fails with it, so it
+    // comes before the rules of a transfer.
+    let below = crate::below_signed::warnings(&snapshot.zones)
+        .into_iter()
+        .map(|(file, found)| RevisionWarning::of(file, WarningCode::BelowSigned, &found));
     unsigned
+        .chain(below)
         .chain(transfers)
         .chain(channels)
         .chain(catalogs)

@@ -17,7 +17,7 @@ use crate::command::tests::{ZONE_META, ZONE_RECORDS, manager, replace};
 use crate::command::witness::tests::{NOW, offline, started, state_root, stop_in, wire};
 
 pub(in crate::command) const META: &str = "zones/example-test/zone.toml";
-const RECORDS: &str = "zones/example-test/records.zone";
+pub(in crate::command) const RECORDS: &str = "zones/example-test/records.zone";
 #[cfg(debug_assertions)]
 /// The table that signs a zone, with each value at its default.
 const SIGNING: &str = "[signing]\nenabled = true\n";
@@ -125,7 +125,7 @@ pub(in crate::command) fn adopted_after(
 }
 
 /// A start over `dir` that must end well.
-fn start(dir: &tempfile::TempDir) -> (ConfigManager, Arc<Live>) {
+pub(in crate::command) fn start(dir: &tempfile::TempDir) -> (ConfigManager, Arc<Live>) {
     let (manager, live, _witness, replayed) = started(dir, NOW + 10, |_| {});
     replayed.unwrap();
     (manager, live)

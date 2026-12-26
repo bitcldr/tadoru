@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 use dns_proto::Name;
 use settings::error::ConfigError;
@@ -108,11 +109,13 @@ impl Locked<'_> {
             Parent::Unread => None,
             Parent::Known(parent) => Some(parent),
         };
-        let protected = self.protected();
+        let facts = self.facts();
+        found.protected = Arc::clone(&facts.protected);
         // No name is protected, and no `zone.toml` gives a policy.
-        if !protected.can_bar() {
+        if !facts.can_bar() {
             return Ok(found);
         }
+        let protected = &facts.protected;
         // Nothing says which zones the parent held, so nothing says which of them are gone.
         let Some(parent) = parent else {
             return Err(GuardRefused::Other(CommandError::Invalid(
@@ -125,7 +128,20 @@ impl Locked<'_> {
                 ),
             )));
         };
-        let touched = self.touched(parent, (zones, files), thaws, (&protected, &mut found))?;
+        let touched = self.touched(parent, (zones, files), thaws, (protected, &mut found))?;
+        // The policy of any zone says that this server signed, and so can have signed this one too.
+        let has_policy = || {
+            let sides = |one: &Touched| {
+                [&one.before, &one.after]
+                    .into_iter()
+                    .flatten()
+                    .any(|side| side.policy.is_some())
+            };
+            !found.carried.is_empty() || touched.iter().any(sides)
+        };
+        for one in &touched {
+            self.refuse_unknown(&facts, &one.id, has_policy)?;
+        }
         let mut names: BTreeMap<Vec<u8>, (&Name<'static>, AtName<'_>)> = BTreeMap::new();
         for one in &touched {
             if let Some(before) = &one.before {
@@ -140,7 +156,7 @@ impl Locked<'_> {
             }
         }
         for (name, at) in names.into_values() {
-            self.place_name(name, &at, &protected, &mut found)?;
+            self.place_name(name, &at, protected, &mut found)?;
         }
         Ok(found)
     }

@@ -7,6 +7,8 @@ use std::cell::Cell;
 thread_local! {
     /// How many files of a parent the guard read on this thread.
     pub(super) static PARENT_READS: Cell<usize> = const { Cell::new(0) };
+    /// How many times the guard compared the files of all zones on this thread.
+    pub(in crate::command::signing) static ZONES_COMPARED: Cell<usize> = const { Cell::new(0) };
     /// How many times the guard looked for the witness on the disk on this thread.
     pub(in crate::command) static WITNESS_LOOKS: Cell<usize> = const { Cell::new(0) };
     /// Set by a test to make the next look of the guard for the witness on this thread fail.
@@ -30,7 +32,7 @@ pub(in crate::command::signing) fn passes() -> bool {
 }
 
 /// Count one look for the witness on the disk, and give its error where a test asked for one.
-pub(super) fn witness_looked() -> Result<(), String> {
+pub(in crate::command::signing) fn witness_looked() -> Result<(), String> {
     WITNESS_LOOKS.with(|looks| looks.set(looks.get() + 1));
     match FAIL_NEXT_LOOK.replace(false) {
         true => Err(String::from("a look that fails, for a test")),
@@ -41,4 +43,9 @@ pub(super) fn witness_looked() -> Result<(), String> {
 /// Count one read.
 pub(super) fn parent_read() {
     PARENT_READS.with(|reads| reads.set(reads.get() + 1));
+}
+
+/// Count one comparison of the files of all zones.
+pub(in crate::command::signing) fn zones_compared() {
+    ZONES_COMPARED.with(|count| count.set(count.get() + 1));
 }
