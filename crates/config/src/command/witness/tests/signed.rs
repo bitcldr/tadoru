@@ -87,22 +87,23 @@ fn lost_node() -> tempfile::TempDir {
     dir
 }
 
-/// Write that a change of the signing of `apex` did not end.
+/// Write that a change of the signing of `apex` did not end: the end of its signing, which no start
+/// of this build carries out.
 pub(super) fn open_step(dir: &tempfile::TempDir, apex: &str) {
     let file = state_root(dir).join(state::STATE_FILE);
     let connection = rusqlite::Connection::open(file).unwrap();
     connection
         .execute(
-            "INSERT INTO signing_decisions (command, kind, decided_at) VALUES ('d1', 'keys', 1)",
+            "INSERT INTO signing_decisions (command, kind, decided_at) VALUES ('d1', 'leave', 1)",
             [],
         )
         .unwrap();
     connection
         .execute(
             "INSERT INTO signing_targets
-             (command, apex, name, zone_id, row, fact, ends_hold, source, cleanup, state)
-             VALUES ('d1', ?1, ?2, 'z', 'stays', 'keep', 0, ?3, 'none', 'owed')",
-            rusqlite::params![wire(apex), apex, [7_u8; 32]],
+             (command, apex, name, zone_id, row, fact, ends_hold, audit, cleanup, state)
+             VALUES ('d1', ?1, ?2, 'z', 'stays', 'end', 0, ?3, 'none', 'owed')",
+            rusqlite::params![wire(apex), apex, [7_u8; 16]],
         )
         .unwrap();
 }
