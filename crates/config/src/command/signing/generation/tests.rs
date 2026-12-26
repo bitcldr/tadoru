@@ -23,6 +23,7 @@ use crate::generation::{BEFORE_POINTER, FAIL_DISCARD};
 
 mod faults;
 mod leftovers;
+#[cfg(target_os = "linux")]
 mod measure;
 mod property;
 mod room;
