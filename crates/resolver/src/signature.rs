@@ -4,6 +4,8 @@
 //! No IO, no lock, and no clock: the time comes in as an argument. So every rule is a unit test
 //! with hand-written records.
 
+use std::ops::ControlFlow;
+
 use dns_proto::{Algorithm, CanonicalSet, Dnskey, Name, ProtoError, Rrsig, Ttl};
 use tadoru_core::{CryptoLimit, RecordSet};
 
@@ -301,6 +303,33 @@ impl ZoneKeys {
     ) -> Result<Verified, Unverified> {
         check(&self.0, set, now, budget, Mode::Any)
     }
+
+    /// The largest original TTL over each signature of `set` that verifies at `now`, with the
+    /// steps of [`ZoneKeys::verify`] and one canonical form of the set. A signature that a wildcard
+    /// made does not count. `None` where no signature verifies.
+    ///
+    /// # Errors
+    ///
+    /// The bound that stopped the checks before each signature was tried, so the largest is not
+    /// known.
+    pub(crate) fn largest_original_ttl(
+        &self,
+        set: &RecordSet,
+        now: SerialTime,
+        budget: &mut CryptoBudget,
+    ) -> Result<Option<Ttl>, CryptoLimit> {
+        let mut largest = None;
+        let all = check_each(&self.0, set, now, budget, Mode::Any, &mut |verified| {
+            if verified.expansion == Expansion::None {
+                largest = largest.max(Some(verified.original_ttl));
+            }
+            ControlFlow::Continue(())
+        });
+        match all {
+            Err(Unverified::Spent(limit)) => Err(limit),
+            _ => Ok(largest),
+        }
+    }
 }
 
 impl EntryKeys {
@@ -390,7 +419,7 @@ impl Mode<'_> {
     }
 }
 
-/// The five steps, for every signature of `set`, with the keys `mode` allows.
+/// The first signature of `set` that verifies, with the keys `mode` allows.
 fn check(
     keys: &CandidateKeys,
     set: &RecordSet,
@@ -398,6 +427,25 @@ fn check(
     budget: &mut CryptoBudget,
     mode: Mode<'_>,
 ) -> Result<Verified, Unverified> {
+    let mut first = None;
+    let outcome = check_each(keys, set, now, budget, mode, &mut |verified| {
+        first = Some(verified);
+        ControlFlow::Break(())
+    });
+    first.ok_or(outcome.err().unwrap_or(Unverified::NoSignature))
+}
+
+/// The five steps, for every signature of `set`, with the keys `mode` allows. Each signature that
+/// verifies goes to `found`, which says whether the next one is tried. `Ok` where `found` ended
+/// the checks. Otherwise the reason of the signature that got furthest.
+fn check_each(
+    keys: &CandidateKeys,
+    set: &RecordSet,
+    now: SerialTime,
+    budget: &mut CryptoBudget,
+    mode: Mode<'_>,
+    found: &mut dyn FnMut(Verified) -> ControlFlow<()>,
+) -> Result<(), Unverified> {
     if let Some(limit) = budget.stopped() {
         return Err(Unverified::Spent(limit));
     }
@@ -490,7 +538,10 @@ fn check(
             if public.verify(&data, rrsig.signature()) {
                 counter!(telemetry::DNSSEC_CRYPTO_CALLS, "algorithm" => algorithm, "result" => "valid")
                     .increment(1);
-                return Ok(verified(set, rrsig, expiration, left));
+                match found(verified(set, rrsig, expiration, left)) {
+                    ControlFlow::Break(()) => return Ok(()),
+                    ControlFlow::Continue(()) => break,
+                }
             }
             counter!(telemetry::DNSSEC_CRYPTO_CALLS, "algorithm" => algorithm, "result" => "invalid")
                 .increment(1);

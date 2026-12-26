@@ -9,6 +9,8 @@ use dns_proto::{Class, Message, Name, Question, RData, Rcode, Record, RecordType
 use super::*;
 use crate::{Delegations, Limits, UpstreamClient};
 
+mod parent;
+
 fn name(text: &str) -> Name<'static> {
     Name::from_text(text).expect("a name")
 }
@@ -62,6 +64,18 @@ struct Server {
     failing: Vec<(&'static str, RecordType)>,
     /// The answer of the first NS question for a name, where the later ones differ.
     first: Option<(&'static str, Vec<Record<'static>>, Arc<AtomicBool>)>,
+    /// What a referral to a cut carries in its authority section beside the NS set.
+    proofs: Vec<(&'static str, Vec<Record<'static>>)>,
+    /// The authority section of a question that has no answer.
+    denials: Vec<(&'static str, RecordType, Vec<Record<'static>>)>,
+    /// The questions that get no reply.
+    mute: Vec<(&'static str, RecordType)>,
+    /// The questions whose reply has no AA.
+    lame: Vec<(&'static str, RecordType)>,
+    /// The questions whose reply is NXDOMAIN.
+    gone: Vec<(&'static str, RecordType)>,
+    /// The names whose CNAME is in the answer to each question.
+    aliased: Vec<&'static str>,
 }
 
 impl Server {
@@ -103,13 +117,20 @@ impl Server {
             .iter()
             .filter(|zone| within(zone))
             .max_by_key(|zone| name(zone).label_count());
+        // The DS set of a cut is in the zone above it, so it gets no referral.
+        let of_ds = |cut: &str| question.qtype == RecordType::DS && asked == name(cut);
         let referral = self.referrals.iter().find(|(cut, _, _)| {
             within(cut)
+                && !of_ds(cut)
                 && zone.is_none_or(|zone| name(cut).label_count() > name(zone).label_count())
         });
         if let Some((cut, servers, glue)) = referral {
             let named = servers.iter().map(|server| ns(cut, server));
             reply.authorities = named.collect();
+            let proofs = self.proofs.iter().filter(|(of, _)| of == cut);
+            reply
+                .authorities
+                .extend(proofs.flat_map(|(_, records)| records.clone()));
             reply.additionals = glue.clone();
             return reply;
         }
@@ -129,13 +150,42 @@ impl Server {
         reply.answers = self
             .records
             .iter()
-            .filter(|record| record.name == asked && record.record_type() == question.qtype)
+            .filter(|record| {
+                record.name == asked
+                    && (answers(record, question.qtype)
+                        || self.aliased.iter().any(|of| asked == name(of))
+                            && answers(record, RecordType::CNAME))
+            })
             .cloned()
             .collect();
-        if reply.answers.is_empty() {
-            reply.authorities = vec![soa(zone)];
+        let denial = self
+            .denials
+            .iter()
+            .find(|(of, qtype, _)| asked == name(of) && question.qtype == *qtype);
+        match denial {
+            Some((_, _, records)) => reply.authorities = records.clone(),
+            None if reply.answers.is_empty() => reply.authorities = vec![soa(zone)],
+            None => {}
+        }
+        let listed = |of: &[(&str, RecordType)]| {
+            of.iter()
+                .any(|(of, qtype)| asked == name(of) && question.qtype == *qtype)
+        };
+        if listed(&self.lame) {
+            reply.flags = reply.flags.with_authoritative(false);
+        }
+        if listed(&self.gone) {
+            reply.set_rcode(Rcode::NXDOMAIN);
         }
         reply
+    }
+}
+
+/// Whether `record` is in the answer to `qtype`: of that type, or a signature over it.
+fn answers(record: &Record<'_>, qtype: RecordType) -> bool {
+    match &record.rdata {
+        RData::Rrsig(rrsig) => rrsig.type_covered() == qtype,
+        _ => record.record_type() == qtype,
     }
 }
 
@@ -204,6 +254,13 @@ impl Namespace {
                     count.fetch_add(1, Ordering::SeqCst);
                     mine.fetch_add(1, Ordering::SeqCst);
                     let Some(server) = &table else { continue };
+                    let asked = &query.questions[0];
+                    let muted = |(of, qtype): &(&str, RecordType)| {
+                        asked.name == name(of) && asked.qtype == *qtype
+                    };
+                    if server.mute.iter().any(muted) {
+                        continue;
+                    }
                     let mut wire = Vec::new();
                     let mut reply = server.reply(&query);
                     reply.write(&mut wire).expect("a reply");

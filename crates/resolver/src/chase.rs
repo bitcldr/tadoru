@@ -719,6 +719,21 @@ impl Chase {
         Self { budget, ..self }
     }
 
+    /// The keys that the chase holds for the Secure zone `zone`: those that it judged by, also
+    /// where its store keeps no link of them.
+    pub(crate) fn keys_of(&self, zone: &Name<'static>) -> Option<Arc<ZoneKeys>> {
+        match &self.zones.get(zone)?.zone {
+            Zone::Secure { keys, .. } => Some(Arc::clone(keys)),
+            _ => None,
+        }
+    }
+
+    /// When the first item was judged, for work that goes on with the clock of that judgment.
+    pub(crate) fn judged_at(&self) -> Option<Instant> {
+        let (_, at) = self.judged.first()?.as_ref()?;
+        Some(*at)
+    }
+
     /// The crypto budget, for the resolution that goes on after this chase.
     pub fn into_budget(self) -> CryptoBudget {
         self.budget
@@ -2452,6 +2467,23 @@ pub mod testing {
                 Class::IN,
                 Ttl::new(3_600).unwrap(),
                 rdata,
+            )
+        }
+
+        /// One signature by the zone's key over `records`, with this original TTL.
+        pub fn signature(
+            &self,
+            records: Vec<Record<'static>>,
+            original_ttl: u32,
+        ) -> Record<'static> {
+            let set = RecordSet::new(records).unwrap();
+            crate::signature::signature_for_test(
+                &set,
+                &self.key,
+                self.dnskey.key_tag(),
+                &self.apex,
+                self.window,
+                original_ttl,
             )
         }
 
