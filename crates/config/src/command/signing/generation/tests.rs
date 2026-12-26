@@ -21,6 +21,7 @@ use crate::command::witness::tests::{NOW, replay, started, state_root, wire};
 use crate::generation::pointer_sync::fail_pointer_sync_for_tests;
 use crate::generation::{BEFORE_POINTER, FAIL_DISCARD};
 
+mod beside;
 mod faults;
 mod leftovers;
 #[cfg(target_os = "linux")]
@@ -28,7 +29,9 @@ mod measure;
 mod property;
 mod room;
 mod rounds;
+mod starts;
 mod thaws;
+mod turns;
 
 const APEX: &str = "example.test";
 const RECORDS: &str = "zones/example-test/records.zone";
@@ -53,7 +56,8 @@ fn at(offset: i64) -> UnixSeconds {
 /// The clock of a server, which a test moves.
 struct Hands {
     wall: AtomicU64,
-    /// The seconds that the clock steps by after the first look of a change.
+    /// The seconds that the clock steps by before the last look of a change, which is the one of its
+    /// decision. The look before the row and the judgment after it come first.
     steps: AtomicU64,
     /// How many samples were read. Each look takes two.
     looks: AtomicUsize,
@@ -125,7 +129,7 @@ impl Disk {
         });
         let own = Arc::clone(&hands);
         let reads = move |_| {
-            let is_first = own.looks.fetch_add(1, Ordering::SeqCst) < 2;
+            let is_first = own.looks.fetch_add(1, Ordering::SeqCst) < 4;
             let step = match is_first {
                 true => 0,
                 false => own.steps.load(Ordering::SeqCst),
@@ -430,9 +434,16 @@ fn a_refused_save_leaves_nothing() {
             assert!(refused.to_string().contains(&times), "{refused}");
         }
         assert_eq!(server.looks() > 0, signs, "{case}");
-        let ledger = server.row("edit");
-        assert_eq!(ledger.state, CommandState::Failed, "{case}");
-        assert!(!disk.has(ledger.revision.unwrap()), "{case}");
+        let edit = CommandId::new("edit").unwrap();
+        match (case, server.manager.control.get(&edit).unwrap()) {
+            // Nothing is wrong with the edit, so the same command can come again.
+            ("clock", row) => assert!(row.is_none(), "{row:?}"),
+            (_, row) => {
+                let ledger = row.unwrap();
+                assert_eq!(ledger.state, CommandState::Failed, "{case}");
+                assert!(!disk.has(ledger.revision.unwrap()), "{case}");
+            }
+        }
         assert_eq!(server.serves(), Ok(serial), "{case}");
         assert_eq!(disk.files(), (true, false), "{case}");
         assert_eq!(disk.row(APEX), row, "{case}");

@@ -1249,6 +1249,43 @@ impl Locked<'_> {
         Ok(found)
     }
 
+    /// Whether `files` bring or change a zone with a signing policy, as [`Locked::guard_signing`]
+    /// finds them in the generation of `files` after `current`. It reads no records, so a change
+    /// beside the signed zones is judged once. A file that does not read is no such zone, and the
+    /// judgment refuses it.
+    pub(in crate::command) fn touches_a_signed_zone(
+        &self,
+        files: &FileSet,
+        current: Option<Revision>,
+    ) -> bool {
+        // The first generation signs nothing.
+        let Some(current) = current else {
+            return false;
+        };
+        let parent = self.recorded_generation(current).ok().flatten();
+        let parent = parent.as_ref();
+        metas(files.keys()).any(|(meta, id)| {
+            let text = files
+                .get(meta)
+                .and_then(|(text, _)| std::str::from_utf8(text).ok());
+            let read = text
+                .map(|text| settings::zones::signing_in(text, &self.roots.config.path.join(meta)));
+            let Some(Ok(settings::zones::Declared {
+                policy: Some(policy),
+                ..
+            })) = read
+            else {
+                return false;
+            };
+            let stays = parent.is_some_and(|parent| same_meta(parent, files, meta))
+                && self.zone_unchanged(parent, files, &id).unwrap_or(false)
+                && self
+                    .served_zone(&id)
+                    .is_none_or(|served| served.policy.as_ref() == Some(&policy));
+            !stays
+        })
+    }
+
     /// The name of the zone whose `zone.toml` is `meta` of `files`, or `None` where it does not
     /// read, which the check of the set refuses.
     fn name_in(&self, files: &FileSet, meta: &Path) -> Option<Name<'static>> {

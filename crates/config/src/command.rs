@@ -414,6 +414,15 @@ pub enum CommandError {
          was recorded. Send it again"
     )]
     NotSettled { command: CommandId },
+
+    /// Too many changes sign zones now, or other changes of the same signed zones came between each
+    /// try of this one. Nothing was recorded or written for it, so the same change with the same
+    /// identifier can go through later.
+    #[error(
+        "the server signs zones for other changes, so this change waits and nothing was recorded. \
+         Send it again"
+    )]
+    Busy,
 }
 
 impl CommandError {
@@ -446,6 +455,7 @@ impl CommandError {
             | Self::NotARevision { .. }
             | Self::Storage(_)
             | Self::NotSettled { .. }
+            | Self::Busy
             | Self::Stopping => settings::error::Logged::new(self.to_string()),
         }
     }
@@ -788,6 +798,10 @@ pub struct ConfigManager {
     key_files: Option<Box<seams::OpenKeyFiles>>,
     /// The clock of the zones, by which a save signs ([`ZonesHandle::sign_by`]).
     signing_clock: std::sync::OnceLock<Arc<zone_store::zone_clock::SharedClock>>,
+    /// Who signs outside the lock of the applier ([`ConfigManager::in_turns`]).
+    admission: signing::Admission,
+    /// The large versions that a new one replaced and that go once no lock is held.
+    gone_versions: Mutex<Vec<Arc<zone::Zone>>>,
     /// The zones whose edits by hand wait for that clock, from the last pass of the watcher.
     clock_waits: Mutex<std::collections::BTreeSet<zone::ZoneId>>,
     /// The frame of the ledger arm of the prunes for this process (`command/prune/ledger_prune.rs`), set
@@ -913,6 +927,8 @@ impl ConfigManager {
             clock: None,
             key_files: None,
             signing_clock: std::sync::OnceLock::new(),
+            admission: signing::Admission::new(),
+            gone_versions: Mutex::default(),
             clock_waits: Mutex::default(),
             ledger_frame: Mutex::default(),
             witness: Mutex::default(),
@@ -1366,20 +1382,23 @@ impl ConfigManager {
         // A payload that makes no revision is refused by its name first, whatever the base and the
         // ledger say, so neither a stale base nor a repeat answers for it.
         refuse_no_revision(&command.payload, &self.roots)?;
-        let mut tried = self.hold_applying_asked(&command, again)?;
-        if let Some(recorded) = self.control.answer_of(&command.id, again)? {
-            self.ask_stored(&command.authority, &recorded, is_rollback(&command.payload))?;
-            return Err(repeat_answer(recorded));
-        }
-        if self.generations.current().map_err(CommandError::Invalid)? != Some(Revision::new(base)) {
-            return Err(CommandError::Moved {
-                base: Revision::new(base),
-            });
-        }
-        if if_changed && let Some(applied) = self.already_running(&command)? {
-            return Err(CommandError::AlreadyApplied(applied));
-        }
-        self.apply_locked(tried.generation()?, command, again, now)
+        self.in_turns(|guard, turn| {
+            let mut tried = self.hold_asked_with(guard, &command, again)?;
+            if let Some(recorded) = self.control.answer_of(&command.id, again)? {
+                self.ask_stored(&command.authority, &recorded, is_rollback(&command.payload))?;
+                return Err(repeat_answer(recorded));
+            }
+            let current = self.generations.current().map_err(CommandError::Invalid)?;
+            if current != Some(Revision::new(base)) {
+                return Err(CommandError::Moved {
+                    base: Revision::new(base),
+                });
+            }
+            if if_changed && let Some(applied) = self.already_running(&command)? {
+                return Err(CommandError::AlreadyApplied(applied));
+            }
+            self.apply_turn(tried.generation()?, command.clone(), again, now, turn)
+        })
     }
 
     /// Refuse a request with `problem`, where revision `base` still runs, without applying anything.
@@ -1514,8 +1533,13 @@ impl ConfigManager {
     /// `apply_all`, which only the tests build, where `again` says what a command whose newest
     /// attempt was refused gets: the reconcile at a start judges such an edit again. A refusal that
     /// the ledger answers again is [`CommandOutcome::RefusedBefore`].
+    ///
+    /// A command that needs work with no lock is [`CommandOutcome::Deferred`], and `turn` asks for
+    /// that work. Each later command of the pass waits too, with no look at it, so the order of the
+    /// files stays and no deletion among them is refused.
     pub(crate) fn apply_all_with<F, T>(
         &self,
+        (held, turn): (signing::turn::Held<'_>, &signing::turn::Turn<'_>),
         decide: F,
         again: Again,
         now: i64,
@@ -1526,7 +1550,7 @@ impl ConfigManager {
     {
         // The try of every owed result comes with the lock, before `decide` reads anything, and
         // each command after the first tries again.
-        let mut tried = self.hold_for_tried(Purpose::Command)?;
+        let mut tried = self.hold_by(held, Purpose::Command)?.tried();
         // While a change of signed zones is not at its end, the pass judges no file.
         if let Err(shut) = tried.locked().nothing_open() {
             if let Shut::NotSettled { command } = &shut
@@ -1573,14 +1597,22 @@ impl ConfigManager {
             let mut named = None;
             // The gate again for each command, before the try: an earlier one of this pass can have
             // opened a change of signed zones that is not at its end.
-            let applied = match tried.generation() {
-                Ok(tried) => self.apply_named(tried, command, again, carried, now, &mut named),
-                Err(shut) => Err(shut.into()),
+            let applied = match (turn.asks(), tried.generation()) {
+                (true, _) => Err(CommandError::Busy),
+                (false, Ok(tried)) => {
+                    self.apply_named((tried, turn), command, again, carried, now, &mut named)
+                }
+                (false, Err(shut)) => Err(shut.into()),
             };
-            let deferred = matches!(applied, Err(CommandError::NotSettled { .. }));
+            let deferred = matches!(
+                applied,
+                Err(CommandError::NotSettled { .. } | CommandError::Busy)
+            );
             outcomes.push(match applied {
                 Ok(applied) => CommandOutcome::Applied(applied),
-                Err(CommandError::NotSettled { .. }) => CommandOutcome::Deferred(id),
+                Err(CommandError::NotSettled { .. } | CommandError::Busy) => {
+                    CommandOutcome::Deferred(id)
+                }
                 Err(CommandError::AlreadyApplied(_)) => CommandOutcome::Unchanged(id),
                 Err(CommandError::AlreadyFailed {
                     id: recorded,
@@ -1857,9 +1889,12 @@ impl ConfigManager {
     /// }
     /// ```
     pub fn submit(&self, command: Command, now: UnixSeconds) -> Result<Applied, CommandError> {
-        // Held for the whole command, which is what makes the ordering true.
-        let mut tried = self.hold_applying_asked(&command, Again::Never)?;
-        self.apply_locked(tried.generation()?, command, Again::Never, now.value())
+        // Held for the whole turn that applies the command, which is what makes the ordering true.
+        self.in_turns(|guard, turn| {
+            let mut tried = self.hold_asked_with(guard, &command, Again::Never)?;
+            let tried = tried.generation()?;
+            self.apply_turn(tried, command.clone(), Again::Never, now.value(), turn)
+        })
     }
 
     /// Apply this command unless what it would write is already running.
@@ -1898,11 +1933,13 @@ impl ConfigManager {
     ) -> Result<Applied, CommandError> {
         // A payload that makes no revision is no change of files that a revision can hold already.
         refuse_no_revision(&command.payload, &self.roots)?;
-        let mut tried = self.hold_applying_asked(&command, again)?;
-        if let Some(applied) = self.already_running(&command)? {
-            return Err(CommandError::AlreadyApplied(applied));
-        }
-        self.apply_locked(tried.generation()?, command, again, now)
+        self.in_turns(|guard, turn| {
+            let mut tried = self.hold_asked_with(guard, &command, again)?;
+            if let Some(applied) = self.already_running(&command)? {
+                return Err(CommandError::AlreadyApplied(applied));
+            }
+            self.apply_turn(tried.generation()?, command.clone(), again, now, turn)
+        })
     }
 
     /// Check `command` as a save of it checks it, and keep nothing: the dry run.
@@ -2005,10 +2042,9 @@ impl ConfigManager {
         // The number that the save of this change gets, which a refusal before it moved past the
         // number after the running revision.
         let revision = self.control.next_revision()?;
-        let judged =
-            applying
-                .locked()
-                .judge(command, revision, current, &mut next, now, Run::Dry)?;
+        let judged = applying
+            .locked()
+            .judge_dry(command, revision, current, &mut next, now)?;
         self.check_judged(&judged)?;
         applying
             .locked()
@@ -2108,7 +2144,7 @@ impl ConfigManager {
             return Ok(nothing);
         };
         let revision = self.control.next_revision()?;
-        let judged = locked.judge(command, revision, current, &mut next, now.value(), Run::Dry);
+        let judged = locked.judge_dry(command, revision, current, &mut next, now.value());
         let Ok(judged) = judged else {
             return Ok(nothing);
         };
@@ -2265,7 +2301,22 @@ impl ConfigManager {
         again: Again,
         now: i64,
     ) -> Result<Applied, CommandError> {
-        self.apply_named(tried, command, again, Carried::NONE, now, &mut None)
+        let mut hands = signing::turn::Hands::whole();
+        let turn = signing::turn::Turn::new(&mut hands);
+        self.apply_turn(tried, command, again, now, &turn)
+    }
+
+    /// [`ConfigManager::apply_locked`] as one turn of a caller that can come back: what is too long
+    /// for the lock is asked of `turn`, and nothing of the command is recorded then.
+    fn apply_turn(
+        &self,
+        tried: crate::command::applying::Tried<'_>,
+        command: Command,
+        again: Again,
+        now: i64,
+        turn: &signing::turn::Turn<'_>,
+    ) -> Result<Applied, CommandError> {
+        self.apply_named((tried, turn), command, again, Carried::NONE, now, &mut None)
     }
 
     /// [`ConfigManager::apply_locked`], which puts in `named` the name that the command was
@@ -2275,7 +2326,10 @@ impl ConfigManager {
     /// ([`ConfigManager::apply_all_with`]). It is [`Carried::NONE`] for any other command.
     fn apply_named(
         &self,
-        tried: crate::command::applying::Tried<'_>,
+        (tried, turn): (
+            crate::command::applying::Tried<'_>,
+            &signing::turn::Turn<'_>,
+        ),
         mut command: Command,
         again: Again,
         carried: Carried<'_>,
@@ -2321,6 +2375,10 @@ impl ConfigManager {
         hooks::after_the_gate(&built);
         // A renewal can still owe the row of a zone that this change signs again.
         tried.locked().settle_before(&command.payload)?;
+        // Each signed version is there before the command has a row.
+        let built = tried.locked().look(&command, again, now, built, turn)?;
+        #[cfg(test)]
+        signing::turn::hooks::looked(self, turn);
         hooks::crash_before_in_tests(hooks::CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A
         //    repeated identifier stops here with the answer it got before, unless `again` asks
@@ -2356,7 +2414,7 @@ impl ConfigManager {
         // already holds. Found by review.
         match tried
             .locked()
-            .stage_and_flip(&command, revision, now, built)
+            .stage_and_flip(&command, revision, now, built, turn)
         {
             // The change of signed zones wrote its own row, and a row that says `failed` can only be of
             // a change that never runs.
@@ -2497,6 +2555,7 @@ impl crate::command::Locked<'_> {
         revision: Revision,
         now: i64,
         built: downgrade::Built,
+        turn: &signing::turn::Turn<'_>,
     ) -> Result<Flip, CommandError> {
         // A sync of a catalog zone is the batch of the files of its members from here on, so each
         // check of a revision reads those files. Its row keeps the summary of the sync.
@@ -2519,7 +2578,18 @@ impl crate::command::Locked<'_> {
         let requested = self.changes_for(command, current, &next.files, &[]);
         hooks::crash_before_in_tests(hooks::CrashBefore::Judge);
         let judged = self
-            .judge(command, revision, current, &mut next, now, Run::Save)
+            .judge(
+                command,
+                revision,
+                current,
+                &mut next,
+                now,
+                (Run::Save, turn),
+            )
+            .map_err(|error| match error {
+                CommandError::Busy => self.asked_with_a_row(),
+                error => error,
+            })
             .and_then(|judged| self.ask_grants(command, current, &judged).map(|()| judged));
         let Judged {
             mut snapshot,
@@ -2569,7 +2639,7 @@ impl crate::command::Locked<'_> {
             true => None,
             false => {
                 let set = (&mut snapshot, &gate);
-                let plan = self.plan_versions(&command.id, &changing, set, current)?;
+                let plan = self.plan_versions(&command.id, &changing, set, current, turn)?;
                 Some(plan.with_thaws(&marks))
             }
         };
@@ -2605,6 +2675,7 @@ impl crate::command::Locked<'_> {
                 replay,
                 moved_serials,
                 gate,
+                compared: Vec::new(),
             };
             let now = UnixSeconds::new(now);
             let ended = self.decide_change(&command.id, plan, (flipped, lines), now);
@@ -2652,7 +2723,58 @@ impl crate::command::Locked<'_> {
             replay,
             moved_serials,
             gate,
+            compared: Vec::new(),
         })))
+    }
+
+    /// The look before `command` has its row: whether this turn has the version of each signed zone
+    /// that the command changes. It judges the command as its dry run does, under the lock that the
+    /// save then goes on with, so both judge one state. It gives the set that it built, for the save.
+    ///
+    /// A command with a stored answer gets that answer from the save, and a command that is refused
+    /// gets its refusal there, with its row.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::Busy`] where the turn asks for work with no lock, the stop, and a clock that
+    /// allows no signature. The command has no row then.
+    fn look(
+        &self,
+        command: &Command,
+        again: Again,
+        now: i64,
+        built: downgrade::Built,
+        turn: &signing::turn::Turn<'_>,
+    ) -> Result<downgrade::Built, CommandError> {
+        // No sync changes a signed zone, and its set is the batch that its own entry prepared.
+        if matches!(command.payload, Payload::CatalogSync { .. })
+            || self.control.answer_of(&command.id, again)?.is_some()
+        {
+            return Ok(built);
+        }
+        let current = self.generations.current().map_err(CommandError::Invalid)?;
+        let next = match self.next_set(command, current, now, built) {
+            Ok(next) => next,
+            Err(refused) => return Ok(Some(Err(refused))),
+        };
+        if !self.touches_a_signed_zone(&next.files, current) {
+            return Ok(Some(Ok(next)));
+        }
+        let attempt = self.control.next_attempt(&command.id)?;
+        // The judgment can move a serial in the files, and the save has to move it again.
+        let mut judged_set = next.clone();
+        let (revision, set) = (attempt.revision, &mut judged_set);
+        match self.judge(command, revision, current, set, now, (Run::Dry, turn)) {
+            Err(CommandError::Busy) if turn.asks() => return Err(CommandError::Busy),
+            Err(_) => {}
+            Ok(judged) => {
+                if self.refuse_kind(&command.payload, &judged.changing).is_ok() {
+                    let (changing, snapshot) = (&judged.changing, &judged.snapshot);
+                    self.look_for_versions(&attempt.id, changing, snapshot, current, turn)?;
+                }
+            }
+        }
+        Ok(Some(Ok(next)))
     }
 }
 
@@ -4035,6 +4157,8 @@ struct Flipped {
     gate: witness::GenerationGate,
     /// What [`Applied::moved_serials`] gives.
     moved_serials: Vec<MovedSerial>,
+    /// The difference of each new signed version from the zone that it replaces.
+    compared: Vec<(zone::ZoneId, zone::Compared)>,
 }
 
 /// How the steps of a save up to its flip ended.
@@ -4055,6 +4179,7 @@ struct UnmovedLines {
 /// The set that a command makes, from [`ConfigManager::next_set`]: what a revision would hold,
 /// before anything judges it. [`ConfigManager::judge`] takes it by reference, so the judgment is of
 /// this set.
+#[derive(Clone)]
 struct NextSet {
     files: FileSet,
     /// Each path the generation deletes: those of the payload, then each file of the running
@@ -4077,7 +4202,7 @@ struct NextSet {
 /// The `node.toml` that a command builds its set on, from the base that
 /// [`ConfigManager::next_files`] read. The place of the telemetry store of the running revision is
 /// read from it, and a set whose `node.toml` holds the same bytes changes no place.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 enum BaseNode {
     /// No revision runs, and the set is the config root of a first boot.
     NoRevision,

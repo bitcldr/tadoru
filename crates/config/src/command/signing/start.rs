@@ -459,8 +459,9 @@ impl Locked<'_> {
         if self.protected().is_changing(apex) {
             judged.stopped(
                 "a change of its signing did not end at this start, so each of its files stays. The \
-                 log says why. Correct that cause, or start the build that knows the change, and \
-                 restart the server",
+                 log says why. Correct that cause, and the server goes on with the change by \
+                 itself. If this build does not know the change, restart the server with the build \
+                 that knows it",
             );
             return judged;
         }

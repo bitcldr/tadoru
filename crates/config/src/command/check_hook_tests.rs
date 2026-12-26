@@ -60,7 +60,7 @@ fn a_check_hook_sees_the_judged_set_and_a_save_never_calls_it() {
         assert_eq!(current, Some(Revision::new(1)));
         let mut next = locked.next_set(&dry, current, 200, None).unwrap();
         let judged = locked
-            .judge(&dry, Revision::new(2), current, &mut next, 200, Run::Dry)
+            .judge_dry(&dry, Revision::new(2), current, &mut next, 200)
             .unwrap();
         manager.check_judged(&judged).unwrap();
         judged

@@ -1,0 +1,172 @@
+//! A change that a start could not end, and that the running server takes to its end.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use super::faults::{held, let_proofs, stop_proofs};
+use super::*;
+use crate::command::applying::owner::State;
+use crate::command::signing::key_look::tests::disk_fault;
+use crate::command::signing::start::STOP_FILES;
+use crate::watcher::Reconciler;
+
+/// Leave the change `edit` decided on a disk whose key file does not read, before its pointer or after
+/// it, and start on that disk.
+fn left_open(is_after: bool) -> (Disk, u32, Server) {
+    let (disk, serial) = Disk::signed();
+    let server = disk.start(T0);
+    match is_after {
+        false => stop_proofs(&disk, None),
+        true => BEFORE_POINTER.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(|_| fail_pointer_sync_for_tests(true)));
+        }),
+    }
+    let refused = server.edit("edit", 2, 9).unwrap_err();
+    BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+    assert!(matches!(refused, CommandError::NotSettled { .. }));
+    drop(server);
+    match is_after {
+        false => let_proofs(&disk),
+        true => fail_pointer_sync_for_tests(false),
+    }
+    *disk.keys.fault.lock().unwrap() = Some(("current", disk_fault()));
+    let server = disk.start(T0);
+    assert_eq!(held(&server), [State::Walking], "{is_after}");
+    assert!(server.serves().is_err(), "{is_after}");
+    assert_eq!(server.state("edit"), CommandState::Staged, "{is_after}");
+    (disk, serial, server)
+}
+
+fn pass(server: &Server, offset: i64) {
+    let watcher = Reconciler::new(Arc::clone(&server.manager));
+    watcher.reconcile_on_timer(at(offset)).unwrap();
+}
+
+/// Why this process keeps the zone stopped.
+fn kept_stop(server: &Server) -> Option<Arc<str>> {
+    let manager = &server.manager;
+    manager.locked_for_tests(|locked| locked.zone_book().stop_reason(&id()))
+}
+
+/// A key file that did not read at the start keeps the change open, and each writer waits. Once it
+/// reads, a pass of the watcher takes the change to its end: the new version serves, the ledger says
+/// so, and the next writers are taken. No start is needed, and one that comes changes nothing.
+/// Breaks: the pass leaves the change of a start. The bar goes before the clients have the version. The
+/// stop of the zone stays with the process.
+#[test]
+fn a_change_that_a_start_left_ends_with_a_pass() {
+    for is_after in [false, true] {
+        let (disk, serial, server) = left_open(is_after);
+        server.update("u1", 7).unwrap_err();
+        pass(&server, 40);
+        assert_eq!(held(&server), [State::Walking], "{is_after}");
+        assert!(server.serves().is_err(), "{is_after}");
+
+        *disk.keys.fault.lock().unwrap() = None;
+        pass(&server, 50);
+        assert!(held(&server).is_empty(), "{is_after}");
+        assert!(!disk.is_open(), "{is_after}");
+        assert_eq!(server.state("edit"), CommandState::Activated, "{is_after}");
+        let served = server.serves().unwrap();
+        assert!(served > serial, "{is_after}");
+        assert_eq!(served, disk.row(APEX).serial.value(), "{is_after}");
+        let revision = server.row("edit").revision.unwrap();
+        assert_eq!(server.live.revision(), revision, "{is_after}");
+        assert_eq!(disk.files(), (true, false), "{is_after}");
+        assert!(server.has_lab(), "{is_after}");
+
+        server.update("u2", 5).unwrap();
+        server.edit("later", 3, 10).unwrap();
+        let served = server.serves().unwrap();
+        drop(server);
+        assert_eq!(disk.start(T0).serves(), Ok(served), "{is_after}");
+    }
+}
+
+/// A change that fails once its inputs read gives the zone the version of before, with no start.
+/// Break: only a change that was made is published again.
+#[test]
+fn a_change_of_a_start_that_fails_gives_the_old_version_back() {
+    let (disk, serial, server) = left_open(false);
+    std::fs::write(disk.path(Which::Next), b"no version").unwrap();
+    *disk.keys.fault.lock().unwrap() = None;
+    pass(&server, 50);
+    assert!(held(&server).is_empty());
+    assert_eq!(server.state("edit"), CommandState::Failed);
+    assert_eq!(server.serves(), Ok(serial));
+    server.update("u1", 7).unwrap();
+}
+
+/// A publication that does not end keeps the bar, though the ledger has its last word already. The
+/// next pass gives the clients the set.
+/// Break: a change with no decision left counts as one that is served.
+#[test]
+fn a_publication_after_a_start_is_tried_again() {
+    for is_after in [false, true] {
+        let (disk, serial, server) = left_open(is_after);
+        *disk.keys.fault.lock().unwrap() = None;
+        server.hands.panics.store(1, Ordering::SeqCst);
+        let crashed = catch_unwind(AssertUnwindSafe(|| pass(&server, 50)));
+        assert!(crashed.is_err(), "{is_after}");
+        assert_eq!(held(&server), [State::Publishing], "{is_after}");
+        assert!(server.serves().is_err(), "{is_after}");
+        server.update("u1", 7).unwrap_err();
+        pass(&server, 60);
+        assert!(held(&server).is_empty(), "{is_after}");
+        assert!(server.serves().unwrap() > serial, "{is_after}");
+        server.update("u2", 5).unwrap();
+    }
+}
+
+/// The second judgment fails at its proof of the rows. The zone keeps its stop, the bar stays, and the
+/// clients have the set of before, though the ledger has its last word. A later pass publishes.
+/// Breaks: the stop is lifted before the judgment passed. The bar goes with the end of the change.
+#[test]
+fn a_second_judgment_that_fails_keeps_the_stop() {
+    let (disk, serial, server) = left_open(false);
+    let before = server.live.revision();
+    *disk.keys.fault.lock().unwrap() = None;
+    disk.outside(
+        "CREATE TRIGGER no_judgment BEFORE UPDATE ON witness
+         WHEN NOT EXISTS (SELECT 1 FROM signing_decisions)
+         BEGIN SELECT RAISE(ABORT, 'the disk takes no write, for a test'); END",
+    );
+    pass(&server, 50);
+    assert_eq!(server.state("edit"), CommandState::Activated);
+    assert!(!disk.is_open());
+    assert_eq!(held(&server), [State::Publishing]);
+    assert_eq!(server.live.revision(), before);
+    let reason = kept_stop(&server).unwrap();
+    assert!(reason.starts_with(STOP_FILES), "{reason}");
+    assert_eq!(server.serves(), Err(String::from(STOP_FILES)));
+    server.update("u1", 7).unwrap_err();
+
+    disk.outside("DROP TRIGGER no_judgment");
+    pass(&server, 60);
+    assert!(held(&server).is_empty());
+    assert_eq!(kept_stop(&server), None);
+    assert!(server.serves().unwrap() > serial);
+    server.update("u2", 5).unwrap();
+}
+
+/// After the second publication no zone has a list of differences, so a secondary with an older serial
+/// takes the whole zone once. The next change begins a list again.
+/// Break: the list of a set that no client had.
+#[test]
+fn a_secondary_takes_the_whole_zone_after_a_change_of_a_start() {
+    let (disk, serial, server) = left_open(true);
+    *disk.keys.fault.lock().unwrap() = None;
+    pass(&server, 50);
+    let from = |serial: u32| {
+        let zones = server.live.snapshot().zones.clone();
+        let zone = zones.iter().find(|zone| *zone.id() == id()).unwrap();
+        let list = zones.differences(zone)?;
+        list.since(dns_proto::Serial::new(serial))
+            .map(|list| list.len())
+    };
+    let served = server.serves().unwrap();
+    assert!(served > serial);
+    assert_eq!(from(serial), None);
+    server.edit("later", 3, 10).unwrap();
+    assert_eq!(from(served), Some(1));
+    assert_eq!(from(serial), None);
+}

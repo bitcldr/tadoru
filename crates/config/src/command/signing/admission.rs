@@ -230,6 +230,7 @@ impl Room {
         }
     }
 
+    #[cfg(test)]
     pub(in crate::command) fn octets(&self) -> usize {
         self.octets
     }
@@ -542,6 +543,17 @@ impl Admission {
         }
         let next = state.kept.front().map(|(_, _, until)| *until);
         (gone, next)
+    }
+
+    /// How many passes wait for the place.
+    #[cfg(test)]
+    pub(in crate::command) fn waits_for_place(&self) -> usize {
+        self.0.state().for_place.len()
+    }
+
+    /// Whether [`Admission::stop`] was called. A run asks it between its parts.
+    pub(in crate::command) fn is_stopping(&self) -> bool {
+        self.0.state().stopping
     }
 
     /// End each wait, now and later. A pass that was given stays. A second call changes nothing.

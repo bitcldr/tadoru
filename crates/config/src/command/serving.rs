@@ -43,6 +43,7 @@ impl Locked<'_> {
             mut snapshot,
             replay,
             gate,
+            compared,
             ..
         } = flipped;
         // The view before this generation, for the versions that say which zones it kept.
@@ -84,9 +85,10 @@ impl Locked<'_> {
         // The list of each zone, decided against the zones that serve now, after the
         // stops of the process took the zones that they hold (`command/witness/lists.rs`).
         let mut emptied = witness::lists::EmptiedLists::default();
-        if let Some(listed) =
-            self.with_lists(&snapshot.zones, witness::lists::PublishedAs::Generation)
-        {
+        if let Some(listed) = self.with_lists(
+            &snapshot.zones,
+            witness::lists::PublishedAs::Versions(&compared),
+        ) {
             snapshot.zones = Arc::new(listed.zones);
             emptied = listed.emptied;
         }

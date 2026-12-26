@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use dns_proto::{Name, Serial};
-use zone::{Emptied, Fresh, Origin, Publish, Published, Zone, ZoneId, Zones};
+use zone::{Compared, Emptied, Fresh, Origin, Publish, Published, Zone, ZoneId, Zones};
 
 use crate::command::ConfigManager;
 use crate::command::witness::{apex_shown, hex, hooks, utc_text};
@@ -62,6 +62,8 @@ pub(in crate::command) enum PublishedAs<'a> {
     /// checkpoint. Every zone takes the difference over every owner. The first publish of a
     /// process, which the reconcile of the start makes, is the start.
     Generation,
+    /// [`Self::Generation`], or a renewal, with what each run compared before the commit.
+    Versions(&'a [(ZoneId, Compared)]),
     /// The start: every zone starts its list empty, because the lists are memory alone.
     Start,
     /// One fresh zone `id`, whose list starts empty for `fresh`: a `SerialMove` that lands
@@ -92,7 +94,7 @@ impl PublishedAs<'_> {
     /// Every other zone publishes as a generation. It is the zone that serves, the same
     /// `Arc`, so rule 3 keeps its list for two SOA records compared, and no digest. A setter that
     /// put it back from the set that serves, such as `Zones::with_zones_from`, dropped its list.
-    fn of<'o>(&self, zone: &Zone, before: &Zones, owners: &'o [Name<'static>]) -> Publish<'o> {
+    fn of<'o>(&'o self, zone: &Zone, before: &Zones, owners: &'o [Name<'static>]) -> Publish<'o> {
         match *self {
             Self::Journal { id, base, .. } | Self::Copy { id, base, .. } if zone.id() == id => {
                 let serves_base = before.iter().any(|held| {
@@ -104,6 +106,10 @@ impl PublishedAs<'_> {
                 }
             }
             Self::Fresh { id, fresh } if zone.id() == id => Publish::Fresh(fresh),
+            Self::Versions(compared) => {
+                let own = compared.iter().find(|(id, _)| id == zone.id());
+                own.map_or(Publish::Generation, |(_, own)| Publish::Compared(own))
+            }
             Self::Journal { .. } | Self::Copy { .. } | Self::Fresh { .. } | Self::Generation => {
                 Publish::Generation
             }
@@ -123,7 +129,7 @@ impl PublishedAs<'_> {
                 hooks::owners_built();
                 owners.to_vec()
             }
-            Self::Generation | Self::Start | Self::Fresh { .. } => Vec::new(),
+            Self::Generation | Self::Versions(_) | Self::Start | Self::Fresh { .. } => Vec::new(),
         }
     }
 }
@@ -278,7 +284,7 @@ impl crate::command::Locked<'_> {
         let before = self.live.as_ref()?.snapshot();
         // Nothing serves before the first publish of a process, which is part of its start.
         let how = match how {
-            PublishedAs::Generation
+            PublishedAs::Generation | PublishedAs::Versions(_)
                 if before.revision == settings::live::Live::NOTHING_PUBLISHED =>
             {
                 PublishedAs::Start

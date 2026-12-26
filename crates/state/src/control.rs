@@ -876,15 +876,7 @@ impl ControlStore {
             // could disagree with it. A number is skipped when a command is
             // discarded, which costs nothing: revisions are identifiers, not a
             // count of anything.
-            let revision = next_of(transaction)?;
-            let name = match newest_of(transaction, id)? {
-                None => id.clone(),
-                Some(_) => id.attempt(Revision::new(revision)).ok_or_else(|| {
-                    StoreError::refused(&format!(
-                        "command {id} has a name too long to take another attempt"
-                    ))
-                })?,
-            };
+            let Attempt { id: name, revision } = attempt_of(transaction, id)?;
 
             transaction
                 .execute(
@@ -894,7 +886,7 @@ impl ControlStore {
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         name.as_str(),
-                        revision,
+                        revision.value(),
                         origin.label(),
                         origin.actor().map(|actor| truncated(actor, MAX_TEXT)),
                         truncated(summary, MAX_TEXT),
@@ -909,11 +901,19 @@ impl ControlStore {
                 )
                 .map_err(|error| StoreError::failed("recording a command", &error))?;
 
-            Ok(Outcome::Recorded(Attempt {
-                id: name,
-                revision: Revision::new(revision),
-            }))
+            Ok(Outcome::Recorded(Attempt { id: name, revision }))
         })
+    }
+
+    /// The name and the revision that [`ControlStore::record_attempt`] would give `id` now, for a
+    /// caller that has to know them before the row. It writes nothing, so both are right only while
+    /// the caller holds the lock of the writers.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of a name that takes no other attempt, and a read that fails.
+    pub fn next_attempt(&self, id: &CommandId) -> Result<Attempt, StoreError> {
+        self.reading(|connection| attempt_of(connection, id))
     }
 
     /// The newest attempt of `id`: the row of `id`, or of an attempt of it
@@ -2582,6 +2582,20 @@ fn newest_of(connection: &Connection, id: &CommandId) -> Result<Option<Recorded>
         Some((newest, _)) => read_one(connection, &newest),
         None => Ok(None),
     }
+}
+
+/// The attempt of `id` that comes next: under its own name where the ledger has none.
+fn attempt_of(connection: &Connection, id: &CommandId) -> Result<Attempt, StoreError> {
+    let revision = Revision::new(next_of(connection)?);
+    let name = match newest_of(connection, id)? {
+        None => id.clone(),
+        Some(_) => id.attempt(revision).ok_or_else(|| {
+            StoreError::refused(&format!(
+                "command {id} has a name too long to take another attempt"
+            ))
+        })?,
+    };
+    Ok(Attempt { id: name, revision })
 }
 
 /// [`ControlStore::answer_of`] on `connection`.

@@ -486,11 +486,13 @@ fn the_line_of_the_bound_names_the_bound_of_the_pass() {
     let reconciler = Reconciler::new(Arc::clone(&manager));
     for at in 0..2 {
         reconciler
-            .reconcile_with(Again::Below(2), 200 + at)
+            .reconcile_with(Again::Below(2), 200 + at, false)
             .unwrap();
     }
     let said = logged(|| {
-        reconciler.reconcile_with(Again::Below(2), 300).unwrap();
+        reconciler
+            .reconcile_with(Again::Below(2), 300, false)
+            .unwrap();
     });
     assert!(said.contains("refused 2 times"), "{said}");
     assert!(!said.contains("refused 5 times"), "{said}");

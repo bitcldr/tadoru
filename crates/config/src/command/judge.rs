@@ -41,6 +41,21 @@ impl ConfigManager {
 }
 
 impl crate::command::Locked<'_> {
+    /// [`Locked::judge`](crate::command::Locked::judge) for a caller that keeps nothing and asks for
+    /// no work with no lock.
+    pub(in crate::command) fn judge_dry(
+        &self,
+        command: &Command,
+        revision: Revision,
+        current: Option<Revision>,
+        next: &mut NextSet,
+        now: i64,
+    ) -> Result<Judged, CommandError> {
+        let mut hands = signing::turn::Hands::whole();
+        let turn = signing::turn::Turn::new(&mut hands);
+        self.judge(command, revision, current, next, now, (Run::Dry, &turn))
+    }
+
     /// The second step of a save: whether the set `next`, made from revision `current`, is one
     /// that this server can run as revision `revision`, and the snapshot that it serves. It runs
     /// every refusal of the set: the freeze of a zone, `validate`, the rule of a new negative
@@ -58,7 +73,7 @@ impl crate::command::Locked<'_> {
         current: Option<Revision>,
         next: &mut NextSet,
         now: i64,
-        run: Run,
+        (run, turn): (Run, &signing::turn::Turn<'_>),
     ) -> Result<Judged, CommandError> {
         let NextSet {
             files,
@@ -354,7 +369,7 @@ impl crate::command::Locked<'_> {
         if let Some(zones) = self.carry_signed(&snapshot.zones, &signed.carried)? {
             snapshot.zones = std::sync::Arc::new(zones);
         }
-        let changing = self.transitions(&mut snapshot, signed.changed)?;
+        let changing = self.transitions(&mut snapshot, signed.changed, (files, &replay), turn)?;
         // The verdict of the clock gate, for a turn on that judges a time against `now`, as the
         // check of the negative trust anchors above reads it.
         let clock = self.clock.as_ref().map(|gate| {

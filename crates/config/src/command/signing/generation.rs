@@ -19,29 +19,43 @@ use state::{
     SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState, WitnessRow,
 };
 use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
-use zone::sign::{SignedForm, SignedSize};
-use zone::signed_file::{Change, Header};
-use zone::{Origin, SerialScheme, Zone, ZoneId, Zones};
+use zone::sign::{KeyShape, SignedForm};
+use zone::signed_file::{self, Change, Denial};
+use zone::{Compared, ContentDigest, Origin, SerialScheme, Zone, ZoneError, ZoneId, Zones};
 use zone_store::zone_clock::{SharedClock, SigningTime};
+
+use super::admission::{NoPass, Room};
 
 use super::guard::{Candidate, Changed, meta_of};
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
+use super::run::{Hands, MadeRun, RunInput, Same, SizeKey, Sizes, SourceKey};
 use super::transition::{self, Side, Transition};
+use super::turn::{Turn, source_key};
 use super::unsettled::Open;
-use super::version::{NewVersion, NotMade, Sources, VersionRun};
+use super::version::{NamedFile, NewVersion, NotMade, Sources};
 use super::walk::{Waits, is_settled};
 use crate::command::applying::owner::State;
 use crate::command::copies::STOP_EXPIRED;
+use crate::command::journal::updates::GenerationReplay;
 use crate::command::witness::{CatalogMove, GenerationGate, apex_key, system_time};
 use crate::command::{
     Carried, CommandError, ConfigManager, Flipped, Locked, MovedSerial, Overwrite, Payload,
     UnmovedLines, ZonesHandle, hooks,
 };
-use crate::generation::{ConfigGeneration, Marks};
+use crate::generation::{ConfigGeneration, FileSet, Marks};
 
 /// The zones with a policy that a generation signs again, or whose policy it changes.
 #[derive(Debug, Default)]
-pub(in crate::command) struct Changing(Vec<(ZoneId, Transition)>);
+pub(in crate::command) struct Changing(Vec<ChangingZone>);
+
+/// One of them.
+#[derive(Debug)]
+struct ChangingZone {
+    id: ZoneId,
+    transition: Transition,
+    /// What its new source was made from, the same in each turn.
+    source: SourceKey,
+}
 
 impl Changing {
     pub(in crate::command) fn is_empty(&self) -> bool {
@@ -49,48 +63,53 @@ impl Changing {
     }
 
     pub(in crate::command) fn has(&self, id: &ZoneId) -> bool {
-        self.0.iter().any(|(own, _)| own == id)
+        self.0.iter().any(|one| one.id == *id)
     }
 
     /// Each zone that gets a new signed version.
-    fn signed(&self) -> impl Iterator<Item = &ZoneId> {
-        let signs = |(_, transition): &&(ZoneId, Transition)| *transition == Transition::Signs;
-        self.0.iter().filter(signs).map(|(id, _)| id)
+    fn signed(&self) -> impl Iterator<Item = &ChangingZone> {
+        let signs = |one: &&ChangingZone| one.transition == Transition::Signs;
+        self.0.iter().filter(signs)
     }
 }
 
 /// A zone that gets a version, with its keys and the size of that version.
 struct Sized {
     read: Read,
-    keys: KeyFile,
-    size: SignedSize,
+    key: SourceKey,
+    keys: Arc<KeyFile>,
+    sizes: Sizes,
     /// The zone at this name that serves a signed version now.
     served: Option<Arc<Zone>>,
     scheme: SerialScheme,
 }
 
-fn sources_of<'a>(
-    read: &'a Read,
-    served: Option<&'a Arc<Zone>>,
-    keys: &'a KeyFile,
-    (scheme, is_filed): (SerialScheme, bool),
-) -> Sources<'a> {
-    Sources {
-        zone: &read.zone,
-        served,
-        row: read.row.as_ref(),
-        keys,
-        policy: &read.policy,
-        scheme,
-        is_filed,
-    }
+/// The run of a version of this change, with what its zone has.
+struct Found {
+    run: MadeRun,
+    header: signed_file::Made,
+    source: Arc<Zone>,
+    digest: ContentDigest,
+    served: Option<Arc<Zone>>,
 }
 
-/// A version of this change that no file has yet.
+/// A version of this change.
 struct Made {
     new: Box<NewVersion>,
     source: Arc<Zone>,
+    /// The digest of the source.
+    digest: ContentDigest,
     served: Option<Arc<Zone>>,
+}
+
+/// Why a turn has no version for each zone.
+enum Short {
+    /// It asks for work outside the lock.
+    Asks,
+    /// The clock allows no signature, or the server stops, so nothing of the change can go on.
+    Ends(CommandError),
+    /// The refusal of the change.
+    Refused(CommandError),
 }
 
 /// When the versions were made.
@@ -131,10 +150,15 @@ impl Plan {
 /// A version of this change whose file is there.
 struct Filled {
     version: Arc<Zone>,
-    header: Header,
+    file: Arc<NamedFile>,
     /// The zone with the same records and no signature.
     source: Arc<Zone>,
+    digest: ContentDigest,
     served: Option<Arc<Zone>>,
+    compared: Option<Compared>,
+    before: Option<(Arc<Zone>, usize)>,
+    /// Its share of the memory of the runs goes back with it.
+    _room: Option<Room>,
 }
 
 /// A change that is decided, or whose decision has no known end, with what the clients get at its
@@ -183,7 +207,7 @@ impl ChangeBook {
             .is_some_and(|pending| pending.command == *command)
     }
 
-    fn is_own(&self, command: &CommandId) -> bool {
+    pub(super) fn is_own(&self, command: &CommandId) -> bool {
         let own = self.own.lock().unwrap_or_else(PoisonError::into_inner);
         own.as_ref() == Some(command)
     }
@@ -298,7 +322,7 @@ impl ConfigManager {
     }
 
     /// The refusal of a version of the zone `id`.
-    fn unsigned(&self, id: &ZoneId, end: End) -> CommandError {
+    pub(super) fn unsigned(&self, id: &ZoneId, end: End) -> CommandError {
         match end {
             End::Refused(why) => CommandError::Invalid(ConfigError::invalid(
                 &self.roots.config.path.join(meta_of(id)),
@@ -321,10 +345,13 @@ impl Locked<'_> {
     /// # Errors
     ///
     /// The first change of a signed zone that this build does not make, and each refusal of a set.
+    /// [`CommandError::Busy`] where the turn asks for the digest of a large source.
     pub(in crate::command) fn transitions(
         &self,
         snapshot: &mut Snapshot,
         changed: Vec<Changed>,
+        (files, replay): (&FileSet, &GenerationReplay),
+        turn: &Turn<'_>,
     ) -> Result<Changing, CommandError> {
         if changed.is_empty() {
             return Ok(Changing::default());
@@ -339,24 +366,55 @@ impl Locked<'_> {
             thaws,
         } in changed
         {
-            let Some(zone) = operator(&snapshot.zones, &id) else {
+            let Some(zone) = shared(snapshot, &id) else {
                 continue;
             };
             let served = live
                 .as_ref()
                 .and_then(|live| shared(live, &id))
                 .filter(|served| served.explicit_stop().is_none() && served.apex() == zone.apex());
+            let source = source_key(files, replay, zone);
+            // A first signature compares no source.
+            let was_signed = before
+                .as_ref()
+                .is_some_and(|(policy, is_on)| policy.is_some() && *is_on);
+            let compares = was_signed && zone.enabled() && served.is_some();
+            let shape = match compares {
+                true => self.key_shape(zone),
+                false => None,
+            };
+            let digest = |zone: &Arc<Zone>, source: SourceKey| {
+                let Some((shape, denial)) = shape else {
+                    return Some(zone.source_digest());
+                };
+                let key = SizeKey {
+                    source,
+                    shape,
+                    denial,
+                };
+                turn.sizes(key, zone).map(|sizes| sizes.digest)
+            };
+            let digests = match served.filter(|_| compares) {
+                None => (None, None),
+                Some(served) => {
+                    let before = digest(served, SourceKey::Served(Same::of(served)));
+                    let (Some(before), Some(after)) = (before, digest(zone, source.clone())) else {
+                        continue;
+                    };
+                    (Some(before.octets()), Some(after.octets()))
+                }
+            };
             let was = before.as_ref().map(|(policy, is_on)| Side {
                 id: &id,
                 policy: policy.as_ref(),
                 enabled: *is_on,
-                source: served.map(|served| served.source_digest().octets()),
+                source: digests.0,
             });
             let now = Side {
                 id: &id,
                 policy: zone.overrides().signing(),
                 enabled: zone.enabled(),
-                source: Some(zone.source_digest().octets()),
+                source: digests.1,
             };
             let transition = match transition::judge(was, Some(now), cause, thaws) {
                 None => continue,
@@ -374,14 +432,30 @@ impl Locked<'_> {
                 kept.push(Arc::new(Zone::clone(zone).with_form_of(served)));
             }
             if transition != Transition::Carried {
-                changing.0.push((id, transition));
+                changing.0.push(ChangingZone {
+                    id,
+                    transition,
+                    source,
+                });
             }
+        }
+        if turn.asks() {
+            return Err(CommandError::Busy);
         }
         if !kept.is_empty() {
             let zones = snapshot.zones.with_shared_zones(kept);
             snapshot.zones = Arc::new(zones.map_err(|error| self.no_set(error.to_string()))?);
         }
         Ok(changing)
+    }
+
+    /// The shape of the keys that sign `zone`, with the denial that it asks for, or `None` where it has
+    /// no key file that reads. The step that signs says why.
+    fn key_shape(&self, zone: &Zone) -> Option<(KeyShape, Denial)> {
+        let policy = zone.overrides().signing()?;
+        let files = self.key_files.as_ref()?().ok()?;
+        let keys = files.read(zone.id(), zone.apex()).ok()??;
+        Some((keys.shape(), policy.denial()))
     }
 
     /// Refuse a sync that changes a signed zone, and a thaw that changes a signed zone beside its own.
@@ -401,7 +475,7 @@ impl Locked<'_> {
                 "belongs to a zone that a sync of a catalog zone changes, and no sync changes a \
                  signed zone"
             }
-            Payload::Thaw { zone, .. } if changing.0.iter().any(|(id, _)| id != zone) => {
+            Payload::Thaw { zone, .. } if changing.0.iter().any(|one| one.id != *zone) => {
                 "belongs to another zone than the one that thaws, and a thaw changes no other zone"
             }
             _ => return Ok(()),
@@ -411,6 +485,16 @@ impl Locked<'_> {
             "signing",
             words,
         )))
+    }
+
+    /// The refusal of a command that has its row and then needs work outside the lock. The turn looked
+    /// for all of it before the row, on the same state and under the same lock, so this is a fault of
+    /// the server. The row says so, and nothing is asked for again.
+    pub(in crate::command) fn asked_with_a_row(&self) -> CommandError {
+        self.no_set(String::from(
+            "were judged twice for this change, and the second time a signed version did not fit any \
+             more. Nothing of the change runs. Send it again",
+        ))
     }
 
     fn no_set(&self, problem: String) -> CommandError {
@@ -434,8 +518,13 @@ impl Locked<'_> {
         current: Option<Revision>,
     ) -> Result<Vec<ZoneId>, CommandError> {
         self.needs_a_server(changing)?;
-        self.sized(changing, snapshot, current)?;
-        Ok(changing.signed().cloned().collect())
+        let mut hands = Hands::whole();
+        match self.sized(changing, snapshot, current, &Turn::new(&mut hands)) {
+            Ok(_) => Ok(changing.signed().map(|one| one.id.clone()).collect()),
+            Err(Short::Ends(error) | Short::Refused(error)) => Err(error),
+            // The turn has no limit.
+            Err(Short::Asks) => Err(CommandError::Busy),
+        }
     }
 
     /// Refuse a change of a signed zone by a command that has no store of the serial witness, such as
@@ -443,7 +532,7 @@ impl Locked<'_> {
     fn needs_a_server(&self, changing: &Changing) -> Result<(), CommandError> {
         let can_decide = self.live.is_some() && self.witness_lock().is_some();
         match changing.0.first() {
-            Some((id, _)) if !can_decide => {
+            Some(ChangingZone { id, .. }) if !can_decide => {
                 let why =
                     String::from("no server runs on this configuration. Start the server first");
                 Err(self.unsigned(id, End::Waits(why)))
@@ -460,36 +549,48 @@ impl Locked<'_> {
         changing: &Changing,
         snapshot: &Snapshot,
         current: Option<Revision>,
-    ) -> Result<Vec<Sized>, CommandError> {
+        turn: &Turn<'_>,
+    ) -> Result<Vec<Sized>, Short> {
         let mut sized = Vec::new();
-        for id in changing.signed() {
-            let one = self.sized_one(id, snapshot, current);
-            sized.push(one.map_err(|end| self.unsigned(id, end))?);
+        for one in changing.signed() {
+            let read = self.sized_one(one, snapshot, current, turn);
+            let read = read.map_err(|end| Short::Refused(self.unsigned(&one.id, end)))?;
+            // Each question of the turn goes out at once.
+            sized.extend(read);
+        }
+        if turn.asks() {
+            return Err(Short::Asks);
         }
         if sized.is_empty() {
             return Ok(sized);
         }
-        let form = |zone: &Zone| {
-            let own = sized.iter().find(|one| one.read.zone.id() == zone.id());
-            own.map_or(SignedForm::Held, |one| {
-                SignedForm::Made(one.keys.shape(), one.read.policy.denial())
-            })
-        };
-        let room = snapshot.zones.room_signed(form);
-        room.map_err(|error| {
-            self.no_set(format!(
+        // None of these zones has a signed form in this set, so each version adds its records alone.
+        let adds = |one: &Sized| (one.sizes.size.records).saturating_sub(one.read.zone.records());
+        let added = sized.iter().map(adds).fold(0, usize::saturating_add);
+        let room = snapshot.zones.room_signed(|_| SignedForm::Held);
+        let room = room.and_then(|records| match records.saturating_add(added) {
+            records if records > zone::MAX_SET_RECORDS => Err(ZoneError::TooManySetRecords {
+                records,
+                limit: zone::MAX_SET_RECORDS,
+            }),
+            _ => Ok(()),
+        });
+        match room {
+            Ok(()) => Ok(sized),
+            Err(error) => Err(Short::Refused(self.no_set(format!(
                 "have no room for the signed zones of this change: {error}"
-            ))
-        })?;
-        Ok(sized)
+            )))),
+        }
     }
 
+    /// `None` where the turn asks for the size of its source.
     fn sized_one(
         &self,
-        id: &ZoneId,
+        ChangingZone { id, source, .. }: &ChangingZone,
         snapshot: &Snapshot,
         current: Option<Revision>,
-    ) -> Result<Sized, End> {
+        turn: &Turn<'_>,
+    ) -> Result<Option<Sized>, End> {
         let Some(live) = &self.live else {
             return waits("no server runs on this configuration");
         };
@@ -531,15 +632,89 @@ impl Locked<'_> {
         let keys = self.keys_of(&read)?;
         let own = zone.overrides().serial();
         let scheme = own.unwrap_or_else(|| snapshot.server.zone_defaults().serial());
-        let sources = sources_of(&read, served.as_ref(), &keys, (scheme, false));
-        let size = sources.size().map_err(not_made)?;
-        Ok(Sized {
+        let size = SizeKey {
+            source: source.clone(),
+            shape: keys.shape(),
+            denial: read.policy.denial(),
+        };
+        let Some(sizes) = turn.sizes(size, &read.zone) else {
+            return Ok(None);
+        };
+        let now = served.as_ref().map_or(0, |served| served.served_count());
+        Sources::takes(&keys, &read.policy, &sizes.size, now).map_err(not_made)?;
+        sizes
+            .takes
+            .clone()
+            .map_err(|error| not_made(error.into()))?;
+        Ok(Some(Sized {
             read,
-            keys,
-            size,
+            key: source.clone(),
+            keys: Arc::new(keys),
+            sizes,
             served,
             scheme,
-        })
+        }))
+    }
+
+    /// Whether this turn has each version of `changing` for `command`, before the change has its row.
+    /// It writes the repairs of an earlier renewal, and nothing of the change. What it found stays
+    /// with `turn`.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::Busy`] where the turn asks for work, and what ends the change with no row. A
+    /// refusal of the change is no error here, because the save gives it with its row.
+    pub(in crate::command) fn look_for_versions(
+        &self,
+        command: &CommandId,
+        changing: &Changing,
+        snapshot: &Snapshot,
+        current: Option<Revision>,
+        turn: &Turn<'_>,
+    ) -> Result<(), CommandError> {
+        if self.needs_a_server(changing).is_err() {
+            return Ok(());
+        }
+        match self.found(command, changing, snapshot, current, turn) {
+            Ok((found, _)) => {
+                found.into_iter().for_each(|one| turn.keep(one.run));
+                Ok(())
+            }
+            Err(Short::Refused(_)) => Ok(()),
+            Err(Short::Asks) => Err(CommandError::Busy),
+            Err(Short::Ends(error)) => Err(error),
+        }
+    }
+
+    /// The run of each version of `changing` for `command`, each one good at one time of the clock.
+    fn found(
+        &self,
+        command: &CommandId,
+        changing: &Changing,
+        snapshot: &Snapshot,
+        current: Option<Revision>,
+        turn: &Turn<'_>,
+    ) -> Result<(Vec<Found>, Option<Time>), Short> {
+        let sized = self.sized(changing, snapshot, current, turn)?;
+        let Some(first) = sized.first() else {
+            return Ok((Vec::new(), None));
+        };
+        let id = first.read.zone.id();
+        let time = self.time_of(&sized);
+        let time = time.map_err(|end| Short::Ends(self.unsigned(id, end)))?;
+        let mut found = Vec::new();
+        for one in sized {
+            let id = one.read.zone.id().clone();
+            let run = self.version_of(command, one, &time.at, turn);
+            let run = run.map_err(|end| Short::Refused(self.unsigned(&id, end)))?;
+            found.extend(run.map_err(|why| Short::Ends(why.into()))?);
+        }
+        if turn.asks() {
+            // The next turn finds them.
+            found.into_iter().for_each(|one| turn.keep(one.run));
+            return Err(Short::Asks);
+        }
+        Ok((found, Some(time)))
     }
 
     /// Make each version of `changing` for `command` and put it into `snapshot`, where the set then
@@ -555,23 +730,27 @@ impl Locked<'_> {
         changing: &Changing,
         (snapshot, gate): (&mut Snapshot, &GenerationGate),
         current: Option<Revision>,
+        turn: &Turn<'_>,
     ) -> Result<Plan, CommandError> {
         self.needs_a_server(changing)?;
-        let sized = self.sized(changing, snapshot, current)?;
-        let (made, time) = match sized.first() {
-            None => (Vec::new(), None),
-            Some(first) => {
-                let id = first.read.zone.id();
-                let time = self.time_of(&sized).map_err(|end| self.unsigned(id, end))?;
-                let mut made = Vec::new();
-                for one in sized {
-                    let id = one.read.zone.id().clone();
-                    let version = self.version_of(command, one, &time.at);
-                    made.push(version.map_err(|end| self.unsigned(&id, end))?);
-                }
-                (made, Some(time))
-            }
+        let (found, time) = match self.found(command, changing, snapshot, current, turn) {
+            Ok(found) => found,
+            Err(Short::Ends(error) | Short::Refused(error)) => return Err(error),
+            Err(Short::Asks) => return Err(self.asked_with_a_row()),
         };
+        let made = |one: Found| {
+            let id = one.source.id().clone();
+            let (outcome, at, room) = one.run.into_parts();
+            let new = NewVersion::of(outcome, at, one.header, room);
+            let new = new.map_err(|end| self.unsigned(&id, end))?;
+            Ok::<_, CommandError>(Made {
+                new,
+                source: one.source,
+                digest: one.digest,
+                served: one.served,
+            })
+        };
+        let made: Vec<Made> = found.into_iter().map(made).collect::<Result<_, _>>()?;
         if !made.is_empty() {
             let versions = made.iter().map(|one| Arc::clone(&one.new.zone)).collect();
             let set = self.checked(snapshot, &snapshot.zones, versions);
@@ -601,23 +780,46 @@ impl Locked<'_> {
         })
     }
 
-    fn version_of(&self, command: &CommandId, one: Sized, at: &SigningTime) -> Result<Made, End> {
+    /// The outer error refuses the change. The inner one is the stop, and `None` says that the turn
+    /// asks for the run.
+    fn version_of(
+        &self,
+        command: &CommandId,
+        one: Sized,
+        at: &SigningTime,
+        turn: &Turn<'_>,
+    ) -> Result<Result<Option<Found>, NoPass>, End> {
         let is_filed = self.settle_next(&one.read)?;
-        let change = Change::Decision {
-            command: String::from(command.as_str()),
+        let before = shared(&one.read.published, one.read.zone.id()).cloned();
+        let input = RunInput {
+            key: one.key,
+            source: Arc::clone(&one.read.zone),
+            served: one.served.clone(),
+            before,
+            old: None,
+            row: one.read.row,
+            keys: one.keys,
+            policy: one.read.policy,
+            scheme: one.scheme,
+            is_filed,
+            change: Change::Decision {
+                command: String::from(command.as_str()),
+            },
+            size: one.sizes.size,
         };
-        let stops = || self.closing.load(Ordering::SeqCst);
-        let served = one.served.as_ref();
-        let sources = sources_of(&one.read, served, &one.keys, (one.scheme, is_filed));
-        let run = sources.make(change, at, &one.size, &stops);
-        match run.map_err(not_made)? {
-            VersionRun::New(new) => Ok(Made {
-                new,
-                source: one.read.zone,
-                served: one.served,
-            }),
-            VersionRun::Same => waits("the zone has this version already"),
-        }
+        let header = input.header();
+        let stops = || self.closing.load(Ordering::SeqCst) || self.admission.is_stopping();
+        let run = match turn.version(input, at, &stops) {
+            Ok(run) => run,
+            Err(why) => return Ok(Err(why)),
+        };
+        Ok(Ok(run.map(|run| Found {
+            run,
+            header,
+            source: one.read.zone,
+            digest: one.sizes.digest,
+            served: one.served,
+        })))
     }
 
     /// The target of each zone of the change, and of each zone with no signature whose row moves with
@@ -633,7 +835,7 @@ impl Locked<'_> {
             let row = held.as_ref().and_then(|held| held.row_at(apex));
             row.map(base_of)
         };
-        let target = |zone: &Zone, row: TargetRow, fact: SignedFact, key: Option<[u8; 32]>| {
+        let target = |zone: &Zone, source: ContentDigest, row: TargetRow, fact, key| {
             let apex = apex_key(zone.apex());
             SigningTarget {
                 base: base(&apex),
@@ -642,7 +844,7 @@ impl Locked<'_> {
                 row,
                 fact,
                 ends_hold: None,
-                source: Some(zone.source_digest().octets()),
+                source: Some(source.octets()),
                 key_before: key,
                 key_after: key,
                 frames: None,
@@ -651,16 +853,23 @@ impl Locked<'_> {
             }
         };
         let mut targets = Vec::new();
-        for Made { new, source, .. } in made {
-            let row = new.serve(None, None).row;
-            let key = Some(new.made.key);
-            targets.push(target(source, TargetRow::Signed(row), SignedFact::Set, key));
+        for one in made {
+            let row = TargetRow::Signed(one.new.serve(None, None).row);
+            let key = Some(one.new.made.key);
+            targets.push(target(&one.source, one.digest, row, SignedFact::Set, key));
         }
-        for (id, transition) in &changing.0 {
+        for ChangingZone { id, transition, .. } in &changing.0 {
             if matches!(transition, Transition::LaterDays | Transition::Thaws)
                 && let Some(zone) = operator(&snapshot.zones, id)
             {
-                targets.push(target(zone, TargetRow::Stays, SignedFact::Keep, None));
+                let source = zone.source_digest();
+                targets.push(target(
+                    zone,
+                    source,
+                    TargetRow::Stays,
+                    SignedFact::Keep,
+                    None,
+                ));
             }
         }
         for row in &gate.writes {
@@ -679,6 +888,7 @@ impl Locked<'_> {
             };
             targets.push(target(
                 zone,
+                zone.source_digest(),
                 TargetRow::Unsigned(row),
                 SignedFact::Keep,
                 None,
@@ -698,7 +908,7 @@ impl Locked<'_> {
     pub(in crate::command) fn decide_change(
         &self,
         command: &CommandId,
-        plan: Plan,
+        mut plan: Plan,
         (flipped, lines): (Flipped, UnmovedLines),
         now: UnixSeconds,
     ) -> Result<Ended, CommandError> {
@@ -711,7 +921,7 @@ impl Locked<'_> {
             Err(error)
         };
         let before = flipped.generation.parent_revision;
-        let filled = match self.fill(&plan.made) {
+        let filled = match self.fill(&mut plan.made) {
             Ok(filled) => filled,
             Err(error) => return dropped(error),
         };
@@ -778,17 +988,21 @@ impl Locked<'_> {
     }
 
     /// Write each version as `signed.next`.
-    fn fill(&self, made: &[Made]) -> Result<Vec<Arc<Filled>>, CommandError> {
-        let fill = |one: &Made| {
-            let header = self.write_next(&one.new);
+    fn fill(&self, made: &mut [Made]) -> Result<Vec<Arc<Filled>>, CommandError> {
+        let fill = |one: &mut Made| {
+            let file = self.write_next(&mut one.new);
             Ok(Arc::new(Filled {
                 version: Arc::clone(&one.new.zone),
-                header: header.map_err(|end| self.unsigned(one.source.id(), end))?,
+                file: Arc::new(file.map_err(|end| self.unsigned(one.source.id(), end))?),
                 source: Arc::clone(&one.source),
+                digest: one.digest,
                 served: one.served.clone(),
+                compared: one.new.compared.take(),
+                before: one.new.before.take(),
+                _room: one.new.room.take(),
             }))
         };
-        made.iter().map(fill).collect()
+        made.iter_mut().map(fill).collect()
     }
 
     /// Say in the ledger that the change is staged, and make the pointer durable that its decision
@@ -816,7 +1030,7 @@ impl Locked<'_> {
         let Some(time) = time else {
             return Ok(write());
         };
-        let since = [time.at];
+        let since: Vec<SigningTime> = made.iter().map(|one| one.new.at).collect();
         self.signing_time(&time.clock, time.newest_inception, &since, |last| {
             if made.iter().any(|one| !one.new.times.hold_at(last.wall())) {
                 return refused(NotRenewed::NotMade(NotMade::Times));
@@ -981,14 +1195,14 @@ impl Locked<'_> {
             }
             // The version serves in each case, because its row names it. A file that is lost or waits
             // for its name is open work, which the next renewal ends.
-            let is_named = matches!(
-                self.rename_next(&one.version, &one.header),
-                Ok(Filed::Named)
-            );
-            let open = (!is_named).then(|| Open::Rename(Arc::new(one.header.clone())));
+            let is_named = matches!(self.rename_next(&one.version, &one.file), Ok(Filed::Named));
+            let open = (!is_named).then(|| Open::Rename(Arc::clone(&one.file)));
             self.owe(id, open);
+            flipped
+                .compared
+                .extend(one.compared.clone().map(|compared| (id.clone(), compared)));
             if !flipped.replay.serves_files_of(id) {
-                moved.push((id.clone(), one.source.source_digest()));
+                moved.push((id.clone(), one.digest));
             }
         }
         if !back.is_empty() {
@@ -1029,6 +1243,8 @@ impl Locked<'_> {
         }
         self.keep_expired(snapshot);
         self.serve_generation(flipped, None, now.value());
+        let before = filled.iter().filter_map(|one| one.before.clone());
+        before.for_each(|before| self.retire(before));
         if let Some(live) = &self.live {
             self.unsettled().serves_from(&moved);
             self.end_what_serves(live);

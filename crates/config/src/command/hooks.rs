@@ -161,7 +161,9 @@ impl ConfigManager {
         F: FnOnce(tadoru_core::Revision) -> Result<(Vec<Command>, T), CommandError>,
         T: Default,
     {
-        self.apply_all_with(decide, Again::Never, now)
+        let mut hands = super::signing::turn::Hands::whole();
+        let turn = super::signing::turn::Turn::new(&mut hands);
+        self.apply_all_with((self.applier.lock(), &turn), decide, Again::Never, now)
     }
 }
 

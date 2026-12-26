@@ -1,7 +1,5 @@
 //! The signing of zones in the applier.
 
-// No run goes outside the lock yet: the runs come with the change that calls this.
-#[allow(dead_code)]
 mod admission;
 mod decided;
 mod end;
@@ -15,11 +13,15 @@ mod owed;
 pub(super) mod published;
 pub(super) mod renew;
 mod retired_keys;
+mod run;
 pub(super) mod show;
 mod source;
 pub(super) mod start;
 mod thaw;
 mod transition;
+pub(in crate::command) mod turn;
 pub(super) mod unsettled;
 pub(super) mod version;
 mod walk;
+
+pub(in crate::command) use admission::Admission;

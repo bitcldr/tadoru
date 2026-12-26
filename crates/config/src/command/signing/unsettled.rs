@@ -9,8 +9,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::command::journal::updates::Replayed;
 use state::WitnessRow;
-use zone::signed_file::Header;
 use zone::{Zone, ZoneId};
+
+use super::version::NamedFile;
 
 /// The most zones whose row can wait. Each one keeps a whole version in memory.
 pub(super) const MOST_ROWS: usize = 8;
@@ -22,7 +23,7 @@ pub(super) enum Open {
     /// publication did not end. The zone serves what it served before.
     Row(Arc<RowWork>),
     /// The version serves, and its file still has the name `signed.next`.
-    Rename(Arc<Header>),
+    Rename(Arc<NamedFile>),
 }
 
 /// A version whose row can name it or not.
@@ -30,7 +31,7 @@ pub(super) enum Open {
 pub(super) struct RowWork {
     /// The version on its source.
     pub(super) version: Arc<Zone>,
-    pub(super) header: Header,
+    pub(super) file: Arc<NamedFile>,
     /// The row that it was made on.
     pub(super) base: Option<WitnessRow>,
     /// The zone that it was made from, as the set of the clients held it.

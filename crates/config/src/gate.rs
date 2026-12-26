@@ -93,7 +93,7 @@
 //! let _ = turn.state();
 //! ```
 
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 
 #[cfg(debug_assertions)]
 thread_local! {
@@ -143,10 +143,30 @@ impl<W> Gate<W> {
         let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         #[cfg(debug_assertions)]
         HELD.with(|held| held.set(held.get() + 1));
+        #[cfg(test)]
+        reads::began();
         GateGuard {
             open,
             state: &self.state,
         }
+    }
+
+    /// Take the gate where nobody has it now, and never wait. A caller whose wait can end by a stop
+    /// or a deadline asks again and again with it. A panic keeps nobody out, as in [`Self::lock`].
+    pub(crate) fn try_lock(&self) -> Option<GateGuard<'_, W>> {
+        let open = match self.open.try_lock() {
+            Ok(open) => open,
+            Err(TryLockError::Poisoned(left)) => left.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        #[cfg(debug_assertions)]
+        HELD.with(|held| held.set(held.get() + 1));
+        #[cfg(test)]
+        reads::began();
+        Some(GateGuard {
+            open,
+            state: &self.state,
+        })
     }
 }
 
@@ -179,6 +199,8 @@ impl<W> Drop for GateGuard<'_, W> {
     fn drop(&mut self) {
         #[cfg(debug_assertions)]
         HELD.with(|held| held.set(held.get().saturating_sub(1)));
+        #[cfg(test)]
+        reads::ended();
     }
 }
 
@@ -207,7 +229,30 @@ impl<W> Copy for Turn<'_, W> {}
 
 // What a test of the applier reads of a gate.
 #[cfg(test)]
-mod reads {
+pub(crate) mod reads {
+    use std::cell::{Cell, RefCell};
+    use std::time::{Duration, Instant};
+
+    thread_local! {
+        static SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+        static HOLDS: RefCell<Vec<Duration>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn began() {
+        SINCE.set(Some(Instant::now()));
+    }
+
+    pub(super) fn ended() {
+        if let Some(since) = SINCE.take() {
+            HOLDS.with_borrow_mut(|holds| holds.push(since.elapsed()));
+        }
+    }
+
+    /// How long this thread had a gate each time since the last call, for a measure.
+    pub(crate) fn take_holds() -> Vec<Duration> {
+        HOLDS.take()
+    }
+
     impl<W> super::Gate<W> {
         /// Whether a holder has the gate now, as a test of the applier asks. A mutex that a panic
         /// left poisoned with no holder is not held.

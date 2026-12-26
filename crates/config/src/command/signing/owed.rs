@@ -20,12 +20,13 @@ use super::end::{self, Prepared};
 use super::guard::{Protected, meta_of};
 use super::next_keys::{self, Ended, NextFile};
 use super::retired_keys;
-use super::start::names;
+use super::start::{STOP_FILES, names};
 use super::walk::{self, Waits};
 use crate::command::applying::Purpose;
 use crate::command::applying::owner::State;
-use crate::command::witness::{CatalogMove, apex_key};
-use crate::command::{CommandError, ConfigManager, Locked};
+use crate::command::journal::updates::GenerationReplay;
+use crate::command::witness::{CatalogMove, GenerationGate, apex_key};
+use crate::command::{CommandError, ConfigManager, Flipped, Locked};
 use crate::generation::{FileSet, manifest_of};
 
 /// Why a row of a command that no decision and no generation followed is `failed`.
@@ -85,19 +86,15 @@ impl Locked<'_> {
                 Some(_) => Ok(()),
                 None => {
                     self.owner().put(command, Some(State::Walking));
-                    let ended = self.walk(command, now);
-                    if ended.is_ok() {
-                        self.log_catalogs(command);
-                    }
-                    ended
+                    self.walk_of_a_start(command, now)
                 }
             };
             if let Err(Waits(problem)) = ended {
                 tracing::error!(
                     %command,
                     problem,
-                    "a change of signed zones did not end, so no other change is taken. The next \
-                     start tries it again"
+                    "a change of signed zones did not end, so no other change is taken. A later pass \
+                     over the configuration root tries it again, and so does the next start"
                 );
                 continue;
             }
@@ -143,7 +140,14 @@ impl Locked<'_> {
         }
     }
 
-    /// Log each catalog zone whose row the change `command` moved, once the walk of this start ended
+    /// Walk the change `command` that an earlier run decided, to its end.
+    fn walk_of_a_start(&self, command: &CommandId, now: UnixSeconds) -> Result<(), Waits> {
+        self.walk(command, now)?;
+        self.log_catalogs(command);
+        Ok(())
+    }
+
+    /// Log each catalog zone whose row the change `command` of an earlier run moved, once a walk ended
     /// it. A change logs its moves only at its end, so one that was open at a start logged none yet,
     /// also where an earlier run moved the row.
     fn log_catalogs(&self, command: &CommandId) {
@@ -451,11 +455,11 @@ impl Locked<'_> {
     }
 
     /// Try again the step that `command` left in `state`. A change that this process decided goes on
-    /// from its state. The set that a start published came from the rows of the change, so an end
-    /// that was not proven then needs its proof alone. A change that a start left open is not tried
-    /// here: its zones are stopped, and the next start tries it before anything is published.
+    /// from its state, and one that a start left goes to [`Self::end_of_a_start`]. The set that a start
+    /// published came from the rows of the change, so an end that was not proven then needs its proof
+    /// alone.
     pub(super) fn retry_one(&self, command: &CommandId, state: State, now: UnixSeconds) {
-        if self.retry_change(command, state, now) {
+        if self.retry_change(command, state, now) || self.end_of_a_start(command, state, now) {
             return;
         }
         match state {
@@ -465,6 +469,99 @@ impl Locked<'_> {
             }
             State::Deciding | State::Walking | State::OtherKind => {}
         }
+    }
+
+    /// Go on with the change `command` that a start left open, and then give the clients what it left.
+    /// This process has no set of it, so the running revision is judged and published once more, as a
+    /// start does. No other writer comes in between: the caller holds the lock, and the owner keeps the
+    /// bar until the publication is done. Whether the change is one of a start that published.
+    fn end_of_a_start(&self, command: &CommandId, state: State, now: UnixSeconds) -> bool {
+        // Before the first publication the start goes on by itself.
+        if !self.serves_a_set() || self.changes().is_own(command) {
+            return false;
+        }
+        let walked = match state {
+            State::Walking => self.walk_of_a_start(command, now),
+            State::Publishing | State::Result => Ok(()),
+            State::Deciding | State::OtherKind | State::Dropping => return false,
+        };
+        let ended = walked.and_then(|()| {
+            // The pointer can stand on another revision now than the one that serves.
+            self.owner().put(command, Some(State::Publishing));
+            self.finish_ended(command, now)
+        });
+        let served = ended.and_then(|()| {
+            self.owner().put(command, Some(State::Publishing));
+            Ok(self.serve_again(now)?)
+        });
+        match served {
+            Ok(()) => {
+                self.owner().put(command, None);
+                tracing::info!(
+                    %command,
+                    "a change of signed zones that the start could not end is at its end, and each \
+                     change is taken again"
+                );
+            }
+            Err(Waits(problem)) => {
+                let owner = self.owner();
+                let is_told = owner.held().contains(&(command.clone(), State::Result));
+                match state {
+                    State::Result => owner.put(command, Some(State::Result)),
+                    // The clients can be behind, so the bar stays.
+                    _ if is_told => owner.put(command, Some(State::Publishing)),
+                    _ => {}
+                }
+                tracing::error!(
+                    %command,
+                    problem,
+                    "a change of signed zones that the start left is not at its end, so no other \
+                     change is taken. A later pass over the configuration root tries it again"
+                );
+            }
+        }
+        true
+    }
+
+    /// Publish the running revision once more, where the clients have another one or where the start
+    /// stopped a zone for its signed files. Each version comes from the disk by the rule of the start.
+    fn serve_again(&self, now: UnixSeconds) -> Result<(), CommandError> {
+        let Some(live) = &self.live else {
+            return Ok(());
+        };
+        let Some(revision) = self.verified_current()? else {
+            return Ok(());
+        };
+        let is_of_files = |reason: &str| reason.starts_with(STOP_FILES);
+        let served = live.snapshot();
+        let is_behind = served.revision != revision
+            || (served.zones.iter()).any(|zone| zone.explicit_stop().is_some_and(is_of_files));
+        drop(served);
+        if !is_behind {
+            return Ok(());
+        }
+        let Some(generation) = self.recorded_generation(revision)? else {
+            return Err(CommandError::Storage(StoreError::Failed {
+                operation: "publishing the running revision again",
+                problem: format!("the ledger has no record of revision {revision}"),
+            }));
+        };
+        let unserved = self.snapshot_of(revision)?;
+        self.replay_and_publish(unserved, |locked, snapshot| {
+            // Each of these zones is judged again in `snapshot`, which has the new stops.
+            locked.zone_book().lift_stops(is_of_files);
+            let flipped = Flipped {
+                generation,
+                snapshot,
+                replay: GenerationReplay::default(),
+                gate: GenerationGate::default(),
+                moved_serials: Vec::new(),
+                compared: Vec::new(),
+            };
+            locked.serve_generation(flipped, None, now.value());
+            Ok::<(), CommandError>(())
+        })?;
+        Ok(())
     }
 
     /// Finish the ended change `command`, and let the owner go once the last step is durable.

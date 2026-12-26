@@ -162,6 +162,12 @@ async fn no_error_names_a_hidden_part() {
         let full = serde_json::to_value(admin.told(&served.state, &error)).unwrap();
         assert_eq!(told, full, "{error:?}");
     }
+    // It names nothing, and each caller can send the change again.
+    for caller in [&caller, &admin] {
+        let told = serde_json::to_value(caller.told(&served.state, &CommandError::Busy)).unwrap();
+        assert_eq!(told["type"], "/problems/signing-busy");
+        assert_eq!(told["status"], 409);
+    }
 }
 
 async fn caller_of(state: &ApiState, token: &str) -> crate::auth::Caller {

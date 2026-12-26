@@ -382,6 +382,15 @@ impl ZoneBook {
             .extend(causes);
     }
 
+    /// Lift each stop whose reason `ends` names, for a caller that judges its zone again before
+    /// anything is published.
+    pub(in crate::command) fn lift_stops(&self, ends: impl Fn(&str) -> bool) {
+        self.stopped
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|_, reason| !ends(reason));
+    }
+
     /// Forget each stop, and its cause of a difference, of a zone that `held` does not name.
     pub(in crate::command) fn forget_stops_except(&self, held: &dyn Fn(&zone::ZoneId) -> bool) {
         self.stopped
@@ -752,6 +761,19 @@ mod tests {
         assert_eq!(reason_of(&book, "a-test").as_deref(), Some("first"));
         book.stop(&id("a-test"), reason("third"));
         assert_eq!(reason_of(&book, "a-test").as_deref(), Some("third"));
+    }
+
+    /// Break: each stop of the process goes.
+    #[test]
+    fn lift_stops_leaves_each_other_reason() {
+        let book = ZoneBook::default();
+        book.stop(&id("a-test"), reason("signing-files: a change is open"));
+        book.stop(&id("b-test"), reason("journal: signing-files"));
+        book.differ(&id("b-test"), reason("journal"));
+        book.lift_stops(|why| why.starts_with("signing-files"));
+        assert_eq!(reason_of(&book, "a-test"), None);
+        assert!(reason_of(&book, "b-test").is_some());
+        assert!(book.differing_reason(&id("b-test")).is_some());
     }
 
     #[test]

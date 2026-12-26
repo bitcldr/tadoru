@@ -5,8 +5,9 @@
 //! commits the version. A cut before it leaves a file that no fact names, and the next start deletes
 //! that file. A cut after it leaves a version that the next start serves.
 //!
-//! The run holds the lock of the applier from its first read to its publication. So no other
-//! writer changes the zone, the running revision or a file meanwhile. No query waits for it.
+//! The run holds no lock. Then one turn holds the lock of the applier from its first read to its
+//! publication, and it takes the version only where the zone, its row and its key are the ones of the
+//! run. No query waits for either.
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -16,25 +17,33 @@ use settings::live::{Live, Snapshot};
 use state::{SignedServe, StoreError, WitnessRow};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::signed_file::{Change, FailureClass, Header, Made, VersionId};
-use zone::{SigningPolicy, Zone, ZoneId, Zones};
+use zone::{Compared, SigningPolicy, Zone, ZoneId, Zones};
 use zone_store::signed_zones::{
-    PlaceError, PrepareError, SettleError, Settled, SignedUnread, Which, discard_next, prepare,
-    read, read_header, set_aside, settle,
+    PlaceError, PlacedError, PrepareError, SealError, SettleError, Settled, SignedUnread, Which,
+    discard_next, place, prepare, read, read_header, seal, set_aside, settle, settle_placed,
 };
 use zone_store::zone_clock::{Ask, NoSigning, SharedClock, SigningTime};
 
+use super::admission::{Asker, NoPass};
 use super::guard::Candidate;
 use super::published::Published;
+use super::run::{
+    Attempt, Hands, NotRun, Outcome, RunFile, RunInput, Same, SizeKey, SourceKey, TurnBudget,
+    Turned,
+};
 use super::start::{header_of, is_on, is_refusal, names};
+use super::turn::{Ended, Turn};
 use super::unsettled::{Open, RowWork};
-use super::version::{NewVersion, NotMade, Sources, VersionRun};
+use super::version::{NamedFile, NewVersion, NotMade, Sources};
 use super::walk::Waits;
 use crate::command::applying::Purpose;
 use crate::command::copies::served_zone;
 use crate::command::journal::updates::{Frame, Source};
 use crate::command::witness::lists::PublishedAs;
 use crate::command::witness::{apex_key, system_time};
-use crate::command::{CommandError, KeyFileFault, Locked, Payload, ZonesHandle, touched_paths_of};
+use crate::command::{
+    CommandError, ConfigManager, KeyFileFault, Locked, Payload, ZonesHandle, touched_paths_of,
+};
 
 #[cfg(test)]
 pub(super) mod hooks;
@@ -160,17 +169,16 @@ impl ZonesHandle<'_> {
     /// signature is due, it writes nothing. It first ends what an earlier call left open. It signs
     /// and writes on the thread of its caller, so an async caller takes a blocking one.
     pub fn renew_signatures(self, id: &ZoneId, clock: &SharedClock) -> Renewed {
-        let applying = match self.manager.hold_for(Purpose::Write) {
-            Ok(applying) => applying,
-            Err(shut) => {
-                let error = CommandError::from(shut);
-                return Renewed::Waits(error.logged().to_string());
-            }
-        };
-        match applying.locked().renew(id, clock) {
+        let manager = self.manager;
+        let mut renewal = Renewal { manager, id, clock };
+        let runner = manager.runner(TurnBudget::RENEWAL);
+        let ended = runner.with_runs(Asker::Renewal, &mut renewal);
+        manager.free_versions();
+        match ended {
             Ok(renewed) => renewed,
-            Err(End::Refused(why)) => Renewed::Refused(why),
-            Err(End::Waits(why)) => Renewed::Waits(why),
+            Err(Ended::Own(End::Refused(why))) => Renewed::Refused(why),
+            Err(Ended::Own(End::Waits(why))) => Renewed::Waits(why),
+            Err(Ended::NotRun(error)) => Renewed::Waits(error.to_string()),
         }
     }
 
@@ -202,8 +210,54 @@ impl ZonesHandle<'_> {
     }
 }
 
+/// A renewal in turns. Its run never holds the lock, however small the zone is.
+struct Renewal<'m> {
+    manager: &'m ConfigManager,
+    id: &'m ZoneId,
+    clock: &'m SharedClock,
+}
+
+impl Attempt for Renewal<'_> {
+    type Done = Renewed;
+    type Error = Ended<End>;
+
+    fn turn(&mut self, hands: &mut Hands) -> Result<Turned<Renewed>, Self::Error> {
+        let applier = &self.manager.applier;
+        let runner = self.manager.runner(TurnBudget::RENEWAL);
+        let guard = runner.hold_until(self.until(), || applier.try_lock());
+        let guard = guard.map_err(NotRun::from)?;
+        let applying = match self.manager.hold_by(guard, Purpose::Write) {
+            Ok(applying) => applying,
+            Err(shut) => {
+                let error = CommandError::from(shut);
+                return Ok(Turned::Done(Renewed::Waits(error.logged().to_string())));
+            }
+        };
+        let turn = Turn::new(hands);
+        let renewed = applying.locked().renew(self.id, self.clock, &turn);
+        match (renewed.map_err(Ended::Own)?, turn.into_asked()) {
+            (Some(renewed), _) => Ok(Turned::Done(renewed)),
+            (None, Some(asked)) => Ok(asked),
+            (None, None) => Err(NotRun::from(NoPass::Busy).into()),
+        }
+    }
+
+    fn time(&mut self, input: &RunInput) -> Result<SigningTime, Self::Error> {
+        #[cfg(test)]
+        super::turn::hooks::run_begins(self.manager);
+        let time = self.manager.time_of_run(self.clock, input);
+        time.map_err(Ended::NotRun)
+    }
+}
+
 impl Locked<'_> {
-    fn renew(&self, id: &ZoneId, clock: &SharedClock) -> Result<Renewed, End> {
+    /// One turn of a renewal. `None` where it asks for work with no lock.
+    fn renew(
+        &self,
+        id: &ZoneId,
+        clock: &SharedClock,
+        turn: &Turn<'_>,
+    ) -> Result<Option<Renewed>, End> {
         let Some(live) = &self.live else {
             return refused(NotRenewed::NotSigned);
         };
@@ -222,19 +276,19 @@ impl Locked<'_> {
         let served_until = zone.signature_times(system_time(self.wall_now()));
         let newest_inception = served_until.map(|times| times.newest_inception);
         let at = self.signing_time(clock, newest_inception, &[], Ok)?;
-        let sources = Sources {
-            zone,
-            served: zone.signed().is_some().then_some(zone),
-            row: read.row.as_ref(),
-            keys: &keys,
-            policy: &read.policy,
-            scheme: zone
-                .overrides()
-                .serial()
-                .unwrap_or_else(|| read.published.server.zone_defaults().serial()),
-            is_filed,
+        let key = SourceKey::Served(Same::of(zone));
+        let size = SizeKey {
+            source: key.clone(),
+            shape: keys.shape(),
+            denial: read.policy.denial(),
         };
-        let size = sources.size().map_err(not_made)?;
+        let Some(sizes) = turn.sizes(size, zone) else {
+            return Ok(None);
+        };
+        let size = sizes.size;
+        // No count of records refuses new signatures for a zone that serves.
+        Sources::takes(&keys, &read.policy, &size, usize::MAX).map_err(not_made)?;
+        sizes.takes.map_err(|error| not_made(error.into()))?;
         // Each refusal that needs no signature comes before the first one.
         let room = read.published.zones.room_for_version(id, size.records);
         if let Err(error) = room {
@@ -243,35 +297,62 @@ impl Locked<'_> {
         if !self.unsettled().takes_a_row() {
             return waits("too many signed zones wait for the write of their row");
         }
-        let stops = || self.closing.load(Ordering::SeqCst);
-        let made = sources.make(Change::Renewal, &at, &size, &stops);
-        let version = match made.map_err(not_made)? {
-            VersionRun::Same => return Ok(Renewed::Same),
-            VersionRun::New(version) => version,
+        let stops = || self.closing.load(Ordering::SeqCst) || self.admission.is_stopping();
+        let input = RunInput {
+            key,
+            source: Arc::clone(zone),
+            served: zone.signed().is_some().then(|| Arc::clone(zone)),
+            before: Some(Arc::clone(zone)),
+            old: None,
+            row: read.row.clone(),
+            keys: Arc::new(keys),
+            policy: read.policy.clone(),
+            scheme: zone
+                .overrides()
+                .serial()
+                .unwrap_or_else(|| read.published.server.zone_defaults().serial()),
+            is_filed,
+            change: Change::Renewal,
+            size,
         };
+        let header = input.header();
+        let run = match turn.version(input, &at, &stops) {
+            Ok(Some(run)) => run,
+            Ok(None) => return Ok(None),
+            Err(why) => return waits(why.to_string()),
+        };
+        let (outcome, signed_at, room) = run.into_parts();
+        if matches!(outcome, Outcome::Same) {
+            return Ok(Some(Renewed::Same));
+        }
+        let mut version = NewVersion::of(outcome, signed_at, header, room)?;
         // Judged before the file and the row, so no version is committed that cannot serve.
         let set = self.set_of(&read.published, &version.zone);
         let set = set.map_err(|error| End::Refused(NotRenewed::NotTaken(error)))?;
 
-        let header = self.write_next(&version)?;
+        let file = Arc::new(self.write_next(&mut version)?);
         let serve = version.serve(read.row.as_ref(), read.active.map(Revision::value));
         let work = RowWork {
             version: Arc::clone(&version.zone),
-            header: header.clone(),
+            file: Arc::clone(&file),
             base: read.row.clone(),
             source: Arc::clone(zone),
         };
-        self.commit(&version, serve, work, (clock, newest_inception, at))?;
-        let serial = version.encoded.version().serial;
-        if self.put_in_force(live, set, &version.zone, &header)? == Filed::Lost {
-            return Ok(Renewed::Lost);
+        self.commit(&version, serve, work, (clock, newest_inception))?;
+        let serial = version.id.serial;
+        let compared = version.compared.take();
+        if self.put_in_force(live, set, (&version.zone, &file), compared)? == Filed::Lost {
+            return Ok(Some(Renewed::Lost));
+        }
+        if let Some(before) = version.before.take() {
+            self.retire(before);
         }
         tracing::info!(
             zone = id.as_str(),
             serial = serial.value(),
             "a signed zone has new signatures"
         );
-        Ok(Renewed::Moved { serial })
+        Ok(Some(Renewed::Moved { serial }))
     }
 
     /// The zone `id` as it serves, with its row and its policy, where nothing holds it.
@@ -478,12 +559,31 @@ impl Locked<'_> {
 
     /// Write `version` as `signed.next`, and make the pointer durable that its row will stand
     /// beside. Where a step fails, the file of this call goes, and no other one.
-    pub(super) fn write_next(&self, version: &NewVersion) -> Result<Header, End> {
+    pub(super) fn write_next(&self, version: &mut NewVersion) -> Result<NamedFile, End> {
         let root = &self.roots.state.path;
         let id = version.zone.id();
-        let own = (version.encoded.version(), &version.made);
-        let header = match prepare(root, id, &version.encoded, &version.made) {
-            Ok(header) => header,
+        let own = (version.id, &version.made);
+        let written = match version.file.take() {
+            None => return waits("the version has its file already"),
+            Some(RunFile::Memory(encoded)) => {
+                let header = prepare(root, id, &encoded, &version.made);
+                header.map(|header| NamedFile {
+                    header,
+                    placed: None,
+                })
+            }
+            Some(RunFile::Staged(staged)) => match seal(staged, &version.made) {
+                Ok(sealed) => place(sealed).map(|placed| NamedFile {
+                    header: placed.header().clone(),
+                    placed: Some(placed),
+                }),
+                Err(SealError::Prepare(error)) => Err(error),
+                // The turn compared the length before its first write.
+                Err(error @ SealError::OtherLength { .. }) => return waits(error.to_string()),
+            },
+        };
+        let file = match written {
+            Ok(file) => file,
             Err(error) => {
                 if !matches!(error, PrepareError::NextStands(_)) {
                     self.discard_prepared(id, own);
@@ -495,7 +595,7 @@ impl Locked<'_> {
             self.discard_prepared(id, own);
             return Err(error.into());
         }
-        Ok(header)
+        Ok(file)
     }
 
     /// Move the row of the zone to `version`, inside one look at the clock. Where nothing was
@@ -505,7 +605,7 @@ impl Locked<'_> {
         version: &NewVersion,
         serve: SignedServe,
         work: RowWork,
-        (clock, newest_inception, at): (&SharedClock, Option<std::time::SystemTime>, SigningTime),
+        (clock, newest_inception): (&SharedClock, Option<std::time::SystemTime>),
     ) -> Result<(), End> {
         let id = version.zone.id();
         let active = serve.judged_in.map(Revision::new);
@@ -513,7 +613,8 @@ impl Locked<'_> {
         // It stands before the write, so no way out of the write loses it.
         self.owe(id, Some(Open::Row(Arc::new(work))));
         let mut wrote = false;
-        let done = self.signing_time(clock, newest_inception, &[at], |last| {
+        let since = [version.at];
+        let done = self.signing_time(clock, newest_inception, &since, |last| {
             if !version.times.hold_at(last.wall()) {
                 return refused(NotRenewed::NotMade(NotMade::Times));
             }
@@ -531,7 +632,7 @@ impl Locked<'_> {
         });
         if done.is_err() && !wrote {
             self.owe(id, None);
-            self.discard_prepared(id, (version.encoded.version(), &version.made));
+            self.discard_prepared(id, (version.id, &version.made));
         }
         done
     }
@@ -566,33 +667,47 @@ impl Locked<'_> {
         &self,
         live: &Live,
         set: Zones,
-        version: &Arc<Zone>,
-        header: &Header,
+        (version, file): (&Arc<Zone>, &Arc<NamedFile>),
+        compared: Option<Compared>,
     ) -> Result<Filed, End> {
         let id = version.id();
-        let filed = self.rename_next(version, header)?;
+        let filed = self.rename_next(version, file)?;
         if filed == Filed::Lost {
             self.owe(id, None);
             return Ok(filed);
         }
-        let (zones, emptied) = self.listed(set, PublishedAs::Generation);
+        let compared: Vec<_> = (compared.into_iter())
+            .map(|compared| (id.clone(), compared))
+            .collect();
+        let (zones, emptied) = self.listed(set, PublishedAs::Versions(&compared));
         live.publish_zones(Arc::new(zones), |zones| {
             if let Some(commit) = &self.zones_commit {
                 commit.commit_zones(zones);
             }
         });
-        let open = (filed == Filed::Waits).then(|| Open::Rename(Arc::new(header.clone())));
+        let open = (filed == Filed::Waits).then(|| Open::Rename(Arc::clone(file)));
         self.owe(id, open);
         emptied.log(*self);
         self.end_what_serves(live);
         Ok(filed)
     }
 
-    /// Give the version of `header` the name of the committed one.
-    pub(super) fn rename_next(&self, zone: &Zone, header: &Header) -> Result<Filed, End> {
-        let settled = match hooks::before_settle() {
-            Some(error) => Err(error),
-            None => settle(&self.roots.state.path, zone.id(), zone.apex(), header),
+    /// Give the version of `file` the name of the committed one. Where this process holds the file, no
+    /// step reads its body.
+    pub(super) fn rename_next(&self, zone: &Zone, file: &NamedFile) -> Result<Filed, End> {
+        let whole = || {
+            let root = &self.roots.state.path;
+            settle(root, zone.id(), zone.apex(), &file.header).map(|_| ())
+        };
+        let settled = match (hooks::before_settle(), &file.placed) {
+            (Some(error), _) => Err(error),
+            (None, None) => whole(),
+            (None, Some(placed)) => match settle_placed(placed) {
+                Ok(()) => Ok(()),
+                // The body says what stands there.
+                Err(PlacedError::NotThisFile) => whole(),
+                Err(PlacedError::Settle(error)) => Err(error),
+            },
         };
         let error = match settled {
             Ok(_) => return Ok(Filed::Named),
@@ -701,17 +816,17 @@ impl Locked<'_> {
         let Some(live) = &self.live else {
             return Ok(Opened::Ended);
         };
-        let header = match self.unsettled().of(id) {
+        let file = match self.unsettled().of(id) {
             None => return Ok(Opened::Ended),
             Some(Open::Row(work)) => return self.settle_row(live, id, &work),
-            Some(Open::Rename(header)) => header,
+            Some(Open::Rename(file)) => file,
         };
         let Some(zone) = self.may_act(&live.snapshot(), id)? else {
             return Ok(Opened::Ended);
         };
         // The pointer can be of a later generation than the one that the row was written in.
         self.generations.sync_pointer()?;
-        let ended = match self.rename_next(&zone, &header)? {
+        let ended = match self.rename_next(&zone, &file)? {
             Filed::Named => Opened::Ended,
             Filed::Lost => Opened::Lost,
             Filed::Waits => return waits("the file of the version that serves waits for its name"),
@@ -730,7 +845,8 @@ impl Locked<'_> {
         let Some(now) = self.may_act(&published, id)? else {
             return Ok(Opened::Ended);
         };
-        if names(row.as_ref(), &work.header) {
+        let header = &work.file.header;
+        if names(row.as_ref(), header) {
             let Some(version) = self.version_on(&now, work)? else {
                 self.lose(id, now.apex())?;
                 self.owe(id, None);
@@ -741,7 +857,7 @@ impl Locked<'_> {
             let set = self.set_of(&published, &version);
             self.leave_room_but(None);
             let set = set.map_err(End::Waits)?;
-            if self.put_in_force(live, set, &version, &work.header)? == Filed::Lost {
+            if self.put_in_force(live, set, (&version, &work.file), None)? == Filed::Lost {
                 return Ok(Opened::Lost);
             }
             tracing::info!(
@@ -752,7 +868,7 @@ impl Locked<'_> {
         }
         self.owe(id, None);
         if same_row(row.as_ref(), work.base.as_ref()) {
-            self.discard_prepared(id, (work.header.version(), work.header.made()));
+            self.discard_prepared(id, (header.version(), header.made()));
             return Ok(Opened::Ended);
         }
         let shown = |row: Option<&WitnessRow>| {
@@ -763,7 +879,7 @@ impl Locked<'_> {
              Make sure that no other program writes the state root, then restart the server",
             super::start::STOP_FILES,
             shown(row.as_ref()),
-            work.header.version().serial,
+            header.version().serial,
             shown(work.base.as_ref()),
         );
         self.stop_zone(id, &reason);
@@ -777,7 +893,7 @@ impl Locked<'_> {
         let mut unread = None;
         for which in [Which::Next, Which::Committed] {
             match read(&self.roots.state.path, now.id(), now.apex(), which) {
-                Ok(Some(file)) if *file.header() == work.header => {
+                Ok(Some(file)) if *file.header() == work.file.header => {
                     // A generation can have built the zone again since then.
                     return Ok(match Arc::ptr_eq(now, &work.source) {
                         true => Some(Arc::clone(&work.version)),

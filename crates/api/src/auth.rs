@@ -252,6 +252,7 @@ impl Caller {
             }
             Refused::AlreadyFailed { .. }
             | Refused::NotSettled { .. }
+            | Refused::Busy
             | Refused::Storage(_)
             | Refused::Downgrade { .. } => false,
             // Fixed words, a revision, or the id of the command of this caller.

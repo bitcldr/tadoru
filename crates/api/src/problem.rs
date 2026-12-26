@@ -332,6 +332,10 @@ impl Problem {
                 "an earlier change of signed zones has not settled, so this change waits and nothing \
                  was recorded. Send it again"
             }
+            CommandError::Busy => {
+                "the server signs zones for other changes, so this change waits and nothing was \
+                 recorded. Send it again"
+            }
             CommandError::Storage(_) => {
                 "the server could not record the change. The log of the server has the reason"
             }
@@ -485,6 +489,14 @@ impl Problem {
                 StatusCode::CONFLICT,
                 "not-settled",
                 "An earlier change has not settled",
+                error.to_string(),
+            ),
+            // The change wrote nothing. A 409, because the same change goes through once the runs of
+            // the other ones ended.
+            CommandError::Busy => Self::new(
+                StatusCode::CONFLICT,
+                "signing-busy",
+                "Other changes sign zones now",
                 error.to_string(),
             ),
             CommandError::NotARevision { .. } => Self::new(

@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::command::Renewed;
+use crate::command::signing::run::TurnBudget;
+use crate::command::signing::turn::hooks;
 
 /// After each step no serial goes back, one serial has one content, and the zone serves the records
 /// of the revision that is active, whole. A change that failed never runs, and one that says
@@ -35,6 +37,9 @@ fn no_order_of_faults_mixes_two_generations() {
             let case = format!("{seed}, {steps:?}");
             let name = format!("c-{step}");
             let host = u8::try_from(draw(200)).unwrap() + 10;
+            // Half of the versions of the saves are made with no lock held.
+            let budget = (draw(2) == 0).then_some(TurnBudget::RENEWAL);
+            hooks::set_budget(budget);
             match what {
                 0..=4 => {
                     serial += 1;
@@ -114,6 +119,7 @@ fn no_order_of_faults_mixes_two_generations() {
             assert_eq!(server.zone().source_digest(), *digest, "{case}, {name}");
         }
     }
+    hooks::clear();
     for fault in [
         (0, "saved"),
         (1, "refused"),

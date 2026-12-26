@@ -2705,8 +2705,22 @@ impl ZonesHandle<'_> {
             .manager
             .hold_for(Purpose::Recovery)
             .map_err(CommandError::from)?;
+        applying
+            .locked()
+            .replay_and_publish(unserved, |_, snapshot| publish(snapshot))
+    }
+}
+
+impl crate::command::Locked<'_> {
+    /// [`ZonesHandle::replay_and_publish`] under the lock of the caller, for a publication of the running
+    /// revision that a server which runs already needs once more.
+    pub(in crate::command) fn replay_and_publish<E: From<CommandError>>(
+        &self,
+        unserved: settings::Unserved,
+        publish: impl FnOnce(Self, Snapshot) -> Result<(), E>,
+    ) -> Result<Replayed, E> {
         // The zones that no step below writes for, known before the first one.
-        let barred = self.manager.barred_of(&unserved.zones);
+        let barred = self.barred_of(&unserved.zones);
         for (id, bar) in &barred {
             tracing::warn!(
                 zone = id.as_str(),
@@ -2714,12 +2728,12 @@ impl ZonesHandle<'_> {
                 "the start changes no transaction of the journal of a zone"
             );
         }
-        self.manager.remove_prune_copies(&barred);
+        self.remove_prune_copies(&barred);
         let revision = unserved.revision;
-        let (mut snapshot, mut replayed) = self.manager.replay_journals(unserved, &barred)?;
+        let (mut snapshot, mut replayed) = self.replay_journals(unserved, &barred)?;
         // What the reading found of the freeze state of each zone, kept for the process before
         // the stops of the witness read it.
-        self.manager.note_freeze_doubts(
+        self.note_freeze_doubts(
             std::mem::take(&mut replayed.read),
             std::mem::take(&mut replayed.doubts),
         );
@@ -2727,7 +2741,7 @@ impl ZonesHandle<'_> {
         // a change of records and journal disagree, and every zone where the recovery could not
         // tell which zone a row can change. Where the replay stops a zone too, its reason names the
         // reason of the start first, and then the replay's.
-        for (id, reason) in applying.locked().start_stops_of(&snapshot.zones) {
+        for (id, reason) in self.start_stops_of(&snapshot.zones) {
             match replayed.stopped.iter_mut().find(|(zone, _)| *zone == id) {
                 Some((_, replay)) => {
                     *replay = format!("{reason}. The replay of the start stops it too: {replay}");
@@ -2738,13 +2752,13 @@ impl ZonesHandle<'_> {
         // The stops of the serial witness, which a row gives: past the bound, fenced, or no row
         // after a lost history. Where another stop holds the zone, its reason comes
         // first.
-        for (id, reason) in self.manager.witness_stops_of(&snapshot.zones) {
+        for (id, reason) in self.witness_stops_of(&snapshot.zones) {
             match replayed.stopped.iter_mut().find(|(zone, _)| *zone == id) {
                 Some((_, stop)) => *stop = witness::with_witness_stop(stop, &reason),
                 None => replayed.stopped.push((id, reason.to_string())),
             }
         }
-        let spent = self.manager.witness_spent_of(&snapshot.zones);
+        let spent = self.witness_spent_of(&snapshot.zones);
         // The zones as the replay leaves them, before the stops take their records: the seed of
         // a first start reads their serials and their digests.
         let replayed_zones = Arc::clone(&snapshot.zones);
@@ -2762,11 +2776,9 @@ impl ZonesHandle<'_> {
                     .map(|(id, reason)| (id.clone(), reason.to_string())),
             )
             .collect();
-        let gate = self
-            .manager
-            .judge_start(&snapshot, &held_back, &replayed.frozen, &|id| {
-                replayed.head_of(id)
-            });
+        let gate = self.judge_start(&snapshot, &held_back, &replayed.frozen, &|id| {
+            replayed.head_of(id)
+        });
         replayed.stopped.extend(gate.stops.iter().cloned());
         // Each zone of `Replayed::stopped` is stopped: its files are known to be behind its
         // journal, which can hold an answered update that they lack, or take away a record that
@@ -2781,13 +2793,13 @@ impl ZonesHandle<'_> {
         snapshot.zones = Arc::new(snapshot.zones.with_stopped(&stops));
         // Each zone whose journal ends in a freeze answers frozen. A stopped zone stays thawed.
         snapshot.zones = Arc::new(snapshot.zones.with_frozen(&replayed.frozen));
-        self.manager.withhold_signed(&mut snapshot);
+        self.withhold_signed(&mut snapshot);
         // The checks across the files, on the set that the start serves, whatever it replayed. The
         // passes above kept no replay that breaks one, so a refusal here does not come from a
         // journal. A zone at its files, or a name, breaks it with every replayed zone stopped. The
         // start refuses that set, as a check of the files alone did.
         settings::cross_file::check_zones(
-            &self.manager.roots.config.path,
+            &self.roots.config.path,
             Some(&snapshot.node),
             &snapshot.server,
             &snapshot.zones,
@@ -2795,7 +2807,6 @@ impl ZonesHandle<'_> {
         )
         .map_err(|error| E::from(CommandError::Invalid(error)))?;
         let live = self
-            .manager
             .live
             .as_ref()
             .map_or(settings::live::Live::NOTHING_PUBLISHED, |live| {
@@ -2811,31 +2822,26 @@ impl ZonesHandle<'_> {
             .collect();
         // The signed version of each zone with a signing policy, on the set that passed the checks.
         // Its rows are written here, before the publish.
-        let signing = applying.locked().signing_start(
-            &mut snapshot,
-            &replayed,
-            UnixSeconds::new(self.manager.wall_now()),
-        )?;
+        let signing =
+            self.signing_start(&mut snapshot, &replayed, UnixSeconds::new(self.wall_now()))?;
         replayed.stopped.extend(signing.stops.iter().cloned());
         // The seed and the mark of a first start, after the checks and before the publish, so no
         // zone serves before its row. A generation of the start that
         // published a zone waiting for its row is published away here.
-        let waited = self.manager.witness_waits_published();
+        let waited = self.witness_waits_published();
         // A zone at a name that was served signed gets no row either: it is not served.
         let unseeded = [held_back, gate.stops.clone()].concat();
-        self.manager.seed_witness(&replayed_zones, &unseeded)?;
+        self.seed_witness(&replayed_zones, &unseeded)?;
         // The rows of the zones that the gate judged ahead, before the publish, and its waits.
-        self.manager.commit_start_gate(&gate)?;
+        self.commit_start_gate(&gate)?;
         // The copy of each secondary, judged once the seed is written (`command/copies/start.rs`).
-        let copies = applying
-            .locked()
-            .copies_at_start(&mut snapshot, self.manager.wall_now())?;
+        let copies = self.copies_at_start(&mut snapshot, self.wall_now())?;
         // A spent history that the store marks gives the line of the bound. Its stop holds the
         // apex, so it stays out of the stops that this process keeps by zone id, and every publish
         // works it out again. A history with little room left gives its warning once at each
         // start. Both read the set with the copies in it.
-        self.manager.log_spent_at_start(&snapshot.zones);
-        self.manager.log_arc_at_start(&snapshot.zones);
+        self.log_spent_at_start(&snapshot.zones);
+        self.log_arc_at_start(&snapshot.zones);
         let mut published = Published::default();
         if waited
             || !copies.is_empty()
@@ -2845,35 +2851,30 @@ impl ZonesHandle<'_> {
         {
             // Every list of differences starts empty at a start (`command/witness/lists.rs`).
             let mut emptied = witness::lists::EmptiedLists::default();
-            if let Some(listed) = applying
-                .locked()
-                .with_lists(&snapshot.zones, witness::lists::PublishedAs::Start)
+            if let Some(listed) =
+                self.with_lists(&snapshot.zones, witness::lists::PublishedAs::Start)
             {
                 snapshot.zones = Arc::new(listed.zones);
                 emptied = listed.emptied;
             }
             let zones = Arc::clone(&snapshot.zones);
-            publish(snapshot)?;
-            emptied.log(applying.locked());
+            publish(*self, snapshot)?;
+            emptied.log(*self);
             published = Published::of(&replayed, &zones);
         }
-        applying.locked().keep_start_copies(copies);
-        applying.locked().settle_replayed(&replayed);
+        self.keep_start_copies(copies);
+        self.settle_replayed(&replayed);
         // The rows of changes of records that the recovery of the start left for the replay,
         // against what this call published, with every head of a zone that owes held already.
-        let stopped = applying
-            .locked()
-            .settle_recovering(&replayed, revision.value(), &published);
+        let stopped = self.settle_recovering(&replayed, revision.value(), &published);
         replayed.stopped.extend(stopped);
         // The commands whose change a signed zone serves now.
-        applying
-            .locked()
-            .end_commands(&published, UnixSeconds::new(self.manager.wall_now()));
+        self.end_commands(&published, UnixSeconds::new(self.wall_now()));
         if let Some(signed) = replayed.of_signed() {
-            applying.locked().unsettled().keep_start(signed);
+            self.unsettled().keep_start(signed);
         }
-        self.manager.record_raised(&replayed);
-        self.manager.note_due_at_start(revision.value(), &operators);
+        self.record_raised(&replayed);
+        self.note_due_at_start(revision.value(), &operators);
         Ok(replayed)
     }
 }

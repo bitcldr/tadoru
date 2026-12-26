@@ -80,6 +80,10 @@ A change of the configuration can answer `409` with `not-settled`: an earlier ch
 zones has not settled, and `detail` names its command. Nothing was recorded, so send the same
 change again, with the same `Idempotency-Key`.
 
+It can also answer `409` with `signing-busy`: the change needs new signatures, and other changes
+moved the zone or took the place each time that the server made them. Nothing was recorded here
+either, so send the same change again.
+
 A body past the limit of its route is a problem document too, `body-too-large`, which the
 guard gives before any handler. The limit is 16 MiB for the import of a zone and smaller for
 every other route. One answer is the framework's own, with a bare status and no problem

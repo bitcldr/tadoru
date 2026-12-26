@@ -657,6 +657,9 @@ fn the_newest_attempt_decides() {
         Outcome::Recorded(attempt) => panic!("recorded {attempt:?}"),
     };
 
+    // The next attempt is known before its row, and the look at it writes nothing.
+    let told = store.next_attempt(&base).unwrap();
+    assert_eq!(store.newest_attempt(&base).unwrap(), None);
     let first = recorded(
         store
             .record_attempt(
@@ -669,6 +672,7 @@ fn the_newest_attempt_decides() {
             )
             .unwrap(),
     );
+    assert_eq!(told, first);
     assert_eq!(
         first,
         Attempt {
@@ -746,6 +750,7 @@ fn the_newest_attempt_decides() {
         ),
         2
     );
+    let told = store.next_attempt(&base).unwrap();
     let second = recorded(
         store
             .record_attempt(
@@ -758,6 +763,7 @@ fn the_newest_attempt_decides() {
             )
             .unwrap(),
     );
+    assert_eq!(told, second);
     assert_eq!(
         second,
         Attempt {

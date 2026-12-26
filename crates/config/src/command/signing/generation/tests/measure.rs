@@ -1,5 +1,6 @@
-//! The memory of a save that signs two zones of 100,000 records at once, for the benchmarks. The
-//! keys are P-256, as the server makes them.
+//! The memory of a save that signs two zones of 100,000 records at once, and how long a save and a
+//! renewal hold the lock of the applier, for the benchmarks. The keys are P-256, as the server makes
+//! them.
 //!
 //! ```bash
 //! cargo test -p config --lib -- --ignored measure_a_save_of_two_large_zones --nocapture
@@ -70,4 +71,145 @@ fn measure_a_save_of_two_large_zones() {
     });
     let whole = raised.and_then(|_| status_field("VmHWM:"));
     println!("MEASURE start: {whole:?}");
+}
+
+/// The policy of `example.test` with NSEC3, which gives each empty name a record of its own.
+fn with_nsec3() -> String {
+    format!("{}denial = \"nsec3\"\n", signed_for(14))
+}
+
+/// `names` hosts of one record each. With `deep` each one has an empty name above it.
+fn hosts(names: usize, deep: bool) -> String {
+    let above = if deep { "a." } else { "" };
+    (0..names)
+        .map(|at| format!("{above}h{at} IN A 192.0.2.7\n"))
+        .collect()
+}
+
+/// Do `step` and print how long it held the lock each time that it had it.
+fn holds(name: &str, server: &Server, step: impl FnOnce()) {
+    crate::gate::reads::take_holds();
+    let began = std::time::Instant::now();
+    step();
+    let took = began.elapsed().as_millis();
+    let mut each: Vec<u128> = crate::gate::reads::take_holds()
+        .iter()
+        .map(std::time::Duration::as_millis)
+        .collect();
+    let longest = each.iter().max().copied();
+    each.truncate(12);
+    let served = server.zone().served_count();
+    println!(
+        "MEASURE {name}: longest {longest:?} ms of {each:?}, {took} ms in all, {served} records"
+    );
+}
+
+/// The longest hold of the lock: a zone at the most records, with its first signature, an edit of one
+/// address and a renewal. Then the largest versions that a turn makes itself: one with 1,000 new
+/// signatures, and one with 10,000 records whose signatures stay. Last a small signed zone beside an
+/// unsigned one of 10,000 and of 100,000 names, whose set is checked whole.
+#[test]
+#[ignore = "a measure for the benchmark page, run by hand"]
+fn measure_the_holds_of_the_lock() {
+    for (name, names, deep) in [
+        ("most", 99_990, true),
+        ("few", 480, false),
+        ("kept", 2_450, false),
+    ] {
+        let disk = Disk::new();
+        let server = disk.start(T0);
+        let text =
+            |serial, host| format!("{}{}", records_at(APEX, serial, host), hosts(names, deep));
+        let policy = match deep {
+            true => with_nsec3(),
+            false => signed_for(14),
+        };
+        holds(&format!("{name}, sources"), &server, || {
+            server.save("text", replace(RECORDS, &text(2, 8))).unwrap();
+        });
+        holds(&format!("{name}, first"), &server, || {
+            server.save("policy", replace(META, &policy)).unwrap();
+        });
+        holds(&format!("{name}, edit"), &server, || {
+            server.save("edit", replace(RECORDS, &text(3, 9))).unwrap();
+        });
+        holds(&format!("{name}, renewal"), &server, || {
+            let renewed = server.renew(T0 + 12 * DAY);
+            assert!(
+                matches!(renewed, crate::command::Renewed::Moved { .. }),
+                "{renewed:?}"
+            );
+        });
+    }
+    for names in [10_000, 99_990] {
+        let (disk, _) = Disk::signed();
+        let server = disk.start(T0);
+        let other = format!("{}{}", records_at("big.test", 1, 5), hosts(names, false));
+        let meta = "name = \"big.test\"\nkind = \"primary\"\n";
+        server
+            .save(
+                "big",
+                Payload::Batch(vec![
+                    create("zones/big-test/zone.toml", meta),
+                    create("zones/big-test/records.zone", &other),
+                ]),
+            )
+            .unwrap();
+        holds(&format!("beside {names}, edit"), &server, || {
+            server.edit("edit", 2, 9).unwrap();
+        });
+        holds(&format!("beside {names}, renewal"), &server, || {
+            server.renew(T0 + 12 * DAY);
+        });
+        holds(&format!("beside {names}, other"), &server, || {
+            let note = replace("zones/lab-test/zone.toml", &format!("{LAB}# a note\n"));
+            server.save("note", note).unwrap();
+        });
+    }
+}
+
+/// How long a caller with a version waits for the lock while other writers come back to back.
+#[test]
+#[ignore = "a measure for the benchmark page, run by hand"]
+fn measure_the_wait_beside_steady_writers() {
+    use std::sync::atomic::AtomicBool;
+
+    use crate::command::signing::admission::Until;
+    use crate::command::signing::run::TurnBudget;
+
+    for writers in [1_u8, 4, 16] {
+        let disk = Disk::new();
+        let server = disk.start(T0);
+        let ends = AtomicBool::new(false);
+        let mut waits = Vec::new();
+        std::thread::scope(|scope| {
+            for writer in 0..writers {
+                let (server, ends) = (&server, &ends);
+                scope.spawn(move || {
+                    for round in 0_u32.. {
+                        if ends.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        let host = u8::try_from(round % 200).unwrap();
+                        server.update(&format!("w{writer}-{round}"), host).unwrap();
+                    }
+                });
+            }
+            let runner = server.manager.runner(TurnBudget::RENEWAL);
+            for _ in 0..200 {
+                let began = std::time::Instant::now();
+                let applier = &server.manager.applier;
+                let guard = runner.hold_until(Until::default(), || applier.try_lock());
+                waits.push(began.elapsed());
+                drop(guard.unwrap());
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            ends.store(true, Ordering::SeqCst);
+        });
+        waits.sort();
+        println!(
+            "MEASURE {writers} writers: half {:?}, 99 of 100 {:?}, longest {:?}",
+            waits[100], waits[197], waits[199]
+        );
+    }
 }

@@ -6,14 +6,52 @@ use std::sync::Arc;
 use signer::{KeyFile, KeyMode, SigningAlgorithm};
 use state::{BaseRow, NewRow, SignedServe, WitnessRow};
 use zone::sign::{
-    self, Draft, DraftError, Judged, KeyShape, Limit, Reuse, SignatureDays, SignatureTimes,
-    SignedSize, SigningRules,
+    self, Draft, DraftError, Judged, Limit, Reuse, SignatureDays, SignatureTimes, SignedSize,
+    SigningRules, Work,
 };
-use zone::signed_file::{self, Change, Encoded, Policy, SignedFile};
-use zone::{ContentDigest, PolicyAlgorithm, SerialScheme, SigningPolicy, Zone};
+use zone::signed_file::{self, Change, Header, Policy, SignedFile, VersionId};
+use zone::{Compared, ContentDigest, PolicyAlgorithm, SerialScheme, SigningPolicy, Zone};
+use zone_store::signed_zones::Placed;
 use zone_store::zone_clock::SigningTime;
 
+use super::admission::Room;
+use super::renew::{End, NotRenewed, refused, waits};
+use super::run::{NotRun, Outcome, RunFile};
 use crate::command::witness::{apex_key, witnessed_of};
+
+/// The most records that a new version of one zone serves. A larger one takes more memory and time
+/// than a run of a home server has.
+const MOST_RECORDS: usize = 650_000;
+
+fn most_records() -> usize {
+    #[cfg(test)]
+    if let Some(most) = hooks::most_records() {
+        return most;
+    }
+    MOST_RECORDS
+}
+
+/// The bound of a test, so it needs no large zone.
+#[cfg(test)]
+pub(super) mod hooks {
+    use std::cell::Cell;
+
+    thread_local! {
+        static MOST: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn most_records() -> Option<usize> {
+        MOST.get()
+    }
+
+    /// Have at most `most` records in a signed zone for `f`, on this thread.
+    pub(in crate::command::signing) fn with_most<T>(most: usize, f: impl FnOnce() -> T) -> T {
+        MOST.set(Some(most));
+        let given = f();
+        MOST.set(None);
+        given
+    }
+}
 
 /// Why there is no version.
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +70,10 @@ pub enum NotMade {
         "the signed zone needs {records} records of {octets} octets, more than its file can hold"
     )]
     AboveFile { records: usize, octets: usize },
+    /// More records than this build signs in one zone, in a version that is larger than the one
+    /// served.
+    #[error("the signed zone would serve {records} records, and a signed zone has {most} at most")]
+    TooLarge { records: usize, most: usize },
     #[error("the new version does not stay in its time")]
     Times,
     #[error(transparent)]
@@ -48,6 +90,9 @@ pub(super) struct Sources<'a> {
     /// The zone that serves a signed version, which the new one starts from. A renewal has the same
     /// one in both.
     pub(super) served: Option<&'a Arc<Zone>>,
+    /// A signed version that nobody served, whose signatures are newer than those of `served`: the
+    /// result of a run that no longer fits.
+    pub(super) old: Option<&'a Arc<Zone>>,
     /// The row of its apex.
     pub(super) row: Option<&'a WitnessRow>,
     pub(super) keys: &'a KeyFile,
@@ -61,16 +106,26 @@ pub(super) struct Sources<'a> {
 /// A version that nothing names yet.
 pub(super) struct NewVersion {
     pub(super) zone: Arc<Zone>,
-    pub(super) encoded: Encoded,
+    pub(super) id: VersionId,
+    /// `None` once the file has a name.
+    pub(super) file: Option<RunFile>,
     pub(super) made: signed_file::Made,
+    /// The time that its run got.
+    pub(super) at: SigningTime,
     pub(super) times: SignatureTimes,
+    /// The difference from the zone that is served, where one is.
+    pub(super) compared: Option<Compared>,
+    /// The zone that it replaces, with its octets, after a large run.
+    pub(super) before: Option<(Arc<Zone>, usize)>,
+    /// Its share of the memory, until it is served.
+    pub(super) room: Option<Room>,
 }
 
-/// What a run gave.
-pub(super) enum VersionRun {
-    /// Nothing that is served would change, and the source is the one of the file.
-    Same,
-    New(Box<NewVersion>),
+/// A version with no octets of a file, so its run holds less memory.
+pub(super) struct Unfiled {
+    pub(super) zone: Arc<Zone>,
+    pub(super) made: signed_file::Made,
+    pub(super) times: SignatureTimes,
 }
 
 impl Sources<'_> {
@@ -81,66 +136,82 @@ impl Sources<'_> {
         })
     }
 
-    /// The size of the version, which costs no signature.
+    /// Whether a version of `size` can be made, which costs no signature. `served` is how many records
+    /// the zone serves now. A zone above [`MOST_RECORDS`] keeps what it has and can shrink.
     ///
     /// # Errors
     ///
-    /// [`NotMade::AboveFile`] and [`NotMade::OtherAlgorithm`].
-    pub(super) fn size(&self) -> Result<SignedSize, NotMade> {
-        if self.keys.algorithm() != algorithm_of(self.policy.algorithm()) {
+    /// [`NotMade::OtherAlgorithm`], [`NotMade::AboveFile`] and [`NotMade::TooLarge`].
+    pub(super) fn takes(
+        keys: &KeyFile,
+        policy: &SigningPolicy,
+        size: &SignedSize,
+        served: usize,
+    ) -> Result<(), NotMade> {
+        if keys.algorithm() != algorithm_of(policy.algorithm()) {
             return Err(NotMade::OtherAlgorithm);
         }
-        let shape: KeyShape = self.keys.shape();
-        let size = self.zone.signed_size(&shape, self.policy.denial());
-        match SignedFile::fits(size.records, size.octets) {
-            true => Ok(size),
-            false => Err(NotMade::AboveFile {
+        if !SignedFile::fits(size.records, size.octets) {
+            return Err(NotMade::AboveFile {
                 records: size.records,
                 octets: size.octets,
+            });
+        }
+        let most = most_records();
+        match size.records > most && size.records > served {
+            true => Err(NotMade::TooLarge {
+                records: size.records,
+                most,
             }),
+            false => Ok(()),
         }
     }
 
-    /// Make the version of these parts at `at`, by `change`. A run ends where `stop` says so.
-    ///
-    /// # Errors
-    ///
-    /// [`NotMade`]. Nothing is served or written then, and the version of before stays.
-    pub(super) fn make(
-        &self,
-        change: Change,
-        at: &SigningTime,
-        size: &SignedSize,
-        stop: &dyn Fn() -> bool,
-    ) -> Result<VersionRun, NotMade> {
-        let days = SignatureDays::new(self.policy.signature_days()).ok_or(NotMade::Days)?;
-        let row = match self.row {
-            Some(row) => Some(witnessed_of(row).ok_or(NotMade::Row)?),
-            None => None,
-        };
-        let limit = Limit {
+    /// The limit that no run of a version of `size` passes.
+    pub(super) fn whole<'l>(size: &SignedSize, stop: &'l dyn Fn() -> bool) -> Limit<'l> {
+        Limit {
             // A run makes each signature, or it looks at an old one first.
             signatures: size.signatures.saturating_mul(2),
             octets: usize::MAX,
             stop,
+        }
+    }
+
+    /// Make the version with the work of `limit` at most, and say what it took. `None`: nothing that
+    /// is served would change, and the source is the one of the file.
+    ///
+    /// # Errors
+    ///
+    /// [`NotMade`]. A run that passes its limit gives [`DraftError::AboveLimit`], and nothing of it
+    /// is left.
+    pub(super) fn make_within(
+        &self,
+        change: Change,
+        at: &SigningTime,
+        limit: &Limit<'_>,
+    ) -> Result<(Option<Unfiled>, Work), NotMade> {
+        let days = SignatureDays::new(self.policy.signature_days()).ok_or(NotMade::Days)?;
+        let row = match self.row {
+            Some(row) => Some(witnessed_of(row).ok_or(NotMade::Row)?),
+            None => None,
         };
         let rules = SigningRules {
             days,
             denial: self.policy.denial(),
         };
         let keys = self.keys.keys();
-        let served = self.served;
-        let reuse = served.map_or(Reuse::Nothing, |zone| Reuse::Signed(zone));
-        let draft = Draft::of(Arc::clone(self.zone), reuse, rules, keys, at.wall(), &limit)?;
+        let old = self.old.or(self.served);
+        let reuse = old.map_or(Reuse::Nothing, |zone| Reuse::Signed(zone));
+        let draft = Draft::of(Arc::clone(self.zone), reuse, rules, keys, at.wall(), limit)?;
         let base = sign::Base {
-            served: served.cloned(),
+            served: self.served.cloned(),
             row,
         };
         let changed = match self.is_filed {
-            true => match draft.judge(base, keys, &limit)? {
-                Judged::Same(_) if self.has_source() => return Ok(VersionRun::Same),
+            true => match draft.judge(base, keys, limit)? {
+                Judged::Same(version) if self.has_source() => return Ok((None, version.work())),
                 // The records that are served stay with their serial, and the file gets the new source.
-                Judged::Same(version) => return self.new_of(version.into_zone(), at, change),
+                Judged::Same(version) => return self.unfiled(*version, at, change),
                 Judged::Changed(changed) => changed,
             },
             false => draft.changed(base, keys)?,
@@ -152,18 +223,30 @@ impl Sources<'_> {
                 .ok_or(NotMade::Bound)?,
             None => source,
         };
-        let zone = changed.finish(serial, keys, &limit)?.into_zone();
-        self.new_of(zone, at, change)
+        self.unfiled(changed.finish(serial, keys, limit)?, at, change)
     }
 
-    /// The version `zone`, encoded, with what it was made from.
-    fn new_of(&self, zone: Zone, at: &SigningTime, change: Change) -> Result<VersionRun, NotMade> {
+    /// `version` with what it was made from.
+    fn unfiled(
+        &self,
+        version: sign::Version,
+        at: &SigningTime,
+        change: Change,
+    ) -> Result<(Option<Unfiled>, Work), NotMade> {
+        let work = version.work();
+        let zone = version.into_zone();
         let times = zone
             .signature_times(at.wall())
             .filter(|times| times.hold_at(at.wall()))
             .ok_or(NotMade::Times)?;
-        let encoded = Encoded::of(&zone)?;
-        let made = signed_file::Made {
+        let made = self.made(change);
+        let zone = Arc::new(zone);
+        Ok((Some(Unfiled { zone, made, times }), work))
+    }
+
+    /// What the header of a version of these parts says of it, by `change`.
+    pub(super) fn made(&self, change: Change) -> signed_file::Made {
+        signed_file::Made {
             key: *self.keys.identity().octets(),
             policy: Policy {
                 algorithm: self.keys.algorithm().algorithm(),
@@ -173,20 +256,53 @@ impl Sources<'_> {
             },
             base: base_of(self.row),
             change,
-        };
-        Ok(VersionRun::New(Box::new(NewVersion {
-            zone: Arc::new(zone),
-            encoded,
-            made,
-            times,
-        })))
+        }
     }
 }
 
+/// The file of a version under a name that a start reads.
+#[derive(Debug)]
+pub(super) struct NamedFile {
+    pub(super) header: Header,
+    /// The file as this process holds it, so its later steps read no body. `None` for a small one.
+    pub(super) placed: Option<Placed>,
+}
+
 impl NewVersion {
+    /// The version of a finished run, whose file gets the header `made`.
+    ///
+    /// # Errors
+    ///
+    /// The refusal of the run, and a run that found nothing to change.
+    pub(super) fn of(
+        outcome: Outcome,
+        at: SigningTime,
+        made: signed_file::Made,
+        room: Option<Room>,
+    ) -> Result<Box<Self>, End> {
+        match outcome {
+            Outcome::New(new) => Ok(Box::new(Self {
+                zone: new.zone,
+                id: new.version,
+                file: Some(new.file),
+                made,
+                at,
+                times: new.times,
+                compared: new.compared,
+                before: new.before,
+                room,
+            })),
+            Outcome::Same => waits("the zone has this version already"),
+            Outcome::Failed(why) => refused(match *why {
+                NotRun::NotMade { error, .. } => NotRenewed::NotMade(error),
+                other => NotRenewed::File(other.to_string()),
+            }),
+        }
+    }
+
     /// The write that moves `row` to this version, judged while the revision `judged_in` runs.
     pub(super) fn serve(&self, row: Option<&WitnessRow>, judged_in: Option<u64>) -> SignedServe {
-        let version = self.encoded.version();
+        let version = self.id;
         SignedServe {
             apex: apex_key(self.zone.apex()),
             zone_id: String::from(self.zone.id().as_str()),

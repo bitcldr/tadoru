@@ -102,6 +102,16 @@ pub struct Reconciled {
 }
 
 impl Reconciled {
+    /// Take what the next pass did. What still waits is what that one says.
+    fn add(&mut self, next: Self) {
+        self.applied.extend(next.applied);
+        self.refused.extend(next.refused);
+        self.restored.extend(next.restored);
+        self.damaged.extend(next.damaged);
+        self.waiting = next.waiting;
+        self.unjudged = next.unjudged;
+    }
+
     /// Whether the pass changed anything. A pass that judged nothing changed
     /// nothing, so this is `true` and [`Reconciled::unjudged`] says why.
     pub fn is_empty(&self) -> bool {
@@ -172,14 +182,33 @@ pub struct Reconciler {
     /// The damaged files of a revision that a pass has logged already, so each is logged once
     /// rather than on every pass. Later passes still report them in [`Reconciled::damaged`].
     logged: std::sync::Mutex<std::collections::BTreeSet<(u64, PathBuf)>>,
+    /// The edits that got no signature, with how often that was in a row and when the next pass on
+    /// the timer tries it.
+    tries: std::sync::Mutex<Option<(usize, std::time::Instant)>>,
 }
+
+/// When an edit whose signature did not come is tried again, from the first time on. The last one
+/// stays. An edit of a file is a try at once.
+const TRY_AFTER: [Duration; 4] = [
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+    Duration::from_secs(15 * 60),
+    Duration::from_secs(60 * 60),
+];
 
 impl Reconciler {
     pub fn new(manager: Arc<ConfigManager>) -> Self {
         Self {
             manager,
             logged: std::sync::Mutex::default(),
+            tries: std::sync::Mutex::default(),
         }
+    }
+
+    fn tries(&self) -> std::sync::MutexGuard<'_, Option<(usize, std::time::Instant)>> {
+        self.tries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     /// Forget what was logged for any revision but `revision`, the one a pass compares with. The
@@ -250,7 +279,15 @@ impl Reconciler {
     /// A zone is the exception, because a zone is several files and half of one
     /// is refused. [`grouped`] says why.
     pub fn reconcile(&self, now: UnixSeconds) -> Result<Reconciled, CommandError> {
-        self.reconcile_with(Again::Never, now.value())
+        self.reconcile_with(Again::Never, now.value(), true)
+    }
+
+    /// [`Reconciler::reconcile`] on the timer, with no sign of a new edit. An edit that got no
+    /// signature waits for its next try.
+    pub(crate) fn reconcile_on_timer(&self, now: UnixSeconds) -> Result<Reconciled, CommandError> {
+        let next = *self.tries();
+        let is_due = next.is_none_or(|(_, at)| at <= std::time::Instant::now());
+        self.reconcile_with(Again::Never, now.value(), is_due)
     }
 
     /// [`Reconciler::reconcile`] for the pass of a start, before anything reads the
@@ -260,19 +297,60 @@ impl Reconciler {
     /// changed. Every later pass answers with the newest refusal, so no pass records a row of its
     /// own for an edit that stays refused.
     pub fn reconcile_at_start(&self, now: UnixSeconds) -> Result<Reconciled, CommandError> {
-        self.reconcile_with(Again::Below(START_ATTEMPTS), now.value())
+        self.reconcile_with(Again::Below(START_ATTEMPTS), now.value(), false)
     }
 
-    /// A pass, where `again` says what an edit whose newest attempt was refused gets.
-    fn reconcile_with(&self, again: Again, now: i64) -> Result<Reconciled, CommandError> {
+    /// A pass, where `again` says what an edit whose newest attempt was refused gets. Where an edit
+    /// needs a signature that is too long for the lock, that runs after the pass, and another pass
+    /// follows at once. With no `can_run` the edit waits.
+    fn reconcile_with(
+        &self,
+        again: Again,
+        now: i64,
+        can_run: bool,
+    ) -> Result<Reconciled, CommandError> {
         let root = self.manager.roots().config.path.clone();
-        let manager = Arc::clone(&self.manager);
-
-        let judged = self.manager.apply_all_with(
-            |revision| decide(&manager, &root, revision.value()),
-            again,
-            now,
+        let manager = &self.manager;
+        let (mut all, mut failed) = (Reconciled::default(), None);
+        let passed = manager.in_passes(
+            can_run,
+            |held, turn| {
+                let decide = |revision: Revision| decide(manager, &root, revision.value());
+                // An error of the pass is one of the judgment, and the turn needs none of it.
+                Ok(manager.apply_all_with((held, turn), decide, again, now))
+            },
+            |judged| match self.after_pass(judged, again, now) {
+                Ok(one) => all.add(one),
+                Err(error) => failed = Some(error),
+            },
         );
+        let mut tries = self.tries();
+        match passed {
+            Ok(()) => *tries = None,
+            Err(_) if !can_run => {}
+            Err(CommandError::Stopping) => {}
+            Err(error) => {
+                let count = tries.map_or(0, |(count, _)| count + 1);
+                let wait = TRY_AFTER[count.min(TRY_AFTER.len() - 1)];
+                *tries = Some((count, std::time::Instant::now() + wait));
+                tracing::warn!(
+                    error = %error.logged(),
+                    again_in_minutes = wait.as_secs() / 60,
+                    "an edit of a signed zone has no new signatures yet, so it waits, with each \
+                     edit that comes after it"
+                );
+            }
+        }
+        failed.map_or(Ok(all), Err)
+    }
+
+    /// What follows one pass, with the lock let go.
+    fn after_pass(
+        &self,
+        judged: Result<(Vec<CommandOutcome>, Pass), CommandError>,
+        again: Again,
+        now: i64,
+    ) -> Result<Reconciled, CommandError> {
         let (outcomes, pass) = match judged {
             // The applier said it in the log, once for each such change.
             Err(CommandError::NotSettled { command }) => {
@@ -460,7 +538,8 @@ impl Reconciler {
                     tracing::info!(
                         command = %id,
                         files = %files_of(&touched, &id),
-                        "an edit waits for a change of signed zones that has not settled"
+                        "an edit waits for the signatures of a zone, or for a change of signed \
+                         zones that has not settled"
                     );
                     continue;
                 }
@@ -1389,6 +1468,8 @@ fn run(
             return;
         }
 
+        manager.free_versions();
+
         // An event is a hint: it decides when to look, and nothing is read from
         // it. Several in a row push the moment back, which is what turns an
         // editor's repeated writes into one read.
@@ -1408,12 +1489,19 @@ fn run(
 
         settle_at = None;
         last = std::time::Instant::now();
-        reconcile_once(&reconciler, clock);
+        match settled {
+            true => reconcile_once(&reconciler, clock),
+            false => log_pass(reconciler.reconcile_on_timer(clock())),
+        }
     }
 }
 
 fn reconcile_once(reconciler: &Reconciler, clock: fn() -> UnixSeconds) {
-    match reconciler.reconcile(clock()) {
+    log_pass(reconciler.reconcile(clock()));
+}
+
+fn log_pass(pass: Result<Reconciled, CommandError>) {
+    match pass {
         Ok(done) if !done.is_empty() => tracing::info!(
             applied = done.applied.len(),
             refused = done.refused.len(),

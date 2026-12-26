@@ -350,6 +350,19 @@ pub struct Staged {
     body: Bodied,
 }
 
+impl Staged {
+    /// Whether the header of `made` has the length of the room that is left for it, so [`seal`] with
+    /// it gives no [`SealError::OtherLength`]. It writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// A `made` that no header can hold.
+    pub fn fits(&self, made: &Made) -> std::io::Result<bool> {
+        let (_, octets) = self.body.header(made)?;
+        Ok(octets.len() == self.room)
+    }
+}
+
 /// A whole file with no name of a version yet. Its drop deletes the file.
 #[derive(Debug)]
 pub struct Sealed(Kept);

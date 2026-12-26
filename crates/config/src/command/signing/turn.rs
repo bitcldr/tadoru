@@ -1,0 +1,433 @@
+//! What one turn of a change has from the runs before it, and what it asks for.
+
+use std::cell::RefCell;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+
+use sha2::{Digest as _, Sha256};
+use zone::Zone;
+use zone_store::zone_clock::{Ask, SharedClock, SigningTime};
+
+use super::admission::{Asker, NoPass};
+use super::renew::NotRenewed;
+pub(in crate::command) use super::run::Hands;
+use super::run::{
+    Attempt, JournalPlace, MadeRun, Making, NotRun, Outcome, RunInput, Runner, SizeInput, SizeKey,
+    Sizes, SourceKey, TurnBudget, Turned, Work,
+};
+use crate::command::applying::Books;
+use crate::command::journal::updates::GenerationReplay;
+use crate::command::witness::system_time;
+use crate::command::{CommandError, ConfigManager};
+use crate::gate::GateGuard;
+use crate::generation::FileSet;
+
+/// One turn, which the parts of a change share. A part that finds no answer here asks for it and ends
+/// with [`CommandError::Busy`], and nobody hears that error: the turn ends with its questions.
+pub(crate) struct Turn<'h> {
+    hands: RefCell<&'h mut Hands>,
+    sizes: RefCell<Vec<SizeInput>>,
+    works: RefCell<Vec<Work>>,
+}
+
+impl<'h> Turn<'h> {
+    pub(in crate::command) fn new(hands: &'h mut Hands) -> Self {
+        Self {
+            hands: RefCell::new(hands),
+            sizes: RefCell::default(),
+            works: RefCell::default(),
+        }
+    }
+
+    pub(in crate::command) fn asks(&self) -> bool {
+        !self.sizes.borrow().is_empty() || !self.works.borrow().is_empty()
+    }
+
+    /// Take each question back.
+    fn asks_no_more(&self) {
+        self.sizes.borrow_mut().clear();
+        self.works.borrow_mut().clear();
+    }
+
+    /// What is known of `source` for `key`, or `None` where the turn asks for it now.
+    pub(super) fn sizes(&self, key: SizeKey, source: &Arc<Zone>) -> Option<Sizes> {
+        if let Some(sizes) = self.hands.borrow_mut().sizes(&key, source) {
+            return Some(sizes);
+        }
+        let mut asked = self.sizes.borrow_mut();
+        if asked.iter().all(|own| own.key != key) {
+            asked.push(SizeInput {
+                key,
+                source: Arc::clone(source),
+            });
+        }
+        None
+    }
+
+    /// The version of `input`, or `None` where the turn asks for it now.
+    pub(super) fn version(
+        &self,
+        input: RunInput,
+        at: &SigningTime,
+        stop: &dyn Fn() -> bool,
+    ) -> Result<Option<MadeRun>, NoPass> {
+        let header = input.header();
+        let making = self.hands.borrow_mut().version(Box::new(input), at, stop)?;
+        let run = match making {
+            Making::Outside(input) => {
+                self.works.borrow_mut().push(Work::Version(input));
+                return Ok(None);
+            }
+            Making::Made(run) => run,
+        };
+        let fits = match &run.outcome {
+            // An error here is one of the write too, which says it.
+            Outcome::New(new) => new.file.fits(&header).unwrap_or(true),
+            Outcome::Same | Outcome::Failed(_) => true,
+        };
+        if !fits {
+            self.works.borrow_mut().push(Work::File(run, header));
+            return Ok(None);
+        }
+        Ok(Some(*run))
+    }
+
+    /// Give `run` back for the next look of this turn.
+    pub(super) fn keep(&self, run: MadeRun) {
+        self.hands.borrow_mut().keep(run);
+    }
+
+    /// Lose each version that the turn found, as a fault of its look does.
+    #[cfg(test)]
+    pub(super) fn forgets(&self) {
+        **self.hands.borrow_mut() = Hands::nothing_left();
+    }
+
+    /// The questions of the turn, or `None` where it had each answer.
+    pub(super) fn into_asked<T>(self) -> Option<Turned<T>> {
+        let (sizes, works) = (self.sizes.into_inner(), self.works.into_inner());
+        match (sizes.is_empty(), works.is_empty()) {
+            (false, _) => {
+                // A run of a turn that also asks for a size comes back with that turn.
+                let hands = self.hands.into_inner();
+                for work in works {
+                    if let Work::File(run, _) = work {
+                        hands.keep(*run);
+                    }
+                }
+                Some(Turned::Sizes(sizes))
+            }
+            (true, false) => Some(Turned::Needs(works)),
+            (true, true) => None,
+        }
+    }
+}
+
+/// What the source `zone` of a new set was made from: `files`, and its journal as `replay` found it.
+/// Two equal keys give the same source. A zone whose journal nothing names is named by its content.
+pub(super) fn source_key(files: &FileSet, replay: &GenerationReplay, zone: &Zone) -> SourceKey {
+    let id = zone.id();
+    let Some(journal) = replay.replayed_to(id) else {
+        return SourceKey::Content(zone.source_digest().octets());
+    };
+    let directory = Path::new(crate::ZONES_DIR).join(id.as_str());
+    let server = Path::new(settings::server::FILE);
+    let mut hasher = Sha256::new();
+    let mut part = |octets: &[u8]| {
+        hasher.update((octets.len() as u64).to_be_bytes());
+        hasher.update(octets);
+    };
+    for (path, (octets, _)) in files {
+        if path == server || path.starts_with(&directory) {
+            part(path.as_os_str().as_encoded_bytes());
+            part(octets);
+        }
+    }
+    // The gate of the serials can move the serial of a source after its files were read.
+    part(&zone.soa().serial.value().to_be_bytes());
+    if let Some((place, _)) = journal {
+        part(&place.journal);
+    }
+    SourceKey::Files {
+        zone: id.clone(),
+        files: hasher.finalize().into(),
+        journal: journal.map(|(place, history)| JournalPlace {
+            sequence: place.sequence,
+            history,
+        }),
+    }
+}
+
+/// Why a turn ended, of a change whose own errors are `E`.
+pub(super) enum Ended<E> {
+    Own(E),
+    NotRun(NotRun),
+}
+
+impl<E> From<NotRun> for Ended<E> {
+    fn from(error: NotRun) -> Self {
+        Self::NotRun(error)
+    }
+}
+
+/// The lock of the applier, held for one turn.
+pub(crate) type Held<'m> = GateGuard<'m, Books>;
+
+/// How one turn ended for its caller.
+enum Took<T> {
+    /// The whole change ended with it, or it said what it needs.
+    Ended(T),
+    /// A pass over many commands did what it could, and the next one does what is left.
+    Partly,
+}
+
+/// Commands of the configuration in turns: each turn takes the lock and applies them whole.
+struct Commands<'m, F> {
+    manager: &'m ConfigManager,
+    apply: F,
+    turns: usize,
+}
+
+impl<'m, T, F> Attempt for Commands<'m, F>
+where
+    F: FnMut(Held<'m>, &Turn<'_>) -> Result<Took<T>, CommandError>,
+{
+    type Done = T;
+    type Error = Ended<CommandError>;
+
+    fn turn(&mut self, hands: &mut Hands) -> Result<Turned<T>, Self::Error> {
+        let manager = self.manager;
+        // The first one waits as each writer does. A later one has versions, and its wait can end.
+        let guard = match self.turns {
+            0 => manager.applier.lock(),
+            _ => {
+                let runner = manager.runner(TurnBudget::full());
+                let guard = runner.hold_until(self.until(), || manager.applier.try_lock());
+                guard.map_err(NotRun::from)?
+            }
+        };
+        self.turns += 1;
+        let turn = Turn::new(hands);
+        match ((self.apply)(guard, &turn), turn.into_asked()) {
+            (Err(CommandError::Busy) | Ok(Took::Partly), Some(asked)) => Ok(asked),
+            (Ok(Took::Ended(done)), _) => Ok(Turned::Done(done)),
+            (Ok(Took::Partly), None) => Err(Ended::Own(CommandError::Busy)),
+            (Err(error), _) => Err(Ended::Own(error)),
+        }
+    }
+
+    fn time(&mut self, input: &RunInput) -> Result<SigningTime, Self::Error> {
+        #[cfg(test)]
+        hooks::run_begins(self.manager);
+        let Some(clock) = self.manager.signing_clock.get() else {
+            let zone = input.source.id().clone();
+            let why = NotRenewed::ClockStopped.to_string();
+            return Err(NotRun::NoTime { zone, why }.into());
+        };
+        let time = self.manager.time_of_run(clock, input);
+        time.map_err(Ended::NotRun)
+    }
+}
+
+impl ConfigManager {
+    pub(super) fn runner(&self, budget: TurnBudget) -> Runner<'_> {
+        Runner {
+            admission: &self.admission,
+            state_root: &self.roots.state.path,
+            budget,
+        }
+    }
+
+    /// Apply a command in turns, where `apply` is one turn with the lock that it gets. What is too
+    /// long for the lock runs between two turns, with no lock.
+    ///
+    /// # Errors
+    ///
+    /// Those of `apply`, and [`CommandError::Busy`] where the runs never fit. Nothing of the command
+    /// is recorded then.
+    pub(in crate::command) fn in_turns<'m, T>(
+        &'m self,
+        mut apply: impl FnMut(Held<'m>, &Turn<'_>) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        self.turns_of(|held, turn| apply(held, turn).map(Took::Ended))
+    }
+
+    /// Take passes over the configuration root, where `pass` is one with the lock that it gets. A
+    /// command of a pass that needs work with no lock waits, and so does each one after it. Then the
+    /// work runs, where `can_run` allows it, and the next pass begins at once. `each` gets what a
+    /// pass gave, with no lock held.
+    ///
+    /// # Errors
+    ///
+    /// Those of `pass`, and [`CommandError::Busy`] where a command still waits.
+    pub(crate) fn in_passes<'m, T>(
+        &'m self,
+        can_run: bool,
+        mut pass: impl FnMut(Held<'m>, &Turn<'_>) -> Result<T, CommandError>,
+        mut each: impl FnMut(T),
+    ) -> Result<(), CommandError> {
+        self.turns_of(|held, turn| {
+            each(pass(held, turn)?);
+            match (turn.asks(), can_run) {
+                (false, _) => Ok(Took::Ended(())),
+                (true, true) => Ok(Took::Partly),
+                (true, false) => {
+                    turn.asks_no_more();
+                    Err(CommandError::Busy)
+                }
+            }
+        })
+    }
+
+    fn turns_of<'m, T>(
+        &'m self,
+        apply: impl FnMut(Held<'m>, &Turn<'_>) -> Result<Took<T>, CommandError>,
+    ) -> Result<T, CommandError> {
+        let mut attempt = Commands {
+            manager: self,
+            apply,
+            turns: 0,
+        };
+        let runner = self.runner(TurnBudget::full());
+        let ended = runner.with_runs(Asker::Command, &mut attempt);
+        self.free_versions();
+        match ended {
+            Ok(done) => Ok(done),
+            Err(Ended::Own(error)) => Err(error),
+            Err(Ended::NotRun(error)) => Err(self.not_run(error)),
+        }
+    }
+
+    /// Count `version`, which a new one just replaced, with its octets until nobody reads it.
+    pub(super) fn retire(&self, (version, octets): (Arc<Zone>, usize)) {
+        let gone = self.admission.retire(version, octets, Instant::now());
+        self.gone_versions().extend(gone);
+    }
+
+    /// Free each large version that was replaced and whose time ended. The caller holds no lock, and
+    /// its thread answers no query: the last reference of such a version takes long to free.
+    pub(crate) fn free_versions(&self) {
+        let (ended, _) = self.admission.retired(Instant::now());
+        let gone = std::mem::take(&mut *self.gone_versions());
+        drop((ended, gone));
+    }
+
+    fn gone_versions(&self) -> std::sync::MutexGuard<'_, Vec<Arc<Zone>>> {
+        self.gone_versions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// The time for the signatures of a run.
+    pub(super) fn time_of_run(
+        &self,
+        clock: &SharedClock,
+        input: &RunInput,
+    ) -> Result<SigningTime, NotRun> {
+        let no_time = |why: String| NotRun::NoTime {
+            zone: input.source.id().clone(),
+            why,
+        };
+        let wall = system_time(self.wall_now());
+        let served = input.served.as_ref();
+        let ask = Ask {
+            newest_inception: served
+                .and_then(|served| Some(served.signature_times(wall)?.newest_inception)),
+            since: &[],
+        };
+        match clock.with_signing_time(ask, |moment| moment.signing) {
+            Ok(Ok(at)) => Ok(at),
+            Ok(Err(why)) => Err(no_time(why.to_string())),
+            Err(_) => Err(no_time(NotRenewed::ClockStopped.to_string())),
+        }
+    }
+
+    /// The error of a command whose runs gave nothing. The ledger has nothing of the command.
+    fn not_run(&self, error: NotRun) -> CommandError {
+        match error {
+            NotRun::NoPass(why) => why.into(),
+            NotRun::NoTime { zone, why } => {
+                let why = NotRenewed::File(why);
+                self.unsigned(&zone, super::renew::End::Refused(why))
+            }
+            NotRun::NotMade { zone, error } => self.unsigned(&zone, super::renew::not_made(error)),
+            NotRun::NoFile { zone, error } => {
+                let why = NotRenewed::File(error.to_string());
+                self.unsigned(&zone, super::renew::End::Refused(why))
+            }
+        }
+    }
+}
+
+impl From<NoPass> for CommandError {
+    fn from(why: NoPass) -> Self {
+        match why {
+            NoPass::Stopping => Self::Stopping,
+            NoPass::Busy | NoPass::Late => Self::Busy,
+        }
+    }
+}
+
+/// What a test does between two parts of a change, on the thread of the change.
+#[cfg(test)]
+pub(in crate::command) mod hooks {
+    use std::cell::{Cell, RefCell};
+
+    use super::{ConfigManager, Turn, TurnBudget};
+
+    type Run = Box<dyn FnMut(&ConfigManager)>;
+    type Look = Box<dyn FnMut(&ConfigManager, &Turn<'_>)>;
+
+    thread_local! {
+        static BUDGET: Cell<Option<TurnBudget>> = const { Cell::new(None) };
+        static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
+        static LOOK: RefCell<Option<Look>> = const { RefCell::new(None) };
+    }
+
+    pub(in crate::command::signing) fn budget() -> Option<TurnBudget> {
+        BUDGET.get()
+    }
+
+    /// Have `budget` for each turn of this thread.
+    pub(in crate::command::signing) fn set_budget(budget: Option<TurnBudget>) {
+        BUDGET.set(budget);
+    }
+
+    /// Call `f` right before each run of a command or a renewal, with no lock held.
+    pub(in crate::command::signing) fn before_each_run(f: impl FnMut(&ConfigManager) + 'static) {
+        RUN.set(Some(Box::new(f)));
+    }
+
+    /// Call `f` right before a command gets its row, once its look is done, with the lock held.
+    pub(in crate::command::signing) fn after_each_look(
+        f: impl FnMut(&ConfigManager, &Turn<'_>) + 'static,
+    ) {
+        LOOK.set(Some(Box::new(f)));
+    }
+
+    /// Take each hook of this thread away.
+    pub(in crate::command::signing) fn clear() {
+        BUDGET.set(None);
+        RUN.take();
+        LOOK.take();
+    }
+
+    pub(in crate::command::signing) fn run_begins(manager: &ConfigManager) {
+        // A change that the hook makes calls nothing, and it signs under its lock: this thread has the
+        // place of the runs.
+        if let Some(mut f) = RUN.take() {
+            let budget = BUDGET.replace(None);
+            f(manager);
+            BUDGET.set(budget);
+            RUN.set(Some(f));
+        }
+    }
+
+    pub(in crate::command) fn looked(manager: &ConfigManager, turn: &Turn<'_>) {
+        if let Some(mut f) = LOOK.take() {
+            f(manager, turn);
+            LOOK.set(Some(f));
+        }
+    }
+}

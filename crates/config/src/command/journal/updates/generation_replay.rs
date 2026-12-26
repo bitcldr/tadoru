@@ -61,6 +61,19 @@ impl GenerationReplay {
             .map(|(_, head)| *head)
     }
 
+    /// The place in its journal up to which zone `id` was replayed, with the digest of the journal
+    /// up to there. `Some(None)` is a zone at its files, and `None` one of which nothing says it.
+    pub(in crate::command) fn replayed_to(
+        &self,
+        id: &ZoneId,
+    ) -> Option<Option<(state::JournalPlace, [u8; 32])>> {
+        match self.heads.iter().find(|(zone, _)| zone == id) {
+            Some((_, Head::At { place, history, .. })) => Some(Some((*place, *history))),
+            Some(_) => None,
+            None => self.serves_files_of(id).then_some(None),
+        }
+    }
+
     /// Whether the generation serves zone `id` at its files: the reading replayed no journal of
     /// it, and this process holds it not stopped.
     pub(in crate::command) fn serves_files_of(&self, id: &ZoneId) -> bool {

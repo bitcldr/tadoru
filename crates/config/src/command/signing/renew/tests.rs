@@ -225,11 +225,11 @@ fn a_renewal_that_is_refused_writes_nothing() {
     assert_eq!(moved(&run.renew(later)), serial + 1);
 }
 
-/// The clock steps between the first look and the look at the write of the row. A large step refuses
+/// The clock steps between the run and the look at the write of the row. A large step refuses
 /// by itself, back and forward. A small one back refuses where a signature that the version keeps
 /// then begins later than now. Nothing is written, and the file of the call goes.
-/// Breaks: the time of the first look does not go to the second one. The times of the signatures are
-/// not compared at the second look.
+/// Breaks: the time of the run does not go to the last look. The times of the signatures are
+/// not compared at the last look.
 #[test]
 fn a_clock_that_steps_in_a_run_writes_nothing() {
     let fixture = Fixture::new();
@@ -247,8 +247,9 @@ fn a_clock_that_steps_in_a_run_writes_nothing() {
         ("a little back", kept, kept - 120),
     ] {
         let looks = std::sync::atomic::AtomicUsize::new(0);
-        // Each look takes two samples.
-        let reads = move |wall| match looks.fetch_add(1, Ordering::SeqCst) < 2 {
+        // Each look takes two samples: the one of the first turn, of the run, of the second turn and
+        // of the write.
+        let reads = move |wall| match looks.fetch_add(1, Ordering::SeqCst) < 6 {
             true => wall,
             false => then,
         };

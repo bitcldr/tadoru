@@ -18,7 +18,7 @@ pub(in crate::command) mod owner;
 /// The state behind the gate of the applier: what a writer changes, held by aggregate. Only a
 /// turn of the held gate reaches it.
 #[derive(Default)]
-pub(in crate::command) struct Books {
+pub(crate) struct Books {
     pub(in crate::command) zones: ZoneBook,
     pub(in crate::command) witness: WitnessBook,
     pub(in crate::command) owner: Owner,
@@ -281,7 +281,15 @@ impl ConfigManager {
     /// generation bars every other writer. A writer and a command first try once what a generation
     /// of this process left, so the first one after a fault that passed goes on.
     pub(in crate::command) fn hold_for(&self, purpose: Purpose) -> Result<Applying<'_>, Shut> {
-        let guard = self.applier.lock();
+        self.hold_by(self.applier.lock(), purpose)
+    }
+
+    /// [`ConfigManager::hold_for`] with the lock in `guard`, for a caller whose wait for it can end.
+    pub(in crate::command) fn hold_by<'a>(
+        &'a self,
+        guard: GateGuard<'a, Books>,
+        purpose: Purpose,
+    ) -> Result<Applying<'a>, Shut> {
         if !guard.is_open() || self.closing.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(Shut::Stopping);
         }
@@ -348,7 +356,18 @@ impl ConfigManager {
         authority: &tadoru_core::rights::Authority,
         repeat: Option<(&CommandId, Again)>,
     ) -> Result<Applying<'_>, CommandError> {
-        let applying = self.hold_for(purpose)?;
+        self.hold_with(self.applier.lock(), purpose, authority, repeat)
+    }
+
+    /// [`ConfigManager::hold_applying_by`] with the lock in `guard`.
+    fn hold_with<'a>(
+        &'a self,
+        guard: GateGuard<'a, Books>,
+        purpose: Purpose,
+        authority: &tadoru_core::rights::Authority,
+        repeat: Option<(&CommandId, Again)>,
+    ) -> Result<Applying<'a>, CommandError> {
+        let applying = self.hold_by(guard, purpose)?;
         let Err(late) = in_time(authority) else {
             return Ok(applying);
         };
@@ -364,13 +383,16 @@ impl ConfigManager {
     /// command, which every writer settles, and nothing of the refused one. Then it is refused as
     /// [`AfterTry::clear`] says, and an answer of before goes out only on a word that allows what the
     /// first try did.
-    pub(in crate::command) fn hold_applying_asked(
-        &self,
+    ///
+    /// `guard` is the lock, which one turn of a command waited for.
+    pub(in crate::command) fn hold_asked_with<'a>(
+        &'a self,
+        guard: GateGuard<'a, Books>,
         command: &crate::command::Command,
         again: Again,
-    ) -> Result<AfterTry<'_>, CommandError> {
+    ) -> Result<AfterTry<'a>, CommandError> {
         let repeat = Some((&command.id, again));
-        let applying = self.hold_applying_by(Purpose::Command, &command.authority, repeat)?;
+        let applying = self.hold_with(guard, Purpose::Command, &command.authority, repeat)?;
         self.ask_names(command)?;
         let tried = applying.tried();
         tried.clear(&command.id, again, |row| {
@@ -416,6 +438,13 @@ impl ConfigManager {
         Ok(applying.tried())
     }
 
+    /// End each run that signs outside the lock, and each wait for one. No later one begins. A stop of
+    /// the server calls it before it waits for its tasks, so none of them waits for a large zone. A
+    /// change that needs no such run goes on. A second call changes nothing.
+    pub fn stop_runs(&self) {
+        self.admission.stop();
+    }
+
     /// Close the command applier, for a stop of the server.
     ///
     /// It says so first, and then takes the lock of the applier, so it returns only once the
@@ -428,6 +457,7 @@ impl ConfigManager {
     pub fn close(&self) {
         self.closing
             .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.stop_runs();
         self.applier.lock().close();
     }
 

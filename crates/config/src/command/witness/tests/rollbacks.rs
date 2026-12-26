@@ -351,14 +351,7 @@ fn dry_stop(manager: &ConfigManager, to: u64, now: i64) -> Option<String> {
     let revision = manager.control.next_revision().unwrap();
     let judged = manager.locked_for_tests(|locked| {
         locked
-            .judge(
-                &rollback,
-                revision,
-                current,
-                &mut next,
-                now,
-                crate::command::Run::Dry,
-            )
+            .judge_dry(&rollback, revision, current, &mut next, now)
             .unwrap()
     });
     judged
