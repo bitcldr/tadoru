@@ -9,6 +9,8 @@ use crate::Zone;
 
 const HOUR: u32 = 3_600;
 const DAY: u32 = 24 * HOUR;
+/// Half of the circle of the 32 bits of a time.
+const HALF: u32 = 1 << 31;
 
 /// How many days a signature lives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +60,69 @@ pub(super) fn stays(rrsig: &Rrsig<'_>, now: u32, days: SignatureDays) -> bool {
         && expiration.distance_from(now) > days.seconds() / 2 + HOUR
 }
 
+/// The last good signature of the set that is the first one to lose it, as its fields have it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FirstEnd {
+    end: u32,
+    /// Zero for a signature that is never good.
+    lifetime: u32,
+}
+
+/// When that signature ends, and how long it lives in all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignatureEnd {
+    pub at: SystemTime,
+    pub lifetime: Duration,
+}
+
+impl FirstEnd {
+    /// The first end of `sets`, each with the inceptions and the expirations of its signatures, in the
+    /// order from `from`. A set is good as long as one signature of it is, so its last end counts. A
+    /// signature whose expiration is not ahead of its inception is never good. It counts only in a set
+    /// that has no other one, and it ends at the earlier of the two.
+    pub(crate) fn of<S>(from: u32, sets: impl Iterator<Item = S>) -> Option<Self>
+    where
+        S: Iterator<Item = (u32, u32)>,
+    {
+        // The order of the fields that lie up to half a circle on each side of `from`.
+        let order = |at: &u32| at.wrapping_sub(from).wrapping_add(HALF);
+        let one =
+            |(first, last): (u32, u32)| match Serial::new(last).is_ahead_of(Serial::new(first)) {
+                true => Self {
+                    end: last,
+                    lifetime: last.wrapping_sub(first),
+                },
+                false => Self {
+                    end: std::cmp::min_by_key(first, last, order),
+                    lifetime: 0,
+                },
+            };
+        let last = |set: S| {
+            set.map(one)
+                .max_by_key(|one| (one.lifetime > 0, order(&one.end), one.lifetime))
+        };
+        sets.filter_map(last)
+            .min_by_key(|one| (order(&one.end), one.lifetime))
+    }
+
+    /// Its end as the moment nearest to `now` that the field can mean. One that is half a circle away
+    /// is in the past. `None` where `now` is before 1970.
+    pub(crate) fn seen_at(self, now: SystemTime) -> Option<SignatureEnd> {
+        let wire = wire(now)?;
+        let since = now.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();
+        let whole = SystemTime::UNIX_EPOCH + Duration::from_secs(since);
+        let left = self.end.wrapping_sub(wire);
+        let at = match left < HALF {
+            true => whole.checked_add(Duration::from_secs(u64::from(left))),
+            false => whole.checked_sub(Duration::from_secs(u64::from(left.wrapping_neg()))),
+        }?;
+        Some(SignatureEnd {
+            at,
+            lifetime: Duration::from_secs(u64::from(self.lifetime)),
+        })
+    }
+}
+
 /// The times that all signatures of a zone share.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignatureTimes {
@@ -80,7 +145,6 @@ impl Zone {
     ///
     /// `None` where the zone holds no signature, or `now` is before 1970.
     pub fn signature_times(&self, now: SystemTime) -> Option<SignatureTimes> {
-        const HALF: u32 = 1 << 31;
         let wire = wire(now)?;
         // The whole seconds of `now`, which `wire` is the low half of.
         let whole = now.duration_since(SystemTime::UNIX_EPOCH).ok()?.as_secs();

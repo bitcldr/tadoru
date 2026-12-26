@@ -189,6 +189,32 @@ pub fn signed_copy(source: &Zone, chains: &[CopyChain], octet: u8) -> Vec<Record
     records
 }
 
+/// Give each signature of `records` the inception and the expiration that `times` says for it, and leave
+/// one with no answer as it is.
+pub fn set_times(
+    records: &mut [Record<'static>],
+    times: impl Fn(&Record<'static>) -> Option<(u32, u32)>,
+) {
+    for record in records {
+        let Some((inception, expiration)) = times(record) else {
+            continue;
+        };
+        if let RData::Rrsig(rrsig) = &record.rdata {
+            record.rdata = RData::Rrsig(Rrsig::new(
+                rrsig.type_covered(),
+                rrsig.algorithm(),
+                rrsig.labels(),
+                rrsig.original_ttl(),
+                expiration,
+                inception,
+                rrsig.key_tag(),
+                rrsig.signer_name().clone(),
+                rrsig.signature().to_vec(),
+            ));
+        }
+    }
+}
+
 /// The NSEC3 chain of `source` by `salt` and `iterations`.
 fn nsec3_of(
     source: &Zone,

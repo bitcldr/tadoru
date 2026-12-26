@@ -327,6 +327,14 @@ pub struct CopyRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub denial: Option<CopyDenial>,
+    /// When the last good signature of a set of the signed copy ends, for the first set that loses it, in
+    /// seconds since 1970. After it, a resolver that validates refuses the answers with that set. The
+    /// DNSKEY set counts once for each of its keys. Only the primary can sign the zone again, and a new
+    /// copy brings the new signatures. The zone goes on answering after it. Absent for a copy with no
+    /// signature and for the local root. A stopped zone shows it too.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u64>, nullable = false)]
+    pub signatures_end: Option<UnixSeconds>,
     /// The primary that sent the copy, as an address and a port. A later check of another
     /// primary does not change it: `last_try` names the primary of the last try.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -537,6 +545,9 @@ pub(crate) fn row_of(
         CopyRow {
             serial: soa.serial,
             denial: zone.copy_denial().map(CopyDenial::from),
+            signatures_end: zone
+                .copy_signatures_end(now)
+                .map(|end| UnixSeconds::of(end.at)),
             from: stamp.map(|stamp| stamp.from().to_string()),
             transferred: stamp.map(|stamp| UnixSeconds::of(stamp.transferred())),
             checked,

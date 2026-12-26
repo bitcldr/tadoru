@@ -82,8 +82,9 @@ pub struct Health {
     /// expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen
     /// zone answers as before until its thaw, and carries a note where it has been frozen for more
     /// than a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded
-    /// with `zonemd` `off` answers from it, as `zonemd_off` says. Absent where no zone has a
-    /// state to name.
+    /// with `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy
+    /// that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and
+    /// `signatures_ended` say. Absent where no zone has a state to name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
     /// The local root, where the revision holds one that is on and not idle: `not_in_use` says why
@@ -516,13 +517,15 @@ impl QueryLogHealth {
 }
 
 /// A zone that takes no dynamic update as its journal says, a zone that `zone.toml` turns off, or a
-/// secondary zone whose signed copy nothing checked.
+/// secondary zone whose signed copy nothing checked, or has a set whose last good signature ended or
+/// ends soon. A secondary zone can have two entries, one for each of the two.
 #[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ZoneHealth {
     /// The id of the zone, the name of its directory under `zones/`.
     pub zone: String,
     /// What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it
-    /// off, or a freeze. Or `zonemd_off`, for a copy that nothing checked.
+    /// off, or a freeze. Or `zonemd_off`, for a copy that nothing checked, `signatures_end_soon` or
+    /// `signatures_ended`.
     pub state: ZoneHealthState,
     /// Why, in plain words.
     pub reason: String,
@@ -596,6 +599,13 @@ pub enum ZoneHealthState {
     /// transfer under `verify` or `require` ends this state, and a change of the setting alone
     /// does not.
     ZonemdOff,
+    /// Its copy, as before: a secondary zone of a signed zone, whose copy has a set whose last good
+    /// signature ends within 3 days, or within a tenth of its lifetime where that is shorter. Only its
+    /// primary can sign the zone again. A copy with later signatures ends this state.
+    SignaturesEndSoon,
+    /// Its copy, as before: a secondary zone of a signed zone, whose copy has a set whose last good
+    /// signature ended. A resolver that validates refuses the answers with that set.
+    SignaturesEnded,
 }
 
 /// The `zones` list of the health answer, in the order given. A zone of `secondaries` stopped with
@@ -716,6 +726,53 @@ fn with_unchecked(
         ),
         witness_stop: None,
         note: None,
+    }));
+    listed
+}
+
+/// How long before the first set loses its last good signature the health report names a signed copy, at most.
+const SIGNATURES_SOON: std::time::Duration = std::time::Duration::from_secs(3 * 24 * 60 * 60);
+
+/// The part of its lifetime that a signature has left where the report names it, at most. Some signers
+/// renew a signature only when about a tenth of its lifetime is left, so 3 days alone would name a
+/// healthy zone with short lifetimes over and over.
+const SIGNATURES_SOON_PART: u32 = 10;
+
+/// `listed` with each zone of `secondaries` in `zones` that answers from a signed copy with a set
+/// whose last good signature ended at `now` or ends soon, after the others. The entry names no time, because this route needs
+/// no credential.
+fn with_ends(
+    zones: &zone::Zones,
+    secondaries: &std::collections::HashSet<zone::ZoneId>,
+    mut listed: Vec<ZoneHealth>,
+    now: std::time::SystemTime,
+) -> Vec<ZoneHealth> {
+    let answers = zones.iter().filter(|zone| {
+        secondaries.contains(zone.id()) && zone.enabled() && zone.stopped().is_none()
+    });
+    listed.extend(answers.filter_map(|zone| {
+        let end = zone.copy_signatures_end(now)?;
+        let soon = SIGNATURES_SOON.min(end.lifetime / SIGNATURES_SOON_PART);
+        let (state, reason) = match end.at.duration_since(now) {
+            Ok(left) if left > soon => return None,
+            Ok(left) if !left.is_zero() => (
+                ZoneHealthState::SignaturesEndSoon,
+                "the last good signature of a set in its signed copy ends soon, and only its \
+                 primary can sign the zone again",
+            ),
+            _ => (
+                ZoneHealthState::SignaturesEnded,
+                "the last good signature of a set in its signed copy ended, so a resolver that \
+                 validates refuses the answers with that set. Only its primary can sign the zone again",
+            ),
+        };
+        Some(ZoneHealth {
+            zone: zone.id().to_string(),
+            state,
+            reason: String::from(reason),
+            witness_stop: None,
+            note: None,
+        })
     }));
     listed
 }
@@ -1201,6 +1258,7 @@ pub(super) async fn health(
         .map(|gate| seconds(gate.report(wall, instant).floor));
     let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
     let zones = with_unchecked(&snapshot.zones, &snapshot.secondaries, zones);
+    let zones = with_ends(&snapshot.zones, &snapshot.secondaries, zones, wall);
     let zones = zones
         .into_iter()
         .filter(|entry| sees_zone(&entry.zone))

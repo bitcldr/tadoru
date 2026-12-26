@@ -16,13 +16,17 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::SystemTime;
 
-use dns_proto::{HashedName, Name, Nsec3, Nsec3Hash, RData, Record, RecordType, Ttl, TypeBitmap};
+use dns_proto::{
+    Algorithm, HashedName, Name, Nsec3, Nsec3Hash, RData, Record, RecordType, Ttl, TypeBitmap,
+};
 
 use super::proof::{Chain, Hashes, Names};
-use super::{Owners, Signed, apex_any, name_of, settle};
+use super::{Owners, Signed, apex_any, covered, name_of, settle};
 use crate::copy::{ChainFault, ChainReason, Copy, CopyError};
 use crate::sign::nsec3::hash_by;
+use crate::sign::times::{FirstEnd, SignatureEnd};
 use crate::signed_file::Denial;
 use crate::{Found, Zone, ZoneWarning, canonical_order, key_of};
 
@@ -113,6 +117,13 @@ impl Zone {
         self.signed.as_ref().and_then(|signed| signed.kind)
     }
 
+    /// The end of the first set of a signed copy whose last good signature ends, also of a stopped copy,
+    /// seen at `now`. No signature is checked, and one that no validator can use does not count. `None`
+    /// for each other zone, and where `now` is before 1970.
+    pub fn copy_signatures_end(&self, now: SystemTime) -> Option<SignatureEnd> {
+        self.signed.as_ref()?.first_end?.seen_at(now)
+    }
+
     /// The lifetime in an answer of `set`, an NSEC or NSEC3 set of the zone, and of `signatures`, the
     /// signatures over it: the smallest of theirs and of the lifetime of a negative answer (RFC 9077
     /// section 3). A zone that this server signs has them equal.
@@ -159,6 +170,7 @@ impl Zone {
             owners,
             chain: Chain::default(),
             kind: None,
+            first_end: None,
         });
         self.asks_signatures(&signed, &apex_key)?;
         // The zone answers from the overlay from here on, so the warnings can ask it.
@@ -167,13 +179,63 @@ impl Zone {
         let (chain, named) = self.choose(&signed, &needed, hash_by)?;
         let warnings = self.copied_warnings(&signed, &needed, &named);
         drop((needed, named));
+        let first_end = self.first_end_of(&signed, &apex_key);
         drop(signed);
         if let Some(signed) = &mut self.signed {
             let signed = Arc::make_mut(signed);
             signed.chain = chain;
             signed.kind = signed.denial();
+            signed.first_end = first_end;
         }
         Ok((self, warnings))
+    }
+
+    /// The end of the first set whose last good signature ends, in the order from a signature over the
+    /// SOA record, so the order of the records changes nothing. A signature that no validator can use
+    /// does not count, and neither does one over a set that is not in the zone.
+    ///
+    /// The DNSKEY set counts once for each of its keys: a validator needs the signature of the key that
+    /// the DS set of the parent names, and nothing here says which key that is.
+    fn first_end_of(&self, signed: &Signed, apex_key: &[u8]) -> Option<FirstEnd> {
+        type Key = (Algorithm, u16);
+        let read = |record: &Record<'static>, key: Option<Key>| match &record.rdata {
+            RData::Rrsig(rrsig)
+                if usable(record, &self.apex)
+                    && key.is_none_or(|key| key == (rrsig.algorithm(), rrsig.key_tag())) =>
+            {
+                Some((rrsig.signature_inception(), rrsig.signature_expiration()))
+            }
+            _ => None,
+        };
+        let soa = signed.signatures_at(apex_key, RecordType::SOA);
+        let (_, from) = soa.iter().find_map(|record| read(record, None))?;
+        let holds = |key: &[u8], rtype| {
+            let held = self.names.get(key).map(|held| held.of(rtype));
+            let ds = self.cuts.get(key).map(|cut| cut.ds.as_slice());
+            !signed.set_at(key, rtype).is_empty()
+                || held.is_some_and(|set| !set.is_empty())
+                || rtype == RecordType::DS && ds.is_some_and(|set| !set.is_empty())
+        };
+        let sets = signed.owners.keys().flat_map(|key| {
+            let signatures = signed.set_at(key, RecordType::RRSIG);
+            let sets = signatures.chunk_by(|one, other| covered(one) == covered(other));
+            sets.filter(|set| {
+                let rtype = set.first().and_then(covered);
+                rtype.is_some_and(|rtype| rtype != RecordType::DNSKEY && holds(key, rtype))
+            })
+        });
+        let keys = signed.set_at(apex_key, RecordType::DNSKEY);
+        let keys = keys.iter().filter_map(|record| match &record.rdata {
+            RData::Dnskey(key) => Some((key.algorithm(), key.key_tag())),
+            _ => None,
+        });
+        let by_key = signed.signatures_at(apex_key, RecordType::DNSKEY);
+        let sets = sets.map(|set| (set, None));
+        let sets = sets.chain(keys.map(|key| (by_key, Some(key))));
+        FirstEnd::of(
+            from,
+            sets.map(|(set, key)| set.iter().filter_map(move |record| read(record, key))),
+        )
     }
 
     /// Refuse the first of `records`, in canonical order, that stands where no signer puts it.

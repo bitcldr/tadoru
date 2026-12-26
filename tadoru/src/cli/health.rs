@@ -286,6 +286,20 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
                 zones_of(unchecked)
             )),
         }
+        match count("signatures_end_soon") {
+            0 => {}
+            soon => said.push_str(&format!(
+                ", {} with a signed copy whose signatures end soon",
+                zones_of(soon)
+            )),
+        }
+        match count("signatures_ended") {
+            0 => {}
+            ended => said.push_str(&format!(
+                ", {} with a signed copy whose signatures ended",
+                zones_of(ended)
+            )),
+        }
         // A frozen zone answers as before, and one frozen for more than a day carries a note,
         // because a freeze that was forgotten refuses every update of a DHCP server. A zone in
         // another state that is frozen too carries the note in that entry, so it counts here too.

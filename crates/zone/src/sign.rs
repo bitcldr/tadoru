@@ -27,11 +27,11 @@ mod nsec;
 pub(crate) mod nsec3;
 mod room;
 mod size;
-mod times;
+pub(crate) mod times;
 
 pub use room::SignedForm;
 pub use size::{Holding, KeyShape, RunRoom, SignedSize};
-pub use times::{SignatureDays, SignatureTimes};
+pub use times::{SignatureDays, SignatureEnd, SignatureTimes};
 
 /// The lifetime of the DNSKEY set.
 pub const DNSKEY_TTL: Ttl = match Ttl::new(3_600) {

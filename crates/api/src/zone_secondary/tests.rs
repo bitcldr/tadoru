@@ -987,7 +987,9 @@ fn the_values_of_a_secondary_are_named_by_literal() {
                 "unloaded",
                 "expired",
                 "frozen",
-                "zonemd_off"
+                "zonemd_off",
+                "signatures_end_soon",
+                "signatures_ended"
             ]),
         ),
         (

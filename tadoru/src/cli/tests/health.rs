@@ -109,6 +109,8 @@ fn the_health_line_reads_the_states_the_route_writes() {
             zone(api::routes::ZoneHealthState::AtFiles),
             zone(api::routes::ZoneHealthState::Unsettled),
             zone(api::routes::ZoneHealthState::ZonemdOff),
+            zone(api::routes::ZoneHealthState::SignaturesEndSoon),
+            zone(api::routes::ZoneHealthState::SignaturesEnded),
             zone(api::routes::ZoneHealthState::Frozen),
         ],
         local_root: None,
@@ -122,7 +124,9 @@ fn the_health_line_reads_the_states_the_route_writes() {
         super::health_line(12, &health),
         "ok, revision 12, query log ready, 1 zone turned off, 1 zone stopped, 1 zone serving \
          files and taking no update, 1 zone unsettled and taking no update, 1 zone with a \
-         signed copy that nothing checked, 1 zone frozen, 1 for more than a day"
+         signed copy that nothing checked, 1 zone with a signed copy whose signatures end \
+         soon, 1 zone with a signed copy whose signatures ended, 1 zone frozen, 1 for more than \
+         a day"
     );
 }
 

@@ -23,6 +23,7 @@ use dns_proto::{
 
 use crate::digest::wire_form;
 use crate::sign::nsec3;
+use crate::sign::times::FirstEnd;
 use crate::signed_file::Denial;
 use crate::{Held, MAX_SET_RECORDS, Origin, Zone, key_of, record_key};
 use proof::{Chain, Hashes, Names};
@@ -59,6 +60,9 @@ pub struct Signed {
     chain: Chain,
     /// The form of `chain` in a copy. It stays where the zone is stopped and the chain is gone.
     kind: Option<Denial>,
+    /// The end of the first set of a copy whose last good signature ends. It stays where the zone is
+    /// stopped.
+    first_end: Option<FirstEnd>,
 }
 
 impl Signed {
@@ -73,6 +77,7 @@ impl Signed {
             count: 0,
             chain: Chain::default(),
             kind: self.kind,
+            first_end: self.first_end,
         }
     }
 
@@ -496,6 +501,7 @@ impl Zone {
             count,
             chain,
             kind: None,
+            first_end: None,
         }));
         Ok(self)
     }

@@ -10,6 +10,8 @@ use crate::fixtures::{CopyChain, generic_records, signed_copy};
 use crate::signed_file::Denial;
 use crate::{Found, MAX_RECORDS, ZoneError};
 
+mod ends;
+
 const NSEC: &str = include_str!("../../../tests/data/signed/nsec.zone");
 const NSEC3: &str = include_str!("../../../tests/data/signed/nsec3.zone");
 const OPT_OUT: &str = include_str!("../../../tests/data/signed/opt-out.zone");

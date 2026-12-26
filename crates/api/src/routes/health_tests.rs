@@ -1238,10 +1238,14 @@ fn serving_never_says_frozen_and_the_health_entry_does() {
             "unloaded",
             "expired",
             "frozen",
-            "zonemd_off"
+            "zonemd_off",
+            "signatures_end_soon",
+            "signatures_ended"
         ]
     );
 }
+#[path = "tests/ends.rs"]
+mod ends;
 #[path = "tests/exposure.rs"]
 mod exposure;
 #[path = "tests/frozen.rs"]

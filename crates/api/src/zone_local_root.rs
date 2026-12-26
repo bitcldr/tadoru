@@ -534,6 +534,7 @@ fn secondary_row(
         CopyRow {
             serial: held.serial(),
             denial: None,
+            signatures_end: None,
             from: Some(stamp.from().to_string()),
             transferred: Some(UnixSeconds::of(stamp.transferred())),
             checked: Some(checked),
