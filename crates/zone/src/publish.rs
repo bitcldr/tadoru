@@ -171,7 +171,8 @@ impl From<Fresh> for Emptied {
 }
 
 /// What [`Zones::with_published`] gives: the set with its lists, and each list that started
-/// empty, by its zone, in the order of the publish.
+/// empty, by its zone: in the order of the publish, and then those of [`Emptied::Budget`] in the
+/// order of their ids.
 #[derive(Debug)]
 pub struct Publishing {
     pub zones: Zones,
@@ -244,7 +245,7 @@ impl Zones {
             }
         }
         let mut zones = self.clone();
-        let mut emptied = Vec::new();
+        let (mut emptied, mut over) = (Vec::new(), Vec::new());
         for entry in published {
             let Some(after) = self.operator(entry.id) else {
                 continue;
@@ -254,12 +255,17 @@ impl Zones {
                 Some(list) => zones.lists.set(entry.id.clone(), list),
                 None => zones.lists.remove(entry.id),
             }
-            if let Some(reason) = reason {
-                emptied.push((entry.id.clone(), reason));
+            match reason {
+                // A run dropped its difference before this call. The list is one of those that the
+                // eviction empties, and is named with them.
+                Some(Emptied::Budget) => over.push(entry.id.clone()),
+                Some(reason) => emptied.push((entry.id.clone(), reason)),
+                None => {}
             }
         }
-        let evicted = zones.lists.evict(budget);
-        emptied.extend(evicted.into_iter().map(|id| (id, Emptied::Budget)));
+        over.extend(zones.lists.evict(budget));
+        over.sort_unstable();
+        emptied.extend(over.into_iter().map(|id| (id, Emptied::Budget)));
         Ok(Publishing { zones, emptied })
     }
 

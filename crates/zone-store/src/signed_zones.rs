@@ -26,7 +26,7 @@
 //! the last look is not seen.
 
 use std::fs::File;
-use std::io::{BufReader, BufWriter, Seek as _, Write};
+use std::io::{BufReader, BufWriter, Read as _, Seek as _, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -233,25 +233,27 @@ pub fn prepare(
         encoded.write_body(&mut out)?;
         out.flush()
     })?;
-    let sealed = Sealed::of(slot, file, header, octets.len())?;
+    let sealed = Sealed::of(file, slot, header, octets.len())?;
     place(sealed).map(|placed| placed.0.header)
 }
 
 /// The path of a zone, held open, for one file that this process writes there. Its drop deletes the
-/// temporary file, while it has that name.
+/// temporary file, while it has that name. The holder of a slot drops it before the open file, so
+/// no other file has the identity of this one at that look.
 #[derive(Debug)]
 struct Slot {
     state_root: PathBuf,
     id: ZoneId,
     chain: Chain,
-    /// The name of the temporary file, or `None` once the file has a name of its own.
-    temporary: Option<String>,
+    /// The name of the temporary file and what names it, or `None` once the file has a name of its
+    /// own.
+    temporary: Option<(String, place::FileId)>,
 }
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        if let Some(name) = self.temporary.take() {
-            self.chain.zone.remove(&name).ok();
+        if let Some((name, own)) = self.temporary.take() {
+            self.chain.zone.remove_own(&name, own);
         }
     }
 }
@@ -278,7 +280,7 @@ impl Slot {
     }
 
     fn temporary(&self) -> &str {
-        self.temporary.as_deref().unwrap_or(NEXT)
+        self.temporary.as_ref().map_or(NEXT, |(name, _)| name)
     }
 
     /// Make the temporary file, let `write` fill it, and sync it.
@@ -288,13 +290,13 @@ impl Slot {
     ) -> Result<(File, T), PrepareError> {
         let name = temporary_name();
         // A failure deletes the file.
-        let written = self
+        let (file, own, written) = self
             .chain
             .zone
             .temporary_by(&name, write)
             .map_err(prepare_error)?;
-        self.temporary = Some(name);
-        Ok(written)
+        self.temporary = Some((name, own));
+        Ok((file, written))
     }
 }
 
@@ -434,16 +436,16 @@ fn stage_in(
         drop(out.into_parts());
         written
     });
-    if stopped || stop() {
-        return Err(PrepareError::Stopped);
-    }
-    let (file, ()) = written?;
-    Ok(Staged {
+    let staged = written.map(|(file, ())| Staged {
         slot,
         file,
         room: header.len(),
         body,
-    })
+    });
+    match stopped || stop() {
+        true => Err(PrepareError::Stopped),
+        false => staged,
+    }
 }
 
 /// Write the header of `made` into its room, and sync the file. Then nothing of this process can
@@ -455,9 +457,10 @@ fn stage_in(
 pub fn seal(staged: Staged, made: &Made) -> Result<Sealed, SealError> {
     use std::os::unix::fs::FileExt as _;
 
+    // The later name drops first, so the slot goes before the file.
     let Staged {
-        slot,
         mut file,
+        slot,
         room,
         body,
     } = staged;
@@ -473,12 +476,13 @@ pub fn seal(staged: Staged, made: &Made) -> Result<Sealed, SealError> {
             file.write_all_at(&octets, 0)
         })
         .map_err(|error| slot.io(error))?;
-    Ok(Sealed::of(slot, file, header, room)?)
+    Ok(Sealed::of(file, slot, header, room)?)
 }
 
 impl Sealed {
-    /// The file of `slot` that `writer` wrote, opened again for reading alone.
-    fn of(slot: Slot, writer: File, header: Header, room: usize) -> Result<Self, PrepareError> {
+    /// The file of `slot` that `writer` wrote, opened again for reading alone. The later parameter
+    /// drops first, so the slot goes before the file.
+    fn of(writer: File, slot: Slot, header: Header, room: usize) -> Result<Self, PrepareError> {
         let name = slot.temporary();
         let changed = || PrepareError::Place(PlaceError::Changed(slot.chain.zone.path_of(name)));
         let written = place::file_id(&writer).map_err(|error| slot.io(error))?;
@@ -534,7 +538,10 @@ impl Kept {
             return Ok(false);
         }
         file.rewind().map_err(io)?;
-        match Header::read_from(&mut BufReader::new(file)) {
+        // The octets of the header alone, whatever the buffer asks for. One with another length is
+        // another header.
+        let header = self.length.saturating_sub(self.header.octets());
+        match Header::read_from(&mut BufReader::new(file.take(header))) {
             Ok(header) => Ok(header == self.header),
             Err(SignedFileError::Io(source)) => Err(io(source)),
             Err(_) => Ok(false),

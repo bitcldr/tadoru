@@ -678,26 +678,37 @@ impl Directory {
         write: impl FnOnce(&mut File) -> std::io::Result<T>,
     ) -> Result<T, PlaceError> {
         self.temporary_by(temporary, write)
-            .map(|(_, written)| written)
+            .map(|(_, _, written)| written)
     }
 
-    /// [`Directory::write_temporary_by`], and the file, open for writing.
+    /// [`Directory::write_temporary_by`], and the file, open for writing, with what names it.
     pub(crate) fn temporary_by<T>(
         &self,
         temporary: &str,
         write: impl FnOnce(&mut File) -> std::io::Result<T>,
-    ) -> Result<(File, T), PlaceError> {
+    ) -> Result<(File, FileId, T), PlaceError> {
         let path = self.path_of(temporary);
         let held = rustix::fs::openat(&self.held, temporary, TEMPORARY, FILE_MODE)
             .map_err(|errno| io(path.clone(), errno))?;
         let mut file = File::from(held);
-        match self.synced_by(temporary, &mut file, write) {
-            Ok(written) => Ok((file, written)),
-            Err(source) => {
-                drop(file);
-                self.remove(temporary).ok();
-                Err(PlaceError::Io { path, source })
-            }
+        let written = file_id(&file).and_then(|named| {
+            let written = self.synced_by(temporary, &mut file, write);
+            // The file is held here, so no other one has its identity.
+            written
+                .inspect_err(|_| self.remove_own(temporary, named))
+                .map(|written| (named, written))
+        });
+        match written {
+            Ok((named, written)) => Ok((file, named, written)),
+            Err(source) => Err(PlaceError::Io { path, source }),
+        }
+    }
+
+    /// Delete `name` from this directory where it still stands for the file `own`, which this
+    /// process made and holds open. A file that another process put at the name stays.
+    pub(crate) fn remove_own(&self, name: &str, own: FileId) {
+        if self.still(name, own) {
+            self.remove(name).ok();
         }
     }
 

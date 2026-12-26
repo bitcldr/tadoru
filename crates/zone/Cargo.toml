@@ -29,6 +29,8 @@ toml.workspace = true
 criterion.workspace = true
 # The root zone file of `tests/zonemd_real.rs`, which the repository keeps as gzip.
 flate2.workspace = true
+# The heap profiler of `tests/difference_room.rs`, which counts the octets that a comparison holds.
+dhat.workspace = true
 # Itself with `test-support`, for the fixtures of a signed copy in `tests/copy_memory.rs` and in the
 # benchmark `copy_signed`.
 zone = { workspace = true, features = ["test-support"] }

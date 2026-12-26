@@ -15,7 +15,7 @@ use crate::{Class, Name, RData, Record, RecordType, Serial};
 /// of class IN at one owner, the apex, the newer one ahead of the older one (RFC 1982); in each
 /// list no SOA record, each record of class IN at the apex or below it with a type that holds
 /// data, and each record once.
-#[derive(Debug, Clone, Eq)]
+#[derive(Debug, Eq)]
 pub struct Difference {
     older: Record<'static>,
     newer: Record<'static>,
@@ -29,6 +29,25 @@ pub struct Difference {
     wire_len: usize,
     /// [`Difference::heap_size`].
     heap_size: usize,
+}
+
+/// A copy of a list has room for its records alone, so the memory of the copy is counted again.
+impl Clone for Difference {
+    fn clone(&self) -> Self {
+        let mut made = Self {
+            older: self.older.clone(),
+            newer: self.newer.clone(),
+            deleted: self.deleted.clone(),
+            added: self.added.clone(),
+            older_serial: self.older_serial,
+            newer_serial: self.newer_serial,
+            cuts: self.cuts.clone(),
+            wire_len: self.wire_len,
+            heap_size: 0,
+        };
+        made.heap_size = made.held();
+        made
+    }
 }
 
 /// Every other field follows from these four, and the memory also from the room of the lists.
@@ -112,7 +131,7 @@ impl Difference {
                     return Err(SequenceError::Twice);
                 }
                 let cut = matches!(record.record_type(), RecordType::NS | RecordType::DS);
-                if cut && record.name != older.name && seen_cuts.insert(record.name.clone()) {
+                if cut && record.name != older.name && seen_cuts.insert(&record.name) {
                     cuts.push(record.name.clone());
                 }
             }

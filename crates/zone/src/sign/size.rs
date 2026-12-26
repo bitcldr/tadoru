@@ -41,8 +41,9 @@ pub struct SignedSize {
 pub struct RunRoom {
     /// The new version with its source, which stays after the run.
     pub keeps: usize,
-    /// What the run alone holds beside it: the draft, then the difference to the version before with
-    /// what checks it, and then the octets of the file.
+    /// What the run alone holds beside it: the draft, then the records of the difference to the
+    /// version before with a copy of the octets of one side, which checks it, and then the octets of
+    /// the file.
     pub works: usize,
 }
 
@@ -53,20 +54,31 @@ impl SignedSize {
     /// The same for a record of the draft and for the form of one in the file.
     const WORKED: usize = 650;
 
-    /// A record in a difference: its slot in a list, and its identity in the set that finds a record
-    /// twice. Two versions can have no record in common, so each record of both counts.
-    const COMPARED: usize = 400;
+    /// A record in a difference beside its octets: its slot in a list, the slot of its identity in
+    /// the set that finds a record twice, the owner of a cut and its slots, and the head of each
+    /// block. Two versions can have no record in common, so each record of both counts.
+    const COMPARED: usize = 550;
+
+    /// The two buffers that a comparison writes the data of two records into, each of at most the
+    /// longest data and with the room that its growth leaves.
+    const BUFFERS: usize = 4 << 16;
 
     /// The memory of a run that makes a version of this size, where one of `before` records is
-    /// served. The three parts of `works` come one after the other. The data of a difference has at
-    /// most the octets of a whole answer.
+    /// served. The three parts of `works` come one after the other. The records of a difference
+    /// have at most the octets of a whole answer, and so have their identities, which stand beside
+    /// them.
     pub fn room(&self, before: usize) -> RunRoom {
-        let with = |of: usize| self.octets.saturating_add(of);
-        let worked = self.records.saturating_mul(Self::WORKED);
-        let compared = self.records.saturating_add(before);
+        let records = |count: usize, each: usize| count.saturating_mul(each);
+        let sum = |parts: [usize; 3]| parts.into_iter().fold(0, usize::saturating_add);
+        let worked = sum([self.octets, records(self.records, Self::WORKED), 0]);
+        let compared = sum([
+            self.octets.saturating_mul(2),
+            records(self.records.saturating_add(before), Self::COMPARED),
+            Self::BUFFERS,
+        ]);
         RunRoom {
-            keeps: with(self.records.saturating_mul(Self::KEPT)),
-            works: with(worked.max(compared.saturating_mul(Self::COMPARED))),
+            keeps: sum([self.octets, records(self.records, Self::KEPT), 0]),
+            works: worked.max(compared),
         }
     }
 }

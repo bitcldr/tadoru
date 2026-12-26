@@ -2,7 +2,7 @@
 
 use super::tests::*;
 use super::*;
-use crate::place::hooks::{BODIES, FAIL_SYNC_OF, SYNCED};
+use crate::place::hooks::{BODIES, FAIL, FAIL_SYNC_OF, Fail, SYNCED};
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -255,6 +255,112 @@ fn a_stop_ends_the_write_of_a_body() {
     assert_eq!(held(root), []);
 }
 
+/// The temporary file of the zone.
+fn temporary(root: &Path) -> PathBuf {
+    let listed = std::fs::read_dir(root.join("zones/corp")).unwrap();
+    let mut found = listed
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|end| end == "tmp"));
+    let one = found.next().unwrap();
+    assert_eq!(found.next(), None);
+    one
+}
+
+/// One end of a write in a state root. It gives the path of the file of another process.
+type End<'e> = &'e dyn Fn(&Path) -> PathBuf;
+
+/// Each end of a write deletes the file of this process alone: a stop, a write or a sync that fails,
+/// a file that is given up before and after its header, and a header of another length. A file that
+/// another process put at the name stays, with its octets. Breaks: a delete by the name alone, at
+/// the drop and after a failed write.
+#[test]
+fn an_end_of_a_write_leaves_the_file_of_another_process() {
+    let other = |root: &Path| {
+        let path = temporary(root);
+        let new = path.with_extension("other");
+        std::fs::write(&new, "of another process").unwrap();
+        std::fs::rename(&new, &path).unwrap();
+        path
+    };
+    let fail = |step| FAIL.with(|fail| *fail.borrow_mut() = Some(step));
+    let long = Made {
+        change: Change::Decision {
+            command: "c".repeat(100),
+        },
+        ..made()
+    };
+    let ends: [(&str, End<'_>); 6] = [
+        ("a stop", &|root| {
+            let (asked, path) = (Cell::new(0), RefCell::new(None));
+            let stop = || {
+                asked.set(asked.get() + 1);
+                if asked.get() == 3 {
+                    *path.borrow_mut() = Some(other(root));
+                }
+                asked.get() == 3
+            };
+            let refused = stage_in(root, &id(), &encoded(5, 100), &made(), &stop, 100);
+            assert!(matches!(refused, Err(PrepareError::Stopped)));
+            path.take().unwrap()
+        }),
+        ("a stop at the end", &|root| {
+            let path = RefCell::new(None);
+            let stop = || {
+                let is_whole = temporary(root).metadata().unwrap().len() > 0;
+                if is_whole {
+                    *path.borrow_mut() = Some(other(root));
+                }
+                is_whole
+            };
+            let refused = stage(root, &id(), &encoded(5, 100), &made(), &stop);
+            assert!(matches!(refused, Err(PrepareError::Stopped)));
+            path.take().unwrap()
+        }),
+        ("a sync that fails", &|root| {
+            let path = RefCell::new(None);
+            let stop = || {
+                // The write asks once before its one piece, and its sync comes after that.
+                if path.borrow().is_none() {
+                    *path.borrow_mut() = Some(other(root));
+                    fail(Fail::FileSync);
+                }
+                false
+            };
+            let refused = stage(root, &id(), &encoded(5, 100), &made(), &stop);
+            assert!(matches!(refused, Err(PrepareError::Place(_))));
+            path.take().unwrap()
+        }),
+        ("no header", &|root| {
+            let staged = staged(root, 100);
+            let path = other(root);
+            drop(staged);
+            path
+        }),
+        ("a header that is not written", &|root| {
+            let staged = staged(root, 100);
+            let path = other(root);
+            fail(Fail::Write);
+            let refused = seal(staged, &made());
+            assert!(matches!(refused, Err(SealError::Prepare(_))));
+            path
+        }),
+        ("a header of another length", &|root| {
+            let staged = staged(root, 100);
+            let path = other(root);
+            let refused = seal(staged, &long);
+            assert!(matches!(refused, Err(SealError::OtherLength { .. })));
+            path
+        }),
+    ];
+    for (name, end) in ends {
+        let dir = tempfile::tempdir().unwrap();
+        let path = end(dir.path());
+        assert!(FAIL.with(|fail| fail.borrow().is_none()), "{name}");
+        let left = std::fs::read_to_string(&path);
+        assert_eq!(left.unwrap(), "of another process", "{name}");
+    }
+}
+
 /// What came to the name of the file, right before the rename of `place` and right after it, is an
 /// error, and the file of another process is not deleted. Breaks: the look before the rename alone;
 /// the one after it alone; one of the four parts of the proof.
@@ -271,6 +377,9 @@ fn a_file_that_changed_around_its_rename_is_not_placed() {
             |error: &PrepareError| matches!(error, PrepareError::Place(PlaceError::Changed(_)));
         assert!(is_changed(&refused), "{swap:?}: {refused}");
         assert!(!file(root, NEXT).exists(), "{swap:?}");
+        // The file of this process goes, and that of another one stays.
+        let stays = matches!(swap, Swap::Another | Swap::OtherDirectory);
+        assert_eq!(temporary.exists(), stays, "{swap:?}");
 
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
@@ -285,7 +394,7 @@ fn a_file_that_changed_around_its_rename_is_not_placed() {
 }
 
 /// The placed file becomes the committed one with no read of a body, over an older version too, and
-/// a second call says the same. Break: take `settle`.
+/// a second call says the same. Breaks: take `settle`; let the buffer of the header read on.
 #[test]
 fn a_placed_file_is_settled_and_no_body_is_read() {
     let dir = tempfile::tempdir().unwrap();
@@ -302,6 +411,9 @@ fn a_placed_file_is_settled_and_no_body_is_read() {
             header_at(root, Which::Committed).as_ref(),
             Some(placed.header())
         );
+        // The last read of the file ended at its header.
+        let read = (&placed.0.proved.held).stream_position().unwrap();
+        assert_eq!(read, placed.0.length - placed.header().octets());
     }
 }
 

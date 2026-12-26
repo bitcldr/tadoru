@@ -297,6 +297,24 @@ fn heap_size_grows_with_a_longer_name_and_longer_data() {
     assert_eq!(with(roomy), base + spare * size_of::<Record<'static>>());
 }
 
+/// A copy has no spare room in its lists, and says so: its kept size is that of a new walk, and of
+/// the difference with no spare room. Break: copy the kept size.
+#[test]
+fn a_copy_counts_its_memory_again() {
+    let with = |room: usize| {
+        let mut list = Vec::with_capacity(room);
+        list.push(txt("abc.jain.ad.jp.", b"0123456789"));
+        Difference::new(soa(1), soa(2), list.clone(), list).unwrap()
+    };
+    let (roomy, exact) = (with(100), with(1));
+    let copy = roomy.clone();
+    assert_eq!(copy, roomy);
+    assert!(roomy.heap_size() > exact.heap_size());
+    assert_eq!(copy.heap_size(), copy.held());
+    assert_eq!(copy.heap_size(), exact.heap_size());
+    assert_eq!(copy.wire_len(), roomy.wire_len());
+}
+
 /// A record read from its wire form owns a block of exactly its length.
 fn read_back(record: &Record<'_>) -> Record<'static> {
     let mut wire = Vec::new();

@@ -148,6 +148,91 @@ fn a_run_drops_a_difference_past_the_budget() {
     assert_eq!(run(cost - 1).unwrap_err(), Emptied::Budget);
 }
 
+/// Two zones or three in one publish, in each order: the reasons of the runs come in the order of
+/// those of the generations, also where one run dropped its difference before the publish and
+/// another list starts empty for another reason. Break: name a dropped difference in its turn.
+#[test]
+fn the_runs_of_a_publish_name_their_empty_lists_as_generations_do() {
+    let ids = ["one", "two", "three"].map(|id| ZoneId::new(id).unwrap());
+    let zone = |at: usize, serial: u32, hosts: usize| {
+        let apex = Name::from_text(&format!("{}.test", ids[at])).unwrap();
+        let mut text = format!(
+            "$TTL 300\n@ IN SOA ns admin {serial} 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n"
+        );
+        for host in 0..hosts {
+            text += &format!("h{host} IN A 192.0.2.7\n");
+        }
+        Zone::read(ids[at].clone(), apex, &text).unwrap()
+    };
+    let entries = |hows: [Publish<'static>; 3]| {
+        let mut hows = hows.into_iter();
+        ids.each_ref().map(|id| Published {
+            id,
+            how: hows.next().unwrap(),
+        })
+    };
+    let start = [Publish::Fresh(Fresh::Start); 3];
+    let live = Zones::new(
+        vec![zone(0, 1, 60), zone(1, 1, 60), zone(2, 1, 60)],
+        Served::Upstream,
+    )
+    .unwrap()
+    .with_published(&Zones::default(), &entries(start))
+    .unwrap()
+    .zones;
+    let budget = live.lists.heap_size() + 1_000;
+    // Each zone passes the budget, changes with its serial as it was, or changes by one record.
+    let kinds = [
+        (2, 80, Some(Emptied::Budget)),
+        (1, 61, Some(Emptied::Digest)),
+        (2, 61, None),
+    ];
+    let (mut seen, mut dropped) = (HashSet::new(), 0);
+    for number in 0..27 {
+        let of = [number % 3, number / 3 % 3, number / 9].map(|kind| kinds[kind]);
+        let mut after = live.clone();
+        for (at, (serial, hosts, _)) in of.into_iter().enumerate() {
+            after = after.with_zone(zone(at, serial, hosts)).unwrap();
+        }
+        let runs = ids.each_ref().map(|id| {
+            let [before, after] = [&live, &after].map(|set| Arc::clone(set.operator(id).unwrap()));
+            Compared::of_under(before, after, budget)
+        });
+        for order in [[0, 1, 2], [2, 1, 0], [1, 2, 0]] {
+            let [generation, run] = [false, true].map(|is_run| {
+                let published = order.map(|at: usize| Published {
+                    id: &ids[at],
+                    how: match is_run {
+                        true => Publish::Compared(&runs[at]),
+                        false => Publish::Generation,
+                    },
+                });
+                after
+                    .with_published_under(&live, &published, budget)
+                    .unwrap()
+            });
+            assert_eq!(run.emptied, generation.emptied, "{of:?} in {order:?}");
+            assert_eq!(
+                run.zones.lists, generation.zones.lists,
+                "{of:?} in {order:?}"
+            );
+            seen.extend(run.emptied.iter().map(|(_, reason)| *reason));
+            // The eviction can empty the list of a small change too.
+            let over = runs
+                .iter()
+                .filter(|run| run.difference == Err(Emptied::Budget));
+            let named = run
+                .emptied
+                .iter()
+                .filter(|(_, end)| *end == Emptied::Budget);
+            assert!(named.count() >= over.clone().count(), "{of:?} in {order:?}");
+            dropped = dropped.max(over.count());
+        }
+    }
+    assert_eq!(seen, HashSet::from([Emptied::Budget, Emptied::Digest]));
+    assert_eq!(dropped, 3);
+}
+
 /// A run of other versions than those of the publish counts as a generation: an equal zone that is
 /// not the same one, before and after. Break: leave out one of the two looks.
 #[test]

@@ -3943,6 +3943,7 @@ version = "0.1.0-alpha.6"
 dependencies = [
  "blake3",
  "criterion",
+ "dhat",
  "dns-proto",
  "flate2",
  "rustix",
