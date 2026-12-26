@@ -310,7 +310,13 @@ fn a_statement_that_a_start_cannot_settle_waits() {
             "ledger" => stop_next_statement(StatementStop::SettleFails),
             _ => open_step(&dir, "example.test"),
         }
-        let at_start = stop_at_start(&dir).unwrap();
+        let mut at_start = None;
+        let log = crate::command::witness::lists::tests::logged_debug(|| {
+            at_start = stop_at_start(&dir);
+        });
+        let at_start = at_start.unwrap();
+        let command = "`tadoru zone journal settle-freeze example-test --frozen-at 2`";
+        assert_eq!(log.contains(command), fault != "step", "{fault}: {log}");
         assert!(!FAIL_NEXT_HELD_SYNC.get());
         assert!(
             at_start.starts_with(STOP_FREEZE_UNCERTAIN),
@@ -446,7 +452,8 @@ fn a_statement_writes_nothing_where_the_signing_does_not_read() {
 
 /// After a loss of the facts of the signing, the next start holds a zone with a policy and each zone
 /// that a key file names, and it stops each primary where a key file does not say its zone. The
-/// report of a statement gives that stop, word for word. Break: a report from the rows alone.
+/// report of a statement gives that stop, word for word, also for two such files. Breaks: a report from
+/// the rows alone, and one that lists each file.
 #[test]
 fn a_statement_reports_the_hold_of_lost_facts() {
     let _open = settings::open_signing_for_tests();
@@ -457,6 +464,7 @@ fn a_statement_reports_the_hold_of_lost_facts() {
         (Signs::Policy, damaged(), STOP_HELD),
         (Signs::Not, named(), STOP_HELD),
         (Signs::Not, damaged(), STOP_LOST),
+        (Signs::Not, damaged().damaged("third-test"), STOP_LOST),
     ] {
         for stated in [Stated::NotFrozen, FROZEN] {
             let case = format!("{signs:?}, {word}, {stated:?}");

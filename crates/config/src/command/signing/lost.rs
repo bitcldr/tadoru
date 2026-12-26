@@ -263,26 +263,39 @@ impl ConfigManager {
     /// because no log of a command names them. It writes nothing. A zone with a policy says that
     /// itself.
     pub(in crate::command) fn protected_after_loss(&self, rows: &SigningRows) -> Protected {
+        self.after_loss(rows, |evidence| {
+            (!evidence.open.is_empty()).then(|| Arc::from(evidence.open.join(". ")))
+        })
+    }
+
+    /// The names that `rows` and the key files protect, with the words of `open` for the files that
+    /// do not say their name.
+    fn after_loss(
+        &self,
+        rows: &SigningRows,
+        open: impl FnOnce(&Evidence) -> Option<Arc<str>>,
+    ) -> Protected {
         let protected = Protected::of(rows);
         if rows.lost.is_none() {
             return protected;
         }
         let mut evidence = Evidence::default();
         self.key_file_apexes(&mut evidence, OpenedBy::Server { knows_keys: false });
-        let Evidence { apexes, open } = evidence;
-        let open = (!open.is_empty()).then(|| Arc::from(open.join(". ")));
-        protected.with_held(apexes.into_keys()).with_open(open)
+        let open = open(&evidence);
+        protected
+            .with_held(evidence.apexes.into_keys())
+            .with_open(open)
     }
 
     /// [`ConfigManager::protected_after_loss`], with `zone` held too where it has a policy: what the
-    /// next start knows before it publishes `zone`.
+    /// next start knows before it publishes `zone`, in the words of that start.
     pub(in crate::command) fn protected_at_next_start(
         &self,
         rows: &SigningRows,
         zone: &zone::Zone,
     ) -> Protected {
         let held = rows.lost.is_some() && Candidate::Zone(zone).is_signed();
-        self.protected_after_loss(rows)
+        self.after_loss(rows, Evidence::reason)
             .with_held(held.then(|| apex_key(zone.apex())))
     }
 

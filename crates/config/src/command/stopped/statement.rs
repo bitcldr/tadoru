@@ -454,13 +454,15 @@ impl ConfigManager {
             Ok(done) => done.map(|()| true),
             Err(error) => {
                 hooks::spend_stop(StatementStop::SettleFails);
+                let error = error.to_string();
                 tracing::error!(
-                    zone = %id,
-                    %command,
-                    %error,
+                    zone = id.as_str(),
+                    command = command.as_str(),
+                    error,
                     "the start did not settle the statement of a freeze state, so the zone stays \
-                     stopped. The next start tries it again, and so does `tadoru zone journal \
-                     settle-freeze {id}` with the server stopped"
+                     stopped. The next start tries it again, and so does `{}` with the server \
+                     stopped",
+                    settle_line(&id, statement.stated)
                 );
                 Some(false)
             }
@@ -476,12 +478,9 @@ impl ConfigManager {
     ) -> Result<String, state::StoreError> {
         Ok(match self.statement_of(command)? {
             Some((id, statement)) => format!(
-                ". It states the freeze of zone {id}. If a start leaves it, run `tadoru zone journal \
-                 settle-freeze {id} {}` with the server stopped",
-                match statement.stated {
-                    Stated::NotFrozen => String::from("--not-frozen"),
-                    Stated::FrozenAt(serial) => format!("--frozen-at {serial}"),
-                }
+                ". It states the freeze of zone {id}. If a start leaves it, run `{}` with the server \
+                 stopped",
+                settle_line(&id, statement.stated)
             ),
             None => String::new(),
         })
@@ -656,6 +655,15 @@ impl StatementMade {
             ));
         }
         lines
+    }
+}
+
+/// The command line that states `stated` of zone `id`, and that settles such a statement.
+fn settle_line(id: &zone::ZoneId, stated: Stated) -> String {
+    let command = format!("tadoru zone journal settle-freeze {id}");
+    match stated {
+        Stated::NotFrozen => format!("{command} --not-frozen"),
+        Stated::FrozenAt(serial) => format!("{command} --frozen-at {serial}"),
     }
 }
 
