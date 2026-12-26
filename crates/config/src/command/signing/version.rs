@@ -24,11 +24,7 @@ use crate::command::witness::{apex_key, witnessed_of};
 const MOST_RECORDS: usize = 650_000;
 
 fn most_records() -> usize {
-    #[cfg(test)]
-    if let Some(most) = hooks::most_records() {
-        return most;
-    }
-    MOST_RECORDS
+    hooks::most_records().unwrap_or(MOST_RECORDS)
 }
 
 /// The bound of a test, so it needs no large zone.
@@ -50,6 +46,15 @@ pub(super) mod hooks {
         let given = f();
         MOST.set(None);
         given
+    }
+}
+
+/// The bodies of the hooks in a build that is no test.
+#[cfg(not(test))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn most_records() -> Option<usize> {
+        None
     }
 }
 

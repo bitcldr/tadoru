@@ -88,11 +88,11 @@ fn hosts(names: usize, deep: bool) -> String {
 
 /// Do `step` and print how long it held the lock each time that it had it.
 fn holds(name: &str, server: &Server, step: impl FnOnce()) {
-    crate::gate::reads::take_holds();
+    crate::gate::hooks::take_holds();
     let began = std::time::Instant::now();
     step();
     let took = began.elapsed().as_millis();
-    let mut each: Vec<u128> = crate::gate::reads::take_holds()
+    let mut each: Vec<u128> = crate::gate::hooks::take_holds()
         .iter()
         .map(std::time::Duration::as_millis)
         .collect();

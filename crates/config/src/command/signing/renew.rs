@@ -243,7 +243,6 @@ impl Attempt for Renewal<'_> {
     }
 
     fn time(&mut self, input: &RunInput) -> Result<SigningTime, Self::Error> {
-        #[cfg(test)]
         super::turn::hooks::run_begins(self.manager);
         let time = self.manager.time_of_run(self.clock, input);
         time.map_err(Ended::NotRun)

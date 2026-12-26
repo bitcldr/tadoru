@@ -12,7 +12,7 @@ use zone_store::zone_clock::{Ask, SharedClock};
 
 use super::*;
 use crate::command::witness::tests::NOW;
-use crate::command::witness::tests::sweeps::clock_with;
+use crate::command::witness::tests::sweeps::{clock_later, clock_with};
 
 const T0: u64 = NOW as u64;
 const APEX: &str = "example.test";
@@ -590,19 +590,6 @@ fn a_wait_for_the_applier_can_end() {
     });
 }
 
-/// The clock of [`clock_with`] at `T0`, once its wall time went on by `wall` seconds and its boot time
-/// by `boot`.
-fn clock_later(wall: u64, boot: u64) -> (tempfile::TempDir, SharedClock) {
-    use zone_store::zone_clock::{Reading, Reliance, Sample, ZoneClock};
-    let dir = tempfile::tempdir().unwrap();
-    let wall = std::time::UNIX_EPOCH + Duration::from_secs(T0 + wall);
-    let reading = Reading::new(wall, Duration::from_secs(1_000 + boot));
-    let (clock, _) = ZoneClock::start(dir.path(), reading, Reliance::Nothing);
-    let gate = move |_| Clock::Synchronized;
-    let shared = SharedClock::new(clock, move || Sample::Coherent(reading), gate);
-    (dir, shared)
-}
-
 /// A run is good for as long as the clock did not step and each signature is in its time. Breaks:
 /// the step is not asked. The times are not asked.
 #[test]
@@ -616,7 +603,7 @@ fn a_run_ends_with_a_step_and_with_a_signature() {
     // boot time stays, the other wall time is a step.
     let long = 40 * 24 * 60 * 60;
     for (later, booted, holds) in [(600, 600, true), (600, 0, false), (long, long, false)] {
-        let (_dir, other) = clock_later(later, booted);
+        let (_dir, other) = clock_later(T0 + later, 1_000 + booted);
         assert_eq!(
             made[0].holds_at(&time_of(&other)),
             holds,

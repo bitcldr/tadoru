@@ -2705,9 +2705,8 @@ impl ZonesHandle<'_> {
             .manager
             .hold_for(Purpose::Recovery)
             .map_err(CommandError::from)?;
-        applying
-            .locked()
-            .replay_and_publish(unserved, false, |_, snapshot| publish(snapshot))
+        let locked = applying.locked();
+        locked.replay_and_publish(unserved, false, |_, snapshot| publish(snapshot))
     }
 }
 
@@ -2854,9 +2853,8 @@ impl crate::command::Locked<'_> {
         {
             // Every list of differences starts empty at a start (`command/witness/lists.rs`).
             let mut emptied = witness::lists::EmptiedLists::default();
-            if let Some(listed) =
-                self.with_lists(&snapshot.zones, witness::lists::PublishedAs::Start)
-            {
+            let listed = self.with_lists(&snapshot.zones, witness::lists::PublishedAs::Start);
+            if let Some(listed) = listed {
                 snapshot.zones = Arc::new(listed.zones);
                 emptied = listed.emptied;
             }

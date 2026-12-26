@@ -267,7 +267,7 @@ crates/config/src/walk.rs	%error	2
 crates/config/src/walk.rs	%file	1
 crates/config/src/watcher.rs	%command	4
 crates/config/src/watcher.rs	%directory	1
-crates/config/src/watcher.rs	%error	6
+crates/config/src/watcher.rs	%error	7
 crates/config/src/watcher.rs	%file	7
 crates/config/src/watcher.rs	%files	4
 crates/config/src/watcher.rs	%from	1

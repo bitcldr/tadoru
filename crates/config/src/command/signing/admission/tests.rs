@@ -8,6 +8,29 @@ use zone::ZoneId;
 
 use super::*;
 
+impl Room {
+    pub(in crate::command) fn octets(&self) -> usize {
+        self.octets
+    }
+}
+
+impl Admission {
+    /// How many callers wait for room.
+    pub(in crate::command) fn waits_for_room(&self) -> usize {
+        self.0.state().queue.len()
+    }
+
+    /// The octets that are taken.
+    pub(in crate::command) fn used(&self) -> u128 {
+        self.0.state().used
+    }
+
+    /// How many passes wait for the place.
+    pub(in crate::command) fn waits_for_place(&self) -> usize {
+        self.0.state().for_place.len()
+    }
+}
+
 const NO_WAIT: Duration = Duration::from_millis(300);
 /// Longer than each wait of a test that works.
 const LONG: Duration = Duration::from_secs(20);

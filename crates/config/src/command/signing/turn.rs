@@ -115,12 +115,6 @@ impl<'h> Turn<'h> {
         self.hands.borrow_mut().keep(run);
     }
 
-    /// Lose each version that the turn found, as a fault of its look does.
-    #[cfg(test)]
-    pub(super) fn forgets(&self) {
-        **self.hands.borrow_mut() = Hands::nothing_left();
-    }
-
     /// The questions of the turn, or `None` where it had each answer.
     pub(super) fn into_asked<T>(self) -> Option<Turned<T>> {
         let (sizes, works) = (self.sizes.into_inner(), self.works.into_inner());
@@ -235,7 +229,6 @@ where
     }
 
     fn time(&mut self, input: &RunInput) -> Result<SigningTime, Self::Error> {
-        #[cfg(test)]
         hooks::run_begins(self.manager);
         let Some(clock) = self.manager.signing_clock.get() else {
             let zone = input.source.id().clone();
@@ -391,7 +384,7 @@ impl From<NoPass> for CommandError {
 pub(in crate::command) mod hooks {
     use std::cell::{Cell, RefCell};
 
-    use super::{ConfigManager, Turn, TurnBudget};
+    use super::{ConfigManager, Hands, Turn, TurnBudget};
 
     type Run = Box<dyn FnMut(&ConfigManager)>;
     type Look = Box<dyn FnMut(&ConfigManager, &Turn<'_>)>;
@@ -447,4 +440,27 @@ pub(in crate::command) mod hooks {
             LOOK.set(Some(f));
         }
     }
+
+    impl Turn<'_> {
+        /// Lose each version that the turn found, as a fault of its look does.
+        pub(in crate::command::signing) fn forgets(&self) {
+            **self.hands.borrow_mut() = Hands::nothing_left();
+        }
+    }
+}
+/// The bodies of the hooks in a build that is no test.
+#[cfg(not(test))]
+pub(in crate::command) mod hooks {
+    use super::{ConfigManager, Turn, TurnBudget};
+
+    #[inline(always)]
+    pub(in crate::command::signing) fn budget() -> Option<TurnBudget> {
+        None
+    }
+
+    #[inline(always)]
+    pub(in crate::command::signing) fn run_begins(_manager: &ConfigManager) {}
+
+    #[inline(always)]
+    pub(in crate::command) fn looked(_manager: &ConfigManager, _turn: &Turn<'_>) {}
 }

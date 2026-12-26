@@ -104,6 +104,17 @@ pub(in crate::command) fn clock_that(
     (dir, shared)
 }
 
+/// [`clock_with`] at a synchronized gate, `boot` seconds after the boot of the host.
+pub(in crate::command) fn clock_later(wall: u64, boot: u64) -> (tempfile::TempDir, SharedClock) {
+    let dir = tempfile::tempdir().unwrap();
+    let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(wall);
+    let reading = Reading::new(wall, Duration::from_secs(boot));
+    let (clock, _) = ZoneClock::start(dir.path(), reading, Reliance::Nothing);
+    let gate = move |_| tadoru_core::Clock::Synchronized;
+    let shared = SharedClock::new(clock, move || Sample::Coherent(reading), gate);
+    (dir, shared)
+}
+
 /// The sweep of `example-test` at `CLOCK`.
 fn sweep(manager: &ConfigManager, now: i64) -> ExpiryOutcome {
     let (_clock_dir, clock) = clock_at(CLOCK);

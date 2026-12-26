@@ -498,7 +498,7 @@ impl Locked<'_> {
             Ok(()) => {
                 self.owner().put(command, None);
                 tracing::info!(
-                    %command,
+                    command = command.as_str(),
                     "a change of signed zones that the start could not end is at its end, and each \
                      change is taken again"
                 );
@@ -513,7 +513,7 @@ impl Locked<'_> {
                     _ => {}
                 }
                 tracing::error!(
-                    %command,
+                    command = command.as_str(),
                     problem,
                     "a change of signed zones that the start left is not at its end, so no other \
                      change is taken. A later pass over the configuration root tries it again"

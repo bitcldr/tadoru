@@ -2385,7 +2385,6 @@ impl ConfigManager {
         tried.locked().settle_before(&command.payload)?;
         // Each signed version is there before the command has a row.
         let built = tried.locked().look(&command, again, now, built, turn)?;
-        #[cfg(test)]
         signing::turn::hooks::looked(self, turn);
         hooks::crash_before_in_tests(hooks::CrashBefore::Record);
         // 1. Record it and allocate its revision, in one transaction. A

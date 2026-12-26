@@ -229,11 +229,6 @@ impl Room {
             octets,
         }
     }
-
-    #[cfg(test)]
-    pub(in crate::command) fn octets(&self) -> usize {
-        self.octets
-    }
 }
 
 impl Drop for Room {
@@ -543,24 +538,6 @@ impl Admission {
         }
         let next = state.kept.front().map(|(_, _, until)| *until);
         (gone, next)
-    }
-
-    /// How many callers wait for room.
-    #[cfg(test)]
-    pub(in crate::command) fn waits_for_room(&self) -> usize {
-        self.0.state().queue.len()
-    }
-
-    /// The octets that are taken.
-    #[cfg(test)]
-    pub(in crate::command) fn used(&self) -> u128 {
-        self.0.state().used
-    }
-
-    /// How many passes wait for the place.
-    #[cfg(test)]
-    pub(in crate::command) fn waits_for_place(&self) -> usize {
-        self.0.state().for_place.len()
     }
 
     /// Whether [`Admission::stop`] was called. A run asks it between its parts.

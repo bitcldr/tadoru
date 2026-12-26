@@ -64,23 +64,9 @@ impl TurnBudget {
         ..Self::FULL
     };
 
-    /// For a turn whose looks at a source and whose versions have `records` records at most.
-    #[cfg(test)]
-    pub(super) const fn of_records(records: usize) -> Self {
-        Self {
-            records,
-            walked: records,
-            ..Self::FULL
-        }
-    }
-
     /// All that one turn of a command takes.
     pub(super) fn full() -> Self {
-        #[cfg(test)]
-        if let Some(budget) = super::turn::hooks::budget() {
-            return budget;
-        }
-        Self::FULL
+        super::turn::hooks::budget().unwrap_or(Self::FULL)
     }
 
     const FULL: Self = Self {
@@ -416,15 +402,6 @@ impl Hands {
         Self::with(TurnBudget::WHOLE)
     }
 
-    /// For a turn that has nothing and can make nothing under the lock.
-    #[cfg(test)]
-    pub(super) fn nothing_left() -> Self {
-        Self::with(TurnBudget {
-            records: 0,
-            ..TurnBudget::FULL
-        })
-    }
-
     fn with(budget: TurnBudget) -> Self {
         Self {
             budget,
@@ -637,7 +614,6 @@ impl Runner<'_> {
                     again(&mut sizes)?;
                     for SizeInput { key, source } in asked {
                         self.goes_on()?;
-                        #[cfg(test)]
                         hooks::part("size");
                         let answer = Sizes::of(&source, &key.shape, key.denial);
                         hands.sizes.push((key, answer));
@@ -746,7 +722,6 @@ impl Runner<'_> {
         let stops = || self.admission.is_stopping();
         let zone = input.source.id();
         let limit = Sources::whole(&input.size, &stops);
-        #[cfg(test)]
         hooks::part("signatures");
         let run = (input.sources()).make_within(input.change.clone(), at, &limit);
         let unfiled = match run {
@@ -755,7 +730,6 @@ impl Runner<'_> {
             Err(error) => return Err(NotRun::of(zone.clone(), error)),
         };
         self.goes_on()?;
-        #[cfg(test)]
         hooks::part("difference");
         // The difference first: its memory and that of the octets never stand beside each other.
         let compared = compared(&input, &unfiled.zone);
@@ -784,13 +758,11 @@ impl Runner<'_> {
     /// The file of `version`, with room for a header of the length of that of `made`.
     fn file(&self, version: &Zone, made: &Made) -> Result<(VersionId, RunFile), NotRun> {
         let zone = version.id();
-        #[cfg(test)]
         hooks::part("octets");
         let encoded = Encoded::of(version);
         let encoded = encoded.map_err(|error| NotRun::of(zone.clone(), error.into()))?;
         let stops = || self.admission.is_stopping();
         self.goes_on()?;
-        #[cfg(test)]
         hooks::part("file");
         match stage(self.state_root, zone, &encoded, made, &stops) {
             Ok(staged) => Ok((encoded.version(), RunFile::Staged(staged))),
@@ -887,6 +859,8 @@ fn again(count: &mut usize) -> Result<(), NotRun> {
 pub(super) mod hooks {
     use std::cell::RefCell;
 
+    use super::{Hands, TurnBudget};
+
     type Part = Box<dyn FnMut(&'static str)>;
 
     thread_local! {
@@ -905,6 +879,33 @@ pub(super) mod hooks {
             }
         });
     }
+
+    impl TurnBudget {
+        /// For a turn whose looks at a source and whose versions have `records` records at most.
+        pub(in crate::command::signing) const fn of_records(records: usize) -> Self {
+            Self {
+                records,
+                walked: records,
+                ..Self::FULL
+            }
+        }
+    }
+
+    impl Hands {
+        /// For a turn that has nothing and can make nothing under the lock.
+        pub(in crate::command::signing) fn nothing_left() -> Self {
+            Self::with(TurnBudget {
+                records: 0,
+                ..TurnBudget::FULL
+            })
+        }
+    }
+}
+/// The bodies of the hooks in a build that is no test.
+#[cfg(not(test))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn part(_name: &'static str) {}
 }
 
 #[cfg(all(test, debug_assertions))]

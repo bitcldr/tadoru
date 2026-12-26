@@ -246,8 +246,7 @@ impl<W> Gate<W> {
     fn taken(&self) -> GateGuard<'_, W> {
         #[cfg(debug_assertions)]
         HELD.with(|held| held.set(held.get() + 1));
-        #[cfg(test)]
-        reads::began();
+        hooks::began();
         GateGuard {
             line: &self.line,
             state: &self.state,
@@ -306,8 +305,7 @@ impl<W> Drop for GateGuard<'_, W> {
     fn drop(&mut self) {
         #[cfg(debug_assertions)]
         HELD.with(|held| held.set(held.get().saturating_sub(1)));
-        #[cfg(test)]
-        reads::ended();
+        hooks::ended();
         let mut line = lines(self.line);
         line.is_held = false;
         line.wake_first();
@@ -339,7 +337,7 @@ impl<W> Copy for Turn<'_, W> {}
 
 // What a test of the applier reads of a gate.
 #[cfg(test)]
-pub(crate) mod reads {
+pub(crate) mod hooks {
     use std::cell::{Cell, RefCell};
     use std::time::{Duration, Instant};
 
@@ -374,6 +372,15 @@ pub(crate) mod reads {
             super::lines(&self.line).waits.len()
         }
     }
+}
+/// The bodies of the hooks in a build that is no test.
+#[cfg(not(test))]
+mod hooks {
+    #[inline(always)]
+    pub(super) fn began() {}
+
+    #[inline(always)]
+    pub(super) fn ended() {}
 }
 
 #[cfg(test)]
