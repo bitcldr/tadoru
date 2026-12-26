@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::io::ErrorKind;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -20,7 +20,7 @@ use rand::seq::SliceRandom;
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
-use crate::allowance::{Allowance, Ceiling};
+use crate::allowance::{Allowance, Ceiling, Used};
 use crate::client::{Ask, OnMismatch, Sends};
 use crate::delegation::{address_of, sendable};
 use crate::error::UpstreamError;
@@ -168,7 +168,12 @@ impl LookBudget {
 enum NoReply {
     NoRoute,
     Spent,
+    /// Something came back that is of no use.
+    Useless,
+    /// Each of the [`TRIES`] went out, had its full time, and nothing came back.
     Silent,
+    /// Nothing came back, and at least one try was not sent, or was not given its full time.
+    Untried,
 }
 
 /// What a question to one address needs.
@@ -185,13 +190,23 @@ impl Wire {
         Instant::now() >= self.deadline
     }
 
-    /// Ask `address` for `qtype` of `name`, with no recursion, and again only where it said
-    /// nothing.
+    /// [`Self::ask_at`] the port that the walk reaches `address` on.
     async fn ask(
         &self,
         name: &Name<'static>,
         qtype: RecordType,
         address: IpAddr,
+    ) -> Result<Message<'static>, NoReply> {
+        self.ask_at(name, qtype, self.walk.socket(address)).await
+    }
+
+    /// Ask `server` for `qtype` of `name`, with no recursion, and again only where it said
+    /// nothing.
+    async fn ask_at(
+        &self,
+        name: &Name<'static>,
+        qtype: RecordType,
+        server: SocketAddr,
     ) -> Result<Message<'static>, NoReply> {
         let request = Request {
             dnssec_ok: true,
@@ -202,8 +217,9 @@ impl Wire {
                 qclass: Class::IN,
             })
         };
-        let target = UpstreamAddress::plain(self.walk.socket(address));
+        let target = UpstreamAddress::plain(server);
         let client = self.walk.client.clone().with_dnssec(true);
+        let mut in_full = true;
         for _ in 0..TRIES {
             let now = Instant::now();
             if now >= self.deadline {
@@ -214,11 +230,12 @@ impl Wire {
             if taken == 0 {
                 return Err(NoReply::Spent);
             }
+            let full = now + client.timeout();
             let ask = Ask {
                 request: &request,
                 protocol: UpstreamProtocol::Udp,
                 address: &target,
-                deadline: self.deadline.min(now + client.timeout()),
+                deadline: self.deadline.min(full),
                 recursion: Recursion::Clear,
                 on_mismatch: OnMismatch::MoveOn,
             };
@@ -240,11 +257,18 @@ impl Wire {
                     ceiling: Ceiling::Resolution,
                     ..
                 }) => return Err(NoReply::Spent),
-                Err(_) if exchange.replied => return Err(NoReply::Silent),
-                Err(_) => {}
+                Err(_) if exchange.replied => return Err(NoReply::Useless),
+                Err(error) => {
+                    let sent = exchange.used != Used::default();
+                    let timed_out = matches!(error, UpstreamError::TimedOut { .. });
+                    in_full &= sent && timed_out && full <= self.deadline;
+                }
             }
         }
-        Err(NoReply::Silent)
+        Err(match in_full {
+            true => NoReply::Silent,
+            false => NoReply::Untried,
+        })
     }
 }
 
@@ -451,7 +475,9 @@ impl Descent {
                         }
                     }
                     Err(NoReply::Spent) => return Err(NoParent::Spent),
-                    Err(NoReply::Silent | NoReply::NoRoute) => {
+                    Err(
+                        NoReply::Useless | NoReply::Silent | NoReply::Untried | NoReply::NoRoute,
+                    ) => {
                         self.silent.insert(address);
                     }
                 }
@@ -689,7 +715,7 @@ impl Descent {
                 },
                 Err(NoReply::NoRoute) => Unasked::NoRoute,
                 Err(NoReply::Spent) => Unasked::Spent,
-                Err(NoReply::Silent) => Unasked::Unclear,
+                Err(NoReply::Useless | NoReply::Silent | NoReply::Untried) => Unasked::Unclear,
             };
             list.lacks(&server, Some(address), why);
         }
@@ -1097,7 +1123,7 @@ fn apex_set(
         }
         Err(NoReply::NoRoute) => Err(Unasked::NoRoute),
         Err(NoReply::Spent) => Err(Unasked::Spent),
-        Err(NoReply::Silent) => Err(Unasked::NoApexSet),
+        Err(NoReply::Useless | NoReply::Silent | NoReply::Untried) => Err(Unasked::NoApexSet),
     }
 }
 
@@ -1124,10 +1150,10 @@ async fn ask_each(
             None => break,
         }
     }
-    // An address whose task panicked said nothing.
+    // An address whose task panicked was not asked in full.
     let reply = |address: IpAddr| {
         let reply = replies.remove(&address);
-        (address, reply.unwrap_or(Err(NoReply::Silent)))
+        (address, reply.unwrap_or(Err(NoReply::Untried)))
     };
     asked.into_iter().map(reply).collect()
 }

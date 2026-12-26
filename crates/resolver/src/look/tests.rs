@@ -1129,3 +1129,58 @@ async fn a_budget_that_ends_inside_an_exchange_says_spent() {
     assert_eq!(reply.err(), Some(NoReply::Spent));
     assert_eq!(namespace.accepted.load(Ordering::SeqCst), 0);
 }
+
+/// The wire of a look that ends after `limit`, over the walk of `namespace`.
+fn wire_of(namespace: &Namespace, limit: Duration) -> Wire {
+    Wire {
+        walk: namespace.walk.clone(),
+        budget: LookBudget::new(LOOK_SENDS),
+        deadline: tokio::time::Instant::now() + limit,
+    }
+}
+
+/// Break: say that three full tries got nothing where a try was cut or refused, or where
+/// something came back.
+#[tokio::test]
+async fn a_question_says_why_it_got_no_reply() {
+    let namespace = Namespace::serve(vec![(vec![v4(1)], None)]).await;
+    let zone = name("test");
+
+    let wire = wire_of(&namespace, Duration::from_secs(20));
+    let silent = wire.ask(&zone, RecordType::NS, v4(1)).await;
+    assert_eq!(silent.unwrap_err(), NoReply::Silent);
+    assert_eq!(namespace.heard.load(Ordering::SeqCst), TRIES);
+
+    // The last try does not have its full time.
+    let wire = wire_of(&namespace, Duration::from_millis(1250));
+    let cut = wire.ask(&zone, RecordType::NS, v4(1)).await.unwrap_err();
+    assert!(matches!(cut, NoReply::Untried | NoReply::Spent), "{cut:?}");
+
+    // Nothing listens at the port, so each try is refused at once.
+    let closed = std::net::UdpSocket::bind("127.0.0.1:0").expect("a port");
+    let at = closed.local_addr().expect("an address");
+    drop(closed);
+    let wire = wire_of(&namespace, Duration::from_secs(20));
+    let refused = wire.ask_at(&zone, RecordType::NS, at).await;
+    assert_eq!(refused.unwrap_err(), NoReply::Untried);
+
+    // A cut datagram, and no server for the stream that follows.
+    let socket = tokio::net::UdpSocket::bind("127.0.0.1:0")
+        .await
+        .expect("a port");
+    let at = socket.local_addr().expect("an address");
+    let server = tokio::spawn(async move {
+        let mut buffer = vec![0u8; 4096];
+        while let Ok((len, from)) = socket.recv_from(&mut buffer).await {
+            let query = Message::parse(&buffer[..len]).expect("a question");
+            let mut reply = Message::response_to(&query, 1232);
+            reply.flags = reply.flags.with_truncated(true);
+            let mut wire = Vec::new();
+            reply.write(&mut wire).expect("a reply");
+            let _ = socket.send_to(&wire, from).await;
+        }
+    });
+    let useless = wire.ask_at(&zone, RecordType::NS, at).await;
+    server.abort();
+    assert_eq!(useless.unwrap_err(), NoReply::Useless);
+}
