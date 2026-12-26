@@ -15,6 +15,7 @@ use tadoru_core::{ChangeOrigin, CommandId, CommandState, UnixSeconds};
 use super::updates::{UpdateDone, UpdateFailed};
 use crate::command::ZonesHandle;
 use crate::command::applying::Purpose;
+use crate::command::signing::write::Client;
 use crate::command::{Command, Payload};
 use settings::cross_file::DNS01_LIFETIME;
 use settings::live::Snapshot;
@@ -423,7 +424,7 @@ impl ZonesHandle<'_> {
         };
         outcome_of(
             self.manager
-                .submit_change(command, now.value(), &|| true, &|| now.value()),
+                .submit_change(command, now.value(), Client::OF_THE_SERVER, &|| now.value()),
             removal,
         )
     }

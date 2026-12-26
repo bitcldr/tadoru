@@ -749,6 +749,14 @@ fn static_zone(manager: &ConfigManager) -> u64 {
     made.value()
 }
 
+/// A client that waits while `wanted` says so.
+pub(in crate::command) fn waits_while(wanted: &dyn Fn() -> bool) -> crate::Client<'_> {
+    crate::Client {
+        wanted,
+        ..crate::Client::OF_THE_SERVER
+    }
+}
+
 /// A queue of updates that a test gives the manager, which answers each call by the closure of its
 /// name.
 struct Queue {
@@ -773,6 +781,14 @@ impl crate::command::UpdatesWaiting for Queue {
 
     fn open(&self, zone: &zone::ZoneId) {
         (self.open)(zone);
+    }
+
+    fn doubt(&self, _: &zone::ZoneId) -> crate::DoubtShare {
+        Box::new(())
+    }
+
+    fn in_doubt(&self, _: &zone::ZoneId) -> bool {
+        false
     }
 }
 

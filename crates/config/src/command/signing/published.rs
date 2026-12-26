@@ -109,6 +109,7 @@ impl Locked<'_> {
                 continue;
             }
             self.finish_placed(&command, &places, now)?;
+            self.unsettled().end_doubt(&command);
         }
         Ok(())
     }

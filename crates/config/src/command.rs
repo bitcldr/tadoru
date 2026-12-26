@@ -609,8 +609,9 @@ pub use prune::prune_rounds::{
 };
 pub use prune::record_prune::WINDOW_BATCH;
 pub use seams::{
-    Check, Committed, KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand, MachineRefusal,
-    OpenKeyFiles, Preflight, RetiredFiles, RetiredName, SettingRefusal, UpdatesWaiting,
+    Check, Committed, DoubtShare, KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand,
+    MachineRefusal, OpenKeyFiles, Preflight, RetiredFiles, RetiredName, SettingRefusal,
+    UpdatesWaiting,
 };
 pub use set_names::check_set_names;
 use settings::live::ZonesCommitted;
@@ -623,6 +624,7 @@ pub use signing::show::{
     SigningStop, shown_with_no_server,
 };
 pub use signing::version::NotMade;
+pub use signing::write::Client;
 pub use stopped::cut::{Cut, CutDecision};
 pub use stopped::export;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -5613,6 +5615,10 @@ impl ConfigManager {
             }
             !waits
         });
+        let mut updates: Vec<CommandId> = (unfinished.iter())
+            .filter(|command| matches!(command.origin, ChangeOrigin::DynamicUpdate { .. }))
+            .map(|command| command.id.clone())
+            .collect();
         // The commands that a row of a record change names, by the rows themselves, so a row that
         // does not read counts too. The generic recovery would move such a
         // command without its result, which the triggers of the ledger refuse, and the start with
@@ -5984,6 +5990,9 @@ impl ConfigManager {
                 }
             }
         }
+
+        updates.retain(|update| recovered.waiting.contains(update));
+        applying.locked().doubt_at_start(&updates, &bars)?;
 
         let (thawed, rows) = match between {
             Some(between) => between,

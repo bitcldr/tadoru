@@ -4531,6 +4531,18 @@ server then takes no other change. It tries to end the open one before each new 
 30 seconds. After a restart the start ends it. If the start cannot, the log gives the cause. Correct the
 cause, then restart the server.
 
+A DNS UPDATE of a signed zone is signed before its client gets the answer NOERROR, so no client sees the
+new record without its signature. The update fails with SERVFAIL, and changes nothing, in these cases:
+
+- The server does not trust its clock, or it cannot read the key of the zone.
+- The zone is too large for the signatures of one update.
+
+If the disk fails in the middle of an update, the server does not know whether the disk has it. Its
+client then gets no answer, because SERVFAIL says that nothing changed. The zone serves the version from
+before. Until a restart, each other update of the zone gets no answer, and the server refuses each save.
+Make sure that the disk is healthy, then restart the server. The start reads the journal of the zone, and
+the zone then has the update whole or not at all.
+
 These changes of a zone that was served signed are refused in this release:
 
 - The end of the signing: no `[signing]` table, or `enabled = false` in it.

@@ -22,7 +22,7 @@ use crate::command::signing::guard::tests::{
 use crate::command::tests::{ZONE_RECORDS, replace};
 use crate::command::witness::STOP_BOUND;
 use crate::command::witness::tests::{
-    NOW, offline, signed_with_an_open_decision, started, state_root, wire,
+    NOW, offline, signed_with_an_open_decision, started, started_with, state_root, wire,
 };
 use crate::command::{Command, ConfigManager, Payload};
 use crate::generation::pointer_sync::{fail_pointer_sync_for_tests, taken};
@@ -227,7 +227,15 @@ impl Fixture {
     pub(in crate::command::signing) fn start(
         &self,
     ) -> Result<(ConfigManager, Arc<Live>), CommandError> {
-        let (manager, live, _witness, replayed) = started(&self.dir, NOW + 10, |_| {});
+        self.start_with(|manager| manager)
+    }
+
+    /// [`Fixture::start`] of the server that `with` gives.
+    pub(in crate::command::signing) fn start_with(
+        &self,
+        with: impl FnOnce(ConfigManager) -> ConfigManager,
+    ) -> Result<(ConfigManager, Arc<Live>), CommandError> {
+        let (manager, live, _witness, replayed) = started_with(&self.dir, NOW + 10, with, |_| {});
         replayed.map(|_| (manager, live))
     }
 

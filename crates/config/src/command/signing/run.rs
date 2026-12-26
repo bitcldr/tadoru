@@ -402,6 +402,11 @@ impl Hands {
         Self::with(TurnBudget::WHOLE)
     }
 
+    /// What one turn has that no run came before.
+    pub(super) fn of_a_turn() -> Self {
+        Self::with(TurnBudget::full())
+    }
+
     fn with(budget: TurnBudget) -> Self {
         Self {
             budget,

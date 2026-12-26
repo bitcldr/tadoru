@@ -23,10 +23,12 @@ use crate::command::applying::{Applying, Purpose};
 use crate::command::secondaries::Journalless;
 use crate::command::signing::guard::Bar;
 use crate::command::signing::published::Published;
+use crate::command::signing::write::{Client, SignedWrite};
 use crate::command::zone_files::{checkpoint, room};
 use crate::command::{Command, CommandError, ConfigManager, Payload, Run, summarize, witness};
 use replay::Step;
 use settings::live::Snapshot;
+mod append;
 mod aside;
 pub(in crate::command) use aside::move_aside;
 pub(in crate::command) use generation_replay::{GenerationReplay, Unreplayed};
@@ -97,7 +99,7 @@ pub enum UpdateFailed {
 }
 
 impl UpdateFailed {
-    fn refused(rcode: Rcode, reason: impl Into<String>) -> Self {
+    pub(in crate::command) fn refused(rcode: Rcode, reason: impl Into<String>) -> Self {
         Self::Refused {
             rcode,
             reason: reason.into(),
@@ -534,7 +536,7 @@ enum Writer<'a> {
 
 /// The digest that the transaction of `command` carries, which the recovery finds it by. The
 /// record of an ACME challenge binds what it changes too.
-fn journal_digest(command: &Command) -> [u8; 16] {
+pub(in crate::command) fn journal_digest(command: &Command) -> [u8; 16] {
     match &command.payload {
         Payload::AcmeRecord(record) => super::acme::journal_digest(&command.id, &record.entry()),
         _ => command_digest(&command.id),
@@ -997,10 +999,10 @@ impl ZonesHandle<'_> {
         command: Command,
         now: UnixSeconds,
     ) -> Result<UpdateDone, UpdateFailed> {
-        self.submit_update_while(command, now, &|| true, &|| now)
+        self.submit_update_while(command, now, Client::OF_THE_SERVER, &|| now)
     }
 
-    /// [`ZonesHandle::submit_update`] for an update that a client waits for: `wanted` says
+    /// [`ZonesHandle::submit_update`] for an update that a client waits for: `client.wanted` says
     /// whether it still does. It is asked once the lock of the applier is held and the try of what
     /// the zone owes ran (step 1 before step 2), before anything reads or writes for the update
     /// itself, and again just before the row. The try can settle the result of another command, or
@@ -1023,7 +1025,7 @@ impl ZonesHandle<'_> {
         self,
         command: Command,
         now: UnixSeconds,
-        wanted: &dyn Fn() -> bool,
+        client: Client<'_>,
         serial_now: &dyn Fn() -> UnixSeconds,
     ) -> Result<UpdateDone, UpdateFailed> {
         // The record of a challenge has an entry point of its own, and so has a change
@@ -1044,7 +1046,7 @@ impl ZonesHandle<'_> {
             ));
         }
         self.manager
-            .submit_change(command, now.value(), wanted, &|| serial_now().value())
+            .submit_change(command, now.value(), client, &|| serial_now().value())
     }
 }
 
@@ -1055,9 +1057,35 @@ impl ConfigManager {
         &self,
         command: Command,
         now: i64,
-        wanted: &dyn Fn() -> bool,
+        client: Client<'_>,
         serial_now: &dyn Fn() -> i64,
     ) -> Result<UpdateDone, UpdateFailed> {
+        let zone = match &command.payload {
+            Payload::ZoneUpdate { zone, .. } => Some(zone.clone()),
+            _ => None,
+        };
+        // From its commit on, the answer of the update says what became of the update itself.
+        let committed = std::cell::Cell::new(false);
+        let commits = || (client.commits)().inspect(|_| committed.set(true));
+        let client = Client {
+            commits: &commits,
+            ..client
+        };
+        let done = self.change_held(command, now, client, serial_now);
+        match (done, zone) {
+            (Err(failed), Some(zone)) if !committed.get() => Err(self.doubted(&zone, failed)),
+            (done, _) => done,
+        }
+    }
+
+    fn change_held(
+        &self,
+        command: Command,
+        now: i64,
+        client: Client<'_>,
+        serial_now: &dyn Fn() -> i64,
+    ) -> Result<UpdateDone, UpdateFailed> {
+        let wanted = client.wanted;
         let applying = self.hold_for(Purpose::Write).map_err(CommandError::from)?;
         // A zone that owes the result of a change of records tries it first, right after the
         // lock and before `wanted`, any read and any row, and takes no change of its journal
@@ -1179,7 +1207,14 @@ impl ConfigManager {
             }
         }
 
-        let outcome = self.apply_update(&applying, &command, id, writer, held, (now, serial_now));
+        let outcome = self.apply_update(
+            &applying,
+            &command,
+            id,
+            writer,
+            (held, client),
+            (now, serial_now),
+        );
         if let Err(
             failure @ (UpdateFailed::Refused { .. }
             | UpdateFailed::Frozen { .. }
@@ -1241,7 +1276,7 @@ impl ConfigManager {
         command: &Command,
         id: &ZoneId,
         writer: Writer<'_>,
-        held: Held,
+        (held, client): (Held, Client<'_>),
         (now, serial_now): (i64, &dyn Fn() -> i64),
     ) -> Result<UpdateDone, UpdateFailed> {
         let Some(live) = &self.live else {
@@ -1391,11 +1426,16 @@ impl ConfigManager {
         }
         // Where the process holds the serial witness, the serial counts from the row of the apex,
         // and an SOA that the update sends is judged too. Before the room and
-        // the checks, so both count the serial that the zone serves.
-        let (applied, written) = applying
-            .locked()
-            .judge_writer(before, applied, scheme, (serial_at, now))
-            .map_err(UpdateFailed::failed)?;
+        // the checks, so both count the serial that the zone serves. The row of a signed zone counts
+        // the serial of its versions, so the serial of its records moves by the scheme alone.
+        let is_signed = applying.locked().is_signed(before);
+        let (applied, written) = match is_signed {
+            true => (applied, witness::Written::Unjudged),
+            false => applying
+                .locked()
+                .judge_writer(before, applied, scheme, (serial_at, now))
+                .map_err(UpdateFailed::failed)?,
+        };
         let serial_before = before.soa().serial;
         let serial_after = applied.zone.soa().serial;
 
@@ -1431,6 +1471,22 @@ impl ConfigManager {
                     },
                 });
             }
+        }
+
+        if is_signed {
+            let write = SignedWrite {
+                command,
+                published: &published,
+                before,
+                source: applied.zone,
+                change: applied.change,
+                scheme,
+                journal: bound,
+                held,
+                carried,
+                now,
+            };
+            return applying.locked().write_signed(live, write, client);
         }
 
         let zones = self.set_with(&published, held, applied.zone)?;
@@ -4697,22 +4753,6 @@ pub(in crate::command) enum Append {
     Refused(String),
 }
 
-/// The append of a journal as it failed: a write or a sync that failed names its stage, and
-/// any other error of the disk counts as a write.
-fn append_error(error: zone_store::journal::JournalFileError) -> Append {
-    match &error {
-        zone_store::journal::JournalFileError::Append { stage, .. } => Append::Io {
-            stage: *stage,
-            reason: error.to_string(),
-        },
-        zone_store::journal::JournalFileError::Io { .. } => Append::Io {
-            stage: AppendStage::Write,
-            reason: error.to_string(),
-        },
-        _ => Append::Refused(error.to_string()),
-    }
-}
-
 impl OpenJournal {
     /// The journal as it stands before an append, under the revision `revision`.
     pub(in crate::command) fn before(&self, revision: u64) -> Before {
@@ -4735,152 +4775,6 @@ impl OpenJournal {
     /// The base in the header of the journal ([`Head::At`]).
     pub(in crate::command) fn header_base(&self) -> u64 {
         self.header_base
-    }
-
-    /// Append the freeze of the zone at `serial` as the next transaction, made by `command` at
-    /// `now`, synced, and give its place in the journal and the digest of the journal after it.
-    pub(in crate::command) fn append_freeze(
-        &mut self,
-        command: &tadoru_core::CommandId,
-        serial: Serial,
-        now: i64,
-    ) -> Result<(JournalPlace, [u8; 32]), Append> {
-        let sequence = self.journal.sequence().checked_add(1).ok_or_else(|| {
-            Append::Refused("the journal is at the highest sequence there is".to_string())
-        })?;
-        let transaction = Transaction::freeze(
-            sequence,
-            serial,
-            u64::try_from(now).unwrap_or(0),
-            command_digest(command),
-        );
-        let checksum = self.journal.append(&transaction).map_err(append_error)?;
-        self.history = history_step(self.history, sequence, &checksum);
-        Ok((
-            JournalPlace {
-                journal: self.id,
-                sequence,
-            },
-            self.history,
-        ))
-    }
-
-    /// Append the change as one transaction, synced, and give its place in the journal and the
-    /// digest of the journal after it.
-    fn append_change(
-        &mut self,
-        command: &Command,
-        serial_before: Serial,
-        serial_after: Serial,
-        now: i64,
-        change: &zone::Change,
-    ) -> Result<(JournalPlace, [u8; 32]), Append> {
-        let sequence = self.journal.sequence().checked_add(1).ok_or_else(|| {
-            Append::Refused("the journal is at the highest sequence there is".to_string())
-        })?;
-        let intended = JournalPlace {
-            journal: self.id,
-            sequence,
-        };
-        let digest = journal_digest(command);
-        self.append_change_at(intended, digest, (serial_before, serial_after), now, change)
-    }
-
-    /// The change transactions of `steps` as the next transactions of this journal, made by the
-    /// command whose digest is `digest` at `now`, each checked and encoded, with nothing written. A
-    /// refusal here comes before the row of the witness.
-    pub(in crate::command) fn encode_steps(
-        &self,
-        digest: [u8; 16],
-        steps: &[zone::MoveStep],
-        now: i64,
-    ) -> Result<(Vec<Transaction>, zone_store::journal::Encoded), Append> {
-        let mut sequence = self.journal.sequence();
-        let mut transactions = Vec::with_capacity(steps.len());
-        for step in steps {
-            sequence = sequence.checked_add(1).ok_or_else(|| {
-                Append::Refused("the journal is at the highest sequence there is".to_string())
-            })?;
-            transactions.push(
-                Transaction::change(
-                    sequence,
-                    (step.before, step.after),
-                    u64::try_from(now).unwrap_or(0),
-                    digest,
-                    &step.change,
-                )
-                .map_err(|error| Append::Refused(error.to_string()))?,
-            );
-        }
-        let encoded = self
-            .journal
-            .encode(&transactions)
-            .map_err(|error| Append::Refused(error.to_string()))?;
-        Ok((transactions, encoded))
-    }
-
-    /// Append `transactions`, which [`OpenJournal::encode_steps`] encoded as `encoded`, in one
-    /// write and one sync, and give the place of each and the digest of the journal after the
-    /// last.
-    pub(in crate::command) fn append_steps(
-        &mut self,
-        transactions: &[Transaction],
-        encoded: zone_store::journal::Encoded,
-    ) -> Result<(Vec<JournalPlace>, [u8; 32]), Append> {
-        let checksums = self.journal.append_encoded(encoded).map_err(append_error)?;
-        self.appended = transactions.to_vec();
-        let mut places = Vec::with_capacity(transactions.len());
-        for (transaction, checksum) in transactions.iter().zip(&checksums) {
-            self.history = history_step(self.history, transaction.sequence, checksum);
-            self.after.append(transaction);
-            places.push(JournalPlace {
-                journal: self.id,
-                sequence: transaction.sequence,
-            });
-        }
-        Ok((places, self.history))
-    }
-
-    /// Append the change at the place `intended`, as the transaction of the command whose digest is
-    /// `digest`, synced, and give that place and the digest of the journal after it. A place that
-    /// is not the next of this journal is refused before anything is written, so the append never
-    /// lands where its row does not say (step 15).
-    pub(in crate::command) fn append_change_at(
-        &mut self,
-        intended: JournalPlace,
-        digest: [u8; 16],
-        serials: (Serial, Serial),
-        now: i64,
-        change: &zone::Change,
-    ) -> Result<(JournalPlace, [u8; 32]), Append> {
-        let sequence = intended.sequence;
-        if intended.journal != self.id || self.journal.sequence().checked_add(1) != Some(sequence) {
-            return Err(Append::Refused(format!(
-                "the journal is at sequence {} of another place than the one that the change \
-                 names",
-                self.journal.sequence()
-            )));
-        }
-        let transaction = Transaction::change(
-            sequence,
-            serials,
-            u64::try_from(now).unwrap_or(0),
-            digest,
-            change,
-        )
-        // A time that the frame would drop is refused before anything is written.
-        .map_err(|error| Append::Refused(error.to_string()))?;
-        let checksum = self.journal.append(&transaction).map_err(append_error)?;
-        self.history = history_step(self.history, sequence, &checksum);
-        self.after.append(&transaction);
-        self.appended = vec![transaction];
-        Ok((
-            JournalPlace {
-                journal: self.id,
-                sequence,
-            },
-            self.history,
-        ))
     }
 }
 

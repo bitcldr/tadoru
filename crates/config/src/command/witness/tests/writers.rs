@@ -761,7 +761,7 @@ fn a_clock_past_the_bound_gives_a_writer_the_serial_after_the_row() {
         .submit_update_while(
             command("u1", add("a", 1)),
             UnixSeconds::new(NOW + 20),
-            &|| true,
+            crate::Client::OF_THE_SERVER,
             &|| UnixSeconds::new(jumped),
         )
         .unwrap();
@@ -773,7 +773,7 @@ fn a_clock_past_the_bound_gives_a_writer_the_serial_after_the_row() {
         .submit_update_while(
             command("u2", add("b", 2)),
             UnixSeconds::new(NOW + 30),
-            &|| true,
+            crate::Client::OF_THE_SERVER,
             &|| UnixSeconds::new(inside),
         )
         .unwrap();

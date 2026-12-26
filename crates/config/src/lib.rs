@@ -86,6 +86,7 @@ pub use command::{
     shown_with_no_server, skipped_record_refusal, snapshot_in, stated_from_flags,
     statement_finished_line, with_key_files, withheld_summary, witness_list,
 };
+pub use command::{Client, DoubtShare};
 pub use command::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
 };

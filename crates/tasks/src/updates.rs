@@ -18,7 +18,9 @@ use tadoru_core::UnixSeconds;
 
 use config::{ConfigManager, UpdateDone, UpdateFailed};
 use dns_proto::Rcode;
-use pipeline::{Reply, UpdateAnswer, UpdateExtended, UpdateQueue, UpdateRequest, UpdateResult};
+use pipeline::{
+    DoubtOwner, Reply, UpdateAnswer, UpdateExtended, UpdateQueue, UpdateRequest, UpdateResult,
+};
 use tokio::sync::mpsc;
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
@@ -209,10 +211,17 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
     // The sender whole, its way and its key with it, so the second check reads what the first read.
     let command = config::command::update_command(zone.clone(), update, sender, transport);
     let id = command.id.clone();
+    let commits = || {
+        let doubt = reply.commit(deadline, DoubtOwner::Command(id.to_string()))?;
+        Some(Box::new(doubt) as config::DoubtShare)
+    };
     let done = manager.zones().submit_update_while(
         command,
         tadoru_core::UnixSeconds::new(now),
-        &wanted,
+        config::Client {
+            wanted: &wanted,
+            commits: &commits,
+        },
         &|| tadoru_core::UnixSeconds::new(crate::unix_time()),
     );
     // The check borrows the reply, which the answer takes.
@@ -344,6 +353,14 @@ impl config::UpdatesWaiting for QueueWaits {
 
     fn open(&self, zone: &zone::ZoneId) {
         self.queue.open(zone);
+    }
+
+    fn doubt(&self, zone: &zone::ZoneId) -> config::DoubtShare {
+        Box::new(self.queue.doubt(zone, DoubtOwner::Start))
+    }
+
+    fn in_doubt(&self, zone: &zone::ZoneId) -> bool {
+        self.queue.in_doubt(zone)
     }
 }
 

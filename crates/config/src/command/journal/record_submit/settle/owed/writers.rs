@@ -11,7 +11,7 @@ use tadoru_core::UnixSeconds;
 
 use super::{LEDGER_CALLS, LEDGER_FAILS, TRIED_UNDER_LOCK};
 use crate::ConfigManager;
-use crate::command::journal::updates::tests::{add, command as update};
+use crate::command::journal::updates::tests::{add, command as update, waits_while};
 use settings::live::Live;
 
 /// The writers of a journal, as [`write`] runs them.
@@ -427,8 +427,10 @@ fn no_writer_runs_for_a_signed_zone() {
             let wrote = write(&owing, writer);
             if writer != "prune" {
                 let words = wrote.expect_err(&what);
+                // An update goes on where the zone owes nothing.
                 let says = match (case, writer) {
                     ("a policy", "thaw") => "owes the result of the change of records",
+                    (_, "update") => "owes the result",
                     _ => "cannot change a signed zone",
                 };
                 assert!(words.contains(says), "{what}: {words}");
@@ -448,8 +450,8 @@ fn no_writer_runs_for_a_signed_zone() {
 }
 
 /// The same holds where the zone owes nothing, so the refusal does not come from an owed result:
-/// each writer names the signing, and the journal and the revision stay. A thaw finds that the zone is
-/// not frozen.
+/// each writer but the update names the signing, and the journal and the revision stay. A thaw finds
+/// that the zone is not frozen.
 #[test]
 fn no_writer_runs_for_a_signed_zone_that_owes_nothing() {
     use crate::command::signing::guard::tests::sign_live;
@@ -466,10 +468,12 @@ fn no_writer_runs_for_a_signed_zone_that_owes_nothing() {
             assert_eq!(wrote, Ok(()), "{writer}");
         } else if writer != "prune" {
             let words = wrote.expect_err(writer);
-            assert!(
-                words.contains("cannot change a signed zone"),
-                "{writer}: {words}"
-            );
+            // This process has no serial witness, so an update has no signed version.
+            let right = match writer {
+                "update" => "no new signed version",
+                _ => "cannot change a signed zone",
+            };
+            assert!(words.contains(right), "{writer}: {words}");
         }
         assert_eq!(std::fs::read(&file).unwrap(), journal, "{writer}");
         assert_eq!(
@@ -547,7 +551,7 @@ fn a_client_update_tries_before_wanted() {
         .submit_update_while(
             update("u7", add("w", 3)),
             UnixSeconds::new(130),
-            &wanted,
+            waits_while(&wanted),
             &|| UnixSeconds::new(130),
         )
         .unwrap();

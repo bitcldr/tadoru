@@ -14,7 +14,7 @@ use std::sync::atomic::Ordering;
 
 use dns_proto::Serial;
 use settings::live::{Live, Snapshot};
-use state::{SignedServe, StoreError, WitnessRow};
+use state::{JournalPlace, SignedServe, StoreError, WitnessRow};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::signed_file::{Change, FailureClass, Header, Made, VersionId};
 use zone::{Compared, SigningPolicy, Zone, ZoneId, Zones};
@@ -366,7 +366,7 @@ impl Locked<'_> {
     }
 
     /// The zone `id` as it serves, with its row and its policy, where nothing holds it.
-    fn read_signed(&self, live: &Live, id: &ZoneId) -> Result<Read, End> {
+    pub(super) fn read_signed(&self, live: &Live, id: &ZoneId) -> Result<Read, End> {
         let published = live.snapshot();
         let Some(zone) = shared(&published, id).filter(|zone| Candidate::Zone(zone).is_signed())
         else {
@@ -489,6 +489,9 @@ impl Locked<'_> {
             } else if self.is_covered(id, &header, row.as_ref()) {
                 // The new version has the frame that this one was made for.
                 discard_next(root, id).map_err(SignedUnread::from)?;
+            } else if self.has_no_frame(id, &header) {
+                // An update wrote it and ended before its frame.
+                discard_next(root, id).map_err(SignedUnread::from)?;
             } else {
                 return waits("a prepared version of another change stands beside the zone");
             }
@@ -510,6 +513,20 @@ impl Locked<'_> {
         };
         let last = end.last.map(|last| (*journal, last));
         last.is_some() && Frame::of(&header.made().change) == last && is_on(row, header)
+    }
+
+    /// Whether the frame that `header` was made for is in no journal: the journal of the zone ends
+    /// right before it. No update of the zone is open here, so none can have written it since.
+    fn has_no_frame(&self, id: &ZoneId, header: &Header) -> bool {
+        let Some((journal, frame)) = Frame::of(&header.made().change) else {
+            return false;
+        };
+        let place = JournalPlace {
+            journal,
+            sequence: frame.sequence,
+        };
+        let start = self.unsettled().start();
+        start.is_some_and(|start| start.source_of(id).ends_before(place))
     }
 
     /// The row at `apex` as a power cut leaves it, with a pointer that a power cut leaves too.
@@ -556,7 +573,7 @@ impl Locked<'_> {
     }
 
     /// Try again the end of a command that the ledger did not take.
-    fn end_again(&self) {
+    pub(super) fn end_again(&self) {
         if let Some(live) = self.live.as_ref().filter(|_| self.unsettled().has_ends()) {
             self.end_what_serves(live);
         }
@@ -653,7 +670,7 @@ impl Locked<'_> {
 
     /// Delete the prepared version of the zone `id` where it is the one of this call. A file that
     /// stays blocks nothing: no row names it, so the next renewal or the next start deletes it.
-    fn discard_prepared(&self, id: &ZoneId, (version, made): (VersionId, &Made)) {
+    pub(super) fn discard_prepared(&self, id: &ZoneId, (version, made): (VersionId, &Made)) {
         let root = &self.roots.state.path;
         let gone = read_header(root, id, Which::Next).and_then(|header| {
             let is_own = |header: &Header| header.version() == version && header.made() == made;
@@ -813,7 +830,10 @@ impl Locked<'_> {
             let Err(End::Waits(why)) = self.settle_open(&id) else {
                 continue;
             };
-            if self.changes_zone(payload, &id) {
+            // A generation reads the journal of each zone, and this one can hold a frame of an update
+            // that no client sees.
+            let is_journal = matches!(self.unsettled().of(&id), Some(Open::Journal(_)));
+            if is_journal || self.changes_zone(payload, &id) {
                 if let Some(command) = self.unsettled().keys_of(&id) {
                     return Err(CommandError::NotSettled { command });
                 }
@@ -865,6 +885,12 @@ impl Locked<'_> {
             Some(Open::Row(work)) => return self.settle_row(live, id, &work),
             Some(Open::Keys(_)) => return self.settle_keys(id),
             Some(Open::Rename(file)) => file,
+            Some(Open::Journal(_)) => {
+                return waits(
+                    "the end of an update of the zone is not known. Make sure that the disk is \
+                     healthy, then restart the server",
+                );
+            }
         };
         let Some(zone) = self.may_act(&live.snapshot(), id)? else {
             return Ok(());

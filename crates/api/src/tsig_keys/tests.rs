@@ -2098,7 +2098,10 @@ async fn a_remove_of_a_key_whose_update_waits_answers_409_and_the_update_applies
         applier.zones().submit_update_while(
             update_of_key("up.example."),
             UnixSeconds::new(500),
-            &wanted,
+            config::Client {
+                wanted: &wanted,
+                commits: &|| None,
+            },
             &|| UnixSeconds::new(500),
         )
     });

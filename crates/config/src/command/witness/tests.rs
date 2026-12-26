@@ -84,10 +84,19 @@ pub(in crate::command) fn started(
     now: i64,
     before: impl FnOnce(&ConfigManager),
 ) -> Started {
+    started_with(dir, now, |manager| manager, before)
+}
+
+/// [`started`] of the server that `with` gives.
+pub(in crate::command) fn started_with(
+    dir: &tempfile::TempDir,
+    now: i64,
+    with: impl FnOnce(ConfigManager) -> ConfigManager,
+    before: impl FnOnce(&ConfigManager),
+) -> Started {
     let live = Arc::new(Live::starting());
-    let manager = ConfigManager::open(&roots_of(dir))
-        .unwrap()
-        .with_live(Arc::clone(&live));
+    let manager = ConfigManager::open(&roots_of(dir)).unwrap();
+    let manager = with(manager.with_live(Arc::clone(&live)));
     let witness = manager
         .witness()
         .open_witness(UnixSeconds::new(now))

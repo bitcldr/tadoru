@@ -3,7 +3,7 @@
 use std::time::{Duration, SystemTime};
 
 use signer::{KeyFile, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState, StoredKey};
-use tadoru_core::{Clock, CommandState};
+use tadoru_core::{Clock, CommandId, CommandState};
 use zone::signed_file::Change;
 
 use super::*;
@@ -19,6 +19,7 @@ use crate::generation::pointer_sync::fail_pointer_sync_for_tests;
 
 mod looks;
 mod open;
+mod updates;
 
 const APEX: &str = "example.test";
 const DAY: u64 = 24 * 60 * 60;

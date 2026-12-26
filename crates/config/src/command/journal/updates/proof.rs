@@ -315,6 +315,26 @@ impl Replayed {
         }
     }
 
+    /// Take `frame` as the last one of the journal of the zone `id`, which serves `source` with it.
+    pub(in crate::command) fn has_frame(
+        &mut self,
+        id: &ZoneId,
+        journal: [u8; 16],
+        frame: Frame,
+        source: ContentDigest,
+    ) {
+        let end = End {
+            sequence: frame.sequence,
+            last: Some(frame),
+        };
+        let accepted = Source::Accepted {
+            journal,
+            end,
+            source,
+        };
+        self.sources.insert(id.clone(), accepted);
+    }
+
     /// What the end of a command or of a change of records reads of the zones that a start can serve
     /// only signed, or `None` where there is none.
     pub(super) fn of_signed(&self) -> Option<Self> {

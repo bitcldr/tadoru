@@ -298,7 +298,7 @@ fn the_serial_reads_its_clock_under_the_lock() {
         .submit_update_while(
             command("u1", add("a", 1)),
             UnixSeconds::new(200),
-            &wanted,
+            waits_while(&wanted),
             &clock,
         )
         .unwrap();
@@ -313,7 +313,7 @@ fn the_serial_reads_its_clock_under_the_lock() {
     let dropped = manager.zones().submit_update_while(
         command("u2", add("b", 2)),
         UnixSeconds::new(300),
-        &|| false,
+        waits_while(&|| false),
         &clock,
     );
     assert!(

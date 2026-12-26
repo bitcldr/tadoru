@@ -743,7 +743,7 @@ impl Locked<'_> {
     }
 
     /// Why the store does not take `moves` together, or `None` where it does. It writes nothing.
-    fn refusal_of(
+    pub(super) fn refusal_of(
         &self,
         moves: &[SignedServe],
         active: Option<Revision>,

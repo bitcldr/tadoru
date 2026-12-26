@@ -428,7 +428,7 @@ fn a_challenge_record_takes_its_own_entry_point_and_proves_itself() {
         revision: None,
         payload: Payload::AcmeRecord(again),
     };
-    let raced = manager.submit_change(command, 215, &|| true, &|| 215);
+    let raced = manager.submit_change(command, 215, Client::OF_THE_SERVER, &|| 215);
     assert!(
         matches!(raced, Err(UpdateFailed::Refused { .. })),
         "{raced:?}"

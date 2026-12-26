@@ -21,14 +21,16 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         acme: bool,
     ) -> Result<(), UpdateFailed> {
+        // Each other writer of a journal keeps the bar of a signed zone.
+        if !acme && self.signing_bar(zone).is_some() {
+            return applying.locked().takes_an_update(zone);
+        }
         let refusal = |reason: String| match acme {
             true => UpdateFailed::Waits { reason },
             false => UpdateFailed::failed(reason),
         };
         match applying.locked().tried_barrier(zone, &|| self.wall_now()) {
             Barrier::Open => Ok(()),
-            // SERVFAIL to the client. An update of a signed zone has to give `NotKnown` here while
-            // the result of the earlier command is not known, because it can be that one again.
             Barrier::Owed { reason, .. } => Err(refusal(reason)),
             // A zone that the try stopped answers as a stopped zone answers in the update.
             Barrier::Stopped { reason } => Err(refusal(format!(

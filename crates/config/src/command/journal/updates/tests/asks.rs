@@ -709,7 +709,7 @@ fn an_update_is_asked_under_the_lock_before_anything_is_made() {
         let outcome = manager.zones().submit_update_while(
             command("u1", add("a", 1)),
             UnixSeconds::new(300),
-            &asked,
+            waits_while(&asked),
             &|| UnixSeconds::new(300),
         );
         if wanted {
@@ -740,7 +740,7 @@ fn an_update_that_nobody_waits_for_before_its_row_writes_nothing() {
     let outcome = manager.zones().submit_update_while(
         command("u1", add("a", 1)),
         UnixSeconds::new(200),
-        &wanted,
+        waits_while(&wanted),
         &|| UnixSeconds::new(200),
     );
     assert!(
@@ -760,7 +760,7 @@ fn an_update_that_nobody_waits_for_under_the_lock_writes_nothing() {
     let outcome = manager.zones().submit_update_while(
         command("u1", add("a", 1)),
         UnixSeconds::new(200),
-        &|| false,
+        waits_while(&|| false),
         &|| UnixSeconds::new(200),
     );
     assert!(
@@ -772,7 +772,7 @@ fn an_update_that_nobody_waits_for_under_the_lock_writes_nothing() {
     let outcome = manager.zones().submit_update_while(
         command("u2", add("a", 1)),
         UnixSeconds::new(210),
-        &|| true,
+        waits_while(&|| true),
         &|| UnixSeconds::new(210),
     );
     assert_eq!(outcome.unwrap(), UpdateDone::Applied);

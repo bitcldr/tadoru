@@ -1000,3 +1000,26 @@ async fn a_relayed_request_meets_no_rule_by_address_through_the_applier() {
     assert!(!holds(&live, "b"));
     assert_eq!(count(), before);
 }
+
+/// The applier reads the doubt of a zone from the queue that the query path reads too. So an update
+/// that it turns away in a doubt gets no answer, and SERVFAIL with no doubt.
+/// Break: the applier does not ask the queue.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn an_update_that_is_turned_away_in_a_doubt_gets_no_answer() {
+    let queue = UpdateQueue::default();
+    let (_dir, manager, _live) = served_queued(None, None, Some(queue.clone()));
+    manager.close();
+    let zone = zone::ZoneId::new("home-arpa").unwrap();
+    for is_in_doubt in [true, false] {
+        let doubt = is_in_doubt.then(|| queue.doubt(&zone, DoubtOwner::Start));
+        let sent = queued(&queue, std::time::Duration::from_secs(30));
+        let said = answered(&manager, vec![sent]).await;
+        let right = match is_in_doubt {
+            true => UpdateAnswer::not_known(),
+            false => replied(Rcode::SERVFAIL, UpdateResult::Failed),
+        };
+        assert_eq!(said, [Some(right)], "{is_in_doubt}");
+        drop(doubt);
+    }
+}

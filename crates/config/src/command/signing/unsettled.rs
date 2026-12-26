@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::keys::{KeyWork, Stage};
-use crate::command::journal::updates::Replayed;
+use crate::command::journal::updates::{Frame, Replayed};
+use crate::command::seams::DoubtShare;
 use state::WitnessRow;
 use tadoru_core::CommandId;
 use zone::{Zone, ZoneId};
@@ -29,6 +30,19 @@ pub(super) enum Open {
     Rename(Arc<NamedFile>),
     /// A change of its keys is not at its end.
     Keys(Arc<KeyWork>),
+    /// An update of the zone wrote its frame or can have written it, and its version is not served.
+    /// The frame decides, so the row alone says nothing. Only a start ends it, which reads the
+    /// journal again.
+    Journal(Arc<JournalWork>),
+}
+
+/// The version of an update that is not at its end.
+#[derive(Debug)]
+pub(super) struct JournalWork {
+    pub(super) version: Arc<Zone>,
+    /// The zone that serves.
+    pub(super) source: Arc<Zone>,
+    pub(super) _room: Option<Room>,
 }
 
 /// A version whose row can name it or not.
@@ -47,23 +61,23 @@ pub(super) struct RowWork {
     pub(super) _room: Option<Room>,
 }
 
-impl RowWork {
-    /// How many records more than the zone that serves the version has.
-    fn adds(&self) -> usize {
-        let served = self.source.served_count();
-        self.version.served_count().saturating_sub(served)
-    }
+/// How many records more than `source`, the zone that serves, `version` has.
+fn adds(version: &Zone, source: &Zone) -> usize {
+    version.served_count().saturating_sub(source.served_count())
 }
 
 /// Each zone with a write that did not end, by its id. Only a turn of the held gate reaches it.
 #[derive(Debug, Default)]
 pub(in crate::command) struct Unsettled {
     open: Mutex<BTreeMap<ZoneId, Open>>,
-    /// What the replay of the start proved of the journal of each zone with a signing policy. No
-    /// writer of this build changes such a journal, so it stands until the process ends.
+    /// What the replay of the start proved of the journal of each zone with a signing policy, and the
+    /// last frame of each update since then.
     start: Mutex<Option<Arc<Replayed>>>,
     /// A published version has the change of a command whose end the ledger did not take.
     ends: AtomicBool,
+    /// Each update whose result is not known, with its share in the doubt of its zone, which the
+    /// query path reads. An owner of the start has its own command here too.
+    doubts: Mutex<BTreeMap<CommandId, DoubtShare>>,
 }
 
 impl Unsettled {
@@ -114,13 +128,15 @@ impl Unsettled {
     /// the one of the zone `but`.
     pub(super) fn records_but(&self, but: Option<&ZoneId>) -> usize {
         let held = self.held();
-        let adds = held.iter().filter(|(id, _)| Some(*id) != but);
-        adds.map(|(_, open)| match open {
-            Open::Row(work) => work.adds(),
-            Open::Rename(_) => 0,
-            Open::Keys(work) => work.adds(),
-        })
-        .fold(0, usize::saturating_add)
+        let others = held.iter().filter(|(id, _)| Some(*id) != but);
+        others
+            .map(|(_, open)| match open {
+                Open::Row(work) => adds(&work.version, &work.source),
+                Open::Journal(work) => adds(&work.version, &work.source),
+                Open::Rename(_) => 0,
+                Open::Keys(work) => work.adds(),
+            })
+            .fold(0, usize::saturating_add)
     }
 
     /// Keep what the start proved, for the ends of the commands that a later version has.
@@ -135,6 +151,34 @@ impl Unsettled {
         if let Some(start) = start.as_mut() {
             Arc::make_mut(start).serves_from(zones);
         }
+    }
+
+    /// Say that the zone `id` serves `source`, whose journal ends with `frame`. A renewal then ends the
+    /// commands up to it.
+    pub(super) fn has_frame(
+        &self,
+        id: &ZoneId,
+        journal: [u8; 16],
+        frame: Frame,
+        source: zone::ContentDigest,
+    ) {
+        let mut start = self.start.lock().unwrap_or_else(PoisonError::into_inner);
+        let start = start.get_or_insert_default();
+        Arc::make_mut(start).has_frame(id, journal, frame, source);
+    }
+
+    /// Keep `doubt`, the share of `command` in the doubt of its zone, until its result is known.
+    pub(super) fn doubt(&self, command: &CommandId, doubt: DoubtShare) {
+        self.doubts().insert(command.clone(), doubt);
+    }
+
+    /// The result of `command` is known.
+    pub(super) fn end_doubt(&self, command: &CommandId) {
+        drop(self.doubts().remove(command));
+    }
+
+    fn doubts(&self) -> std::sync::MutexGuard<'_, BTreeMap<CommandId, DoubtShare>> {
+        self.doubts.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     pub(super) fn start(&self) -> Option<Arc<Replayed>> {
@@ -162,7 +206,7 @@ impl Unsettled {
     /// Whether one more version can wait in memory for its row.
     pub(super) fn takes_a_row(&self) -> bool {
         let waits = |open: &&Open| match open {
-            Open::Row(_) => true,
+            Open::Row(_) | Open::Journal(_) => true,
             Open::Rename(_) => false,
             Open::Keys(work) => work.has_a_version(),
         };

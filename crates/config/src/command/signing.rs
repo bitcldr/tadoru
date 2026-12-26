@@ -36,6 +36,7 @@ pub(in crate::command) mod turn;
 pub(super) mod unsettled;
 pub(super) mod version;
 mod walk;
+pub(in crate::command) mod write;
 
 pub(in crate::command) use admission::Admission;
 pub(in crate::command) use renewals::Marks;
