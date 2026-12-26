@@ -1,7 +1,7 @@
 //! A start over a running revision that records a file under a name that the walk of the config
 //! root skips, which a build before the write path refused such a name could write.
 //! The start says so once for the path,
-//! after the recovery and before the pass over the config root, which reads by the walk. This
+//! after the recovery and the holds and before the pass over the config root, which reads by the walk. This
 //! test builds such a revision with the hook of `config` that writes as an older build did, and
 //! reads the order from a real start of the binary. The hook needs debug assertions, so a test
 //! build in release holds none of this.
@@ -116,10 +116,11 @@ fn a_start_says_once_that_the_running_revision_records_a_skipped_name() {
             "state",
             "witness",
             "recovered",
+            "held",
             "warning",
             "reconciled",
             "published"
         ],
-        "the warning once, after the recovery and before the pass over the config root"
+        "the warning once, after the recovery and the holds and before the pass over the config root"
     );
 }
