@@ -100,7 +100,9 @@ fn nobody_passes_the_first_one_in_the_queue() {
                 order.lock().unwrap().push(octets);
             });
         };
-        ask(90);
+        // The two do not fit beside each other, so the second one gets its pass after the first one
+        // wrote its number and went.
+        ask(95);
         until_state(&of, |state| state.queue.len() == 1);
         ask(10);
         until_state(&of, |state| state.queue.len() == 2);
@@ -112,7 +114,7 @@ fn nobody_passes_the_first_one_in_the_queue() {
         assert!(order.lock().unwrap().is_empty());
         drop(first);
     });
-    assert_eq!(*order.lock().unwrap(), [90, 10]);
+    assert_eq!(*order.lock().unwrap(), [95, 10]);
     assert_empty(&of);
     drop(of.try_pass(Asker::Command, None, wants(10, 0)).unwrap());
     assert_empty(&of);
