@@ -49,6 +49,41 @@ pub enum DsError {
     NotWritten,
 }
 
+/// Why no step of a rollover can be judged or done. The keys stay as they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RolloverError {
+    /// The key file allows it, and no function here makes it.
+    #[error("the zone has two rollovers at once")]
+    Two,
+    #[error("a rollover of this zone runs already")]
+    Runs,
+    #[error("no rollover of this zone runs")]
+    NoRollover,
+    #[error("the new key signs already, so the rollover can only end")]
+    TooLate,
+    #[error("the zone has no key with this role")]
+    OtherRole,
+    #[error("the new key has another algorithm than the zone")]
+    OtherAlgorithm,
+    #[error("the zone has this key already")]
+    SameKey,
+    /// The caller makes another key.
+    #[error("a key of the zone has the key tag of the new key")]
+    TagTaken,
+    /// Another key file of the zone can have this revision, such as a retired one.
+    #[error("the new revision is not above that of the key file")]
+    OldRevision,
+    /// A rollover that began could not end.
+    #[error("the key file has no revisions left for a whole rollover")]
+    NoRevisionLeft,
+    #[error("the key file is not the one that the step was judged on")]
+    OtherFile,
+    #[error(transparent)]
+    Ds(#[from] DsError),
+    #[error(transparent)]
+    Set(KeySetError),
+}
+
 /// Why a list of keys is not the set of a zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum KeySetError {

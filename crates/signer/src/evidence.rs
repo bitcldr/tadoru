@@ -116,6 +116,22 @@ pub enum ParentEvidence {
     Unknown,
 }
 
+/// What a person changes at the parent: a list of edits, in this order. First `add`, and each server
+/// of the parent shows it before anything else is done. Then each DS of `withdraw`, from the first
+/// one to the last one. In another order a validator can meet a DS set, or a digest type, that names
+/// no key of the zone. All records of one digest type that this server cannot compute go in one
+/// change, because nobody here can say which of them names a key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    /// The DS of the key that stays, where a server of the parent does not have it.
+    pub add: Option<Ds<'static>>,
+    /// Each DS that has to go, those of neither key first.
+    pub withdraw: Vec<Ds<'static>>,
+    /// No server of the parent answered, so the parent can be right already. Both lists then say what
+    /// it needs, and not what it lacks.
+    pub unseen: bool,
+}
+
 /// What a look says for a wait. The later one is the worse one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Word {
@@ -302,6 +318,8 @@ fn same(seen: &[Dnskey<'static>], wanted: &[&Dnskey<'static>]) -> bool {
 pub struct DsKeys {
     leaving: [Ds<'static>; 3],
     staying: [Ds<'static>; 3],
+    /// The DS that the server gives out for the key that stays.
+    given: Ds<'static>,
 }
 
 /// Whose a DS is.
@@ -325,6 +343,7 @@ impl DsKeys {
         Ok(Self {
             leaving: of(leaving)?,
             staying: of(staying)?,
+            given: staying.key().ds(file.apex())?,
         })
     }
 
@@ -346,6 +365,45 @@ impl DsKeys {
             Whose::Staying
         } else {
             Whose::Neither
+        }
+    }
+
+    /// Whether `ds` is or can be of the key that goes.
+    fn is_of_leaving(&self, ds: &Ds<'static>) -> bool {
+        matches!(
+            self.whose(ds),
+            Whose::Leaving
+                | Whose::Unread {
+                    fits_leaving: true,
+                    ..
+                }
+        )
+    }
+
+    /// Whether `ds` has to go from a server that gave `set`, also after [`Self::given`] is in.
+    fn hinders(&self, ds: &Ds<'static>, set: &DsSet) -> bool {
+        match self.whose(ds) {
+            Whose::Leaving => true,
+            Whose::Staying => false,
+            // One that fits neither key can be the only one of its type once the other one goes.
+            Whose::Unread {
+                fits_leaving,
+                fits_staying,
+            } => {
+                let mut others = set.records().iter();
+                fits_leaving
+                    || !fits_staying
+                        && others.any(|other| {
+                            other.digest_type() == ds.digest_type() && self.is_of_leaving(other)
+                        })
+            }
+            Whose::Neither => {
+                ds.digest_type() != self.given.digest_type()
+                    && !(set.records().iter()).any(|other| {
+                        other.digest_type() == ds.digest_type()
+                            && self.whose(other) == Whose::Staying
+                    })
+            }
         }
     }
 
@@ -407,6 +465,46 @@ impl ParentSeen {
             ParentServerSeen::Absent | ParentServerSeen::AbsentUnsigned => None,
         });
         Finding::of(std::iter::once(list).chain(servers))
+    }
+
+    /// What a person has to change at the parent, `None` where it is right. A server with no DS needs
+    /// one only where the zone had one before. Where no server answers, nobody but the person can end
+    /// the wait, so the person hears what the parent needs.
+    pub fn notice(&self, keys: &DsKeys, stated: bool) -> Option<Notice> {
+        let mut servers = self.now.servers.iter();
+        if servers.all(|(_, seen)| *seen == ParentServerSeen::Silent) {
+            let given = |ds: &&Ds<'static>| ds.digest_type() == keys.given.digest_type();
+            return (!stated).then(|| Notice {
+                add: Some(keys.given.clone()),
+                withdraw: keys.leaving.iter().filter(given).cloned().collect(),
+                unseen: true,
+            });
+        }
+        let mut lacks = false;
+        let mut withdraw: Vec<Ds<'static>> = Vec::new();
+        for (address, seen) in &self.now.servers {
+            match seen {
+                ParentServerSeen::Names(set) if keys.judged(*address, set, stated).is_some() => {
+                    lacks |= !set.records().contains(&keys.given);
+                    let hinders = set.records().iter().filter(|ds| keys.hinders(ds, set));
+                    withdraw.extend(hinders.cloned());
+                }
+                ParentServerSeen::Absent | ParentServerSeen::AbsentUnsigned => {
+                    lacks |= self.largest_ttl.is_some();
+                }
+                ParentServerSeen::Silent | ParentServerSeen::Names(_) => {}
+            }
+        }
+        // Two servers can show the same one.
+        let mut withdraw = DsSet::new(withdraw).map_or_else(Vec::new, |set| set.0);
+        // While a DS of the key that goes is there, its digest type names a key of the zone. So the
+        // ones of neither key go before it.
+        withdraw.sort_by_key(|ds| keys.is_of_leaving(ds));
+        (lacks || !withdraw.is_empty()).then(|| Notice {
+            add: lacks.then(|| keys.given.clone()),
+            withdraw,
+            unseen: false,
+        })
     }
 
     /// What the parent as a whole says, for a judgment that no rollover needs.
