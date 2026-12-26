@@ -957,12 +957,12 @@
       "rate_resolutions_per_minute": {
         "label": "Resolutions per minute",
         "short": "How many questions that the cache cannot answer one client address can start in a minute.",
-        "help": "How many questions that the cache cannot answer one client address can start in a minute, on average over \"Minutes in one count\". The network of \"Network of a client\" around the address can start eight times as many. The client still gets answers from the cache. 0 turns the limit off."
+        "help": "How many new lookups one device can start in a minute. A lookup is new if the answer is not in the cache, so this server must ask other servers for it. Past the limit, the device gets no answer to more new lookups until the count ends. It still gets each answer that is in the cache. For example, one web page with many ads can need 100 new lookups. If pages open slowly on a device, a higher limit can help. The limit is an average over \"Minutes in one count\". The network of \"Network of a client\" around the device can start eight times as many. 0 turns the limit off."
       },
       "rate_resolutions_in_flight": {
         "label": "Resolutions at the same time for a client",
         "short": "How many resolutions one client address can have running at the same time.",
-        "help": "How many resolutions one client address can have running at the same time. 0 turns the limit off."
+        "help": "How many new lookups one device can wait for at the same time. A lookup is new if the answer is not in the cache, so this server must ask other servers for it. Past the limit, the device gets no answer to more new lookups until one of the others ends. 0 turns the limit off."
       },
       "rate_connections": {
         "label": "TCP connections",
