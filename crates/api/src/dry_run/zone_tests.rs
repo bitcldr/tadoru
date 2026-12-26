@@ -254,7 +254,7 @@ async fn a_viewer_is_refused_and_the_guard_holds_the_route() {
         check.needs,
         crate::guard::Needs::OfZone(tadoru_core::rights::Level::Modify)
     );
-    assert!(!check.socket);
+    assert!(!check.socket.counts());
     assert_eq!(check.body, patch.body);
 }
 

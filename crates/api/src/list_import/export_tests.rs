@@ -160,7 +160,10 @@ async fn the_export_refuses_a_query_and_a_caller_it_does_not_take() {
         );
     }
     let row = crate::guard::row(&axum::http::Method::GET, super::PATH).unwrap();
-    assert!(!row.socket, "the row of the export takes no socket");
+    assert!(
+        !row.socket.counts(),
+        "the row of the export takes no socket"
+    );
     assert_eq!(
         row.needs,
         crate::guard::Needs::view(tadoru_core::rights::Section::Blocking)

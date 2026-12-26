@@ -390,7 +390,7 @@ fn the_rows_of_the_guard() {
     use axum::http::Method;
     let list = row(&Method::GET, PATH).unwrap();
     assert_eq!(
-        (list.needs, list.socket, list.body, list.wiped),
+        (list.needs, list.socket.counts(), list.body, list.wiped),
         (
             Needs::modify(tadoru_core::rights::Section::Node),
             true,
@@ -400,12 +400,17 @@ fn the_rows_of_the_guard() {
     );
     let add = row(&Method::POST, PATH).unwrap();
     assert_eq!(
-        (add.needs, add.socket, add.body, add.wiped),
+        (add.needs, add.socket.counts(), add.body, add.wiped),
         (Needs::Admin, true, KEY_BODY, true)
     );
     let remove = row(&Method::DELETE, "/api/tsig-keys/{name}").unwrap();
     assert_eq!(
-        (remove.needs, remove.socket, remove.body, remove.wiped),
+        (
+            remove.needs,
+            remove.socket.counts(),
+            remove.body,
+            remove.wiped
+        ),
         (Needs::Admin, true, SMALL_BODY, false)
     );
 }

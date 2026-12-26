@@ -148,6 +148,8 @@ fn guarded(state: crate::ApiState, door: Door) -> axum::Router {
             axum::routing::get(ran).post(ran),
         )
         .route("/api/tsig-keys", axum::routing::get(ran).post(ran))
+        .route("/api/zone-signing/override/check", axum::routing::post(ran))
+        .route("/api/zone-signing/override", axum::routing::post(ran))
         .route("/api/tsig-keys/{name}", axum::routing::delete(ran))
         .route_layer(axum::middleware::from_fn_with_state(state, role))
         .layer(axum::Extension(door))
@@ -376,6 +378,8 @@ async fn the_guard_admits_the_socket_for_the_secrets_alone() {
         ("DELETE", "/api/tsig-keys/xfr.example.com"),
         ("GET", "/api/node/transfer-identity"),
         ("POST", "/api/node/transfer-identity"),
+        ("POST", "/api/zone-signing/override/check"),
+        ("POST", "/api/zone-signing/override"),
     ];
     for (method, path) in routes {
         // A server of its own for each route, so the bad tokens of one never reach the limit of
@@ -482,7 +486,10 @@ fn the_routes_that_refuse_the_socket_have_the_flag_false() {
         (Method::POST, "/api/dns-client"),
     ] {
         let route = row(&method, path).unwrap_or_else(|| panic!("no row for {method} {path}"));
-        assert!(!route.socket, "{method} {path} takes the socket's word");
+        assert!(
+            !route.socket.counts(),
+            "{method} {path} takes the socket's word"
+        );
     }
 }
 
@@ -1282,15 +1289,15 @@ fn a_read_takes_no_body_and_a_change_has_a_limit() {
     }
 }
 
-/// The socket's word counts for a route that needs a right, and for the six rows of an admin: the
-/// five that change a secret of the node or a TSIG key, and the make of the client identity of
-/// transfers. Never for another row of an admin, an open route or one of an account's
+/// The socket's word counts for a route that needs a right, and for the eight rows of an admin:
+/// the five that change a secret of the node or a TSIG key, the make of the client identity of
+/// transfers, and the two of the override of the signing. Never for another row of an admin, an open route or one of an account's
 /// own credentials. Break: give `POST /api/accounts` the socket, or take it from a row of the TSIG
 /// keys, or take it from the make of the client identity.
 #[test]
 fn the_socket_counts_for_the_rows_of_a_right_and_the_secret_changes() {
     let mut admin = Vec::new();
-    for route in ROUTES.iter().filter(|route| route.socket) {
+    for route in ROUTES.iter().filter(|route| route.socket.counts()) {
         match route.needs {
             Needs::Right(..) | Needs::Zones | Needs::Zone(_) | Needs::OfZone(_) => {}
             Needs::Admin => admin.push((route.method.clone(), route.path)),
@@ -1303,6 +1310,8 @@ fn the_socket_counts_for_the_rows_of_a_right_and_the_secret_changes() {
     assert_eq!(
         admin,
         [
+            (Method::POST, "/api/zone-signing/override/check"),
+            (Method::POST, "/api/zone-signing/override"),
             (Method::PUT, "/api/node/secrets/{name}"),
             (Method::DELETE, "/api/node/secrets/{name}"),
             (Method::PUT, "/api/node/pkcs12"),
@@ -1313,6 +1322,69 @@ fn the_socket_counts_for_the_rows_of_a_right_and_the_secret_changes() {
     );
 }
 
+/// The two routes of the override of the signing alone have the rule of their own for the kernel's word,
+/// and both need an admin otherwise. Break: another row of an admin gets the rule.
+#[test]
+fn the_rule_of_the_override_is_on_its_two_rows_alone() {
+    let rows: Vec<_> = ROUTES
+        .iter()
+        .filter(|route| route.socket == SocketWord::Override)
+        .map(|route| (&route.method, route.path, route.needs, route.socket_alone))
+        .collect();
+    let row = |path| (&Method::POST, path, Needs::Admin, false);
+    assert_eq!(
+        rows,
+        [
+            row("/api/zone-signing/override/check"),
+            row("/api/zone-signing/override"),
+        ]
+    );
+}
+
+/// A credential decides at the guard of the two routes of the override, on the socket beside the
+/// kernel's word too: an operator is refused, and an admin passes. Break: the rule of the override
+/// does not ask for a credential.
+#[tokio::test]
+async fn a_credential_decides_at_the_routes_of_the_override() {
+    let (_dir, operators, _manager, operator) = crate::testing::served_as(Role::Operator);
+    let (_dir, admins, _manager, admin) = crate::testing::served_as(Role::Admin);
+    for path in [
+        "/api/zone-signing/override/check",
+        "/api/zone-signing/override",
+    ] {
+        for (door, local) in [
+            (Door::Socket, true),
+            (Door::Socket, false),
+            (Door::Api, true),
+        ] {
+            assert_eq!(
+                ask(
+                    &guarded(operators.clone(), door),
+                    "POST",
+                    path,
+                    Some(&operator),
+                    local
+                )
+                .await,
+                (StatusCode::FORBIDDEN, false),
+                "an operator at {door:?} {path}"
+            );
+            assert_eq!(
+                ask(
+                    &guarded(admins.clone(), door),
+                    "POST",
+                    path,
+                    Some(&admin),
+                    local
+                )
+                .await,
+                (StatusCode::OK, true),
+                "an admin at {door:?} {path}"
+            );
+        }
+    }
+}
+
 /// One route is on the socket alone, and the word of the kernel counts for it. Break: the field set on
 /// another row.
 #[test]
@@ -1320,7 +1392,14 @@ fn the_debug_report_alone_is_on_the_socket_alone() {
     let alone: Vec<_> = ROUTES
         .iter()
         .filter(|route| route.socket_alone)
-        .map(|route| (&route.method, route.path, route.needs, route.socket))
+        .map(|route| {
+            (
+                &route.method,
+                route.path,
+                route.needs,
+                route.socket.counts(),
+            )
+        })
         .collect();
     assert_eq!(
         alone,

@@ -267,13 +267,13 @@ fn the_rows_of_the_guard() {
     use axum::http::Method;
     let list = row(&Method::GET, "/api/node/secrets").unwrap();
     assert_eq!(
-        (list.needs, list.socket, list.body),
+        (list.needs, list.socket.counts(), list.body),
         (Needs::modify(tadoru_core::rights::Section::Node), true, 0)
     );
     for method in [Method::PUT, Method::DELETE] {
         let change = row(&method, "/api/node/secrets/{name}").unwrap();
         assert_eq!(
-            (change.needs, change.socket, change.body),
+            (change.needs, change.socket.counts(), change.body),
             (Needs::Admin, true, SMALL_BODY),
             "{method}"
         );

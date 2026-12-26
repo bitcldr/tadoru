@@ -908,7 +908,7 @@ fn the_row_of_the_guard_takes_the_socket_and_four_mebibytes() {
         row.needs,
         crate::guard::Needs::modify(tadoru_core::rights::Section::Blocking)
     );
-    assert!(row.socket);
+    assert!(row.socket.counts());
     assert_eq!(row.body as u64, settings::MAX_FILE_BYTES);
 }
 

@@ -288,6 +288,29 @@ impl Needs {
     }
 }
 
+/// Whether the kernel's word on the socket counts for a route, and by which rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SocketWord {
+    /// Only a credential counts.
+    Refused,
+    /// The word counts where no credential arrived.
+    Counts,
+    /// The rule of the override of the signing, [`crate::signing_override::override_caller`], which
+    /// the handlers of its two routes ask too.
+    Override,
+}
+
+impl SocketWord {
+    const fn of(counts: bool) -> Self {
+        if counts { Self::Counts } else { Self::Refused }
+    }
+
+    /// Whether the word can stand for a caller here.
+    pub const fn counts(self) -> bool {
+        !matches!(self, Self::Refused)
+    }
+}
+
 /// One operation of the API: a method on a path template.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Route {
@@ -301,7 +324,7 @@ pub struct Route {
     /// Whether the kernel's word on the socket counts for this route. It counts only on a route
     /// that a command of the command line needs. Over TCP only the role counts. A row changes with
     /// the check of its handler, in the same commit.
-    pub socket: bool,
+    pub socket: SocketWord,
     /// Whether the socket alone serves the route, so that a door of the network answers 404.
     pub socket_alone: bool,
     /// The most body, in bytes, that the route reads. Zero for a route that reads none.
@@ -328,6 +351,8 @@ pub enum Ledger {
     /// The acts that are no command, with the action of the route. A switch that goes both ways
     /// names one of the two.
     Acts(ActAction),
+    /// The overrides of the signing, each before its act. The audit does not list them yet.
+    Overrides,
 }
 
 /// The most body of a change of the configuration: a file of text, or an object of settings.
@@ -363,7 +388,7 @@ const fn read(path: &'static str, needs: Needs, socket: bool) -> Route {
         method: Method::GET,
         path,
         needs,
-        socket,
+        socket: SocketWord::of(socket),
         socket_alone: false,
         body: 0,
         wiped: false,
@@ -377,7 +402,7 @@ const fn socket_read(path: &'static str, needs: Needs) -> Route {
         method: Method::GET,
         path,
         needs,
-        socket: true,
+        socket: SocketWord::Counts,
         socket_alone: true,
         body: 0,
         wiped: false,
@@ -397,9 +422,24 @@ const fn change(
         method,
         path,
         needs,
-        socket,
+        socket: SocketWord::of(socket),
         socket_alone: false,
         body,
+        wiped: false,
+        ledger,
+    }
+}
+
+/// A request of the override of the signing: for an admin, or for the kernel's word on the socket by
+/// the rule of these requests.
+const fn signing_override(path: &'static str, ledger: Ledger) -> Route {
+    Route {
+        method: Method::POST,
+        path,
+        needs: Needs::Admin,
+        socket: SocketWord::Override,
+        socket_alone: false,
+        body: SMALL_BODY,
         wiped: false,
         ledger,
     }
@@ -418,7 +458,7 @@ const fn secret_change(
         method,
         path,
         needs,
-        socket,
+        socket: SocketWord::of(socket),
         socket_alone: false,
         body,
         wiped: true,
@@ -833,6 +873,11 @@ pub const ROUTES: &[Route] = &[
         SMALL_BODY,
         Ledger::Acts(ActAction::ClockResume),
     ),
+    signing_override(
+        crate::signing_override::CHECK_PATH,
+        Ledger::None("a preview, which changes nothing"),
+    ),
+    signing_override(crate::signing_override::PATH, Ledger::Overrides),
     change(
         Method::POST,
         "/api/queries/redact",
@@ -1043,7 +1088,7 @@ pub fn row(method: &Method, template: &str) -> Option<&'static Route> {
             method: Method::GET,
             path: "/api/door",
             needs: Needs::Open,
-            socket: false,
+            socket: SocketWord::Refused,
             socket_alone: false,
             body: 0,
             wiped: false,
@@ -1203,17 +1248,26 @@ fn admit(request: &axum::extract::Request) -> Result<Admission, Problem> {
         return Ok(Admission::Open);
     }
     let headers = request.headers();
-    if route.socket
-        && !matches!(route.needs, Needs::Open | Needs::Own)
-        && door == Door::Socket
-        && extensions.get::<crate::Local>().is_some()
-        && !crate::auth::presented(door, headers)
-    {
+    let local = extensions.get::<crate::Local>().copied();
+    let stands = match route.socket {
+        SocketWord::Refused => false,
+        SocketWord::Counts => {
+            !matches!(route.needs, Needs::Open | Needs::Own)
+                && door == Door::Socket
+                && local.is_some()
+                && !crate::auth::presented(door, headers)
+        }
+        SocketWord::Override => {
+            crate::signing_override::override_caller(Some(door), local, headers).is_some()
+        }
+    };
+    if stands {
         // The kernel's word stands for an operator, who has each right, so it serves each row that
         // needs one. It serves a row of an admin only for the two changes of a secret of the node,
-        // the change of the PKCS #12 file, the two changes of a TSIG key and the make of the client
-        // identity of transfers, which a test holds the table to. Never a row of one's own credentials, which has no account
-        // behind the word.
+        // the change of the PKCS #12 file, the two changes of a TSIG key, the make of the client
+        // identity of transfers and the two requests of the override of the signing, which a test
+        // holds the table to. Never a row of one's own credentials, which has no account behind the
+        // word.
         return Ok(Admission::Open);
     }
     let changes = if matches!(*request.method(), Method::GET | Method::HEAD) {
@@ -1797,7 +1851,7 @@ impl utoipa::Modify for TheGuardAnswers {
                 );
             }
             let change = route.method != Method::GET;
-            let unknown = if route.socket {
+            let unknown = if route.socket.counts() {
                 "No credentials, or none this server knows, and not the server's own uid or root on \
                  the socket"
             } else {

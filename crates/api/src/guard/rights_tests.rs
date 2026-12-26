@@ -117,6 +117,8 @@ const TABLE: &[Row] = &[
     ("POST", "/api/zones/{id}/refresh", Old::Operator, Some((Section::Zones, Level::Modify)), true),
     ("POST", "/api/zones/{id}/catalog/release", Old::Operator, Some((Section::Zones, Level::Modify)), true),
     ("POST", "/api/zone-clock/resume", Old::Operator, Some((Section::Zones, Level::Modify)), true),
+    ("POST", "/api/zone-signing/override/check", Old::Admin, None, true),
+    ("POST", "/api/zone-signing/override", Old::Admin, None, true),
     ("POST", "/api/queries/redact", Old::Operator, Some((Section::Queries, Level::Delete)), false),
     ("POST", "/api/dns-client", Old::Operator, Some((Section::DnsClient, Level::Modify)), false),
     ("GET", "/api/node/secrets", Old::Operator, Some((Section::Node, Level::Modify)), true),
@@ -197,7 +199,7 @@ fn each_route_needs_the_right_of_the_table() {
                 route.method.to_string(),
                 route.path,
                 route.needs,
-                route.socket,
+                route.socket.counts(),
             )
         })
         .collect();
@@ -513,7 +515,7 @@ async fn the_word_of_the_kernel_passes_its_rows_and_no_other() {
         let (status, body) = answer(&router, ask).await;
         let passed = crate::auth::hooks::since();
         let what = format!("{} {}: {status} {body}", route.method, route.path);
-        if route.socket {
+        if route.socket.counts() {
             assert_ne!(status, StatusCode::UNAUTHORIZED, "{what}");
             assert_eq!(passed, [route.needs], "{what}");
         } else {

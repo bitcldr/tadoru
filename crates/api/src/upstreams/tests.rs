@@ -249,7 +249,7 @@ async fn the_socket_is_no_credential_for_the_upstreams() {
         .iter()
         .find(|row| row.path == PATH)
         .unwrap();
-    assert!(!row.socket, "{row:?}");
+    assert!(!row.socket.counts(), "{row:?}");
 }
 
 /// A read that outlasts its wait answers 503 and keeps the place, because the task still has the

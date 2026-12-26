@@ -1584,7 +1584,10 @@ async fn the_socket_word_counts_for_nothing_over_tcp() {
     let (_dir, state, _manager, _) = crate::testing::served();
     for door in [crate::Door::Api, crate::Door::Console] {
         let router = crate::testing::router(state.clone(), door);
-        for route in crate::guard::ROUTES.iter().filter(|route| route.socket) {
+        for route in crate::guard::ROUTES
+            .iter()
+            .filter(|route| route.socket.counts())
+        {
             let path: String = route
                 .path
                 .split('/')

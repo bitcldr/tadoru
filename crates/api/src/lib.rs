@@ -54,6 +54,7 @@ pub mod setting_rules;
 mod settings_file;
 pub mod setup;
 pub mod signing_health;
+pub mod signing_override;
 pub mod tcp;
 pub mod telemetry;
 pub mod telemetry_health;

@@ -1298,7 +1298,7 @@ fn the_row_of_the_make() {
     use crate::guard::{Needs, SMALL_BODY, row};
     let route = row(&axum::http::Method::POST, PATH).unwrap();
     assert_eq!(
-        (route.needs, route.socket, route.body, route.wiped),
+        (route.needs, route.socket.counts(), route.body, route.wiped),
         (Needs::Admin, true, SMALL_BODY, false)
     );
     assert_eq!(SMALL_BODY, 16 * 1024);

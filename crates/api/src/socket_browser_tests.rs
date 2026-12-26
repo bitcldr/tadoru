@@ -78,7 +78,7 @@ fn filled(path: &str) -> String {
 fn socket_rows() -> Vec<(&'static str, String)> {
     let rows: Vec<_> = ROUTES
         .iter()
-        .filter(|route| route.socket)
+        .filter(|route| route.socket.counts())
         .map(|route| (route.method.as_str(), filled(route.path)))
         .collect();
     assert!(
@@ -96,7 +96,7 @@ fn ran_router(state: ApiState) -> axum::Router {
         "ran"
     }
     let mut paths = std::collections::BTreeMap::<&str, axum::routing::MethodRouter>::new();
-    for route in ROUTES.iter().filter(|route| route.socket) {
+    for route in ROUTES.iter().filter(|route| route.socket.counts()) {
         let filter = axum::routing::MethodFilter::try_from(route.method.clone()).unwrap();
         let methods = paths.remove(route.path).unwrap_or_default();
         paths.insert(route.path, methods.on(filter, ran));

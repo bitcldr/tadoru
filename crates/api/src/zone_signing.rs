@@ -523,7 +523,7 @@ fn refusal(problem: Problem) -> axum::response::Response {
     problem.into_response()
 }
 
-fn busy() -> axum::response::Response {
+pub(crate) fn busy() -> axum::response::Response {
     let mut response = Problem::new(
         StatusCode::SERVICE_UNAVAILABLE,
         "signing-busy",

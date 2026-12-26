@@ -48,10 +48,10 @@ The secrets of the node, such as the password of a PKCS #12 file, have three rou
 right `modify` on `node`, which an operator and an admin have.
 `PUT` and `DELETE /api/node/secrets/{name}` write and clear one, and need an admin. On the
 management socket, root and the user of the server use all three with no account, because they can
-write the files of the secrets on the disk already. The socket does what an admin does in four
+write the files of the secrets on the disk already. The socket does what an admin does in five
 places: the changes of a secret of the node, the changes of a TSIG key (`POST /api/tsig-keys` and
-`DELETE /api/tsig-keys/{name}`), the make of the client identity of transfers, and the grants of a
-list, the last two below. It gives no other power of an admin. A caller on the socket that sends a
+`DELETE /api/tsig-keys/{name}`), the make of the client identity of transfers, the override of the
+signing of a name, and the grants of a list, the last three below. It gives no other power of an admin. A caller on the socket that sends a
 token or a session is judged by that credential instead, so an operator's token there cannot change
 a secret. `tadoru secret` uses the socket this way. No route returns a value. The log names the
 account of each change, or `uid:N` for a caller on the socket, never the value.
@@ -79,6 +79,16 @@ until it gets the new pin. With the `pin` that the admin saw beside `replace`, t
 replace where another admin came first. No route returns the key. The log names the account of each make, or
 `uid:N` for a caller on the socket, how it ended, and the new pin where it made one, never the key.
 
+The override of the signing of a name goes on with no proof of the parent zone, so it can make the
+name unreachable for clients that validate. `POST /api/zone-signing/override/check` shows what stands
+and the risk of each way, and `POST /api/zone-signing/override` takes one way. In this version the one
+way that it takes is to serve the zone signed again. To end the signing and to delete the zone are
+closed. Both routes need an admin. On
+the management socket, root and the user of the server use both with no account, because they can
+write the keys and the state of the signing on the disk already. A token or a session on the socket
+is judged by its role, so an operator's token there can do neither. The audit names the account, or
+`uid:N` for a caller on the socket, and keeps what the preview showed.
+
 Three changes let the fetch of a list reach the network of the house, and only an admin makes
 them: `private = true` on a source, a `url` outside the catalog of known lists that the outbound
 proxy carries, and fetches of a `url` source through a proxy that no list fetch of the running
@@ -88,7 +98,7 @@ An operator's change that gives one, a rollback to a revision that held one, and
 `node.toml` that sends such a source through the proxy are refused with `needs-admin`. What the
 running revision holds already stays, so an operator can keep such a source and change its other
 keys. The server's own uid or root on the socket, with no credential, gives them too, because it
-can write the file already: that is the fourth place where the socket does what an admin does. A
+can write the file already: that is the fifth place where the socket does what an admin does. A
 token or a session on the socket is judged by its role.
 
 Why a list could not be read names addresses and ports. An admin, and the socket with no

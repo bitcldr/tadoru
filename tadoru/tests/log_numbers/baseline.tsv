@@ -48,6 +48,9 @@ crates/api/src/setting_rules.rs	%error	7
 crates/api/src/setup.rs	%error	2
 crates/api/src/setup.rs	%path	4
 crates/api/src/setup.rs	format!found	1
+crates/api/src/signing_override.rs	%caller	1
+crates/api/src/signing_override.rs	%command	1
+crates/api/src/signing_override.rs	%zone	1
 crates/api/src/tcp.rs	%error	5
 crates/api/src/tcp.rs	%peer	8
 crates/api/src/transfer_identity.rs	%ended	1

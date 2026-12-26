@@ -462,7 +462,7 @@ fn the_row_of_the_guard() {
     use crate::guard::{Needs, row};
     let route = row(&axum::http::Method::GET, PATH).unwrap();
     assert_eq!(
-        (route.needs, route.socket, route.body),
+        (route.needs, route.socket.counts(), route.body),
         (Needs::modify(tadoru_core::rights::Section::Node), true, 0)
     );
     assert_eq!(PATH, "/api/node/transfer-identity");

@@ -2350,6 +2350,119 @@ curl -s -X POST --unix-socket $S -H "$A" \
 }
 ```
 
+### POST /api/zone-signing/override
+
+Take one way that the preview showed. The server judges again what stands, and refuses where that
+is not what the preview showed.
+
+The audit keeps what the person saw. A request sent again as it was gets the first outcome once that
+one is known, also after a restart and with no `Idempotency-Key`, because the `ask` then names the
+command. An `ask` that no request used is gone after a restart, and the request is refused.
+
+In this version `serve` alone can be taken. `leave` and `delete` are closed and answer
+`signing-refused`. `answer` is text for a person.
+
+Role: `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `idempotency-key` | string | no | Names this override. Without it, the `ask` names it |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `action` | [`OverrideAction`](#schema-overrideaction) | yes |  |
+| body | `apex` | string | yes | The apex, as in the preview. |
+| body | `ask` | string | yes | The `ask` that the preview gave for this way. It holds for one request of the same caller, for 30 minutes. |
+| body | `confirm` | string | yes | The apex again, as the person typed it. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`OverrideDone`](#schema-overridedone) as `application/json` | Done, and in the audit. Carries `cache-control`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON, `apex` is no name, `confirm` is not the apex, or the key does not read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The name is not held and was not served signed (`nothing-held`) |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The `ask` is unknown, used, too old, or of another caller, name or action, or something moved since the preview (`signing-changed`). A change of the name is not at its end (`not-settled`). Or the way cannot be taken (`signing-refused`), and the detail says why |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`) |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The change ended with no answer, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Too many changes wait, the override did not settle inside the write timeout and goes on (`still-writing`), or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  http://localhost/api/zone-signing/override
+```
+
+```json
+{
+  "action": "serve",
+  "answer": "the zone is served signed from the serial 2026122501",
+  "apex": "example.org.",
+  "command": "api:override:000102030405060708090a0b0c0d0e0f"
+}
+```
+
+### POST /api/zone-signing/override/check
+
+Show what stands at the apex of a held or signed zone, and which ways a person has to go on
+without a proof of the parent zone, with the risk of each.
+
+It changes nothing. The server keeps what it showed for 30 minutes or until its next start, and
+`POST /api/zone-signing/override` takes the `ask` of one way back.
+
+A program can rely on `action`, on whether a way has `ask` or `reason`, and on the `ask` itself.
+`lines`, `words` and `reason` are text for a person, which another version can write in another way.
+In this version `serve` alone can be open, and `leave` and `delete` are closed.
+
+Role: `admin`, or the server's own uid or root on the socket.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated request and ignored for a bearer token |
+| body | `apex` | string | yes | The apex, such as `example.org.`. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`OverrideShown`](#schema-overrideshown) as `application/json` | What stands, and each way. A key that does not apply is absent, never null. Carries `cache-control`. |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON, or `apex` is no name. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not an admin, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The name is not held and was not served signed (`nothing-held`) |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | A change of the name is not at its end (`not-settled`), or nothing can be judged now (`signing-refused`), and the detail says why |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not `application/json` |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | The body is JSON and not one that this route can use (`unreadable-body`) |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | The read ended with no answer, or reading the credential failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | Other reads of the signing keep every place, or this one took too long (`signing-busy`), with `Retry-After: 1`, or the server is stopping. Or: The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  http://localhost/api/zone-signing/override/check
+```
+
+```json
+{
+  "apex": "example.org.",
+  "lines": [
+    "the name is held"
+  ],
+  "ways": [
+    {
+      "action": "serve",
+      "ask": "000102030405060708090a0b0c0d0e0f",
+      "words": "This key file is the one that this node signed with last."
+    },
+    {
+      "action": "leave",
+      "reason": "this server cannot do this yet"
+    }
+  ]
+}
+```
+
 ### GET /api/zones
 
 The zones of an operator, by id.
@@ -9024,6 +9137,75 @@ What is known of an old copy. The set is closed.
 A client that meets a word that it does not know, from a later build, shows it as other.
 
 One of `unknown`, `left`, `unread`.
+
+<a id="schema-overrideaction"></a>
+
+### OverrideAction
+
+A way of an override.
+
+One of `serve`, `leave`, `delete`.
+
+<a id="schema-overrideasked"></a>
+
+### OverrideAsked
+
+The way that a person takes, after they saw the preview.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | [`OverrideAction`](#schema-overrideaction) | yes |  |
+| `apex` | string | yes | The apex, as in the preview. |
+| `ask` | string | yes | The `ask` that the preview gave for this way. It holds for one request of the same caller, for 30 minutes. |
+| `confirm` | string | yes | The apex again, as the person typed it. |
+
+<a id="schema-overridecheckasked"></a>
+
+### OverrideCheckAsked
+
+The name to look at.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `apex` | string | yes | The apex, such as `example.org.`. |
+
+<a id="schema-overridedone"></a>
+
+### OverrideDone
+
+What an override did.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | [`OverrideAction`](#schema-overrideaction) | yes |  |
+| `answer` | string | yes | What was done, as the audit keeps it. |
+| `apex` | string | yes |  |
+| `command` | string | yes | The command, which the audit names too. |
+
+<a id="schema-overrideshown"></a>
+
+### OverrideShown
+
+What stands at a name, and each way out.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `apex` | string | yes |  |
+| `lines` | array of string | yes | What stands now, one fact in each line. Text for a person, to show as it is. |
+| `ways` | array of [`OverrideWayShown`](#schema-overridewayshown) | yes |  |
+
+<a id="schema-overridewayshown"></a>
+
+### OverrideWayShown
+
+One way out. It is open where it has `ask` and `words`, and closed where it has `reason`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | [`OverrideAction`](#schema-overrideaction) | yes |  |
+| `ask` | string | no | What to send back to take this way. |
+| `reason` | string | no | Why this way is closed. |
+| `words` | string | no | The risk of this way, to show before the person confirms. |
 
 <a id="schema-passedstate"></a>
 

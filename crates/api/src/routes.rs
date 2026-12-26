@@ -301,8 +301,16 @@ pub fn router() -> Router<ApiState> {
         .route("/cache/names", get(crate::cache::names::find))
         .route("/cache/flush", post(crate::cache::flush))
         .route("/dns-client", post(crate::dns_client::route::ask_server));
-    let router =
-        zones::mount(router).route("/zone-clock/resume", post(crate::zone_clock_resume::resume));
+    let router = zones::mount(router)
+        .route("/zone-clock/resume", post(crate::zone_clock_resume::resume))
+        .route(
+            "/zone-signing/override",
+            post(crate::signing_override::decide),
+        )
+        .route(
+            "/zone-signing/override/check",
+            post(crate::signing_override::check),
+        );
     // A probe that answers the door of its request, so a test of the real router can see it.
     #[cfg(test)]
     let router = router.route("/door", get(tests::the_door));
@@ -372,6 +380,8 @@ const OTHER_PATHS: &[&str] = &[
     "/api/cache/flush",
     "/api/dns-client",
     "/api/zone-clock/resume",
+    crate::signing_override::PATH,
+    crate::signing_override::CHECK_PATH,
 ];
 
 /// What the paths are, for the test that asserts the schema covers them.
@@ -1345,6 +1355,8 @@ pub(crate) fn now_seconds() -> i64 {
         crate::cache::flush,
         crate::dns_client::route::ask_server,
         crate::zone_clock_resume::resume,
+        crate::signing_override::check,
+        crate::signing_override::decide,
         crate::node_secrets::read_node_secrets,
         crate::node_secrets::write_node_secret,
         crate::node_secrets::clear_node_secret,
@@ -1510,6 +1522,12 @@ pub(crate) fn now_seconds() -> i64 {
         crate::expiry::UnwrittenStep,
         crate::expiry::ExpiryZoneHealth,
         crate::zone_clock_resume::ZoneClockResumed,
+        crate::signing_override::OverrideCheckAsked,
+        crate::signing_override::OverrideAsked,
+        crate::signing_override::OverrideAction,
+        crate::signing_override::OverrideShown,
+        crate::signing_override::OverrideWayShown,
+        crate::signing_override::OverrideDone,
         ZoneState,
         ZoneHealthState,
         crate::signing_health::WithheldName,
