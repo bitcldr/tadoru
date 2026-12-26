@@ -70,6 +70,30 @@ fn each_state_begins_at_its_bound() {
     assert_eq!(judged(&few, NOW), None);
 }
 
+/// While each look panics, a zone is late from its due time, and not before it, however little is
+/// left. A look that works says itself since when.
+/// Breaks: a blind report asks for no due time. Each report does. A due time to come counts.
+#[test]
+fn a_zone_is_late_by_its_due_time_while_no_look_works() {
+    let blind = SigningReport {
+        is_blind: true,
+        ..running()
+    };
+    let failing = Some(SigningTrouble::RenewalFailing);
+    let due = NOW + 15 * DAY;
+    for (now, expected) in [(due + HOUR, None), (due + HOUR + 1, failing)] {
+        assert_eq!(judge(Some(&fresh()), &blind, at(now)), expected);
+        assert_eq!(judged(&fresh(), now), None);
+    }
+    let short = ZoneSigningReport {
+        first_end: Some(at(NOW + 2 * DAY)),
+        due_at: Some(at(NOW + 1)),
+        ..fresh()
+    };
+    assert_eq!(judge(Some(&short), &blind, at(NOW)), None);
+    assert_eq!(judge(Some(&short), &blind, at(NOW + 1)), failing);
+}
+
 /// The worst state wins where more than one holds.
 /// Break: the failing state is asked before the others. The task that failed is asked first.
 #[test]

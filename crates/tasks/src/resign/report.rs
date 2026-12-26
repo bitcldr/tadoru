@@ -43,12 +43,13 @@ impl Watch {
         self.report.store(Arc::new(report));
     }
 
-    /// Say that a look panicked. The zones stay as an earlier look found them.
-    pub(super) fn publish_blind(&mut self) {
+    /// Say that a look panicked at `now` of the host. The zones stay as an earlier look found them,
+    /// and their states go on with the time.
+    pub(super) fn publish_blind(&mut self, now: SystemTime) {
         let mut report = SigningReport::clone(&self.report.load());
         report.is_blind = true;
+        self.measure(&report, UnixSeconds::of(now));
         self.report.store(Arc::new(report));
-        gauge!(SIGNING_TASK_RUNNING).set(1.0);
     }
 
     /// Say that the task ends by a stop.

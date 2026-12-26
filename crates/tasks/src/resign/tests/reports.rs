@@ -299,3 +299,32 @@ fn each_zone_has_one_state_in_the_gauge() {
         assert_eq!(counts(), ([0.0; 5], Some(0.0)));
     });
 }
+
+/// The states go on with the time while each look panics.
+/// Break: a look that panics measures nothing.
+#[test]
+fn the_gauge_goes_on_while_each_look_panics() {
+    let recorder = PrometheusBuilder::new().build_recorder();
+    let is_in = |state: &str| {
+        let text = recorder.handle().render();
+        for each in ["fresh", "failing", "ended"] {
+            let count = u8::from(each == state);
+            let line = format!("dns_zone_signing_zones{{state=\"{each}\"}} {count}\n");
+            assert!(text.contains(&line), "{state}: {text}");
+        }
+    };
+    let mut schedule = Schedule::default();
+    let own = serving(1, RenewalDue::At(wall(15 * DAY)));
+    looked(&mut schedule, Instant::now(), DAY, own);
+    metrics::with_local_recorder(&recorder, || {
+        let mut watch = Watch::new(Arc::default());
+        watch.publish(schedule.report(), wall(DAY));
+        is_in("fresh");
+        watch.publish_blind(wall(15 * DAY + minutes(60)));
+        is_in("fresh");
+        watch.publish_blind(wall(15 * DAY + minutes(61)));
+        is_in("failing");
+        watch.publish_blind(wall(30 * DAY));
+        is_in("ended");
+    });
+}

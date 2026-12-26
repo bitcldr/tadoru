@@ -142,8 +142,11 @@ pub fn judge(
     if entry.newest_inception.is_some_and(|newest| newest > now) {
         return Some(SigningTrouble::FromTheFuture);
     }
+    // No look says that a zone became late while each look panics, so its due time says it.
+    let due = (entry.due_at).filter(|due| report.is_blind && *due <= now);
     let is_failing = entry
         .overdue_since
+        .or(due)
         .is_some_and(|since| left < SHORT || now.value().saturating_sub(since.value()) > LATE);
     if is_failing {
         return Some(SigningTrouble::RenewalFailing);

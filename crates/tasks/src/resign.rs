@@ -292,7 +292,8 @@ async fn run<S: Signer>(
                     "a look at the signatures of the zones panicked, and the next one comes in a \
                      minute"
                 );
-                watch.publish_blind();
+                // The clock of the signer can be what panicked.
+                watch.publish_blind(SystemTime::now());
                 // The clock can have moved for a zone that waits for it.
                 wakes.seen = None;
                 let again = tokio::time::sleep(MINUTE);
