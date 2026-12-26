@@ -290,7 +290,8 @@ fn a_hold_that_the_store_does_not_take_stands_for_the_run() {
     let abort = "BEGIN SELECT RAISE(ABORT, 'no room'); END";
     // The row that the trigger adds is of no name, so each later read of the store fails.
     let unread = "BEGIN INSERT INTO signing_waits
-                  VALUES (x'ff', 'x', 'ds', NULL, NULL, NULL, 0, 0, zeroblob(16), 0); END";
+                      (apex, name, kind, needed_ms, proved_ms, boot_id, boot_ms)
+                  VALUES (x'ff', 'x', 'ds', 0, 0, zeroblob(16), 0); END";
     for (trigger, is_written) in [
         (
             format!("CREATE TRIGGER broken BEFORE INSERT ON signing_holds {abort}"),
