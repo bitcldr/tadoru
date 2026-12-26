@@ -395,7 +395,8 @@ fn each_writer_answers_a_zone_that_its_try_stops() {
 
 /// Each writer of the journal of a zone that this server signs, or that it served signed, is refused
 /// before anything runs: no frame, no call of the ledger, and the row and its result stay. The
-/// refusal is no stop of the zone.
+/// refusal is no stop of the zone. The signing refuses no thaw of a zone with a policy, so there the owed
+/// result refuses it.
 #[test]
 fn no_writer_runs_for_a_signed_zone() {
     use crate::command::signing::guard::tests::{serve_signed, sign_live};
@@ -414,10 +415,11 @@ fn no_writer_runs_for_a_signed_zone() {
             let wrote = write(&owing, writer);
             if writer != "prune" {
                 let words = wrote.expect_err(&what);
-                assert!(
-                    words.contains("cannot change a signed zone"),
-                    "{what}: {words}"
-                );
+                let says = match (case, writer) {
+                    ("a policy", "thaw") => "owes the result of the change of records",
+                    _ => "cannot change a signed zone",
+                };
+                assert!(words.contains(says), "{what}: {words}");
             }
             assert_eq!(LEDGER_CALLS.with(std::cell::Cell::get), 0, "{what}");
             assert!(owing.owed(), "{what}");
@@ -434,7 +436,8 @@ fn no_writer_runs_for_a_signed_zone() {
 }
 
 /// The same holds where the zone owes nothing, so the refusal does not come from an owed result:
-/// each writer names the signing, and the journal and the revision stay.
+/// each writer names the signing, and the journal and the revision stay. A thaw finds that the zone is
+/// not frozen.
 #[test]
 fn no_writer_runs_for_a_signed_zone_that_owes_nothing() {
     use crate::command::signing::guard::tests::sign_live;
@@ -447,7 +450,9 @@ fn no_writer_runs_for_a_signed_zone_that_owes_nothing() {
         let journal = std::fs::read(&file).unwrap();
         let revision = owing.manager.generations.current().unwrap();
         let wrote = write(&owing, writer);
-        if writer != "prune" {
+        if writer == "thaw" {
+            assert_eq!(wrote, Ok(()), "{writer}");
+        } else if writer != "prune" {
             let words = wrote.expect_err(writer);
             assert!(
                 words.contains("cannot change a signed zone"),

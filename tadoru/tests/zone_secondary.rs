@@ -422,12 +422,13 @@ fn soa_from(listen: &str) -> Message<'static> {
         .into_owned()
 }
 
-/// The read of `copy-test` once its copy loads, within 20 seconds.
+/// The read of `copy-test` once its copy loads, within 20 seconds. A read takes the zones first and the
+/// report of the task after them, so one that meets the load can say `fresh` with no copy yet.
 fn loaded(runtime: &Path) -> serde_json::Value {
     let end = Instant::now() + Duration::from_secs(20);
     loop {
         let read = reported(runtime);
-        if read["secondary"]["state"] == "fresh" {
+        if read["secondary"]["state"] == "fresh" && !read["secondary"]["copy"].is_null() {
             return read;
         }
         assert!(Instant::now() < end, "no copy loaded: {read}");
