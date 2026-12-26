@@ -64,6 +64,7 @@ pub(super) fn stated_in(
         on,
         stated: state::Stated::NotFrozen,
         actor: "uid:1000",
+        by: &tadoru_core::Acting::server(),
         now: UnixSeconds::new(NOW + 70),
     };
     match settle {

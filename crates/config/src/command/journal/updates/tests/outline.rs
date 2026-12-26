@@ -207,6 +207,7 @@ fn measure_a_start_and_an_update() {
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(300),
             ));

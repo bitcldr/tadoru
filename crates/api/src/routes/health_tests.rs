@@ -898,6 +898,7 @@ async fn health_names_a_zone_that_the_start_stopped() {
             user: "admin".into(),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::Batch(vec![
             file("zone.toml", "name = \"lab.test\"\nkind = \"primary\"\n"),

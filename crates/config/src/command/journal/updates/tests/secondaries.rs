@@ -593,6 +593,7 @@ fn the_judge_alone_refuses_a_primary_with_no_policy_turned_into_a_secondary() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(220),
     ));

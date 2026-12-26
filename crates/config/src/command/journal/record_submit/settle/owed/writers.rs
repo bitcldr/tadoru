@@ -178,7 +178,11 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
         }
         "checkpoint" => match manager.zones().checkpoint(
             id,
-            (by_hand(), tadoru_core::rights::Authority::Socket),
+            (
+                by_hand(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(130),
         ) {
             Ok(crate::command::zone_files::checkpoint::Checkpointed::Made(_)) => Ok(()),
@@ -188,7 +192,11 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
         "freeze" => match manager.zones().freeze(
             id,
             tadoru_core::CommandId::new("f7").unwrap(),
-            (by_hand(), tadoru_core::rights::Authority::Socket),
+            (
+                by_hand(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(130),
         ) {
             Ok(crate::command::zone_files::freeze::Freeze::Made(_)) => Ok(()),
@@ -201,7 +209,11 @@ fn write(owing: &Owing, writer: &str) -> Result<(), String> {
             .thaw(
                 id,
                 tadoru_core::CommandId::new("t7").unwrap(),
-                (by_hand(), tadoru_core::rights::Authority::Socket),
+                (
+                    by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(130),
                 crate::command::zone_files::thaw::ThawSerial::AsWritten,
             )
@@ -303,7 +315,7 @@ fn a_refused_change_of_records_settles_nothing() {
             &crate::command::journal::record_change::IdempotencyKey::new("late").unwrap(),
             adds(1),
             None,
-            (String::from("op"), word),
+            (String::from("op"), word, tadoru_core::Acting::server()),
             QuotaScope::Shared,
         )
         .unwrap()
@@ -568,6 +580,7 @@ fn the_checkpoint_with_the_server_stopped_settles_nothing() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(130),
         )
@@ -623,6 +636,7 @@ fn a_freeze_tries_again_at_its_second_lock() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(200),
         );
@@ -704,7 +718,11 @@ fn a_stop_at_the_try_is_answered_as_a_stop() {
                 .checkpoint_keyed(
                     &example(),
                     id("cp-9"),
-                    (by_hand(), tadoru_core::rights::Authority::Socket),
+                    (
+                        by_hand(),
+                        tadoru_core::rights::Authority::Socket,
+                        tadoru_core::Acting::server(),
+                    ),
                     UnixSeconds::new(130),
                 )
                 .map(drop)
@@ -716,7 +734,11 @@ fn a_stop_at_the_try_is_answered_as_a_stop() {
                 .freeze_keyed(
                     &example(),
                     id("f-9"),
-                    (by_hand(), tadoru_core::rights::Authority::Socket),
+                    (
+                        by_hand(),
+                        tadoru_core::rights::Authority::Socket,
+                        tadoru_core::Acting::server(),
+                    ),
                     UnixSeconds::new(130),
                 )
                 .map(drop)
@@ -728,7 +750,11 @@ fn a_stop_at_the_try_is_answered_as_a_stop() {
                 .thaw_keyed(
                     &example(),
                     id("t-9"),
-                    (by_hand(), tadoru_core::rights::Authority::Socket),
+                    (
+                        by_hand(),
+                        tadoru_core::rights::Authority::Socket,
+                        tadoru_core::Acting::server(),
+                    ),
                     UnixSeconds::new(130),
                     crate::command::zone_files::thaw::ThawSerial::AsWritten,
                 )
@@ -1148,6 +1174,7 @@ fn a_checkpoint_with_the_server_stopped_tries_nothing_once_a_server_runs() {
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(130),
             )

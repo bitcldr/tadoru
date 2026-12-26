@@ -5,7 +5,6 @@
 
 use std::time::Instant;
 
-use tadoru_core::ChangeOrigin;
 use tadoru_core::acme::AcmeOutcome;
 use tadoru_core::rights::{Authority, Level, Rights, Section};
 use zone_store::secondary_copies::Checked;
@@ -108,8 +107,8 @@ fn world() -> World {
 }
 
 /// The origin and the word of a person on the socket.
-fn on_the_socket() -> (ChangeOrigin, Authority) {
-    (by_hand(), Authority::Socket)
+fn on_the_socket() -> crate::command::By {
+    (by_hand(), Authority::Socket, tadoru_core::Acting::server())
 }
 
 impl World {
@@ -356,7 +355,7 @@ fn the_staged_row_of_the_open_change_refuses_nothing() {
                 proved,
                 read,
             };
-            (by_hand(), word)
+            (by_hand(), word, tadoru_core::Acting::server())
         };
         let hidden = |refused: Option<CommandError>| {
             let right = matches!(refused, Some(CommandError::NotAllowed { .. }));

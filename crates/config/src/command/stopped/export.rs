@@ -302,7 +302,11 @@ mod tests {
             .freeze(
                 &ours(),
                 crate::command::tests::id("freeze-1"),
-                (origin, tadoru_core::rights::Authority::Socket),
+                (
+                    origin,
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(300),
             )
             .unwrap()
@@ -473,7 +477,13 @@ mod tests {
                 user: "operator".into(),
             };
             store
-                .record(&id, &origin, "left staged", UnixSeconds::new(300))
+                .record(
+                    &id,
+                    &origin,
+                    &tadoru_core::Acting::server(),
+                    "left staged",
+                    UnixSeconds::new(300),
+                )
                 .unwrap();
             store.stage(&id, b"a generation").unwrap();
         }

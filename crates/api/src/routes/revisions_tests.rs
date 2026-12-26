@@ -117,6 +117,7 @@ async fn the_history_keeps_its_revisions_under_changes_of_records() {
             .record_without_revision(
                 &id,
                 &api,
+                &tadoru_core::Acting::server(),
                 "add a record",
                 &["example-test"],
                 UnixSeconds::new(i64::MAX / 2 + at),
@@ -162,7 +163,13 @@ async fn the_pages_cover_the_history_once() {
     let record = |name: String| {
         let id = tadoru_core::CommandId::new(name).unwrap();
         ledger
-            .record(&id, &api, "a change", UnixSeconds::new(100))
+            .record(
+                &id,
+                &api,
+                &tadoru_core::Acting::server(),
+                "a change",
+                UnixSeconds::new(100),
+            )
             .unwrap();
         id
     };
@@ -300,7 +307,13 @@ async fn running_is_the_live_revision_and_not_the_newest_activated_row() {
         user: "admin".into(),
     };
     ledger
-        .record(&id, &api, "a change", UnixSeconds::new(100))
+        .record(
+            &id,
+            &api,
+            &tadoru_core::Acting::server(),
+            "a change",
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let activated = tadoru_core::CommandState::Activated;
     ledger
@@ -569,7 +582,13 @@ async fn restorable_needs_a_record_and_a_row_that_did_not_fail() {
         user: "admin".into(),
     };
     ledger
-        .record(&bare, &api, "a change", UnixSeconds::new(300))
+        .record(
+            &bare,
+            &api,
+            &tadoru_core::Acting::server(),
+            "a change",
+            UnixSeconds::new(300),
+        )
         .unwrap();
     let rows = history_by_revision(&router).await;
     let newest = *rows.keys().next_back().unwrap();

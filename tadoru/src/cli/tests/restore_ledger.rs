@@ -214,11 +214,11 @@ fn archives_before_15_come_in_as_they_were() {
                 .contains("the test stops the publication here")
         );
         let installed = state::ControlStore::open_read_only(root)
-            .unwrap_or_else(|error| panic!("the ledger in place is at 26 ({version}): {error}"));
+            .unwrap_or_else(|error| panic!("the ledger in place is at 27 ({version}): {error}"));
         assert_eq!(stamps_in(&installed, "old"), [Some(stamp); 3], "{version}");
         drop(installed);
         restore(&roots, &archive, None, true, "0.1.0").unwrap();
-        assert_eq!(version_of(root), 26, "{version}");
+        assert_eq!(version_of(root), 27, "{version}");
         assert_eq!(stamps(root, "old"), [Some(stamp); 3], "{version}");
         let first = first_process(root, &["old"]);
         let expected = if stamp.is_some() { (0, 3) } else { (3, 0) };
@@ -380,7 +380,7 @@ fn an_archive_at_12_comes_in_and_the_ticks_take_its_old_rows_after_the_hold() {
     let root = &roots.state.path;
     let archive = archive_at(dir.path(), &roots, 12, None, AT_12);
     restore(&roots, &archive, None, true, "0.1.0").unwrap();
-    assert_eq!(version_of(root), 26);
+    assert_eq!(version_of(root), 27);
     let revisions = count(root, "revision IS NOT NULL");
     assert!(revisions > 1, "the adoption and the sweep with a revision");
     let prune = "revision IS NULL AND origin IN ('dynamic-update', 'acme', 'aging')";
@@ -533,4 +533,39 @@ fn a_ledger_here_that_does_not_read_gives_way_to_an_archive_with_sealed_accounts
         manager.generations().current().unwrap(),
         Some(Revision::new(2))
     );
+}
+
+/// An archive whose ledger is of the version before the facts of who gave a command: the restore
+/// brings it to this build, and each command of it keeps its row and has no fact. The control: the
+/// ledger that the archive replaces had them. Break: refuse such an archive, or fill the facts of an
+/// old row with a word.
+#[cfg(debug_assertions)]
+#[test]
+fn an_archive_of_a_ledger_with_no_facts_restores() {
+    let (dir, roots) = adopted();
+    let root = &roots.state.path;
+    let id = config::CommandId::new("aging:old").unwrap();
+    let adoption = |control: &state::ControlStore| {
+        let mut rows = control.audit(UnixSeconds::new(0), 50).unwrap();
+        rows.retain(|row| row.revision == Some(Revision::new(1)));
+        let row = rows.pop().expect("the command of the adoption");
+        (control.given(&row.id).unwrap().unwrap(), row)
+    };
+    let (before, row) = adoption(&state::ControlStore::open(root).unwrap());
+    assert!(before.how.is_some(), "the control: {before:?}");
+    let archive = archive_at(dir.path(), &roots, 26, None, "");
+    restore(&roots, &archive, None, true, "0.1.0").unwrap();
+    assert_eq!(version_of(root), 27);
+    let control = state::ControlStore::open(root).unwrap();
+    // By its id, because the list of the audit does not read the short rows that the archive holds.
+    let kept = control
+        .get(&row.id)
+        .unwrap()
+        .expect("the command came back");
+    assert_eq!(
+        control.given(&row.id).unwrap(),
+        Some(state::Given::default())
+    );
+    assert_eq!((kept.id, kept.origin), (row.id, row.origin));
+    assert_eq!(control.given(&id).unwrap(), Some(state::Given::default()));
 }

@@ -340,6 +340,7 @@ fn a_cut_and_a_remake_before_the_start_each_stop_the_zone_freeze_uncertain() {
         let journal_command = state::JournalCommand {
             id: &id,
             origin: &origin,
+            by: &tadoru_core::Acting::server(),
             summary: "zone journal command lab-test",
             now: UnixSeconds::new(NOW + 250),
         };
@@ -422,6 +423,7 @@ fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
         let journal_command = state::JournalCommand {
             id: &id,
             origin: &origin,
+            by: &tadoru_core::Acting::server(),
             summary: "zone journal command lab-test",
             now: UnixSeconds::new(NOW + 250),
         };
@@ -462,7 +464,7 @@ fn a_cut_and_a_remake_each_followed_by_a_statement_lead_to_one_move() {
             .make_statement(
                 statement,
                 &crate::command::tests::id("stated"),
-                "uid:1000",
+                ("uid:1000", &tadoru_core::Acting::server()),
                 UnixSeconds::new(NOW + 260),
             )
             .unwrap();
@@ -589,6 +591,7 @@ fn owing_example_cut(cut: bool) -> (tempfile::TempDir, ConfigManager, Arc<Live>,
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(NOW + 50),
             )
@@ -753,6 +756,7 @@ fn the_replays_of_a_woken_move_read_its_stop_as_their_own() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(NOW + 153),
         )

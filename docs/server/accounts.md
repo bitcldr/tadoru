@@ -474,7 +474,8 @@ Some copies stay, by design or because only a rewrite of the file clears them:
 - An archive keeps what the part `auth` held at the end of the backup's copy of it, as
   [Backup and restore](backup.md#what-is-in-the-archive-and-what-is-not) says.
 - The history of the accounts keeps each account name, the name of each actor, each display name
-  that a change recorded, and the identifier of each token. A removal does not erase them, so
+  that a change recorded, and the identifier of each token. It also keeps the address that each change
+  came from, and the public id of the session or token that made it. A removal does not erase them, so
   `GET /api/accounts/history` can still say who removed whom.
 - The blocks of the disk can keep old bytes after the file changes. That is outside the server.
 

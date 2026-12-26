@@ -222,6 +222,7 @@ fn a_cut_whose_place_turns_after_its_decision_is_refused_at_its_make() {
         let command = state::JournalCommand {
             id: &id,
             origin: &origin,
+            by: &tadoru_core::Acting::server(),
             summary: "zone journal cut example-test",
             now: UnixSeconds::new(500),
         };
@@ -243,6 +244,7 @@ fn a_cut_whose_place_turns_after_its_decision_is_refused_at_its_make() {
             let command = state::JournalCommand {
                 id: &id,
                 origin: &origin,
+                by: &tadoru_core::Acting::server(),
                 summary: "zone journal cut example-test",
                 now: UnixSeconds::new(500),
             };

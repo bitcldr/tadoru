@@ -47,6 +47,7 @@ fn command(name: &str, payload: config::Payload) -> config::Command {
         id: config::CommandId::new(name).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload,
     }

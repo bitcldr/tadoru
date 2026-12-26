@@ -793,6 +793,7 @@ fn the_preflight_takes_dns01_and_keeps_its_refusals() {
             id: config::CommandId::new(case).unwrap(),
             origin: config::ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: config::Payload::Batch(vec![
                 file("zones/example-test/zone.toml", zone),
@@ -853,6 +854,7 @@ fn the_stop_lets_a_held_change_land_and_refuses_the_next() {
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::ReplaceFile {
             path: PathBuf::from("server.toml"),
@@ -3508,6 +3510,7 @@ fn a_save_runs_the_check_half_once_and_binds_after_it() {
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::ReplaceFile {
             path: std::path::PathBuf::from("node.toml"),
@@ -3576,6 +3579,7 @@ fn a_dry_run_checks_what_a_save_checks_and_binds_nothing() {
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::ReplaceFile {
             path: std::path::PathBuf::from("node.toml"),
@@ -3695,6 +3699,7 @@ fn the_recovery_writes_off_a_staged_revision_whose_certificate_does_not_read() {
             .record(
                 &id,
                 &config::ChangeOrigin::Filesystem,
+                &tadoru_core::Acting::server(),
                 "node.toml",
                 UnixSeconds::new(200),
             )

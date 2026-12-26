@@ -7,7 +7,7 @@ use axum::http::Request;
 use super::*;
 
 /// Trust the TCP peer of the test router, `192.0.2.9`, as a proxy of `api_trust`.
-fn trust_the_test_peer(manager: &config::ConfigManager) {
+pub(super) fn trust_the_test_peer(manager: &config::ConfigManager) {
     let path = manager.roots().config.path.join("node.toml");
     let text = std::fs::read_to_string(&path).unwrap_or_default();
     manager
@@ -16,6 +16,7 @@ fn trust_the_test_peer(manager: &config::ConfigManager) {
                 id: config::CommandId::new("trust-the-peer").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: PathBuf::from("node.toml"),
@@ -128,6 +129,7 @@ fn trust_list(manager: &config::ConfigManager, id: &str, list: &str) {
                 id: config::CommandId::new(id).unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: PathBuf::from("node.toml"),

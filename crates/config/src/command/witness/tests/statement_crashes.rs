@@ -179,6 +179,7 @@ fn a_statement_with_no_frame_leaves_no_row_that_makes_a_gone_journal_lost() {
                         &tadoru_core::ChangeOrigin::Api {
                             user: String::from("uid:1000"),
                         },
+                        &tadoru_core::Acting::server(),
                         "zone journal settle-freeze example-test not-frozen",
                         &["example-test"],
                         UnixSeconds::new(NOW + 80),

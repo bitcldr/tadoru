@@ -533,6 +533,7 @@ pub(super) fn orphan_or_waiting(kind: Kind, at: ArchiveAt) -> (tempfile::TempDir
                 id: config::CommandId::new("home-arpa-add-zone").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
 authority: tadoru_core::rights::Authority::Server,
+acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     file(
@@ -720,6 +721,7 @@ fn an_update_of(id: &str, label: u8) -> config::Command {
             zone: "home-arpa".into(),
         },
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::ZoneUpdate {
             zone: zone::ZoneId::new("home-arpa").unwrap(),
@@ -756,6 +758,7 @@ fn a_change(roots: &Roots, id: &str) {
                 id: config::CommandId::new(id).unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::CreateFile {
                     path: PathBuf::from(format!("{id}.md")),
@@ -1021,6 +1024,7 @@ fn a_thaw_after_marks_out_of_order_still_says_to_start_first() {
                 id: config::CommandId::new("home-arpa-add-zone").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
 authority: tadoru_core::rights::Authority::Server,
+acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     file(

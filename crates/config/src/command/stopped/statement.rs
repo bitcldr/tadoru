@@ -15,7 +15,7 @@ use std::sync::Arc;
 use dns_proto::Serial;
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
-use tadoru_core::{CommandId, CommandState};
+use tadoru_core::{Acting, CommandId, CommandState};
 
 use super::hooks;
 use super::remake::{JournalCommandError, Prepared, Work, hex};
@@ -756,7 +756,7 @@ pub(in crate::command) use hooks::stop_next_statement;
 
 impl StoppedHandle<'_> {
     /// Make the statement that [`StoppedHandle::decide_statement`] decided, as `command` by
-    /// `actor` at `now`.
+    /// `actor` at `now`, who is `by` in the audit.
     ///
     /// A statement that appends records its command at `received` with the statement, appends one
     /// freeze frame with the digest of the id of `command` and syncs it, then settles the command
@@ -772,7 +772,7 @@ impl StoppedHandle<'_> {
         self,
         statement: Statement,
         command: &CommandId,
-        actor: &str,
+        (actor, by): (&str, &Acting),
         now: UnixSeconds,
     ) -> Result<StatementMade, JournalCommandError> {
         let id = statement.zone.clone();
@@ -784,6 +784,7 @@ impl StoppedHandle<'_> {
             on: statement.on,
             stated: statement.stated,
             actor,
+            by,
             now,
         };
         let not_recorded = |error: state::StoreError| {

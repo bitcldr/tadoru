@@ -112,6 +112,7 @@ fn replacing(name: &str, path: &str, text: &str) -> crate::Command {
             user: String::from("operator"),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: crate::command::Payload::ReplaceFile {
             path: PathBuf::from(path),

@@ -24,6 +24,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use super::By;
 use dns_proto::Name;
 use settings::zones::{META, Part, Placement, placement_of};
 use state::Recorded;
@@ -135,7 +136,7 @@ fn everything() -> impl Iterator<Item = Touched> {
 /// and not that a block list lies in it.
 pub fn ask_in(
     snapshot: &settings::Snapshot,
-    (origin, authority): &(ChangeOrigin, Authority),
+    (origin, authority, _): &By,
     id: &ZoneId,
 ) -> Result<(), CommandError> {
     fitting(origin, authority, false)?;
@@ -618,18 +619,14 @@ impl ConfigManager {
     /// records, a freeze, a thaw, a checkpoint. The apex is the one that the published revision gives
     /// the id at this moment ([`ask_in`]). A manager that published nothing, as with the server stopped,
     /// reads the record of the running revision.
-    pub(in crate::command) fn ask_zone(
-        &self,
-        by: &(ChangeOrigin, Authority),
-        id: &ZoneId,
-    ) -> Result<(), CommandError> {
+    pub(in crate::command) fn ask_zone(&self, by: &By, id: &ZoneId) -> Result<(), CommandError> {
         let published = self.live.as_ref().map(|live| live.snapshot());
         if let Some(published) = published
             .filter(|published| published.revision != settings::live::Live::NOTHING_PUBLISHED)
         {
             return ask_in(&published, by, id);
         }
-        let (origin, authority) = by;
+        let (origin, authority, _) = by;
         fitting(origin, authority, false)?;
         if !matches!(authority, Authority::Account { .. }) {
             return Ok(());
@@ -651,7 +648,7 @@ impl ConfigManager {
     /// one revision, it takes the right on every zone and on the lists.
     pub(in crate::command) fn ask_zone_held(
         &self,
-        by: &(ChangeOrigin, Authority),
+        by: &By,
         id: &ZoneId,
     ) -> Result<(), CommandError> {
         self.ask_zone(by, id)?;
@@ -679,7 +676,7 @@ impl ConfigManager {
     /// not say, it takes the right on the section.
     pub(in crate::command) fn ask_record_row(
         &self,
-        by: &(ChangeOrigin, Authority),
+        by: &By,
         row: &state::RecordChange,
     ) -> Result<(), CommandError> {
         let section = Touched::Section(Section::Zones, Level::Modify);
@@ -867,7 +864,7 @@ impl ZonesHandle<'_> {
         self,
         id: &CommandId,
         zone: &ZoneId,
-        by: &(ChangeOrigin, Authority),
+        by: &By,
     ) -> Result<Option<Recorded>, CommandError> {
         self.manager.ask_zone(by, zone)?;
         let row = self.manager.command_of(id)?;

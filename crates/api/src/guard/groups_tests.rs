@@ -2,7 +2,7 @@
 
 use axum::http::{Method, StatusCode};
 use serde_json::{Value, json};
-use state::{Actor, Grants};
+use state::Grants;
 use tadoru_core::rights::{Level, Section};
 use tadoru_core::{Role, UnixSeconds};
 
@@ -31,6 +31,7 @@ fn served() -> Served {
             user: String::from("op"),
         },
         authority: config::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::Batch(vec![
             file("zone.toml", "name = \"static.test\"\nkind = \"primary\"\n"),
@@ -639,7 +640,7 @@ async fn a_login_gives_the_rights_of_the_account() {
     );
     let password = "a long enough passphrase";
     let hash = tadoru_core::hash_password(&tadoru_core::Secret::new(password)).unwrap();
-    let by = Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let now = UnixSeconds::new(200);
     served
         .state
@@ -752,7 +753,7 @@ async fn a_group_that_does_not_read_can_go() {
 async fn the_bounds_on_groups_answer_a_conflict() {
     let served = served();
     let (_, ada) = token_of(&served.state, Role::Limited, &Grants::default());
-    let by = Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let now = UnixSeconds::new(1);
     let mut ids = Vec::new();
     for n in 0..state::MAX_GROUPS {

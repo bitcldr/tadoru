@@ -397,6 +397,7 @@ fn a_finished_move_of_the_witness_is_audited_and_then_pruned() {
             .record_without_revision(
                 &id,
                 &origin,
+                crate::control::tests::tester(),
                 "move the serial",
                 &["a-test"],
                 UnixSeconds::new(1),
@@ -508,6 +509,7 @@ fn the_prune_keeps_a_statement_of_a_freeze_state() {
             on: crate::control::StatedOn::Read,
             stated: crate::control::Stated::NotFrozen,
             actor: "uid:1000",
+            by: crate::control::tests::tester(),
             now: UnixSeconds::new(1),
         })
         .unwrap();

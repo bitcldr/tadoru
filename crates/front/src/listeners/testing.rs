@@ -155,7 +155,7 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
     let auth = state::state_file::open_at_start(&roots.state.path, &mut |_| {})
         .and_then(|mut opened| Ok(opened.auth()?))
         .unwrap();
-    let by = state::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let account = auth
         .create_account(
             "tester",
@@ -177,7 +177,12 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
         expires_at: None,
         spent_at: None,
     };
-    auth.put_token(&token, None, UnixSeconds::new(100)).unwrap();
+    auth.put_token(
+        &token,
+        &tadoru_core::Acting::cli("test", "test"),
+        UnixSeconds::new(100),
+    )
+    .unwrap();
     let state = api::ApiState {
         config: manager,
         live,

@@ -212,6 +212,7 @@ fn a_rollback_and_a_restore_list_a_zone_whose_journal_is_lost() {
                 .record_without_revision(
                     &id("u9"),
                     &origin(),
+                    &tadoru_core::Acting::server(),
                     "update",
                     &["example-test"],
                     UnixSeconds::new(290),
@@ -947,6 +948,7 @@ fn a_listed_zone_with_its_last_journal_missing_keeps_its_update() {
             .record_without_revision(
                 &id("u9"),
                 &origin(),
+                &tadoru_core::Acting::server(),
                 "update",
                 &["example-test"],
                 UnixSeconds::new(300),
@@ -981,6 +983,7 @@ fn a_lost_pointer_in_a_store_that_cannot_be_listed_keeps_the_update_received() {
         .record_without_revision(
             &id("u2"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(150),
@@ -1168,6 +1171,7 @@ fn a_zone_stopped_for_a_journal_that_differs_refuses_each_change_of_it() {
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(540),
             )

@@ -885,6 +885,7 @@ fn a_file_that_the_api_adds_with_no_record_is_no_deletion() {
             user: "test".into(),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::CreateFile {
             path: PathBuf::from("notes/new.md"),
@@ -916,6 +917,7 @@ fn a_pass_still_finishes_what_the_server_did_not_write_back() {
             user: "test".into(),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("node.toml"),
@@ -1003,6 +1005,7 @@ pub(super) fn api_blocking(manager: &ConfigManager, text: &str) {
             user: "test".into(),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("blocking.toml"),

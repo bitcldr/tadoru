@@ -79,6 +79,7 @@ fn served() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
                     user: String::from("operator"),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: batch,
             },

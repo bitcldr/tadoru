@@ -185,6 +185,7 @@ mod tests {
             revision: Revision::new(4),
             zone: "a-test",
             user: "operator",
+            by: crate::control::tests::tester(),
             summary: "zone records",
             counts_shared_quotas: true,
             kind: crate::RecordKind::Change,

@@ -94,6 +94,9 @@ pub struct Caller {
     pub read: std::time::Instant,
     /// How they proved it, which decides whether a forgery token is needed.
     pub how: How,
+    /// Who they are for the audit: the account or the peer of the socket, the credential that proved
+    /// them, by its public identifier, and the address of the client. Nothing decides by it.
+    pub acting: tadoru_core::Acting,
 }
 
 /// What proved the caller.
@@ -119,6 +122,7 @@ impl Caller {
             rights: Rights::of_role(Role::Operator),
             read: std::time::Instant::now(),
             how: How::Local,
+            acting: tadoru_core::Acting::socket(local.actor()),
         }
     }
 
@@ -448,12 +452,12 @@ impl Caller {
     }
 
     /// Who asks and on whose word, for a change that makes its own command.
-    pub(crate) fn by(&self) -> (config::ChangeOrigin, config::Authority) {
+    pub(crate) fn by(&self) -> config::By {
         // By name. The audit trail says which identity made a change.
         let origin = config::ChangeOrigin::Api {
             user: self.name.clone(),
         };
-        (origin, self.authority())
+        (origin, self.authority(), self.acting.clone())
     }
 
     /// The command `id` of this caller.
@@ -463,11 +467,12 @@ impl Caller {
         revision: Option<config::Against>,
         payload: config::Payload,
     ) -> config::Command {
-        let (origin, authority) = self.by();
+        let (origin, authority, acting) = self.by();
         config::Command {
             id,
             origin,
             authority,
+            acting,
             revision,
             payload,
         }
@@ -950,7 +955,11 @@ pub(crate) async fn prove(
     // read of the store. The guard refuses them before this on every route.
     let session = cookie(cookie_name_of(address), headers)?;
     let proof = if let Some(presented) = bearer(headers) {
-        Proof::Token(token_of(state, &presented, address, &now).await?)
+        let account = token_of(state, &presented, address, &now).await?;
+        Proof::Token {
+            account,
+            id: presented.id,
+        }
     } else if let Some(presented) = session {
         Proof::Session(session_of(state, &presented, headers, address, &now, changes).await?)
     } else {
@@ -969,7 +978,7 @@ pub(crate) async fn prove(
     {
         return Err(no_session());
     }
-    answered(proof, account, before)
+    answered(proof, account, before, address)
 }
 
 /// The answer where the account or what gives it a right does not read. It has no word of the store,
@@ -1050,6 +1059,7 @@ fn answered(
     proof: Proof,
     account: Option<state::AccountRights>,
     read: std::time::Instant,
+    client: Option<std::net::IpAddr>,
 ) -> Result<(Caller, Option<state::Session>), Problem> {
     // One read. The name, the role, the groups and the rights are of one moment, so this cannot see
     // the old role with the new groups. The earlier design read the role from the published
@@ -1063,9 +1073,19 @@ fn answered(
             "that credential names an account this server does not have",
         ));
     };
-    let (how, session) = match proof {
-        Proof::Token(_) => (How::Token, None),
-        Proof::Session(session) => (How::Session, Some(session)),
+    // From the proof that won and never from the door: a token on the socket is a token.
+    let (who, name) = (&account.account.id, &account.account.name);
+    let (how, acting, session) = match proof {
+        Proof::Token { id, .. } => (
+            How::Token,
+            tadoru_core::Acting::token(who, name, id, client),
+            None,
+        ),
+        Proof::Session(session) => (
+            How::Session,
+            tadoru_core::Acting::session(who, name, &session.id, client),
+            Some(session),
+        ),
     };
     Ok((
         Caller {
@@ -1075,14 +1095,16 @@ fn answered(
             name: account.account.name,
             role: account.account.role,
             how,
+            acting,
         },
         session,
     ))
 }
 
-/// What a credential proved: the account of a bearer token, or the row of a session.
+/// What a credential proved: the account of a bearer token with the public identifier of the token,
+/// or the row of a session.
 enum Proof {
-    Token(String),
+    Token { account: String, id: String },
     Session(state::Session),
 }
 
@@ -1090,7 +1112,7 @@ impl Proof {
     /// The identifier of the account the credential acts as.
     fn account(&self) -> &str {
         match self {
-            Self::Token(account) => account,
+            Self::Token { account, .. } => account,
             Self::Session(session) => &session.account,
         }
     }
@@ -2349,6 +2371,7 @@ mod tests {
                 role: Role::Limited,
                 rights: Rights::default(),
                 how: How::Token,
+                acting: tadoru_core::Acting::server(),
             };
             refusals.say(&caller, "the right `view` on `zones`", None);
         }

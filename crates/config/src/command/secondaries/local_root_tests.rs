@@ -23,6 +23,7 @@ fn write(
         id: id(name),
         origin: ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::CreateFile {
             path,
@@ -152,6 +153,7 @@ fn a_rollback_to_a_revision_with_a_local_root_lands() {
         id: id("delete-root"),
         origin: ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::DeleteFile {
             path: std::path::PathBuf::from("zones/root/zone.toml"),
@@ -166,6 +168,7 @@ fn a_rollback_to_a_revision_with_a_local_root_lands() {
         id: id("back"),
         origin: ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::Rollback { to: with_root },
     };
@@ -213,6 +216,7 @@ fn a_change_of_the_settings_of_a_local_root_lands() {
             id: id(name),
             origin: ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: Payload::Set {
                 path: std::path::PathBuf::from("zones/root/zone.toml"),
@@ -253,6 +257,7 @@ fn a_local_root_over_a_journal_takes_no_change_of_kind() {
             id: id(name),
             origin: ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload,
         };
@@ -341,7 +346,11 @@ fn a_checkpoint_of_a_local_root_is_refused_before_the_journal() {
             .checkpoint_keyed(
                 &zone,
                 id("cp-key"),
-                (origin.clone(), tadoru_core::rights::Authority::Socket),
+                (
+                    origin.clone(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(at),
             )
             .map(|done| done.checkpointed);
@@ -359,6 +368,7 @@ fn a_checkpoint_of_a_local_root_is_refused_before_the_journal() {
             id: id(name),
             origin: ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload,
         };
@@ -401,7 +411,11 @@ fn a_checkpoint_of_a_local_root_is_refused_before_the_journal() {
     );
     let answer = manager.zones().checkpoint(
         &zone,
-        (origin.clone(), tadoru_core::rights::Authority::Socket),
+        (
+            origin.clone(),
+            tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
+        ),
         UnixSeconds::new(140),
     );
     assert_eq!(
@@ -452,6 +466,7 @@ fn a_journal_that_does_not_read_holds_no_file_of_a_local_root() {
             id: id(name),
             origin: ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload,
         };

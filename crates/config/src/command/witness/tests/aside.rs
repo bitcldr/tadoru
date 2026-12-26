@@ -155,6 +155,7 @@ fn the_steps_bring_a_zone_back_with_no_restore() {
         let command = state::JournalCommand {
             id: &id,
             origin: &origin,
+            by: &tadoru_core::Acting::server(),
             summary: "zone journal remake lab-test",
             now: UnixSeconds::new(NOW + 150),
         };
@@ -176,7 +177,12 @@ fn the_steps_bring_a_zone_back_with_no_restore() {
         let settle = crate::command::tests::id("settle-lab");
         manager
             .stopped()
-            .make_statement(statement, &settle, "uid:1000", now)
+            .make_statement(
+                statement,
+                &settle,
+                ("uid:1000", &tadoru_core::Acting::server()),
+                now,
+            )
             .unwrap();
         drop(manager);
 

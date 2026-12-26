@@ -186,6 +186,7 @@ fn staged(dir: &Path, text: &str) {
         id: config::CommandId::new("staged").expect("an id"),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::ReplaceFile {
             path: Path::new("zones/corp/zone.toml").to_path_buf(),

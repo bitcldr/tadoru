@@ -167,6 +167,7 @@ fn pending_of_another_writer(
         role: Role::Operator,
         rights: tadoru_core::rights::Rights::of_role(Role::Operator),
         how: crate::auth::How::Local,
+        acting: tadoru_core::Acting::server(),
     };
     let zone = zone::ZoneId::new("static-zone").unwrap();
     let headers = local("k1", body).headers().clone();
@@ -180,6 +181,7 @@ fn pending_of_another_writer(
         revision,
         zone: "static-zone",
         user: "uid:998",
+        by: &tadoru_core::Acting::server(),
         counts_shared_quotas: false,
         kind: state::RecordKind::Change,
         summary: "another writer",
@@ -285,6 +287,7 @@ async fn a_change_past_its_deadline_writes_nothing_and_its_key_lands_after() {
         id: config::CommandId::new("zone").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: zone,
     };
@@ -303,6 +306,7 @@ async fn a_change_past_its_deadline_writes_nothing_and_its_key_lands_after() {
                 id: config::CommandId::new("note").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: note,
             };

@@ -19,6 +19,7 @@ fn after_the_thaw_the_files_of_the_zone_take_changes_again() {
                     user: "test".into(),
                 },
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(300),
             crate::ThawSerial::AsWritten,
@@ -55,6 +56,7 @@ fn a_new_zone_with_the_apex_of_a_frozen_zone_waits_for_that_zone() {
                     user: "test".into(),
                 },
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(260),
         )

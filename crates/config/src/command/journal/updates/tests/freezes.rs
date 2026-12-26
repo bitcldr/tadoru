@@ -21,6 +21,7 @@ fn a_freeze_of_a_zone_whose_journal_differs_stops_it() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(250),
         )
@@ -313,7 +314,10 @@ fn a_triggered_checkpoint_of_a_frozen_zone_is_refused() {
             &example_test(),
             400,
             current.map(Revision::value),
-            crate::command::zone_files::checkpoint::Asked::Trigger,
+            (
+                crate::command::zone_files::checkpoint::Asked::Trigger,
+                tadoru_core::Acting::server(),
+            ),
         )
         .expect_err("a trigger takes no frozen zone");
     assert!(error.to_string().contains("frozen"), "{error}");
@@ -702,7 +706,11 @@ fn a_command_that_changes_a_file_of_a_frozen_zone_is_refused() {
         .freeze(
             &id,
             crate::command::tests::id("freeze-static"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(320),
         )
         .unwrap();
@@ -779,7 +787,11 @@ fn a_change_of_a_frozen_zone_is_a_conflict_and_other_refusals_stay_invalid() {
         .freeze(
             &id,
             crate::command::tests::id("freeze-static"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(320),
         )
         .unwrap();
@@ -837,7 +849,11 @@ fn an_unset_of_a_frozen_zone_meets_the_freeze_as_a_set_does() {
         .freeze(
             &id,
             crate::command::tests::id("freeze"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(320),
         )
         .unwrap();
@@ -917,7 +933,11 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
         .freeze(
             &id,
             crate::command::tests::id("freeze-waits"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap();
@@ -936,7 +956,11 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
         .freeze(
             &id,
             crate::command::tests::id("freeze-again"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(310),
         )
         .unwrap();
@@ -957,7 +981,11 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
         .freeze(
             &id,
             crate::command::tests::id("freeze-stopped"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(320),
         )
         .expect_err("a stopped zone");
@@ -980,7 +1008,11 @@ fn a_freeze_waits_for_the_queue_of_its_zone() {
         .freeze(
             &id,
             crate::command::tests::id("freeze-bound"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap();
@@ -1011,7 +1043,11 @@ fn a_rollback_past_an_edit_of_a_frozen_zone_is_refused() {
         .freeze(
             &id,
             crate::command::tests::id("freeze-static"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(320),
         )
         .unwrap();
@@ -1100,7 +1136,11 @@ fn a_rollback_leaves_a_frozen_zone_frozen() {
         .freeze(
             &id,
             crate::command::tests::id("freeze-static"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(320),
         )
         .unwrap();
@@ -1185,7 +1225,11 @@ fn a_blind_rollback_is_refused_where_the_running_zones_do_not_list() {
         .freeze(
             &id,
             crate::command::tests::id("freeze-static"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(320),
         )
         .unwrap();
@@ -1226,7 +1270,11 @@ fn a_blind_rollback_passes_a_frozen_journal_of_no_zone_that_runs() {
         .freeze(
             &id,
             crate::command::tests::id("freeze-static"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(320),
         )
         .unwrap();
@@ -1270,12 +1318,17 @@ fn a_freeze_checkpoints_appends_and_publishes() {
         update_n(&manager, n, 200);
     }
     let serial = last_serial(&dir);
+    let alice = tadoru_core::Acting::session("a-1", "alice", "s-1", None);
     let crate::command::Freeze::Made(frozen) = manager
         .zones()
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                alice.clone(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap()
@@ -1290,6 +1343,15 @@ fn a_freeze_checkpoints_appends_and_publishes() {
             since: 300
         }
     );
+    // The freeze and the checkpoint that it made both name the person.
+    let rows = manager.audit(UnixSeconds::new(300), 10).unwrap();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    for row in rows {
+        let given = manager.control.given(&row.id).unwrap().unwrap();
+        assert_eq!(given.id.as_deref(), Some("a-1"), "{row:?}");
+        assert_eq!(given.name.as_deref(), Some("alice"), "{row:?}");
+        assert_eq!(given.credential.as_deref(), Some("s-1"), "{row:?}");
+    }
     let (marks, _) = running_record(&manager);
     let marks = marks
         .iter()
@@ -1326,7 +1388,11 @@ fn a_freeze_of_a_static_zone_makes_its_journal_and_a_second_answers_the_first() 
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap()
@@ -1349,7 +1415,11 @@ fn a_freeze_of_a_static_zone_makes_its_journal_and_a_second_answers_the_first() 
             .freeze(
                 &example_test(),
                 id("freeze-2"),
-                (operator(), tadoru_core::rights::Authority::Socket),
+                (
+                    operator(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server()
+                ),
                 UnixSeconds::new(310)
             )
             .unwrap(),
@@ -1375,7 +1445,11 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
                 .freeze(
                     zone,
                     id("freeze"),
-                    (operator(), tadoru_core::rights::Authority::Socket),
+                    (
+                        operator(),
+                        tadoru_core::rights::Authority::Socket,
+                        tadoru_core::Acting::server(),
+                    ),
                     UnixSeconds::new(300),
                 )
                 .expect_err("the freeze is refused");
@@ -1441,6 +1515,7 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
         .record(
             &id("staged"),
             &ChangeOrigin::Filesystem,
+            &tadoru_core::Acting::server(),
             "an edit",
             UnixSeconds::new(290),
         )
@@ -1452,6 +1527,7 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
         .record_without_revision(
             &id("waiting"),
             &operator(),
+            &tadoru_core::Acting::server(),
             "an update",
             &["example-test"],
             UnixSeconds::new(290),
@@ -1466,6 +1542,7 @@ fn a_freeze_of_a_zone_that_cannot_take_one_is_refused() {
         .record_without_revision(
             &id("old"),
             &operator(),
+            &tadoru_core::Acting::server(),
             "an update",
             &["other-test"],
             UnixSeconds::new(290),
@@ -1492,7 +1569,11 @@ fn a_freeze_under_a_live_snapshot_of_another_revision_is_refused() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .expect_err("two revisions");
@@ -1518,7 +1599,11 @@ fn a_freeze_of_a_zone_at_its_files_is_refused() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .expect_err("a zone at its files takes no freeze");
@@ -1551,7 +1636,11 @@ fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .expect_err("a zone at its files takes no freeze")
@@ -1598,7 +1687,11 @@ fn a_freeze_of_a_zone_whose_journal_is_missing_names_the_first_update() {
         manager.zones().freeze(
             &example_test(),
             id("freeze-2"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
+            ),
             UnixSeconds::new(320)
         ),
         Ok(crate::command::Freeze::Made(_))
@@ -1631,7 +1724,11 @@ fn a_standing_freeze_is_answered_only_as_the_start_reads_it() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .expect_err("the freeze is at another serial");
@@ -1643,7 +1740,11 @@ fn a_standing_freeze_is_answered_only_as_the_start_reads_it() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap();
@@ -1661,7 +1762,11 @@ fn a_standing_freeze_is_answered_only_as_the_start_reads_it() {
         .freeze(
             &example_test(),
             id("freeze-2"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(320),
         )
         .expect_err("a zone turned off");
@@ -1685,7 +1790,11 @@ fn a_standing_freeze_is_answered_only_as_the_start_reads_it() {
         .freeze(
             &example_test(),
             id("freeze-3"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(340),
         )
         .expect_err("a zone that is gone");
@@ -1705,7 +1814,8 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
                 &example_test(),
                 (
                     crate::command::tests::by_hand(),
-                    tadoru_core::rights::Authority::Socket
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server()
                 ),
                 UnixSeconds::new(250)
             )
@@ -1718,7 +1828,11 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap()
@@ -1738,6 +1852,7 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
         .record_without_revision(
             &id("freeze-1"),
             &operator(),
+            &tadoru_core::Acting::server(),
             "done",
             &["example-test"],
             UnixSeconds::new(290),
@@ -1757,7 +1872,11 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .expect_err("a repeated id");
@@ -1774,6 +1893,7 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
         .record_without_revision(
             &id("freeze-1"),
             &operator(),
+            &tadoru_core::Acting::server(),
             "done",
             &["example-test"],
             UnixSeconds::new(290),
@@ -1795,7 +1915,11 @@ fn a_freeze_after_its_checkpoint_appends_and_a_repeated_id_writes_nothing() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .expect_err("a repeated id");
@@ -1825,7 +1949,11 @@ fn a_freeze_whose_publish_panics_leaves_the_zone_unsettled() {
         manager.zones().freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
     }));
@@ -1864,7 +1992,11 @@ fn a_freeze_whose_row_the_ledger_does_not_finish_is_witnessed_by_its_place() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap()
@@ -1906,7 +2038,11 @@ fn a_lost_journal_of_a_frozen_zone_stops_it() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap();
@@ -1935,7 +2071,11 @@ fn a_frozen_zone_refuses_an_update_and_a_checkpoint_by_hand() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap();
@@ -1960,6 +2100,7 @@ fn a_frozen_zone_refuses_an_update_and_a_checkpoint_by_hand() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(400),
         )
@@ -2179,7 +2320,11 @@ fn a_rollback_over_a_frozen_zone_that_runs_is_refused_in_each_timing() {
             .freeze(
                 &static_test,
                 crate::command::tests::id("freeze-static"),
-                (operator(), tadoru_core::rights::Authority::Socket),
+                (
+                    operator(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(320),
             )
             .unwrap();

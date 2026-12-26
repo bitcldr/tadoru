@@ -49,6 +49,7 @@ fn write(
         id: id(name),
         origin: ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload,
     };
@@ -68,6 +69,7 @@ fn submit(
         id: id(name),
         origin: ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload,
     };
@@ -340,6 +342,7 @@ fn a_hand_edit_of_a_catalog_over_a_journal_is_refused() {
             id: id(name),
             origin: ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload,
         };
@@ -494,6 +497,7 @@ fn a_trace_under_a_running_catalog_refuses_no_other_edit() {
         id: crate::command::tests::id(name),
         origin: ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::CreateFile {
             path: std::path::PathBuf::from(format!("zones/{id}/zone.toml")),
@@ -563,6 +567,7 @@ fn a_generation_stops_a_catalog_over_a_place_that_does_not_read() {
         id: crate::command::tests::id("add-other"),
         origin: ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::CreateFile {
             path: std::path::PathBuf::from("zones/other/zone.toml"),

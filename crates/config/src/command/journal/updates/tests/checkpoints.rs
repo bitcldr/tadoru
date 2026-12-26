@@ -22,6 +22,7 @@ fn a_checkpoint_moves_the_base_to_the_head() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -46,7 +47,8 @@ fn a_checkpoint_moves_the_base_to_the_head() {
                 &example_test(),
                 (
                     crate::command::tests::by_hand(),
-                    tadoru_core::rights::Authority::Socket
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server()
                 ),
                 UnixSeconds::new(310)
             )
@@ -166,6 +168,7 @@ fn a_checkpoint_is_never_refused_by_the_room_of_the_set() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -204,6 +207,7 @@ fn a_checkpoint_keeps_its_layout_where_it_fits_and_writes_the_export_past_the_se
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(300),
         ));
@@ -250,6 +254,7 @@ fn a_checkpoint_of_a_zone_over_the_cap_writes_no_layout_past_it() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -273,7 +278,11 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
         .unwrap();
     let applied = made(manager.zones().checkpoint(
         &example_test(),
-        (by_hand(), tadoru_core::rights::Authority::Socket),
+        (
+            by_hand(),
+            tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
+        ),
         UnixSeconds::new(300),
     ));
     let row = manager.control.get(&applied.id).unwrap().unwrap();
@@ -301,7 +310,11 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
         .zones()
         .checkpoint(
             &example_test(),
-            (by_hand(), tadoru_core::rights::Authority::Socket),
+            (
+                by_hand(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(330),
         )
         .unwrap_err();
@@ -318,7 +331,11 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
     // The zone at its files, so the next checkpoint takes the fast path.
     made(manager.zones().checkpoint(
         &example_test(),
-        (by_hand(), tadoru_core::rights::Authority::Socket),
+        (
+            by_hand(),
+            tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
+        ),
         UnixSeconds::new(345),
     ));
     let revision = manager.generations.current().unwrap().unwrap();
@@ -333,7 +350,11 @@ fn a_checkpoint_by_hand_records_its_origin_and_refuses_what_a_start_settles_firs
         .zones()
         .checkpoint(
             &example_test(),
-            (by_hand(), tadoru_core::rights::Authority::Socket),
+            (
+                by_hand(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(350),
         )
         .unwrap_err()
@@ -364,6 +385,7 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(300),
         )
@@ -378,7 +400,11 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(310),
         )
         .unwrap();
@@ -389,6 +415,7 @@ fn a_checkpoint_by_hand_names_the_state_of_the_zone_in_its_way() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(320),
         )
@@ -411,6 +438,7 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(300),
             )
@@ -466,7 +494,8 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
             &example_test(),
             (
                 crate::command::tests::by_hand(),
-                tadoru_core::rights::Authority::Socket
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
             ),
             UnixSeconds::new(300)
         ),
@@ -490,6 +519,7 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
         id: id(name),
         origin: origin(),
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::Checkpoint {
             zone: example_test(),
@@ -532,7 +562,8 @@ fn a_checkpoint_is_refused_for_a_zone_it_cannot_bind() {
                 &example_test(),
                 (
                     crate::command::tests::by_hand(),
-                    tadoru_core::rights::Authority::Socket
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server()
                 ),
                 UnixSeconds::new(310)
             )
@@ -566,6 +597,7 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(300),
         )
@@ -580,6 +612,7 @@ fn a_checkpoint_that_failed_after_its_row_is_tried_again() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(310),
     ));
@@ -602,6 +635,7 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -617,6 +651,7 @@ fn a_checkpoint_after_a_rollback_binds_the_files_put_back() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(320),
     ));
@@ -688,6 +723,7 @@ fn a_checkpoint_finishes_a_journal_that_a_writer_left() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(300),
         ));
@@ -738,6 +774,7 @@ fn a_checkpoint_binds_a_listed_zone() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -767,6 +804,7 @@ fn stopped_checkpoint(
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(now),
     )
@@ -883,6 +921,7 @@ fn a_checkpoint_with_the_server_stopped_keeps_its_layout_once_the_revision_serve
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(300),
             ))
@@ -929,7 +968,11 @@ fn a_checkpoint_with_the_server_stopped_binds_a_listed_zone() {
         .freeze(
             &example_test(),
             id("freeze-listed"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(280),
         )
         .unwrap_err()
@@ -1022,6 +1065,7 @@ fn a_checkpoint_with_the_server_stopped_refuses_what_a_start_settles_first() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(300),
         )
@@ -1706,7 +1750,8 @@ fn a_checkpoint_at_the_head_takes_the_zone_served() {
             &example_test(),
             (
                 crate::command::tests::by_hand(),
-                tadoru_core::rights::Authority::Socket
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
             ),
             UnixSeconds::new(250)
         ),
@@ -1732,7 +1777,8 @@ fn a_checkpoint_under_a_head_of_an_earlier_revision_replays() {
             &example_test(),
             (
                 crate::command::tests::by_hand(),
-                tadoru_core::rights::Authority::Socket
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
             ),
             UnixSeconds::new(250)
         ),
@@ -1781,6 +1827,7 @@ fn a_head_whose_history_differs_is_not_taken() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(250),
         )
@@ -1815,7 +1862,8 @@ fn a_checkpoint_builds_its_files_once() {
             &example_test(),
             (
                 crate::command::tests::by_hand(),
-                tadoru_core::rights::Authority::Socket
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
             ),
             UnixSeconds::new(250)
         ),
@@ -1840,6 +1888,7 @@ fn a_checkpoint_that_panics_keeps_no_build() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(250),
         )
@@ -1884,7 +1933,8 @@ fn a_head_from_a_generation_or_a_start_is_taken() {
             &example_test(),
             (
                 crate::command::tests::by_hand(),
-                tadoru_core::rights::Authority::Socket
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
             ),
             UnixSeconds::new(250)
         ),
@@ -1905,7 +1955,8 @@ fn a_head_from_a_generation_or_a_start_is_taken() {
             &example_test(),
             (
                 crate::command::tests::by_hand(),
-                tadoru_core::rights::Authority::Socket
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
             ),
             UnixSeconds::new(250)
         ),
@@ -1932,7 +1983,8 @@ fn a_live_snapshot_of_another_revision_is_not_taken() {
             &example_test(),
             (
                 crate::command::tests::by_hand(),
-                tadoru_core::rights::Authority::Socket
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
             ),
             UnixSeconds::new(250)
         ),
@@ -2035,6 +2087,7 @@ fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -2058,6 +2111,7 @@ fn a_record_turned_off_in_the_journal_is_off_after_the_checkpoint() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(320),
     ));
@@ -2106,6 +2160,7 @@ fn a_hand_edit_in_the_quiet_minutes_is_refused() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(220),
         )
@@ -2548,7 +2603,8 @@ fn a_quiet_zone_runs_five_minutes_after_a_change_past_a_checkpoint_by_hand() {
             &example_test(),
             (
                 crate::command::tests::by_hand(),
-                tadoru_core::rights::Authority::Socket
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
             ),
             UnixSeconds::new(250)
         ),
@@ -2796,7 +2852,8 @@ fn a_remade_journal_past_a_real_checkpoint_is_lost_past_its_floor() {
             &example_test(),
             (
                 crate::command::tests::by_hand(),
-                tadoru_core::rights::Authority::Socket
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
             ),
             UnixSeconds::new(210)
         ),
@@ -2912,6 +2969,7 @@ fn measure_a_checkpoint() {
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(now),
             )

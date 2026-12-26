@@ -808,6 +808,7 @@ fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(NOW + 10),
         )
@@ -825,6 +826,7 @@ fn a_zone_whose_journal_holds_nothing_past_its_base_moves_in_its_text() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(NOW + 20),
             crate::command::ThawSerial::AsWritten,
@@ -1034,6 +1036,7 @@ fn a_thaw_that_would_need_a_move_is_refused() {
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(NOW + 10),
             )
@@ -1059,6 +1062,7 @@ fn a_thaw_that_would_need_a_move_is_refused() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(NOW + 20),
             crate::command::ThawSerial::AsWritten,
@@ -1617,6 +1621,7 @@ fn a_zone_served_frozen_before_is_not_checked_again() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(NOW + 10),
         )

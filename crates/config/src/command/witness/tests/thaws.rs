@@ -37,6 +37,7 @@ pub(super) fn freeze(manager: &ConfigManager, id: &str, now: i64) {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(now),
         )
@@ -56,6 +57,7 @@ pub(super) fn thaw(
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(now),
         match bump {
@@ -423,6 +425,7 @@ fn a_thaw_sent_around_the_command_is_refused_by_the_gate() {
                 id: command_id,
                 origin: crate::command::tests::by_hand(),
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::Thaw {
                     zone: id.clone(),
@@ -761,6 +764,7 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(NOW + 110),
         )
@@ -828,6 +832,7 @@ fn a_zone_that_waits_takes_no_checkpoint_until_its_move() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(NOW + 150),
         )

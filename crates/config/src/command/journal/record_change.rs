@@ -12,6 +12,7 @@
 //! against the apex of the zone, outside the lock. Its fingerprint is [`import_fingerprint`].
 
 use std::sync::Arc;
+use tadoru_core::Acting;
 use tadoru_core::rights::Authority;
 
 use sha2::Digest as _;
@@ -402,6 +403,8 @@ pub struct RecordSubmission {
     /// On whose word the records change. It is in no fingerprint and in no key, so a request again on a
     /// word with fewer rights is the same request, and is refused for the right.
     authority: Authority,
+    /// Who asks, for the audit. It is in no fingerprint and in no key either.
+    acting: Acting,
     scope: QuotaScope,
 }
 
@@ -415,7 +418,7 @@ impl RecordSubmission {
         key: &IdempotencyKey,
         lists: zone::Lists,
         precondition: Option<Precondition>,
-        (user, authority): (String, Authority),
+        (user, authority, acting): (String, Authority, Acting),
         scope: QuotaScope,
     ) -> Result<Self, RequestRefusal> {
         // The lines go into the edit, so a refusal quotes its line from a copy, made only for a
@@ -452,6 +455,7 @@ impl RecordSubmission {
             precondition,
             user,
             authority,
+            acting,
             scope,
         })
     }
@@ -466,7 +470,7 @@ impl RecordSubmission {
         key: &IdempotencyKey,
         (text, replace): (Arc<str>, bool),
         precondition: Option<Precondition>,
-        (user, authority): (String, Authority),
+        (user, authority, acting): (String, Authority, Acting),
         scope: QuotaScope,
     ) -> Self {
         let fingerprint = import_fingerprint(&zone, replace, &text);
@@ -482,6 +486,7 @@ impl RecordSubmission {
             precondition,
             user,
             authority,
+            acting,
             scope,
         }
     }
@@ -519,12 +524,17 @@ impl RecordSubmission {
     }
 
     /// Who asks and on whose word, as a command of the API names them.
-    pub(in crate::command) fn by(&self) -> (tadoru_core::ChangeOrigin, Authority) {
+    pub(in crate::command) fn by(&self) -> super::super::By {
         let user = self.user.clone();
         (
             tadoru_core::ChangeOrigin::Api { user },
             self.authority.clone(),
+            self.acting.clone(),
         )
+    }
+
+    pub fn acting(&self) -> &Acting {
+        &self.acting
     }
 
     pub fn scope(&self) -> QuotaScope {
@@ -784,6 +794,7 @@ mod tests {
             (
                 String::from("operator"),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             QuotaScope::Shared,
         )
@@ -1032,6 +1043,7 @@ mod tests {
                 (
                     String::from("operator"),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 QuotaScope::Shared,
             )
@@ -1330,6 +1342,7 @@ mod tests {
                 user: String::from("operator"),
             },
             authority: tadoru_core::rights::Authority::Socket,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload,
         };
@@ -1488,6 +1501,7 @@ mod tests {
             (
                 String::from("operator"),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             QuotaScope::Shared,
         )

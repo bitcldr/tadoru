@@ -40,6 +40,7 @@ pub(super) fn checkpointed(manager: &ConfigManager) {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(205),
         )
@@ -308,6 +309,7 @@ pub(super) fn remade(dir: &tempfile::TempDir) -> [u8; 16] {
     let command = state::JournalCommand {
         id: &id,
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal remake example-test",
         now: UnixSeconds::new(NOW + 50),
     };
@@ -334,6 +336,7 @@ pub(super) fn cut_after_damage(dir: &tempfile::TempDir) {
     let command = state::JournalCommand {
         id: &id,
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal cut example-test",
         now: UnixSeconds::new(NOW + 60),
     };
@@ -797,6 +800,7 @@ fn a_remake_records_what_it_read() {
     let command = state::JournalCommand {
         id: &id,
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal remake example-test",
         now: UnixSeconds::new(250),
     };
@@ -863,6 +867,7 @@ fn remade_twice(doubt: bool) -> state::FreezeRead {
         let command = state::JournalCommand {
             id: &id,
             origin: &origin,
+            by: &tadoru_core::Acting::server(),
             summary: "zone journal remake example-test",
             now: UnixSeconds::new(now),
         };

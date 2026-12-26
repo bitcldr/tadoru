@@ -103,6 +103,7 @@ fn the_scope_and_the_id_of_a_caller() {
         role,
         rights: tadoru_core::rights::Rights::of_role(role),
         how,
+        acting: tadoru_core::Acting::server(),
     };
     for (role, how, scope) in [
         (Role::Operator, auth::How::Token, QuotaScope::Shared),
@@ -223,6 +224,7 @@ fn operator() -> auth::Caller {
         role: Role::Operator,
         rights: tadoru_core::rights::Rights::of_role(Role::Operator),
         how: auth::How::Token,
+        acting: tadoru_core::Acting::server(),
     }
 }
 

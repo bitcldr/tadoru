@@ -132,6 +132,8 @@ pub struct Pkcs12Ask {
     pub origin: config::ChangeOrigin,
     /// On whose word the change is made.
     pub authority: config::Authority,
+    /// Who asks, for the audit.
+    pub acting: config::Acting,
     /// The account or the socket word that the id of the command is keyed on, with the id of the
     /// transaction, so each pair has a command of its own.
     pub caller: String,

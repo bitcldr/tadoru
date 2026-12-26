@@ -132,6 +132,7 @@ pub(super) fn example_waiting_with(
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(220),
             )
@@ -146,6 +147,7 @@ pub(super) fn example_waiting_with(
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(250),
             )

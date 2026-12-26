@@ -88,6 +88,7 @@ fn the_bound_of_a_zone_is_carried_from_update_to_update() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(230),
     ));
@@ -644,7 +645,11 @@ fn a_dry_run_says_what_the_save_says() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -1377,6 +1382,7 @@ fn the_room_of_the_set_counts_every_zone_with_updates() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(230),
     ));
@@ -1404,6 +1410,7 @@ fn the_serve_with_the_server_stopped_counts_the_zones_that_the_start_serves_at_t
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(210),
     ));

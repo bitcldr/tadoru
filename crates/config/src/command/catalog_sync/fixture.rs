@@ -142,6 +142,7 @@ impl Server {
                     id: id("catalog"),
                     origin: ChangeOrigin::Filesystem,
                     authority: tadoru_core::rights::Authority::Server,
+                    acting: tadoru_core::Acting::server(),
                     revision: None,
                     payload: Payload::CreateFile {
                         path: PathBuf::from("zones/catalog-test/zone.toml"),
@@ -209,6 +210,7 @@ impl Server {
                     id: id(&self.next("stopped")),
                     origin: ChangeOrigin::Filesystem,
                     authority: tadoru_core::rights::Authority::Server,
+                    acting: tadoru_core::Acting::server(),
                     revision: None,
                     payload,
                 },
@@ -228,6 +230,7 @@ impl Server {
             id: id(&self.next("revise")),
             origin: ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload,
         };
@@ -247,6 +250,7 @@ impl Server {
             id: id(name),
             origin: crate::command::tests::by_hand(),
             authority: tadoru_core::rights::Authority::Socket,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: Payload::CatalogSync {
                 catalog: catalog_id(),
@@ -280,6 +284,7 @@ impl Server {
             release: release.map(|digest| crate::SyncRelease {
                 digest,
                 authority: crate::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
             }),
             attempt,
         };

@@ -31,6 +31,7 @@ fn node() -> (tempfile::TempDir, Roots, PathBuf) {
         id: config::CommandId::new("pkcs12").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("node.toml"),
@@ -310,6 +311,7 @@ fn rotated(roots: &Roots, file: &Path, password: Option<&str>) {
         id: config::CommandId::new("rotated").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("node.toml"),

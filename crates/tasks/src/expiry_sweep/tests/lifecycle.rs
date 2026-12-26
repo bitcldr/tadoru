@@ -21,6 +21,7 @@ fn freeze(manager: &config::ConfigManager) {
             (
                 tadoru_core::ChangeOrigin::Filesystem,
                 tadoru_core::rights::Authority::Server,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(160),
         )

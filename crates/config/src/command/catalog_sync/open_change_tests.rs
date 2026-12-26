@@ -47,6 +47,7 @@ fn a_sync_waits_and_a_known_try_keeps_its_answer() {
             release: Some(crate::SyncRelease {
                 digest,
                 authority: none,
+                acting: tadoru_core::Acting::server(),
             }),
             attempt: 1,
         };

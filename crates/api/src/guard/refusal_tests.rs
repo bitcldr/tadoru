@@ -75,6 +75,7 @@ impl Served {
                 user: String::from("op"),
             },
             authority: config::Authority::Socket,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: config::Payload::Batch(files),
         };
@@ -501,6 +502,7 @@ async fn the_health_names_no_hidden_part() {
         (
             config::ChangeOrigin::Api { user },
             config::Authority::Socket,
+            tadoru_core::Acting::server(),
         )
     };
     for (id, name) in [(&freeze, "f1"), (&own, "f2")] {

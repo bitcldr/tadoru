@@ -384,7 +384,7 @@ impl ConfigManager {
     /// which is asked right after the lock. `repeat` is as in [`ConfigManager::hold_applying_by`].
     pub(in crate::command) fn hold_applying_asked_for(
         &self,
-        by: &(tadoru_core::ChangeOrigin, tadoru_core::rights::Authority),
+        by: &crate::command::By,
         id: &ZoneId,
         purpose: Purpose,
         repeat: Option<&CommandId>,

@@ -134,6 +134,7 @@ fn a_start_refuses_a_list_file_that_the_walk_skips_and_serves_it_after_the_way_t
             id: config::CommandId::new("before").expect("an id"),
             origin: config::ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: config::Payload::ReplaceFile {
                 path: PathBuf::from("blocking.toml"),

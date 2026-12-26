@@ -56,6 +56,7 @@ fn a_listed_zone_that_a_remake_anchored_takes_no_hand_edit_past_its_updates() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(620),
         )
@@ -94,6 +95,7 @@ fn a_remake_of_a_swapped_journal_ends_the_wait() {
     let command = state::JournalCommand {
         id: &id("remake-1"),
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal remake example-test",
         now: UnixSeconds::new(550),
     };
@@ -151,7 +153,11 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .expect_err("a zone at its files takes no freeze")
@@ -181,6 +187,7 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
     let remade = state::JournalCommand {
         id: &id("remake-1"),
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal remake example-test",
         now: UnixSeconds::new(320),
     };
@@ -192,7 +199,11 @@ fn a_freeze_of_a_journal_not_made_while_served_names_the_remake() {
         manager.zones().freeze(
             &example_test(),
             id("freeze-2"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
+            ),
             UnixSeconds::new(330)
         ),
         Ok(crate::command::Freeze::Made(_))
@@ -226,7 +237,11 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .expect_err("a zone at its files takes no freeze")
@@ -244,7 +259,11 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
         .zones()
         .checkpoint(
             &example_test(),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(305),
         )
         .map(drop)
@@ -264,6 +283,7 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
     let remade = state::JournalCommand {
         id: &id("remake-1"),
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal remake example-test",
         now: UnixSeconds::new(310),
     };
@@ -275,7 +295,11 @@ fn a_freeze_of_a_listed_zone_whose_journal_is_missing_names_the_remake() {
         manager.zones().freeze(
             &example_test(),
             id("freeze-2"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
+            ),
             UnixSeconds::new(320)
         ),
         Ok(crate::command::Freeze::Made(_))
@@ -637,6 +661,7 @@ fn a_remake_comes_only_after_its_check() {
                     .record_without_revision(
                         &id("u1"),
                         &origin(),
+                        &tadoru_core::Acting::server(),
                         &summary,
                         &["example-test"],
                         UnixSeconds::new(250),
@@ -761,6 +786,7 @@ fn a_refused_or_failed_remake_is_named_until_an_update_passes_the_check() {
                     .record_without_revision(
                         &id("u0"),
                         &origin(),
+                        &tadoru_core::Acting::server(),
                         "update",
                         &["example-test"],
                         UnixSeconds::new(250),
@@ -944,7 +970,13 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
             "unsettled" => {
                 manager
                     .control
-                    .record(&id("c9"), &origin(), "a change", UnixSeconds::new(260))
+                    .record(
+                        &id("c9"),
+                        &origin(),
+                        &tadoru_core::Acting::server(),
+                        "a change",
+                        UnixSeconds::new(260),
+                    )
                     .unwrap();
             }
             "pending" => {
@@ -1021,6 +1053,7 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
                 .record_without_revision(
                     &id("u0"),
                     &origin(),
+                    &tadoru_core::Acting::server(),
                     "update",
                     &["example-test"],
                     UnixSeconds::new(260),
@@ -1033,6 +1066,7 @@ fn a_zone_with_an_anchor_is_remade_only_where_its_journal_stops_it() {
                 .record_without_revision(
                     &id("u8"),
                     &origin(),
+                    &tadoru_core::Acting::server(),
                     "update",
                     &["other-test"],
                     UnixSeconds::new(261),
@@ -1127,6 +1161,7 @@ fn a_ledger_that_fails_inside_the_reading_of_the_start_decides_no_remake() {
                     .record_without_revision(
                         &id("u0"),
                         &origin(),
+                        &tadoru_core::Acting::server(),
                         "update",
                         &["example-test"],
                         UnixSeconds::new(250),
@@ -1330,6 +1365,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
         .record_without_revision(
             &id("u0"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(250),
@@ -1350,6 +1386,7 @@ fn a_stop_after_a_failed_read_of_the_ledger_is_a_failure() {
         .record_without_revision(
             &id("u0"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(260),
@@ -1621,6 +1658,7 @@ fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
                 .record_without_revision(
                     &id("u0"),
                     &origin(),
+                    &tadoru_core::Acting::server(),
                     "update",
                     &["example-test"],
                     UnixSeconds::new(160),
@@ -1631,6 +1669,7 @@ fn a_zone_with_no_anchor_replaces_the_journal_in_its_file_first() {
                 .record_without_revision(
                     &id("u8"),
                     &origin(),
+                    &tadoru_core::Acting::server(),
                     "update",
                     &["other-test"],
                     UnixSeconds::new(161),
@@ -1776,6 +1815,7 @@ fn a_remake_links_from_its_journal_and_moves_aside_only_a_file() {
         let command = state::JournalCommand {
             id: &id("remake-1"),
             origin: &origin,
+            by: &tadoru_core::Acting::server(),
             summary: "zone journal remake example-test",
             now: UnixSeconds::new(500),
         };

@@ -3,6 +3,12 @@
 use super::*;
 use crate::state_file::STATE_FILE as FILE;
 
+/// Who gives a command of a test that asks for no more.
+pub(super) fn tester() -> &'static Acting {
+    static TESTER: std::sync::LazyLock<Acting> = std::sync::LazyLock::new(Acting::server);
+    &TESTER
+}
+
 /// The ledger zeroes the cells that a delete drops and the pages that it frees, as each part of the
 /// state file does: ON. Break: open it with the default of SQLite.
 #[test]
@@ -89,6 +95,7 @@ fn an_acme_add_is_held_until_a_removal_of_it_settles() {
             .record_acme(
                 &id(name),
                 &origin,
+                crate::control::tests::tester(),
                 name,
                 &entry,
                 &txt(name),
@@ -275,6 +282,7 @@ fn the_held_adds_give_their_records_in_words() {
             .record_acme(
                 &id(name),
                 &origin,
+                crate::control::tests::tester(),
                 name,
                 &add,
                 &txt(name),
@@ -305,6 +313,7 @@ fn the_held_adds_give_their_records_in_words() {
             .record_acme(
                 &id(removal),
                 &origin,
+                crate::control::tests::tester(),
                 removal,
                 &entry,
                 &txt(removal),
@@ -363,6 +372,7 @@ fn record_plain(store: &ControlStore, name: &str) {
         .record_without_revision(
             &id(name),
             &origin,
+            crate::control::tests::tester(),
             name,
             &["example-test"],
             UnixSeconds::new(100),
@@ -402,7 +412,13 @@ fn staged(store: &ControlStore, generation: &[u8]) {
     assert_eq!(
         revision(
             store
-                .record(&id("c1"), &api(), "one", UnixSeconds::new(100))
+                .record(
+                    &id("c1"),
+                    &api(),
+                    crate::control::tests::tester(),
+                    "one",
+                    UnixSeconds::new(100)
+                )
                 .unwrap()
         ),
         1
@@ -465,8 +481,14 @@ fn a_locked_read_changes_no_byte_of_the_ledger() {
         .expect("the row");
     assert_eq!(row.generation.as_deref(), Some(&b"generation one"[..]));
     assert!(
-        read.record(&id("c2"), &api(), "two", UnixSeconds::new(120))
-            .is_err(),
+        read.record(
+            &id("c2"),
+            &api(),
+            crate::control::tests::tester(),
+            "two",
+            UnixSeconds::new(120)
+        )
+        .is_err(),
         "a write"
     );
     drop(read);
@@ -637,7 +659,14 @@ fn the_newest_attempt_decides() {
 
     let first = recorded(
         store
-            .record_attempt(&base, &api(), "x", Again::Always, UnixSeconds::new(100))
+            .record_attempt(
+                &base,
+                &api(),
+                crate::control::tests::tester(),
+                "x",
+                Again::Always,
+                UnixSeconds::new(100),
+            )
             .unwrap(),
     );
     assert_eq!(
@@ -651,7 +680,14 @@ fn the_newest_attempt_decides() {
     assert_eq!(
         answered(
             store
-                .record_attempt(&base, &api(), "x", Again::Always, UnixSeconds::new(110))
+                .record_attempt(
+                    &base,
+                    &api(),
+                    crate::control::tests::tester(),
+                    "x",
+                    Again::Always,
+                    UnixSeconds::new(110)
+                )
                 .unwrap()
         )
         .id,
@@ -669,7 +705,14 @@ fn the_newest_attempt_decides() {
     // Refused: the answer, unless a new attempt is asked for.
     let row = answered(
         store
-            .record_attempt(&base, &api(), "x", Again::Never, UnixSeconds::new(130))
+            .record_attempt(
+                &base,
+                &api(),
+                crate::control::tests::tester(),
+                "x",
+                Again::Never,
+                UnixSeconds::new(130),
+            )
             .unwrap(),
     );
     assert_eq!(
@@ -678,7 +721,13 @@ fn the_newest_attempt_decides() {
     );
     assert!(matches!(
         store
-            .record(&base, &api(), "x", UnixSeconds::new(135))
+            .record(
+                &base,
+                &api(),
+                crate::control::tests::tester(),
+                "x",
+                UnixSeconds::new(135)
+            )
             .unwrap(),
         Outcome::AlreadyRecorded(_)
     ));
@@ -686,14 +735,27 @@ fn the_newest_attempt_decides() {
     assert_eq!(
         revision(
             store
-                .record(&id("other"), &api(), "y", UnixSeconds::new(140))
+                .record(
+                    &id("other"),
+                    &api(),
+                    crate::control::tests::tester(),
+                    "y",
+                    UnixSeconds::new(140)
+                )
                 .unwrap()
         ),
         2
     );
     let second = recorded(
         store
-            .record_attempt(&base, &api(), "x", Again::Always, UnixSeconds::new(150))
+            .record_attempt(
+                &base,
+                &api(),
+                crate::control::tests::tester(),
+                "x",
+                Again::Always,
+                UnixSeconds::new(150),
+            )
             .unwrap(),
     );
     assert_eq!(
@@ -717,7 +779,14 @@ fn the_newest_attempt_decides() {
     for again in [Again::Never, Again::Always, Again::Below(9)] {
         let row = answered(
             store
-                .record_attempt(&base, &api(), "x", again, UnixSeconds::new(170))
+                .record_attempt(
+                    &base,
+                    &api(),
+                    crate::control::tests::tester(),
+                    "x",
+                    again,
+                    UnixSeconds::new(170),
+                )
                 .unwrap(),
         );
         assert_eq!(
@@ -730,7 +799,13 @@ fn the_newest_attempt_decides() {
     assert_eq!(
         revision(
             store
-                .record(&id("api:0a1bc"), &api(), "z", UnixSeconds::new(180))
+                .record(
+                    &id("api:0a1bc"),
+                    &api(),
+                    crate::control::tests::tester(),
+                    "z",
+                    UnixSeconds::new(180)
+                )
                 .unwrap()
         ),
         4
@@ -750,6 +825,7 @@ fn a_bounded_retry_stops_at_its_number() {
             .record_attempt(
                 &base,
                 &ChangeOrigin::Filesystem,
+                crate::control::tests::tester(),
                 "x",
                 Again::Below(3),
                 UnixSeconds::new(at * 10),
@@ -786,7 +862,14 @@ fn many_attempts_are_read_by_name_and_state() {
     let mut newest = base.clone();
     for at in 0..50_i64 {
         let Outcome::Recorded(attempt) = store
-            .record_attempt(&base, &api(), "x", Again::Always, UnixSeconds::new(at))
+            .record_attempt(
+                &base,
+                &api(),
+                crate::control::tests::tester(),
+                "x",
+                Again::Always,
+                UnixSeconds::new(at),
+            )
             .unwrap()
         else {
             panic!("answered at {at}");
@@ -812,14 +895,21 @@ fn many_attempts_are_read_by_name_and_state() {
 
     assert_eq!(store.newest_attempt(&base).unwrap().unwrap().id, newest);
     let Outcome::Recorded(next) = store
-        .record_attempt(&base, &api(), "x", Again::Always, UnixSeconds::new(60))
+        .record_attempt(
+            &base,
+            &api(),
+            crate::control::tests::tester(),
+            "x",
+            Again::Always,
+            UnixSeconds::new(60),
+        )
         .unwrap()
     else {
         panic!("answered");
     };
     assert_eq!(next.revision, 51);
     assert!(matches!(
-        store.record_attempt(&base, &api(), "x", Again::Below(60), UnixSeconds::new(70)).unwrap(),
+        store.record_attempt(&base, &api(), crate::control::tests::tester(), "x", Again::Below(60), UnixSeconds::new(70)).unwrap(),
         Outcome::AlreadyRecorded(row) if row.id == next.id
     ));
 }
@@ -831,7 +921,13 @@ fn a_chosen_identifier_holds_no_hash() {
     let (_dir, store) = store();
     assert!(
         store
-            .record(&id("api:a#2"), &api(), "x", UnixSeconds::new(100))
+            .record(
+                &id("api:a#2"),
+                &api(),
+                crate::control::tests::tester(),
+                "x",
+                UnixSeconds::new(100)
+            )
             .is_err(),
         "the name of an attempt was recorded as chosen"
     );
@@ -848,7 +944,13 @@ fn an_attempt_past_the_limit_of_a_name_is_refused() {
     let (_dir, store) = store();
     let base = id(&"x".repeat(CommandId::MAX_LEN - 1));
     store
-        .record(&base, &api(), "x", UnixSeconds::new(100))
+        .record(
+            &base,
+            &api(),
+            crate::control::tests::tester(),
+            "x",
+            UnixSeconds::new(100),
+        )
         .unwrap();
     store
         .set_state(
@@ -860,7 +962,14 @@ fn an_attempt_past_the_limit_of_a_name_is_refused() {
         .unwrap();
     assert!(
         store
-            .record_attempt(&base, &api(), "x", Again::Always, UnixSeconds::new(120))
+            .record_attempt(
+                &base,
+                &api(),
+                crate::control::tests::tester(),
+                "x",
+                Again::Always,
+                UnixSeconds::new(120)
+            )
             .is_err()
     );
     assert_eq!(store.next_revision().unwrap(), 2);
@@ -874,7 +983,13 @@ fn a_command_without_a_revision_takes_no_number() {
     assert_eq!(
         revision(
             store
-                .record(&id("c1"), &api(), "one", UnixSeconds::new(100))
+                .record(
+                    &id("c1"),
+                    &api(),
+                    crate::control::tests::tester(),
+                    "one",
+                    UnixSeconds::new(100)
+                )
                 .unwrap()
         ),
         1
@@ -887,6 +1002,7 @@ fn a_command_without_a_revision_takes_no_number() {
             .record_without_revision(
                 &id("u1"),
                 &update,
+                crate::control::tests::tester(),
                 "update",
                 &["example-test"],
                 UnixSeconds::new(110)
@@ -897,7 +1013,13 @@ fn a_command_without_a_revision_takes_no_number() {
     assert_eq!(
         revision(
             store
-                .record(&id("c2"), &api(), "two", UnixSeconds::new(120))
+                .record(
+                    &id("c2"),
+                    &api(),
+                    crate::control::tests::tester(),
+                    "two",
+                    UnixSeconds::new(120)
+                )
                 .unwrap()
         ),
         2
@@ -907,6 +1029,7 @@ fn a_command_without_a_revision_takes_no_number() {
         .record_without_revision(
             &id("u1"),
             &update,
+            crate::control::tests::tester(),
             "update",
             &["example-test"],
             UnixSeconds::new(130),
@@ -947,6 +1070,7 @@ fn a_command_without_a_revision_takes_no_number() {
         .record_without_revision(
             &id("u2"),
             &update,
+            crate::control::tests::tester(),
             "refused",
             &["example-test"],
             UnixSeconds::new(150),
@@ -964,6 +1088,7 @@ fn a_command_without_a_revision_takes_no_number() {
         .record_without_revision(
             &id("a1"),
             &api(),
+            crate::control::tests::tester(),
             "add a record",
             &["example-test"],
             UnixSeconds::new(170),
@@ -984,6 +1109,7 @@ fn a_command_without_a_revision_takes_no_number() {
         .record_without_revision(
             &id("w1"),
             &moved,
+            crate::control::tests::tester(),
             "move the serial",
             &["example-test"],
             UnixSeconds::new(175),
@@ -994,7 +1120,13 @@ fn a_command_without_a_revision_takes_no_number() {
     assert_eq!(
         revision(
             store
-                .record(&id("k1"), &update, "checkpoint", UnixSeconds::new(190))
+                .record(
+                    &id("k1"),
+                    &update,
+                    crate::control::tests::tester(),
+                    "checkpoint",
+                    UnixSeconds::new(190)
+                )
                 .unwrap()
         ),
         3
@@ -1072,7 +1204,13 @@ fn migration_3_keeps_every_command_and_its_places() {
     assert_eq!(
         revision(
             store
-                .record(&id("c8"), &api(), "eight", UnixSeconds::new(80))
+                .record(
+                    &id("c8"),
+                    &api(),
+                    crate::control::tests::tester(),
+                    "eight",
+                    UnixSeconds::new(80)
+                )
                 .unwrap()
         ),
         8
@@ -1110,6 +1248,7 @@ fn unfinished_commands_come_in_the_order_of_their_revisions() {
         .record_without_revision(
             &id("u1"),
             &update,
+            crate::control::tests::tester(),
             "update",
             &["example-test"],
             UnixSeconds::new(10),
@@ -1117,10 +1256,22 @@ fn unfinished_commands_come_in_the_order_of_their_revisions() {
         .unwrap();
     // The clock stepped back between the two changes.
     store
-        .record(&id("c1"), &api(), "one", UnixSeconds::new(300))
+        .record(
+            &id("c1"),
+            &api(),
+            crate::control::tests::tester(),
+            "one",
+            UnixSeconds::new(300),
+        )
         .unwrap();
     store
-        .record(&id("c2"), &api(), "two", UnixSeconds::new(200))
+        .record(
+            &id("c2"),
+            &api(),
+            crate::control::tests::tester(),
+            "two",
+            UnixSeconds::new(200),
+        )
         .unwrap();
     let order: Vec<CommandId> = store
         .unfinished()
@@ -1204,7 +1355,13 @@ fn a_command_finishes_with_its_places() {
     ];
     for (name, places) in &cases {
         store
-            .record(&id(name), &api(), "an update", UnixSeconds::new(1))
+            .record(
+                &id(name),
+                &api(),
+                crate::control::tests::tester(),
+                "an update",
+                UnixSeconds::new(1),
+            )
             .unwrap();
         store
             .finish_in_journals(
@@ -1242,7 +1399,13 @@ fn a_place_is_held_once() {
     let (_dir, store) = store();
     for name in ["a", "b", "c"] {
         store
-            .record(&id(name), &api(), "an update", UnixSeconds::new(1))
+            .record(
+                &id(name),
+                &api(),
+                crate::control::tests::tester(),
+                "an update",
+                UnixSeconds::new(1),
+            )
             .unwrap();
     }
     store
@@ -1307,7 +1470,13 @@ fn a_place_is_held_once() {
 fn the_highest_outlives_the_command() {
     let (_dir, store) = store();
     store
-        .record(&id("a"), &api(), "an update", UnixSeconds::new(1))
+        .record(
+            &id("a"),
+            &api(),
+            crate::control::tests::tester(),
+            "an update",
+            UnixSeconds::new(1),
+        )
         .unwrap();
     store
         .finish_in_journals(
@@ -1332,7 +1501,13 @@ fn the_highest_outlives_the_command() {
 fn a_finish_that_cannot_be_written_is_refused() {
     let (_dir, store) = store();
     store
-        .record(&id("a"), &api(), "an update", UnixSeconds::new(1))
+        .record(
+            &id("a"),
+            &api(),
+            crate::control::tests::tester(),
+            "an update",
+            UnixSeconds::new(1),
+        )
         .unwrap();
     for state in [CommandState::Received, CommandState::Staged] {
         assert!(
@@ -1377,7 +1552,13 @@ fn a_finish_that_cannot_be_written_is_refused() {
 fn the_tables_refuse_a_broken_place() {
     let (_dir, store) = store();
     store
-        .record(&id("a"), &api(), "an update", UnixSeconds::new(1))
+        .record(
+            &id("a"),
+            &api(),
+            crate::control::tests::tester(),
+            "an update",
+            UnixSeconds::new(1),
+        )
         .unwrap();
     let connection = store.lock_for_tests();
     let good = "x'01010101010101010101010101010101'";
@@ -1464,6 +1645,7 @@ fn every_command_gets_the_next_revision() {
             .record(
                 &id(&format!("c{expected}")),
                 &api(),
+                crate::control::tests::tester(),
                 "set a thing",
                 UnixSeconds::new(100),
             )
@@ -1479,7 +1661,13 @@ fn a_repeated_identifier_records_once_and_answers_the_same() {
     let (_dir, store) = store();
     let first = revision(
         store
-            .record(&id("c1"), &api(), "set a thing", UnixSeconds::new(100))
+            .record(
+                &id("c1"),
+                &api(),
+                crate::control::tests::tester(),
+                "set a thing",
+                UnixSeconds::new(100),
+            )
             .unwrap(),
     );
     store
@@ -1492,7 +1680,13 @@ fn a_repeated_identifier_records_once_and_answers_the_same() {
         .unwrap();
 
     let again = store
-        .record(&id("c1"), &api(), "set a thing", UnixSeconds::new(200))
+        .record(
+            &id("c1"),
+            &api(),
+            crate::control::tests::tester(),
+            "set a thing",
+            UnixSeconds::new(200),
+        )
         .unwrap();
     match again {
         Outcome::AlreadyRecorded(recorded) => {
@@ -1510,7 +1704,13 @@ fn a_repeated_identifier_records_once_and_answers_the_same() {
     // And no second revision was allocated.
     let next = revision(
         store
-            .record(&id("c2"), &api(), "another", UnixSeconds::new(300))
+            .record(
+                &id("c2"),
+                &api(),
+                crate::control::tests::tester(),
+                "another",
+                UnixSeconds::new(300),
+            )
             .unwrap(),
     );
     assert_eq!(next, first.value() + 1);
@@ -1522,7 +1722,13 @@ fn a_repeated_identifier_records_once_and_answers_the_same() {
 fn a_command_records_where_it_got_to() {
     let (_dir, store) = store();
     store
-        .record(&id("c1"), &api(), "set a thing", UnixSeconds::new(100))
+        .record(
+            &id("c1"),
+            &api(),
+            crate::control::tests::tester(),
+            "set a thing",
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let recorded = store.get(&id("c1")).unwrap().unwrap();
@@ -1556,7 +1762,13 @@ fn a_command_records_where_it_got_to() {
 fn a_refusal_is_in_the_log_with_its_reason() {
     let (_dir, store) = store();
     store
-        .record(&id("c1"), &api(), "set a thing", UnixSeconds::new(100))
+        .record(
+            &id("c1"),
+            &api(),
+            crate::control::tests::tester(),
+            "set a thing",
+            UnixSeconds::new(100),
+        )
         .unwrap();
     store
         .set_state(
@@ -1589,7 +1801,13 @@ fn only_the_unfinished_commands_come_back_for_recovery() {
         ("failed", Some(CommandState::Failed)),
     ] {
         store
-            .record(&id(name), &api(), name, UnixSeconds::new(100))
+            .record(
+                &id(name),
+                &api(),
+                crate::control::tests::tester(),
+                name,
+                UnixSeconds::new(100),
+            )
             .unwrap();
         if let Some(state) = state {
             match state {
@@ -1618,12 +1836,19 @@ fn a_hand_edit_and_an_api_edit_differ_only_in_origin() {
         .record(
             &id("by-hand"),
             &ChangeOrigin::Filesystem,
+            crate::control::tests::tester(),
             "server.toml",
             UnixSeconds::new(100),
         )
         .unwrap();
     store
-        .record(&id("by-api"), &api(), "server.toml", UnixSeconds::new(100))
+        .record(
+            &id("by-api"),
+            &api(),
+            crate::control::tests::tester(),
+            "server.toml",
+            UnixSeconds::new(100),
+        )
         .unwrap();
     for name in ["by-hand", "by-api"] {
         store
@@ -1660,6 +1885,7 @@ fn the_audit_trail_is_newest_first_and_bounded() {
             .record(
                 &id(&format!("c{n}")),
                 &api(),
+                crate::control::tests::tester(),
                 "a change",
                 UnixSeconds::new(100 + n),
             )
@@ -1683,7 +1909,13 @@ fn the_audit_trail_is_newest_first_and_bounded() {
 fn a_row_this_build_cannot_read_is_an_error_rather_than_a_guess() {
     let (dir, store) = store();
     store
-        .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
+        .record(
+            &id("c1"),
+            &api(),
+            crate::control::tests::tester(),
+            "a change",
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     // What a newer build might have written.
@@ -1709,7 +1941,13 @@ fn a_row_this_build_cannot_read_is_an_error_rather_than_a_guess() {
 fn a_state_this_build_does_not_know_is_not_treated_as_finished() {
     let (_dir, store) = store();
     store
-        .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
+        .record(
+            &id("c1"),
+            &api(),
+            crate::control::tests::tester(),
+            "a change",
+            UnixSeconds::new(100),
+        )
         .unwrap();
     store
         .lock_for_tests()
@@ -1736,6 +1974,7 @@ fn the_audit_limit_cannot_become_no_limit() {
             .record(
                 &id(&format!("c{n}")),
                 &api(),
+                crate::control::tests::tester(),
                 "a change",
                 UnixSeconds::new(100),
             )
@@ -1760,7 +1999,13 @@ fn a_summary_and_a_reason_are_cut_rather_than_stored_whole() {
     let (_dir, store) = store();
     let huge = "x".repeat(MAX_TEXT * 3);
     store
-        .record(&id("c1"), &api(), &huge, UnixSeconds::new(100))
+        .record(
+            &id("c1"),
+            &api(),
+            crate::control::tests::tester(),
+            &huge,
+            UnixSeconds::new(100),
+        )
         .unwrap();
     store
         .set_state(
@@ -1792,7 +2037,13 @@ fn cutting_text_does_not_split_a_character() {
 fn what_was_staged_is_bounded() {
     let (_dir, store) = store();
     store
-        .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
+        .record(
+            &id("c1"),
+            &api(),
+            crate::control::tests::tester(),
+            "a change",
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let huge = vec![0u8; MAX_GENERATION_BYTES + 1];
@@ -1812,7 +2063,13 @@ fn what_was_staged_is_bounded() {
 fn a_record_is_written_once() {
     let (_dir, store) = store();
     store
-        .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
+        .record(
+            &id("c1"),
+            &api(),
+            crate::control::tests::tester(),
+            "a change",
+            UnixSeconds::new(100),
+        )
         .unwrap();
     store.stage(&id("c1"), b"the first").unwrap();
     let refused = store
@@ -1825,7 +2082,13 @@ fn a_record_is_written_once() {
 
     // A command that was refused is never staged, though it holds no record.
     store
-        .record(&id("c2"), &api(), "a refused change", UnixSeconds::new(100))
+        .record(
+            &id("c2"),
+            &api(),
+            crate::control::tests::tester(),
+            "a refused change",
+            UnixSeconds::new(100),
+        )
         .unwrap();
     store
         .set_state(
@@ -1859,6 +2122,7 @@ fn two_threads_recording_at_once_get_different_revisions() {
                     .record(
                         &id(&format!("c{n}")),
                         &api(),
+                        crate::control::tests::tester(),
                         "a change",
                         UnixSeconds::new(100),
                     )
@@ -1891,7 +2155,13 @@ fn two_threads_recording_at_once_get_different_revisions() {
 fn a_panic_while_recording_does_not_poison_the_store() {
     let (_dir, store) = store();
     store
-        .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
+        .record(
+            &id("c1"),
+            &api(),
+            crate::control::tests::tester(),
+            "a change",
+            UnixSeconds::new(100),
+        )
         .unwrap();
 
     let panicked = std::thread::scope(|scope| {
@@ -1906,7 +2176,13 @@ fn a_panic_while_recording_does_not_poison_the_store() {
 
     // The store still works, and the revision counter is where it was.
     let outcome = store
-        .record(&id("c2"), &api(), "another", UnixSeconds::new(200))
+        .record(
+            &id("c2"),
+            &api(),
+            crate::control::tests::tester(),
+            "another",
+            UnixSeconds::new(200),
+        )
         .unwrap();
     assert_eq!(revision(outcome), 2);
     assert_eq!(store.audit(UnixSeconds::new(0), 100).unwrap().len(), 2);
@@ -1936,7 +2212,13 @@ fn everything_is_still_there_after_a_restart() {
     {
         let store = crate::state_file::testing::control(dir.path()).unwrap();
         store
-            .record(&id("c1"), &api(), "a change", UnixSeconds::new(100))
+            .record(
+                &id("c1"),
+                &api(),
+                crate::control::tests::tester(),
+                "a change",
+                UnixSeconds::new(100),
+            )
             .unwrap();
         store.stage(&id("c1"), b"what was staged").unwrap();
     }
@@ -1953,7 +2235,13 @@ fn everything_is_still_there_after_a_restart() {
 
     let next = revision(
         store
-            .record(&id("c2"), &api(), "another", UnixSeconds::new(200))
+            .record(
+                &id("c2"),
+                &api(),
+                crate::control::tests::tester(),
+                "another",
+                UnixSeconds::new(200),
+            )
             .unwrap(),
     );
     assert_eq!(next, 2, "the revision counter restarted");
@@ -2149,13 +2437,21 @@ fn a_command_records_its_zones_with_its_row() {
     };
     let zones = ["b-test", "a-test", "a-test"];
     store
-        .record_without_revision(&id("u1"), &update, "update", &zones, UnixSeconds::new(100))
+        .record_without_revision(
+            &id("u1"),
+            &update,
+            crate::control::tests::tester(),
+            "update",
+            &zones,
+            UnixSeconds::new(100),
+        )
         .unwrap();
     assert_eq!(store.zones_of(&id("u1")).unwrap(), ["a-test", "b-test"]);
     store
         .record_without_revision(
             &id("u1"),
             &update,
+            crate::control::tests::tester(),
             "update",
             &["c-test"],
             UnixSeconds::new(110),
@@ -2168,6 +2464,7 @@ fn a_command_records_its_zones_with_its_row() {
             store.record_without_revision(
                 &id("u2"),
                 &update,
+                crate::control::tests::tester(),
                 "update",
                 zones,
                 UnixSeconds::new(120)
@@ -2200,6 +2497,7 @@ fn the_zones_of_a_command_land_with_its_row() {
         store.record_without_revision(
             &id("u1"),
             &update,
+            crate::control::tests::tester(),
             "update",
             &["a-test"],
             UnixSeconds::new(100)
@@ -2221,6 +2519,7 @@ fn a_sync_of_a_catalog_is_never_recorded_without_a_revision() {
         .record_without_revision(
             &id("sync-1"),
             &synced,
+            crate::control::tests::tester(),
             "sync",
             &["a-test"],
             UnixSeconds::new(100),
@@ -2238,6 +2537,7 @@ fn a_sync_of_a_catalog_is_never_recorded_without_a_revision() {
         .record_without_revision(
             &id("api-1"),
             &api,
+            crate::control::tests::tester(),
             "edit",
             &["a-test"],
             UnixSeconds::new(100),
@@ -2554,6 +2854,7 @@ fn a_journal_command_records_its_row_with_its_journal() {
     let command = |name| JournalCommand {
         id: name,
         origin: &origin,
+        by: crate::control::tests::tester(),
         summary: "zone journal remake a-test",
         now: UnixSeconds::new(400),
     };
@@ -2648,6 +2949,7 @@ fn a_journal_command_records_its_row_with_its_journal() {
                 &JournalCommand {
                     id: &hidden,
                     origin,
+                    by: crate::control::tests::tester(),
                     summary: "zone journal remake a-test",
                     now: UnixSeconds::new(400),
                 },
@@ -3370,7 +3672,13 @@ fn migration_16_keeps_the_rows_and_gives_them_no_changes() {
     assert_eq!(
         revision(
             store
-                .record(&id("new"), &api(), "new", UnixSeconds::new(2))
+                .record(
+                    &id("new"),
+                    &api(),
+                    crate::control::tests::tester(),
+                    "new",
+                    UnixSeconds::new(2)
+                )
                 .unwrap()
         ),
         2
@@ -3391,7 +3699,13 @@ fn changes_are_written_once_and_only_from_received() {
     assert_eq!(
         revision(
             store
-                .record(&id("c1"), &api(), "one", UnixSeconds::new(100))
+                .record(
+                    &id("c1"),
+                    &api(),
+                    crate::control::tests::tester(),
+                    "one",
+                    UnixSeconds::new(100)
+                )
                 .unwrap()
         ),
         1
@@ -3424,7 +3738,13 @@ fn changes_are_written_once_and_only_from_received() {
     assert_eq!(
         revision(
             store
-                .record(&id("c2"), &api(), "two", UnixSeconds::new(102))
+                .record(
+                    &id("c2"),
+                    &api(),
+                    crate::control::tests::tester(),
+                    "two",
+                    UnixSeconds::new(102)
+                )
                 .unwrap()
         ),
         2

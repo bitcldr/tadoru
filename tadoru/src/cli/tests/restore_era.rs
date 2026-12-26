@@ -43,6 +43,7 @@ fn request(octet: u8, fingerprint: u8) -> state::RecordRequest<'static> {
         revision: Revision::new(4),
         zone: "a-test",
         user: "operator",
+        by: Box::leak(Box::new(tadoru_core::Acting::server())),
         summary: "zone records",
         counts_shared_quotas: true,
         kind: state::RecordKind::Change,
@@ -759,7 +760,7 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
         // The archive carries the part `auth` with a session, so the restore ends it.
         {
             let auth = state::AuthStore::open(root).unwrap();
-            let by = state::Actor::nobody("test");
+            let by = tadoru_core::Acting::cli("test", "test");
             let account = auth
                 .create_account(
                     "tester",

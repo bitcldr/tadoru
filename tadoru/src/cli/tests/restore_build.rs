@@ -357,6 +357,7 @@ fn in_the_log_alone(roots: &Roots) -> String {
             &tadoru_core::ChangeOrigin::Api {
                 user: String::from("operator"),
             },
+            &tadoru_core::Acting::server(),
             "a command that only the log of the node holds",
             tadoru_core::UnixSeconds::new(10),
         )

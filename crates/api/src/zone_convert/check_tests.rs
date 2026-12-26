@@ -222,6 +222,7 @@ async fn a_check_on_a_view_behind_checks_again() {
                 id: config::CommandId::new("static-to-stub").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     config::Payload::ReplaceFile {
@@ -265,6 +266,7 @@ async fn a_failed_read_of_the_revision_keeps_the_refusal() {
         role: Role::Operator,
         rights: tadoru_core::rights::Rights::of_role(Role::Operator),
         how: crate::auth::How::Token,
+        acting: tadoru_core::Acting::server(),
     };
     let refused = || config::DryRun {
         outcome: Err(config::CommandError::Invalid(

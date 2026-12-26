@@ -75,6 +75,7 @@ fn served(zones: &[(&str, &str)]) -> (tempfile::TempDir, api::ApiState, Arc<Owne
         id: config::CommandId::new("the-zones").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::Batch(files.collect()),
     };
@@ -155,7 +156,7 @@ async fn the_answer_has_nothing_of_the_private_key() {
 fn owner_of_one(state: &api::ApiState, apex: &str) -> String {
     use state::Grants;
     use tadoru_core::rights::Level;
-    let by = state::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let now = tadoru_core::UnixSeconds::new(100);
     let role = tadoru_core::Role::Limited;
     let account = state.auth.create_account("one", role, None, None, &by, now);
@@ -179,7 +180,10 @@ fn owner_of_one(state: &api::ApiState, apex: &str) -> String {
         expires_at: None,
         spent_at: None,
     };
-    state.auth.put_token(&token, None, now).unwrap();
+    state
+        .auth
+        .put_token(&token, &tadoru_core::Acting::cli("test", "test"), now)
+        .unwrap();
     whole.expose().to_string()
 }
 

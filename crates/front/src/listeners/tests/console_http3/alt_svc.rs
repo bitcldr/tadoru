@@ -438,7 +438,7 @@ async fn the_patch_of_console_http3_answers_with_no_alt_svc() {
     manager.adopt(UnixSeconds::new(100)).unwrap();
 
     let (_state_dir, mut state) = api_state();
-    let by = state::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let account = state
         .auth
         .create_account(
@@ -464,7 +464,7 @@ async fn the_patch_of_console_http3_answers_with_no_alt_svc() {
                 expires_at: None,
                 spent_at: None,
             },
-            None,
+            &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
         .unwrap();

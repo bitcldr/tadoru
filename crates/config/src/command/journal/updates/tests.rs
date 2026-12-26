@@ -136,6 +136,7 @@ pub(in crate::command) fn command(name: &str, update: Update<'static>) -> Comman
             zone: "example-test".into(),
         },
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("example-test").unwrap(),
@@ -168,6 +169,7 @@ pub(in crate::command) fn serving_with(
                 id: id("add-zone"),
                 origin: ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::Batch(vec![
                     files("zone.toml", ZONE_META),
@@ -594,7 +596,11 @@ fn frozen_serving() -> (
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap()
@@ -626,6 +632,7 @@ fn thaw_command(name: &str, records: String, thaw: crate::generation::ThawRecord
         id: id(name),
         origin: operator(),
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::Thaw {
             zone: example_test(),
@@ -674,7 +681,11 @@ fn thaw_crashing(manager: ConfigManager, at: crate::command::CrashBefore) {
         manager.zones().thaw(
             &example_test(),
             id("thaw-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(400),
             crate::ThawSerial::Bump,
         )
@@ -1076,6 +1087,7 @@ fn remake_lost(dir: &tempfile::TempDir, name: &str, last: u8) -> RemakeDecision 
         let command = state::JournalCommand {
             id: &id,
             origin: &origin,
+            by: &tadoru_core::Acting::server(),
             summary: "zone journal remake example-test",
             now: UnixSeconds::new(500),
         };
@@ -1216,6 +1228,7 @@ fn cut_at(dir: &tempfile::TempDir, at: Option<u64>, name: &str, last: u8) -> Cut
         let command = state::JournalCommand {
             id: &id,
             origin: &origin,
+            by: &tadoru_core::Acting::server(),
             summary: "zone journal cut example-test",
             now: UnixSeconds::new(500),
         };
@@ -1263,6 +1276,7 @@ fn command_other(name: &str, update: Update<'static>) -> Command {
             zone: "other-test".into(),
         },
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ZoneUpdate {
             zone: other_test(),
@@ -1481,6 +1495,7 @@ fn forward_under_deleted_cuts(manager: &ConfigManager, labels: &[&str]) {
             id: id(&format!("cut-{label}")),
             origin: ChangeOrigin::DynamicUpdate { zone: zone.clone() },
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: Payload::ZoneUpdate {
                 zone: zone::ZoneId::new(&zone).unwrap(),
@@ -1571,6 +1586,7 @@ fn left_staged(
         .record(
             &id("staged"),
             &ChangeOrigin::Filesystem,
+            &tadoru_core::Acting::server(),
             "an edit",
             UnixSeconds::new(300),
         )
@@ -1640,6 +1656,7 @@ pub(in crate::command) fn command_in(label: &str, name: &str, update: Update<'st
         id: id(name),
         origin: ChangeOrigin::DynamicUpdate { zone: zone.clone() },
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new(&zone).unwrap(),
@@ -1908,6 +1925,7 @@ impl Million {
                     id: id("add-zones"),
                     origin: ChangeOrigin::Filesystem,
                     authority: tadoru_core::rights::Authority::Server,
+                    acting: tadoru_core::Acting::server(),
                     revision: None,
                     payload: Payload::Batch(files),
                 },
@@ -2008,6 +2026,7 @@ impl Million {
                 zone: "zone0".into(),
             },
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: Payload::ZoneUpdate {
                 zone: Self::id(),
@@ -2133,6 +2152,7 @@ fn pruned_before_the_ledger() -> (tempfile::TempDir, [u8; 16]) {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -2171,6 +2191,7 @@ fn checkpointed_at_three() -> (tempfile::TempDir, [u8; 16]) {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -2190,6 +2211,7 @@ fn waiting_at_five(dir: &tempfile::TempDir) -> ConfigManager {
         .record_without_revision(
             &id("u5"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(400),
@@ -2235,6 +2257,7 @@ fn checkpointed_then(after: u64) -> (tempfile::TempDir, ConfigManager, Arc<Live>
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));

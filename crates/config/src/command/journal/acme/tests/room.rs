@@ -119,6 +119,7 @@ fn an_add_past_the_room_of_the_set_waits_for_a_checkpoint() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(210),
         )

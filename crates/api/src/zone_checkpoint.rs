@@ -310,6 +310,7 @@ mod tests {
         let on = |zone: &str| crate::auth::Caller {
             rights: Rights::on_zone(dns_proto::Name::from_text(zone).unwrap(), Level::Modify),
             how: crate::auth::How::Token,
+            acting: tadoru_core::Acting::server(),
             role: Role::Limited,
             ..crate::auth::Caller::local(crate::Local {
                 uid: 998,
@@ -418,6 +419,7 @@ mod tests {
                         zone: "dynamic-zone".into(),
                     },
                     authority: tadoru_core::rights::Authority::Server,
+                    acting: tadoru_core::Acting::server(),
                     revision: None,
                     payload: config::Payload::ZoneUpdate {
                         zone: zone::ZoneId::new("dynamic-zone").unwrap(),
@@ -741,6 +743,7 @@ mod tests {
                     id: config::CommandId::new("dynamic").unwrap(),
                     origin: config::ChangeOrigin::Filesystem,
                     authority: tadoru_core::rights::Authority::Server,
+                    acting: tadoru_core::Acting::server(),
                     revision: None,
                     payload: config::Payload::Batch(vec![
                         file(

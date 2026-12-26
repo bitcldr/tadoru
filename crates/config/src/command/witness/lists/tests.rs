@@ -124,6 +124,7 @@ pub(in crate::command) fn sent(name: &str, zone: &str, update: Update<'static>) 
         id: id(name),
         origin: ChangeOrigin::DynamicUpdate { zone: zone.into() },
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ZoneUpdate {
             zone: ZoneId::new(zone).unwrap(),
@@ -922,6 +923,7 @@ fn a_thaw_adds_the_difference_of_what_it_changed() {
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(120),
             )
@@ -953,6 +955,7 @@ fn a_thaw_adds_the_difference_of_what_it_changed() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(130),
             serial,
@@ -1052,6 +1055,7 @@ fn a_checkpoint_keeps_the_list() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(300),
         );
@@ -1096,6 +1100,7 @@ fn a_freeze_keeps_the_list() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(300),
         )

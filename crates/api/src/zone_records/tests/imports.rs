@@ -418,7 +418,11 @@ async fn a_settled_merge_answers_its_retry_whatever_the_apex_now() {
         .zones()
         .checkpoint(
             &zone::ZoneId::new("static-zone").unwrap(),
-            (origin, tadoru_core::rights::Authority::Socket),
+            (
+                origin,
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(290),
         )
         .unwrap();
@@ -430,6 +434,7 @@ async fn a_settled_merge_answers_its_retry_whatever_the_apex_now() {
                     user: "tester".into(),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("zones/static-zone/zone.toml"),

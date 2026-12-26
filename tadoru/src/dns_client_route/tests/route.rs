@@ -36,7 +36,7 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
     );
     manager.adopt(UnixSeconds::new(100)).unwrap();
     let auth = state::testing::auth_store(&roots.state.path).unwrap();
-    let by = state::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let account = auth
         .create_account(
             "operator",
@@ -58,7 +58,12 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
         expires_at: None,
         spent_at: None,
     };
-    auth.put_token(&token, None, UnixSeconds::new(100)).unwrap();
+    auth.put_token(
+        &token,
+        &tadoru_core::Acting::cli("test", "test"),
+        UnixSeconds::new(100),
+    )
+    .unwrap();
     api::ApiState {
         config: manager,
         live,

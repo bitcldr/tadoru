@@ -497,6 +497,7 @@ async fn the_ledger_of_a_manager_opened_again_answers_the_key() {
             id,
             origin: config::ChangeOrigin::Filesystem,
             authority: config::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: config::Payload::Adopt,
         }),

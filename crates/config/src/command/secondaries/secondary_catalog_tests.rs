@@ -45,6 +45,7 @@ fn write(
     let command = Command {
         id: id(name),
         authority: crate::command::tests::word_of(&origin),
+        acting: tadoru_core::Acting::server(),
         origin,
         revision: None,
         payload: Payload::CreateFile {
@@ -242,6 +243,7 @@ fn from(name: &str, origin: ChangeOrigin, payload: Payload) -> Command {
     Command {
         id: id(name),
         authority: crate::command::tests::word_of(&origin),
+        acting: tadoru_core::Acting::server(),
         origin,
         revision: None,
         payload,

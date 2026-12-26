@@ -196,12 +196,14 @@ fn with_a_ledger(root: &Path) {
     written(root);
     let control = crate::state_file::testing::control(root).unwrap();
     control.mark_witness_since(UnixSeconds::new(77)).unwrap();
+    let client = Some("192.0.2.7".parse().unwrap());
     control
         .record(
             &tadoru_core::CommandId::new("kept").unwrap(),
             &tadoru_core::ChangeOrigin::Api {
                 user: String::from("operator"),
             },
+            &tadoru_core::Acting::session("a-1", "operator", "s-1", client),
             "a command that the salvage keeps",
             UnixSeconds::new(10),
         )
@@ -372,6 +374,9 @@ fn a_salvage_copies_the_ledger_whole_or_refuses() {
         .unwrap()
         .expect("the salvage kept the command");
     assert_eq!(kept.summary, "a command that the salvage keeps");
+    let given = control.given(&kept.id).unwrap().unwrap();
+    assert_eq!(given.credential.as_deref(), Some("s-1"));
+    assert_eq!(given.client, Some("192.0.2.7".parse().unwrap()));
     assert_eq!(state.witness(&control).unwrap().found, WitnessFound::Marked);
     drop((times, control, state));
 

@@ -63,6 +63,7 @@ impl Node {
                 user: String::from("tester"),
             },
             authority: tadoru_core::rights::Authority::Socket,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload,
         };

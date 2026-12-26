@@ -205,6 +205,7 @@ fn with_record_changes(store: &ControlStore) {
             revision: Revision::new(1),
             zone: "example-test",
             user: "operator",
+            by: crate::control::tests::tester(),
             summary: "zone records",
             counts_shared_quotas: true,
             kind: crate::RecordKind::Change,
@@ -267,7 +268,13 @@ fn used(dir: &std::path::Path) -> ControlStore {
     let id = tadoru_core::CommandId::new("fs:2").unwrap();
     let origin = tadoru_core::ChangeOrigin::Filesystem;
     store
-        .record(&id, &origin, "a change", UnixSeconds::new(NOW))
+        .record(
+            &id,
+            &origin,
+            crate::control::tests::tester(),
+            "a change",
+            UnixSeconds::new(NOW),
+        )
         .unwrap();
     store.stage(&id, b"a generation").unwrap();
     with_record_changes(&store);
@@ -285,6 +292,18 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 27 {
+        connection
+            .execute_batch(
+                "ALTER TABLE commands DROP COLUMN client;
+                 ALTER TABLE commands DROP COLUMN credential;
+                 ALTER TABLE commands DROP COLUMN how;
+                 ALTER TABLE commands DROP COLUMN actor_id;
+                 ALTER TABLE commands DROP COLUMN actor_name;
+                 UPDATE schema_parts SET version = 26 WHERE part = 'control';",
+            )
+            .unwrap();
+    }
     if version < 26 {
         // The overrides keep the later `CHECK`, which refuses no row of an older build, and their
         // indexes, which go with the table.
@@ -859,7 +878,7 @@ fn a_build_before_24_refuses_a_ledger_of_this_build_and_changes_nothing() {
         matches!(
             refused,
             Err(StoreError::PartFromTheFuture {
-                found: 26,
+                found: 27,
                 known: 23,
                 ..
             })
@@ -887,7 +906,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::PartFromTheFuture {
-                found: 26,
+                found: 27,
                 known: 13,
                 ..
             })

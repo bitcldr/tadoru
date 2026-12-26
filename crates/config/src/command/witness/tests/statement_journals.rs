@@ -89,6 +89,7 @@ fn remade_again(dir: &tempfile::TempDir) {
     let command = state::JournalCommand {
         id: &id,
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal remake example-test",
         now: UnixSeconds::new(NOW + 150),
     };
@@ -121,6 +122,7 @@ fn a_stated_gone_journal_takes_a_freeze_once_an_update_makes_it_again() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(now),
         )

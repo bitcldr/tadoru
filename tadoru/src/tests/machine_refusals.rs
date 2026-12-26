@@ -195,6 +195,7 @@ fn writing(id: &str, path: &str, content: String) -> config::Command {
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::ReplaceFile {
             path: std::path::PathBuf::from(path),

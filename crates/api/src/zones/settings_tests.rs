@@ -21,6 +21,7 @@ fn write(manager: &config::ConfigManager, id: &str, path: &str, content: &str) {
                     user: "tester".into(),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from(path),
@@ -313,6 +314,7 @@ async fn the_list_and_the_zones_that_are_not_primary_carry_none() {
                 id: config::CommandId::new("others").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Batch(files),
             },

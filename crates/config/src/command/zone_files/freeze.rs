@@ -6,11 +6,11 @@
 //! between the steps. The journal holds the state, so a start reads it again
 //! (`zone::journal::Outline::state`).
 
+use crate::command::By;
 use state::Outcome;
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
-use tadoru_core::rights::Authority;
-use tadoru_core::{ChangeOrigin, CommandState};
+use tadoru_core::{Acting, ChangeOrigin, CommandState};
 use zone::journal::Frozen;
 
 use super::checkpoint::Asked;
@@ -57,11 +57,11 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         id: CommandId,
-        (origin, authority): (ChangeOrigin, Authority),
+        (origin, authority, acting): By,
         now: UnixSeconds,
     ) -> Result<Freeze, CommandError> {
         self.manager
-            .freeze_as(zone, id, (origin, authority), now.value(), false)
+            .freeze_as(zone, id, (origin, authority, acting), now.value(), false)
     }
 
     /// [`ZonesHandle::freeze`] of a request that carries a key, so `id` names every try of it.
@@ -71,11 +71,11 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         id: CommandId,
-        (origin, authority): (ChangeOrigin, Authority),
+        (origin, authority, acting): By,
         now: UnixSeconds,
     ) -> Result<Freeze, CommandError> {
         self.manager
-            .freeze_as(zone, id, (origin, authority), now.value(), true)
+            .freeze_as(zone, id, (origin, authority, acting), now.value(), true)
     }
 }
 
@@ -85,12 +85,12 @@ impl ConfigManager {
         &self,
         zone: &zone::ZoneId,
         id: CommandId,
-        by: (ChangeOrigin, Authority),
+        by: By,
         now: i64,
         keyed: bool,
     ) -> Result<Freeze, CommandError> {
         let summary = format!("zone freeze {zone}, refused");
-        let origin = by.0.clone();
+        let (origin, acting) = (by.0.clone(), by.2.clone());
         // The refusals that need no journal come before the queue of the zone closes: a freeze that
         // is refused at once holds no update back and waits for nothing. A freeze that stands is
         // answered only as the journal reads, below. Its zone takes no update in the query path,
@@ -110,7 +110,14 @@ impl ConfigManager {
             self.signing_refusal(zone)?;
             applying.locked().tried_refusal(zone)?;
             if let Err(error) = applying.locked().refused_at_once(zone) {
-                return Err(self.kept_refusal(keyed, &id, &origin, &summary, error, now));
+                return Err(self.kept_refusal(
+                    keyed,
+                    &id,
+                    (&origin, &acting),
+                    &summary,
+                    error,
+                    now,
+                ));
             }
         }
         let _closed = self.close_updates(zone);
@@ -128,7 +135,7 @@ impl ConfigManager {
                 &mut tried,
                 zone,
                 id.clone(),
-                origin.clone(),
+                (origin.clone(), acting.clone()),
                 now,
                 revision.value(),
             )
@@ -136,10 +143,12 @@ impl ConfigManager {
         match answer {
             Ok(Freeze::Already(frozen)) if keyed => {
                 let problem = format!("zone {zone} is frozen already, at serial {}", frozen.serial);
-                self.keep_refused(&id, &origin, &summary, &problem, now)?;
+                self.keep_refused(&id, (&origin, &acting), &summary, &problem, now)?;
                 Ok(Freeze::Already(frozen))
             }
-            Err(error) => Err(self.kept_refusal(keyed, &id, &origin, &summary, error, now)),
+            Err(error) => {
+                Err(self.kept_refusal(keyed, &id, (&origin, &acting), &summary, error, now))
+            }
             made => made,
         }
     }
@@ -152,7 +161,7 @@ impl ConfigManager {
         &self,
         keyed: bool,
         id: &CommandId,
-        origin: &ChangeOrigin,
+        by: (&ChangeOrigin, &Acting),
         summary: &str,
         error: CommandError,
         now: i64,
@@ -160,7 +169,7 @@ impl ConfigManager {
         if !keyed || !matches!(error, CommandError::Invalid(_)) {
             return error;
         }
-        match self.keep_refused(id, origin, summary, &error.to_string(), now) {
+        match self.keep_refused(id, by, summary, &error.to_string(), now) {
             Ok(()) => error,
             Err(kept) => kept,
         }
@@ -170,7 +179,7 @@ impl ConfigManager {
     pub(in crate::command) fn keep_refused(
         &self,
         id: &CommandId,
-        origin: &ChangeOrigin,
+        (origin, acting): (&ChangeOrigin, &Acting),
         summary: &str,
         problem: &str,
         now: i64,
@@ -178,7 +187,7 @@ impl ConfigManager {
         // As `refuse_on` records a refused key: a row with no revision and no zone, failed at once.
         if let Outcome::Recorded(_) =
             self.control
-                .record(id, origin, summary, UnixSeconds::new(now))?
+                .record(id, origin, acting, summary, UnixSeconds::new(now))?
         {
             self.control.set_state(
                 id,
@@ -291,7 +300,7 @@ impl ConfigManager {
         tried: &mut crate::command::applying::AfterTry<'_>,
         zone: &zone::ZoneId,
         id: CommandId,
-        origin: ChangeOrigin,
+        (origin, acting): (ChangeOrigin, Acting),
         now: i64,
         revision: u64,
     ) -> Result<Freeze, CommandError> {
@@ -343,7 +352,7 @@ impl ConfigManager {
                 zone,
                 now,
                 Some(revision),
-                Asked::Freeze,
+                (Asked::Freeze, acting.clone()),
             )?;
             self.verified_current()?
                 .ok_or_else(|| refused(self, zone, "no revision runs after the checkpoint"))?
@@ -357,6 +366,7 @@ impl ConfigManager {
         match self.control.record_without_revision(
             &id,
             &origin,
+            &acting,
             &summary,
             &[zone.as_str()],
             UnixSeconds::new(now),

@@ -143,6 +143,7 @@ fn request() -> RecordRequest<'static> {
         revision: Revision::new(4),
         zone: "a-test",
         user: "operator",
+        by: crate::control::tests::tester(),
         summary: "zone records",
         counts_shared_quotas: true,
         kind: RecordKind::Change,
@@ -220,6 +221,7 @@ fn writes(witness: &crate::SerialWitness) -> Vec<(&'static str, Write)> {
             on: StatedOn::Read,
             stated: Stated::NotFrozen,
             actor: "uid:0",
+            by: crate::control::tests::tester(),
             now,
         }
     };
@@ -228,14 +230,29 @@ fn writes(witness: &crate::SerialWitness) -> Vec<(&'static str, Write)> {
         ("record", {
             let api = api.clone();
             Box::new(move |store: &ControlStore| {
-                store.record(&id("c-1"), &api, "a change", now).map(drop)
+                store
+                    .record(
+                        &id("c-1"),
+                        &api,
+                        crate::control::tests::tester(),
+                        "a change",
+                        now,
+                    )
+                    .map(drop)
             }) as Write
         }),
         ("record_attempt", {
             let api = api.clone();
             Box::new(move |store: &ControlStore| {
                 store
-                    .record_attempt(&id("c-2"), &api, "a change", Again::Never, now)
+                    .record_attempt(
+                        &id("c-2"),
+                        &api,
+                        crate::control::tests::tester(),
+                        "a change",
+                        Again::Never,
+                        now,
+                    )
                     .map(drop)
             })
         }),
@@ -243,7 +260,14 @@ fn writes(witness: &crate::SerialWitness) -> Vec<(&'static str, Write)> {
             let api = api.clone();
             Box::new(move |store: &ControlStore| {
                 store
-                    .record_without_revision(&id("c-3"), &api, "a change", &["a.test"], now)
+                    .record_without_revision(
+                        &id("c-3"),
+                        &api,
+                        crate::control::tests::tester(),
+                        "a change",
+                        &["a.test"],
+                        now,
+                    )
                     .map(drop)
             })
         }),
@@ -255,7 +279,15 @@ fn writes(witness: &crate::SerialWitness) -> Vec<(&'static str, Write)> {
                     digest: [2; 32],
                 };
                 store
-                    .record_acme(&id("c-4"), &acme, "an add", &entry, &txt, now)
+                    .record_acme(
+                        &id("c-4"),
+                        &acme,
+                        crate::control::tests::tester(),
+                        "an add",
+                        &entry,
+                        &txt,
+                        now,
+                    )
                     .map(drop)
             })
         }),
@@ -323,6 +355,7 @@ fn writes(witness: &crate::SerialWitness) -> Vec<(&'static str, Write)> {
                 let command = JournalCommand {
                     id: &id("c-11"),
                     origin: &api,
+                    by: crate::control::tests::tester(),
                     summary: "a journal command",
                     now,
                 };

@@ -1852,6 +1852,7 @@ fn revision_recorded(
             .ok_or_else(|| String::from("could not name the command that records the restore"))?,
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: super::acting(),
         revision: None,
         payload: Payload::Adopt,
     };

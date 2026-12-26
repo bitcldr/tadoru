@@ -41,7 +41,11 @@ struct Frozen {
 }
 
 fn freeze_as(server: &Server, name: &str) -> Freeze {
-    let by = (crate::command::tests::by_hand(), Authority::Socket);
+    let by = (
+        crate::command::tests::by_hand(),
+        Authority::Socket,
+        tadoru_core::Acting::server(),
+    );
     let name = CommandId::new(name).unwrap();
     let made = server.manager.zones().freeze(&id(), name, by, at(15));
     made.unwrap()
@@ -52,7 +56,11 @@ fn freeze(server: &Server) {
 }
 
 fn thaw(server: &Server, name: &str, serial: ThawSerial) -> Result<Thaw, CommandError> {
-    let by = (crate::command::tests::by_hand(), Authority::Socket);
+    let by = (
+        crate::command::tests::by_hand(),
+        Authority::Socket,
+        tadoru_core::Acting::server(),
+    );
     let name = CommandId::new(name).unwrap();
     server.manager.zones().thaw(&id(), name, by, at(20), serial)
 }

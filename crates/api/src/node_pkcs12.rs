@@ -219,13 +219,14 @@ async fn ask(
         return busy();
     };
     let (reply, answer) = oneshot::channel();
-    let (origin, authority) = caller.by();
+    let (origin, authority, acting) = caller.by();
     let ask = SecretAsk::Pkcs12(Box::new(Pkcs12Ask {
         file,
         password,
         payload,
         origin,
         authority,
+        acting,
         caller: caller.id.clone(),
         against,
         actor: caller.id.clone(),

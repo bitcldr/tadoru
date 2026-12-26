@@ -8,8 +8,8 @@ use dns_proto::Serial;
 use super::blocklist_status::when;
 use super::config_command::submit_payload;
 use super::{
-    Owner, Roots, answering, asking, bounded_to, claim, journal_settle_freeze, open, problem_type,
-    random_key, revision_of, revision_of_tag, say, whoami,
+    Owner, Roots, acting, answering, asking, bounded_to, claim, journal_settle_freeze, open,
+    problem_type, random_key, revision_of, revision_of_tag, say, whoami,
 };
 
 pub(in crate::cli) mod zone_catalog;
@@ -1464,7 +1464,7 @@ pub(super) fn thaw_zone(
         .thaw(
             &id,
             command_id_of("thaw", &id, now.value())?,
-            (origin, tadoru_core::rights::Authority::Socket),
+            (origin, tadoru_core::rights::Authority::Socket, acting()),
             now,
             serial,
         )
@@ -1634,7 +1634,7 @@ pub(super) fn checkpoint_zone(roots: &Roots, zone: &str) -> Result<(), String> {
         .stopped()
         .checkpoint_with_server_stopped(
             &id,
-            (origin, tadoru_core::rights::Authority::Socket),
+            (origin, tadoru_core::rights::Authority::Socket, acting()),
             state::backup::now(),
         )
         .map_err(|error| error.to_string())?;
@@ -1688,7 +1688,7 @@ pub(super) fn freeze_zone(roots: &Roots, zone: &str) -> Result<(), String> {
         .freeze(
             &id,
             command_id_of("freeze", &id, now.value())?,
-            (origin, tadoru_core::rights::Authority::Socket),
+            (origin, tadoru_core::rights::Authority::Socket, acting()),
             now,
         )
         .map_err(|error| error.to_string())?
@@ -2724,6 +2724,7 @@ pub(super) fn remake_journal(roots: &Roots, zone: &str) -> Result<String, String
     let command = state::JournalCommand {
         id: &command_id,
         origin: &origin,
+        by: &acting(),
         summary: &summary,
         now: UnixSeconds::new(now.value()),
     };
@@ -2804,6 +2805,7 @@ pub(super) fn cut_journal(roots: &Roots, zone: &str, at: Option<u64>) -> Result<
     let command = state::JournalCommand {
         id: &command_id,
         origin: &origin,
+        by: &acting(),
         summary: &summary,
         now: UnixSeconds::new(now.value()),
     };

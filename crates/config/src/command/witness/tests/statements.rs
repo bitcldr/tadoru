@@ -240,6 +240,7 @@ fn work_that_the_next_start_decides_refuses_a_statement() {
                     &tadoru_core::ChangeOrigin::DynamicUpdate {
                         zone: "example.test".into(),
                     },
+                    &tadoru_core::Acting::server(),
                     "an update",
                     &["example-test"],
                     UnixSeconds::new(NOW + 70),

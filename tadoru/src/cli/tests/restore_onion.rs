@@ -80,6 +80,7 @@ fn restores_with_its_warning(witnessed: bool) {
                 id: config::CommandId::new("older-onion").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::ReplaceFile {
                     path: PathBuf::from("server.toml"),
@@ -138,6 +139,7 @@ fn restores_with_its_warning(witnessed: bool) {
                 id: config::CommandId::new("keeps-onion").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::ReplaceFile {
                     path: PathBuf::from("node.toml"),

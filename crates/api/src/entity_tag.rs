@@ -342,6 +342,7 @@ mod tests {
                     id: config::CommandId::new("a-later-revision").unwrap(),
                     origin: tadoru_core::ChangeOrigin::Filesystem,
                     authority: tadoru_core::rights::Authority::Server,
+                    acting: tadoru_core::Acting::server(),
                     revision: None,
                     payload: config::Payload::Set {
                         path: std::path::PathBuf::from("server.toml"),

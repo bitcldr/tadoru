@@ -207,7 +207,11 @@ fn a_freeze_keeps_every_row_and_writes_none() {
         manager.zones().freeze(
             &example(),
             id("freeze-1"),
-            (by_hand(), tadoru_core::rights::Authority::Socket),
+            (
+                by_hand(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
+            ),
             UnixSeconds::new(300)
         ),
         Ok(crate::command::Freeze::Made(_))

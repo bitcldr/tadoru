@@ -536,6 +536,7 @@ mod tests {
             revision: Revision::new(4),
             zone: "a-test",
             user: "operator",
+            by: crate::control::tests::tester(),
             summary: "zone records",
             counts_shared_quotas: true,
             kind: crate::RecordKind::Change,
@@ -783,6 +784,7 @@ mod tests {
             revision: Revision::new(4),
             zone: "a-test",
             user: "operator",
+            by: crate::control::tests::tester(),
             summary: "zone records",
             counts_shared_quotas: true,
             kind: crate::RecordKind::Change,
@@ -975,7 +977,13 @@ mod tests {
         let origin = tadoru_core::ChangeOrigin::Api {
             user: "operator".into(),
         };
-        let recorded = store.record(&id, &origin, "a change", UnixSeconds::new(1));
+        let recorded = store.record(
+            &id,
+            &origin,
+            crate::control::tests::tester(),
+            "a change",
+            UnixSeconds::new(1),
+        );
         assert!(
             matches!(recorded, Err(StoreError::Refused { .. })),
             "{recorded:?}"
@@ -983,6 +991,7 @@ mod tests {
         let recorded = store.record_without_revision(
             &id,
             &origin,
+            crate::control::tests::tester(),
             "an update",
             &["a-test"],
             UnixSeconds::new(1),
@@ -1106,6 +1115,7 @@ mod tests {
             revision: Revision::new(4),
             zone: "a-test",
             user: "operator",
+            by: crate::control::tests::tester(),
             summary: "zone records",
             counts_shared_quotas: true,
             kind: crate::RecordKind::Change,

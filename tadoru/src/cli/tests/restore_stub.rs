@@ -32,6 +32,7 @@ fn submit(roots: &Roots, name: &str, payload: config::Payload) {
                 id: config::CommandId::new(name).unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload,
             },

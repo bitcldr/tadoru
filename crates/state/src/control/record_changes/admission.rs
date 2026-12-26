@@ -55,6 +55,7 @@ fn request(octet: u8, zone: &'static str) -> RecordRequest<'static> {
         revision: Revision::new(4),
         zone,
         user: "operator",
+        by: crate::control::tests::tester(),
         summary: "zone records",
         counts_shared_quotas: true,
         kind: crate::RecordKind::Change,

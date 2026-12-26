@@ -919,7 +919,13 @@ fn a_zone_is_asked_before_the_lists_in_it() {
     let unpublished = manager;
     submit(&unpublished, "source", replace("blocking.toml", source));
     let id = zone::ZoneId::new("b").unwrap();
-    let by = |word| (ChangeOrigin::Api { user: "a".into() }, word);
+    let by = |word| {
+        (
+            ChangeOrigin::Api { user: "a".into() },
+            word,
+            tadoru_core::Acting::server(),
+        )
+    };
     let current = unpublished.generations.current().unwrap().unwrap();
     let snapshot = super::super::tests::served_of(&unpublished, current.value());
     let ways: [&dyn Fn(Authority) -> Result<(), CommandError>; 2] =

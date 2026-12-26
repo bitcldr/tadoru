@@ -19,6 +19,7 @@ fn add_zone() -> Command {
         id: id("add-zone"),
         origin: ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::Batch(vec![
             files("zone.toml", ZONE_META),
@@ -33,6 +34,7 @@ fn set_retries(name: &str, value: &str) -> Command {
         id: id(name),
         origin: ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::Set {
             path: std::path::PathBuf::from("server.toml"),
@@ -150,6 +152,7 @@ fn the_version_moves_with_a_change_of_its_zone_alone() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(220),
         )
@@ -179,6 +182,7 @@ fn the_version_moves_with_a_change_of_its_zone_alone() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(250),
         )
@@ -191,6 +195,7 @@ fn the_version_moves_with_a_change_of_its_zone_alone() {
                 id: id("meta"),
                 origin: ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::ReplaceFile {
                     path: std::path::PathBuf::from("zones/example-test/zone.toml"),
@@ -280,6 +285,7 @@ fn a_zone_turned_off_and_stopped_has_no_version() {
         id: id("off"),
         origin: ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ReplaceFile {
             path: std::path::PathBuf::from("zones/example-test/zone.toml"),
@@ -339,6 +345,7 @@ fn a_start_after_a_checkpoint_or_a_thaw_keeps_the_version() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(210),
         )
@@ -358,7 +365,11 @@ fn a_start_after_a_checkpoint_or_a_thaw_keeps_the_version() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (by_hand.clone(), tadoru_core::rights::Authority::Socket),
+            (
+                by_hand.clone(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(310),
         )
         .unwrap();
@@ -367,7 +378,11 @@ fn a_start_after_a_checkpoint_or_a_thaw_keeps_the_version() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            (by_hand, tadoru_core::rights::Authority::Socket),
+            (
+                by_hand,
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(320),
             crate::ThawSerial::AsWritten,
         )
@@ -407,6 +422,7 @@ fn a_rollback_to_the_files_gives_the_version_of_the_files() {
                 id: id("back"),
                 origin: ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::Rollback {
                     to: Revision::new(1),
@@ -597,6 +613,7 @@ fn journal_command<'a>(
     state::JournalCommand {
         id,
         origin,
+        by: Box::leak(Box::new(tadoru_core::Acting::server())),
         summary,
         now: tadoru_core::UnixSeconds::new(500),
     }
@@ -677,6 +694,7 @@ fn one_version_names_one_set_of_records() {
                         id: id(&name("meta")),
                         origin: ChangeOrigin::Filesystem,
                         authority: tadoru_core::rights::Authority::Server,
+                        acting: tadoru_core::Acting::server(),
                         revision: None,
                         payload: Payload::ReplaceFile {
                             path: std::path::PathBuf::from("zones/example-test/zone.toml"),
@@ -694,7 +712,8 @@ fn one_version_names_one_set_of_records() {
                         &example_test(),
                         (
                             crate::command::tests::by_hand(),
-                            tadoru_core::rights::Authority::Socket
+                            tadoru_core::rights::Authority::Socket,
+                            tadoru_core::Acting::server()
                         ),
                         UnixSeconds::new(now)
                     ),
@@ -707,6 +726,7 @@ fn one_version_names_one_set_of_records() {
                         id: id(&name("back")),
                         origin: ChangeOrigin::Filesystem,
                         authority: tadoru_core::rights::Authority::Server,
+                        acting: tadoru_core::Acting::server(),
                         revision: None,
                         payload: Payload::Rollback {
                             to: Revision::new(to),
@@ -727,7 +747,11 @@ fn one_version_names_one_set_of_records() {
                         .freeze(
                             &example_test(),
                             id(&name("f")),
-                            (by_hand.clone(), tadoru_core::rights::Authority::Socket),
+                            (
+                                by_hand.clone(),
+                                tadoru_core::rights::Authority::Socket,
+                                tadoru_core::Acting::server(),
+                            ),
                             UnixSeconds::new(now),
                         )
                         .is_ok();
@@ -736,7 +760,11 @@ fn one_version_names_one_set_of_records() {
                         .thaw(
                             &example_test(),
                             id(&name("t")),
-                            (by_hand, tadoru_core::rights::Authority::Socket),
+                            (
+                                by_hand,
+                                tadoru_core::rights::Authority::Socket,
+                                tadoru_core::Acting::server(),
+                            ),
                             UnixSeconds::new(now + 1),
                             crate::ThawSerial::AsWritten,
                         )

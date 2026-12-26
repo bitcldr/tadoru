@@ -58,6 +58,7 @@ fn start(
         revision: Revision::new(4),
         zone,
         user: "operator",
+        by: crate::control::tests::tester(),
         summary: "zone records: 1 add",
         counts_shared_quotas: true,
         kind: crate::RecordKind::Change,

@@ -107,7 +107,11 @@ fn a_stopped_checkpoint_waits_for_an_open_decision() {
         .stopped()
         .checkpoint_with_server_stopped(
             &zone::ZoneId::new("lab-test").unwrap(),
-            (by_hand(), tadoru_core::rights::Authority::Socket),
+            (
+                by_hand(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(NOW + 200),
         )
         .unwrap_err()
@@ -146,7 +150,11 @@ fn a_stopped_checkpoint_waits_for_a_store_that_reads() {
         .stopped()
         .checkpoint_with_server_stopped(
             &zone::ZoneId::new("lab-test").unwrap(),
-            (by_hand(), tadoru_core::rights::Authority::Socket),
+            (
+                by_hand(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(NOW + 200),
         )
         .unwrap_err()
@@ -196,7 +204,11 @@ fn a_stopped_checkpoint_goes_on_beside_a_witness_before_the_decisions() {
         let manager = open(&dir);
         let done = manager.stopped().checkpoint_with_server_stopped(
             &zone::ZoneId::new("example-test").unwrap(),
-            (by_hand(), tadoru_core::rights::Authority::Socket),
+            (
+                by_hand(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(NOW + 200),
         );
         let moved = manager.generations.current().unwrap() != running;

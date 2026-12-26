@@ -367,6 +367,7 @@ async fn a_kind_goes_to_a_caller_with_the_right_alone() {
         crate::auth::Caller {
             rights: Rights::on_zone(apex, Level::Modify),
             how: crate::auth::How::Token,
+            acting: tadoru_core::Acting::server(),
             role: Role::Limited,
             ..crate::auth::Caller::local(crate::Local {
                 uid: 998,

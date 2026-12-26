@@ -136,6 +136,7 @@ fn a_missing_journal_in_place_leaves_its_zone_at_its_files() {
         .record_without_revision(
             &id("u0"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(250),

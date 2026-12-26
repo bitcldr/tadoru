@@ -1895,7 +1895,7 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
     let (dir, what) = a_server();
     let store =
         std::sync::Arc::new(crate::state_file::testing::command_store(&what.state_root).unwrap());
-    let by = crate::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let held = "$argon2id$v=19$m=19456,t=2,p=1$held";
     let bob = store
         .create_account(
@@ -2426,7 +2426,7 @@ fn the_credentials_are_encrypted_when_there_is_a_passphrase() {
             tadoru_core::Role::Admin,
             None,
             Some(crate::auth::tests::verifier()),
-            &crate::Actor::nobody("test"),
+            &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
         .unwrap();

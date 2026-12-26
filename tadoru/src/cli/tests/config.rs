@@ -321,6 +321,7 @@ fn two_offline_rollbacks_after_a_refusal_are_two_attempts() {
             id: config::CommandId::new(name).unwrap(),
             origin: config::ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: Payload::Set {
                 path: PathBuf::from(path),
@@ -538,6 +539,7 @@ fn an_offline_apply_adds_a_clients_file_the_revision_does_not_hold() {
                 id: config::CommandId::new("gone").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::DeleteFile {
                     path: PathBuf::from("clients.toml"),

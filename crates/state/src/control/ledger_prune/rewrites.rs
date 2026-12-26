@@ -349,6 +349,7 @@ fn each_writer_takes_the_origin_that_fits_it() {
             .record_without_revision(
                 &id("acme:a"),
                 &acme,
+                crate::control::tests::tester(),
                 "a record",
                 &["example-test"],
                 UnixSeconds::new(1),
@@ -370,6 +371,7 @@ fn each_writer_takes_the_origin_that_fits_it() {
             .record_acme(
                 &id("update:a"),
                 &update,
+                crate::control::tests::tester(),
                 "an update",
                 &entry,
                 &txt,
@@ -382,6 +384,7 @@ fn each_writer_takes_the_origin_that_fits_it() {
         let command = super::super::JournalCommand {
             id: &id("cut:a"),
             origin,
+            by: crate::control::tests::tester(),
             summary: "zone journal cut",
             now: UnixSeconds::new(1),
         };

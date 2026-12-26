@@ -477,6 +477,7 @@ pub(super) fn blocking_revision(manager: &ConfigManager, id: &str, enabled: bool
         id: config::CommandId::new(id).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("blocking.toml"),
@@ -804,6 +805,7 @@ pub(super) fn dynamic(roots: &Roots, id: &str, name: &str) -> ConfigManager {
                 id: config::CommandId::new(format!("{id}-add-zone")).unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
 authority: tadoru_core::rights::Authority::Server,
+acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     files(
@@ -851,6 +853,7 @@ pub(super) fn one_update(
                 id: config::CommandId::new(format!("{id}-{text}")).unwrap(),
                 origin: config::ChangeOrigin::DynamicUpdate { zone: id.into() },
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ZoneUpdate {
                     zone: zone::ZoneId::new(id).unwrap(),

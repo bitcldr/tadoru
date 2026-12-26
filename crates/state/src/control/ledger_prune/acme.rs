@@ -34,7 +34,15 @@ fn record(store: &ControlStore, name: &str, action: AcmeAction, at: i64) {
         owner: "_acme-challenge.example.test.".into(),
         value: String::from("value"),
     };
-    let recorded = store.record_acme(&id(name), &origin, name, &entry, &txt, UnixSeconds::new(at));
+    let recorded = store.record_acme(
+        &id(name),
+        &origin,
+        crate::control::tests::tester(),
+        name,
+        &entry,
+        &txt,
+        UnixSeconds::new(at),
+    );
     assert_eq!(recorded.unwrap(), Outcome::Recorded(()), "{name}");
 }
 
@@ -212,6 +220,7 @@ fn a_removal_whose_add_went_reads_as_before() {
     let repeat = store.record_acme(
         &id("removal"),
         &origin,
+        crate::control::tests::tester(),
         "again",
         &entry,
         &txt,

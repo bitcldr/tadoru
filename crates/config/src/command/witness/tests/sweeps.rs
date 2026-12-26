@@ -470,6 +470,7 @@ fn a_zone_passed_over_gets_no_row() {
             (
                 tadoru_core::ChangeOrigin::Filesystem,
                 tadoru_core::rights::Authority::Server,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(NOW + 5),
         )
@@ -927,6 +928,7 @@ fn a_sweep_whose_id_is_taken_writes_nothing() {
             &tadoru_core::ChangeOrigin::Expiry {
                 zone: "other-test".into(),
             },
+            &tadoru_core::Acting::server(),
             "another command",
             &["other-test"],
             UnixSeconds::new(NOW),

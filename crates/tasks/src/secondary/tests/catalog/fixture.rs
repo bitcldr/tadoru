@@ -670,6 +670,7 @@ impl Synced {
                 catalog: super::super::zone_id(apex),
                 digest,
                 authority,
+                acting: tadoru_core::Acting::server(),
                 reply: Box::new(move |released| {
                     let _ = answer.send(released);
                 }),

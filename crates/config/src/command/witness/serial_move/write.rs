@@ -62,6 +62,7 @@ impl ConfigManager {
                 zone: id.as_str().to_owned(),
             },
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: Payload::SerialMove { zone: id.clone() },
         };
@@ -69,6 +70,7 @@ impl ConfigManager {
         match self.control.record_without_revision(
             &command.id,
             &command.origin,
+            &command.acting,
             &summary,
             &[id.as_str()],
             UnixSeconds::new(now),

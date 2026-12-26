@@ -172,7 +172,13 @@ fn a_command_through_the_ledger_goes_through_every_fallback_of_the_ledger() {
     let id = CommandId::new("a-command").unwrap();
     let at = UnixSeconds::new(1_000);
     ledger
-        .record(&id, &ChangeOrigin::Filesystem, "a change", at)
+        .record(
+            &id,
+            &ChangeOrigin::Filesystem,
+            &tadoru_core::Acting::server(),
+            "a change",
+            at,
+        )
         .unwrap();
     ledger
         .set_state(&id, CommandState::Activated, None, at)
@@ -249,6 +255,7 @@ fn a_copy_of_a_damaged_ledger_of_a_node_reads_it_point_by_point() {
         .record(
             &id,
             &ChangeOrigin::Filesystem,
+            &tadoru_core::Acting::server(),
             "a change",
             UnixSeconds::new(1_000),
         )
@@ -376,6 +383,7 @@ fn two_changes_of_records_draw_two_command_ids() {
             revision: Revision::new(1),
             zone: "example-test",
             user: "operator",
+            by: &tadoru_core::Acting::server(),
             summary: "zone records example-test: 1 add",
             counts_shared_quotas: true,
             kind: RecordKind::Change,
@@ -446,13 +454,13 @@ fn the_checks_of_the_access_lists_go_through_every_fallback() {
 /// that panics fails the removal.
 #[test]
 fn an_account_command_goes_through_every_fallback_of_the_accounts() {
-    use state::{Actor, AuthStore, LogCut, Removed};
+    use state::{AuthStore, LogCut, Removed};
     use tadoru_core::{Role, UnixSeconds};
 
     let dir = tempfile::tempdir().unwrap();
     let root = started_root(dir.path());
     let store = AuthStore::open(&root).unwrap();
-    let by = Actor::nobody("release test");
+    let by = tadoru_core::Acting::cli("release test", "release test");
     let now = UnixSeconds::new(1_793_188_800);
     store
         .create_account("admin", Role::Admin, None, None, &by, now)
@@ -725,7 +733,6 @@ fn the_writes_of_the_serial_witness_go_through_every_fallback_of_the_witness() {
 fn two_writers_of_one_part_wait_for_each_other_through_the_fallback_of_the_take() {
     use std::sync::Arc;
 
-    use state::Actor;
     use tadoru_core::{Role, UnixSeconds};
 
     const WRITES: usize = 300;
@@ -738,7 +745,7 @@ fn two_writers_of_one_part_wait_for_each_other_through_the_fallback_of_the_take(
         let store = Arc::clone(&store);
         let done = done.clone();
         std::thread::spawn(move || {
-            let by = Actor::nobody("release test");
+            let by = tadoru_core::Acting::cli("release test", "release test");
             let now = UnixSeconds::new(1_793_188_800);
             for at in 0..WRITES {
                 let name = format!("{writer}-{at}");

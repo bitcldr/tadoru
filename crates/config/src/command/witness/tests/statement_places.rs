@@ -28,7 +28,7 @@ fn a_statement_whose_place_turns_after_its_decision_is_refused_at_its_make() {
             .make_statement(
                 statement,
                 &crate::command::tests::id("stated"),
-                "uid:1000",
+                ("uid:1000", &tadoru_core::Acting::server()),
                 UnixSeconds::new(NOW + 90),
             )
     };

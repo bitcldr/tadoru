@@ -24,7 +24,7 @@ pub(super) fn with_a_session(root: &Path, name: &str) {
             Role::Admin,
             None,
             Some(VERIFIER),
-            &crate::Actor::nobody("test"),
+            &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
         .unwrap();

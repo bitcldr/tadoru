@@ -136,8 +136,8 @@ pub(super) fn made(store: &AuthStore, name: &str, role: Role, verifier: Option<&
 }
 
 /// The actor a test's changes are recorded under.
-pub(super) fn by() -> Actor {
-    Actor::nobody("test")
+pub(super) fn by() -> Acting {
+    tadoru_core::Acting::cli("test", "test")
 }
 
 /// A rename, for a test that is about what a rename keeps.
@@ -310,7 +310,7 @@ fn a_rename_keeps_what_proves_the_account() {
     let (_dir, store) = store();
     let made = account(&store, "alice");
     store
-        .put_token(&api_token("t1", &made), Some(&by()), UnixSeconds::new(100))
+        .put_token(&api_token("t1", &made), &by(), UnixSeconds::new(100))
         .unwrap();
     open_session(&store, "s1", &made, 500);
 
@@ -337,7 +337,7 @@ fn a_name_that_comes_back_inherits_nothing() {
     let (_dir, store) = store();
     let first = account(&store, "alice");
     store
-        .put_token(&api_token("t1", &first), Some(&by()), UnixSeconds::new(100))
+        .put_token(&api_token("t1", &first), &by(), UnixSeconds::new(100))
         .unwrap();
     open_session(&store, "s1", &first, 500);
 
@@ -360,7 +360,7 @@ fn removing_an_account_takes_its_tokens_and_sessions() {
     let (_dir, store) = store();
     let made = account(&store, "dfisenko");
     store
-        .put_token(&api_token("t1", &made), Some(&by()), UnixSeconds::new(100))
+        .put_token(&api_token("t1", &made), &by(), UnixSeconds::new(100))
         .unwrap();
     open_session(&store, "s1", &made, 500);
 
@@ -382,7 +382,7 @@ fn deleting_an_account_cascades_to_its_tokens() {
     let (_dir, store) = store();
     let made = account(&store, "dfisenko");
     store
-        .put_token(&api_token("api", &made), Some(&by()), UnixSeconds::new(100))
+        .put_token(&api_token("api", &made), &by(), UnixSeconds::new(100))
         .unwrap();
 
     // Straight at the parent row, so what removes the token is the cascade.
@@ -406,12 +406,14 @@ fn a_new_password_ends_the_api_tokens_of_its_account_alone() {
     let bob = account(&store, "bob");
     for (id, owner) in [("alice-1", &alice), ("alice-2", &alice), ("bob-1", &bob)] {
         store
-            .put_token(&api_token(id, owner), None, UnixSeconds::new(100))
+            .put_token(
+                &api_token(id, owner),
+                &tadoru_core::Acting::cli("test", "test"),
+                UnixSeconds::new(100),
+            )
             .unwrap();
     }
-    store
-        .put_token(&setup_token("setup", 9_000), None, UnixSeconds::new(100))
-        .unwrap();
+    store.put_setup_token(&setup_token("setup", 9_000)).unwrap();
 
     assert_eq!(
         store
@@ -465,7 +467,11 @@ fn a_moved_password_ends_no_token() {
     let (_dir, store) = store();
     let alice = account(&store, "alice");
     store
-        .put_token(&api_token("alice-1", &alice), None, UnixSeconds::new(100))
+        .put_token(
+            &api_token("alice-1", &alice),
+            &tadoru_core::Acting::cli("test", "test"),
+            UnixSeconds::new(100),
+        )
         .unwrap();
     assert_eq!(
         store
@@ -491,10 +497,7 @@ fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
     let (_dir, store) = store();
     let alice = account(&store, "alice");
     let old = alice.verifier.clone().unwrap();
-    let keeper = Actor {
-        id: alice.id.clone(),
-        name: alice.name.clone(),
-    };
+    let keeper = tadoru_core::Acting::cli(alice.id.clone(), alice.name.clone());
 
     assert!(
         store
@@ -706,7 +709,7 @@ fn tokens_are_listed_newest_first() {
                     created_at: UnixSeconds::new(created_at),
                     ..api_token(id, &made)
                 },
-                Some(&by()),
+                &by(),
                 UnixSeconds::new(100),
             )
             .unwrap();
@@ -735,28 +738,23 @@ fn each_kind_of_token_has_to_make_sense() {
                 account: Some(made.id.clone()),
                 ..setup_token("wrong", 1_000)
             },
-            Some(&by()),
+            &by(),
             UnixSeconds::new(100),
         )
         .expect_err("a setup token acts as nobody");
     store
-        .put_token(
-            &Token {
-                expires_at: None,
-                ..setup_token("forever", 1_000)
-            },
-            Some(&by()),
-            UnixSeconds::new(100),
-        )
+        .put_setup_token(&Token {
+            expires_at: None,
+            ..setup_token("forever", 1_000)
+        })
         .expect_err("a setup token always expires");
-    store
-        .put_token(
-            &Token {
-                account: None,
-                ..api_token("nobody", &made)
-            },
-            Some(&by()),
-            UnixSeconds::new(100),
+    // The store has no function that writes this one, so the file itself is asked.
+    rusqlite::Connection::open(store.path())
+        .unwrap()
+        .execute(
+            "INSERT INTO tokens (id, verifier, kind, account, created_at)
+             VALUES ('nobody', 'hashed', 'api', NULL, 100)",
+            [],
         )
         .expect_err("an API token acts as somebody");
 }
@@ -770,17 +768,17 @@ fn each_kind_of_token_has_to_make_sense() {
 fn redeeming_is_refused_once_an_administrator_can_log_in() {
     let (_dir, store) = store();
     let made = made(&store, "dfisenko", Role::Admin, Some(verifier()));
-    store
-        .put_token(
-            &setup_token("setup", 1_000),
-            Some(&by()),
-            UnixSeconds::new(100),
-        )
-        .unwrap();
+    store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
 
     assert!(
         store
-            .redeem_setup_token("setup", "mallory", "a second way in", UnixSeconds::new(200))
+            .redeem_setup_token(
+                "setup",
+                "mallory",
+                "a second way in",
+                None,
+                UnixSeconds::new(200)
+            )
             .unwrap()
             .is_none(),
         "a second administrator was made"
@@ -800,16 +798,16 @@ fn redeeming_does_not_replace_an_account_that_exists() {
     let (_dir, store) = store();
     // A viewer, so the administrator check above is not what refuses this.
     let made = made(&store, "dfisenko", Role::Viewer, Some("the real one"));
-    store
-        .put_token(
-            &setup_token("setup", 1_000),
-            Some(&by()),
-            UnixSeconds::new(100),
-        )
-        .unwrap();
+    store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
 
     store
-        .redeem_setup_token("setup", "dfisenko", "taken over", UnixSeconds::new(200))
+        .redeem_setup_token(
+            "setup",
+            "dfisenko",
+            "taken over",
+            None,
+            UnixSeconds::new(200),
+        )
         .expect_err("that account already exists");
 
     let read = store.account(&made.id).unwrap().unwrap();
@@ -834,7 +832,7 @@ fn a_token_cannot_name_an_account_that_is_not_there() {
                 account: Some(String::from("no-such-account")),
                 ..setup_token("orphan", 1_000)
             },
-            Some(&by()),
+            &by(),
             UnixSeconds::new(100),
         )
         .expect_err("there is no such account");
@@ -996,18 +994,16 @@ fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {
     // one behind. Setting a password takes the sessions it was opened with.
     open_session(&store, "older", &damaged, 9_000);
     store
-        .put_token(&api_token("script", &damaged), None, UnixSeconds::new(100))
-        .unwrap();
-    store
         .put_token(
-            &setup_token("setup", 1_000),
-            Some(&by()),
+            &api_token("script", &damaged),
+            &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
         .unwrap();
+    store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
 
     let mended = store
-        .redeem_setup_token("setup", "dfisenko", verifier(), UnixSeconds::new(200))
+        .redeem_setup_token("setup", "dfisenko", verifier(), None, UnixSeconds::new(200))
         .unwrap()
         .expect("the token this server's own state asked for");
     assert_eq!(
@@ -1058,16 +1054,16 @@ fn a_setup_token_does_not_mend_an_account_that_cannot_administer() {
     let (_dir, store) = store();
     // Nobody can administer, so the guard above is not what refuses this.
     let viewer = made(&store, "dfisenko", Role::Viewer, Some(verifier()));
-    store
-        .put_token(
-            &setup_token("setup", 1_000),
-            Some(&by()),
-            UnixSeconds::new(100),
-        )
-        .unwrap();
+    store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
 
     store
-        .redeem_setup_token("setup", "dfisenko", "taken over", UnixSeconds::new(200))
+        .redeem_setup_token(
+            "setup",
+            "dfisenko",
+            "taken over",
+            None,
+            UnixSeconds::new(200),
+        )
         .expect_err("that name belongs to somebody who can log in");
 
     let read = store.account(&viewer.id).unwrap().unwrap();
@@ -1088,16 +1084,10 @@ fn a_setup_token_does_not_mend_an_account_that_cannot_administer() {
 fn a_setup_token_still_makes_a_second_name_beside_a_damaged_one() {
     let (_dir, store) = store();
     let damaged = made(&store, "dfisenko", Role::Admin, Some("not a verifier"));
-    store
-        .put_token(
-            &setup_token("setup", 1_000),
-            Some(&by()),
-            UnixSeconds::new(100),
-        )
-        .unwrap();
+    store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
 
     let made = store
-        .redeem_setup_token("setup", "keeper", verifier(), UnixSeconds::new(200))
+        .redeem_setup_token("setup", "keeper", verifier(), None, UnixSeconds::new(200))
         .unwrap()
         .expect("a name nothing holds");
 
@@ -1119,14 +1109,10 @@ fn a_setup_token_still_makes_a_second_name_beside_a_damaged_one() {
 fn a_spent_token_makes_nothing_even_where_nobody_can_administer() {
     let (_dir, store) = store();
     store
-        .put_token(
-            &Token {
-                spent_at: Some(UnixSeconds::new(150)),
-                ..setup_token("setup", 1_000)
-            },
-            Some(&by()),
-            UnixSeconds::new(100),
-        )
+        .put_setup_token(&Token {
+            spent_at: Some(UnixSeconds::new(150)),
+            ..setup_token("setup", 1_000)
+        })
         .unwrap();
 
     // Nobody can administer, so the guard that refuses a second redemption is not
@@ -1135,7 +1121,7 @@ fn a_spent_token_makes_nothing_even_where_nobody_can_administer() {
     // guard rather than the spend. Found by review.
     assert!(
         store
-            .redeem_setup_token("setup", "dfisenko", verifier(), UnixSeconds::new(200))
+            .redeem_setup_token("setup", "dfisenko", verifier(), None, UnixSeconds::new(200))
             .unwrap()
             .is_none(),
         "a spent token was redeemed"
@@ -1148,16 +1134,10 @@ fn a_spent_token_makes_nothing_even_where_nobody_can_administer() {
 #[test]
 fn a_setup_token_is_redeemed_once_and_makes_the_first_account() {
     let (_dir, store) = store();
-    store
-        .put_token(
-            &setup_token("setup", 1_000),
-            Some(&by()),
-            UnixSeconds::new(100),
-        )
-        .unwrap();
+    store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
 
     let made = store
-        .redeem_setup_token("setup", "dfisenko", verifier(), UnixSeconds::new(200))
+        .redeem_setup_token("setup", "dfisenko", verifier(), None, UnixSeconds::new(200))
         .unwrap()
         .expect("it was usable");
     let SetUp::Created(made) = made else {
@@ -1169,7 +1149,7 @@ fn a_setup_token_is_redeemed_once_and_makes_the_first_account() {
 
     assert!(
         store
-            .redeem_setup_token("setup", "somebody", "other", UnixSeconds::new(300))
+            .redeem_setup_token("setup", "somebody", "other", None, UnixSeconds::new(300))
             .unwrap()
             .is_none(),
         "it was redeemed twice"
@@ -1194,28 +1174,22 @@ fn a_setup_token_is_redeemed_once_and_makes_the_first_account() {
 #[test]
 fn only_an_unexpired_setup_token_is_redeemable() {
     let (_dir, store) = store();
-    store
-        .put_token(
-            &setup_token("stale", 200),
-            Some(&by()),
-            UnixSeconds::new(100),
-        )
-        .unwrap();
+    store.put_setup_token(&setup_token("stale", 200)).unwrap();
     let made = account(&store, "dfisenko");
     store
-        .put_token(&api_token("api", &made), Some(&by()), UnixSeconds::new(100))
+        .put_token(&api_token("api", &made), &by(), UnixSeconds::new(100))
         .unwrap();
 
     assert!(
         store
-            .redeem_setup_token("stale", "somebody", verifier(), UnixSeconds::new(300))
+            .redeem_setup_token("stale", "somebody", verifier(), None, UnixSeconds::new(300))
             .unwrap()
             .is_none(),
         "an expired token was redeemed"
     );
     assert!(
         store
-            .redeem_setup_token("api", "somebody", verifier(), UnixSeconds::new(300))
+            .redeem_setup_token("api", "somebody", verifier(), None, UnixSeconds::new(300))
             .unwrap()
             .is_none(),
         "an API token was redeemed as a setup token"
@@ -1344,7 +1318,7 @@ fn revoking_a_token_removes_it() {
                 label: Some(String::from("a script")),
                 ..api_token("t1", &made)
             },
-            Some(&by()),
+            &by(),
             UnixSeconds::new(100),
         )
         .unwrap();
@@ -1352,13 +1326,13 @@ fn revoking_a_token_removes_it() {
     assert!(store.token("t1").unwrap().is_some());
     assert!(
         store
-            .forget_token("t1", Some(&by()), UnixSeconds::new(200))
+            .forget_token("t1", &by(), UnixSeconds::new(200))
             .unwrap()
     );
     assert!(store.token("t1").unwrap().is_none());
     assert!(
         !store
-            .forget_token("t1", Some(&by()), UnixSeconds::new(200))
+            .forget_token("t1", &by(), UnixSeconds::new(200))
             .unwrap(),
         "it went twice"
     );
@@ -1371,23 +1345,20 @@ fn revoking_a_token_removes_it() {
 fn a_token_and_its_revocation_are_in_the_history() {
     let (_dir, store) = store();
     let made = account(&store, "alice");
-    let by = Actor {
-        id: String::from("admin-id"),
-        name: String::from("keeper"),
-    };
+    let by = tadoru_core::Acting::cli(String::from("admin-id"), String::from("keeper"));
     store
         .put_token(
             &Token {
                 label: Some(String::from("the backup script")),
                 ..api_token("t1", &made)
             },
-            Some(&by),
+            &by,
             UnixSeconds::new(300),
         )
         .unwrap();
     assert!(
         store
-            .forget_token("t1", Some(&by), UnixSeconds::new(400))
+            .forget_token("t1", &by, UnixSeconds::new(400))
             .unwrap()
     );
 
@@ -1468,7 +1439,7 @@ fn the_last_administrator_who_can_log_in_stays() {
     let (_dir, store) = store();
     let alice = made(&store, "alice", Role::Admin, Some(verifier()));
     let bob = made(&store, "bob", Role::Admin, Some(verifier()));
-    let by = Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
 
     // One of two can step down.
     let demote = Change {
@@ -1517,7 +1488,7 @@ fn a_change_that_is_refused_changes_nothing() {
     let alice = made(&store, "alice", Role::Admin, Some(verifier()));
     made(&store, "keeper", Role::Admin, Some(verifier()));
     account(&store, "taken");
-    let by = Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
 
     let asked = Change {
         name: Some(String::from("taken")),
@@ -1550,7 +1521,7 @@ fn token_changes(store: &AuthStore, count: usize, at: impl Fn(usize) -> i64) {
     for n in 0..count {
         let token = api_token(&format!("t{n}"), &account);
         store
-            .put_token(&token, Some(&by()), UnixSeconds::new(at(n)))
+            .put_token(&token, &by(), UnixSeconds::new(at(n)))
             .unwrap();
     }
 }
@@ -1581,11 +1552,7 @@ fn the_pages_of_the_account_history_cover_each_change_once() {
     let cursor = top.last().map(|(seq, _)| *seq);
     let account = store.account_named("alice").unwrap().unwrap();
     store
-        .put_token(
-            &api_token("late", &account),
-            Some(&by()),
-            UnixSeconds::new(5000),
-        )
+        .put_token(&api_token("late", &account), &by(), UnixSeconds::new(5000))
         .unwrap();
     let next = store.account_changes_page(cursor, 100).unwrap();
     let seqs: Vec<u64> = next.iter().map(|(seq, _)| *seq).collect();
@@ -1664,6 +1631,9 @@ fn a_change_with_an_unknown_action_is_still_listed() {
             account: String::from("account-7"),
             name: String::from("carol"),
             detail: Some(String::from("a reason")),
+            how: None,
+            credential: None,
+            client: None,
         }
     );
     let held: String = rusqlite::Connection::open(store.path())
@@ -1719,10 +1689,7 @@ fn a_change_records_itself_with_who_made_it() {
     let (_dir, store) = store();
     let alice = made(&store, "alice", Role::Admin, Some(verifier()));
     made(&store, "keeper", Role::Admin, Some(verifier()));
-    let by = Actor {
-        id: String::from("account-9"),
-        name: String::from("keeper"),
-    };
+    let by = tadoru_core::Acting::cli(String::from("account-9"), String::from("keeper"));
 
     let asked = Change {
         name: Some(String::from("alice.cooper")),
@@ -1764,7 +1731,7 @@ fn a_change_records_itself_with_who_made_it() {
 fn a_password_is_not_written_over_a_newer_one() {
     let (_dir, store) = store();
     let alice = account(&store, "alice");
-    let by = Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let first = alice.verifier.clone().expect("a verifier");
 
     // Somebody else changes it first.
@@ -1805,7 +1772,7 @@ fn a_password_is_not_written_over_a_newer_one() {
 fn a_password_change_fences_a_login_that_was_in_flight() {
     let (_dir, store) = store();
     let alice = account(&store, "alice");
-    let by = Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let first = alice.verifier.clone().expect("a verifier");
     open_session(&store, "old", &alice, 500);
 
@@ -1835,4 +1802,113 @@ fn a_password_change_fences_a_login_that_was_in_flight() {
             .start_session(&session("fresh", &alice, 500), "the newer one")
             .unwrap()
     );
+}
+
+/// Each row holds how the actor came, the credential and the address, and the credential is the one of
+/// the actor and never the token that the change is about. Break: drop a column from the write, or
+/// record the new token.
+#[test]
+fn a_row_holds_how_and_from_where() {
+    let (_dir, store) = store();
+    let alice = account(&store, "alice");
+    let client: IpAddr = "2001:db8::7".parse().unwrap();
+    let session = Acting::session("a-9", "keeper", "s-1", Some(client));
+    let token = Acting::token("a-9", "keeper", "t-9", None);
+    let at = UnixSeconds::new(200);
+    store
+        .put_token(&api_token("t1", &alice), &session, at)
+        .unwrap();
+    assert!(store.forget_token("t1", &token, at).unwrap());
+
+    let rows = store.account_changes(2).unwrap();
+    let facts = |row: &AccountChange| (row.how, row.credential.clone(), row.client);
+    assert_eq!(rows[0].action, Some(AccountAction::RevokeToken));
+    assert_eq!(
+        facts(&rows[0]),
+        (Some(WayIn::Token), Some("t-9".into()), None)
+    );
+    assert_eq!(rows[1].action, Some(AccountAction::Token));
+    assert_eq!(
+        facts(&rows[1]),
+        (Some(WayIn::Session), Some("s-1".into()), Some(client))
+    );
+    assert_eq!(
+        (rows[1].actor.as_str(), rows[1].actor_name.as_str()),
+        ("a-9", "keeper")
+    );
+}
+
+/// A word and an address that this build does not know read as nothing, and the page stays whole.
+/// Break: fail the read of the page.
+#[test]
+fn a_row_with_unknown_facts_is_still_listed() {
+    let (_dir, store) = store();
+    rusqlite::Connection::open(store.path())
+        .unwrap()
+        .execute(
+            "INSERT INTO account_changes
+                 (at, actor, actor_name, action, account, name, how, credential, client)
+             VALUES (300, 'a-9', 'keeper', 'role', 'a-7', 'carol', 'oidc', 'i-1', 'nowhere')",
+            [],
+        )
+        .unwrap();
+    let rows = store.account_changes(10).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].actor, "a-9");
+    assert_eq!((rows[0].how, rows[0].client), (None, None));
+    assert_eq!(rows[0].credential.as_deref(), Some("i-1"));
+}
+
+/// The rows of the setup token name it by its public identifier and the address, also those of the API
+/// tokens that a mend ends. Break: record a mend with no credential.
+#[test]
+fn the_setup_token_records_itself_and_the_address() {
+    let (_dir, store) = store();
+    let damaged = made(&store, "alice", Role::Admin, Some("not a verifier"));
+    let at = UnixSeconds::new(200);
+    store
+        .put_token(&api_token("script", &damaged), &by(), at)
+        .unwrap();
+    store
+        .put_setup_token(&setup_token("setup-1", 1_000))
+        .unwrap();
+    let client: IpAddr = "192.0.2.7".parse().unwrap();
+    let set_up = store
+        .redeem_setup_token("setup-1", "alice", verifier(), Some(client), at)
+        .unwrap();
+    assert!(matches!(set_up, Some(SetUp::Mended(_))));
+    let rows = store.account_changes(2).unwrap();
+    let actions: Vec<_> = rows.iter().map(|row| row.action.unwrap()).collect();
+    assert_eq!(
+        actions,
+        [AccountAction::Password, AccountAction::RevokeToken]
+    );
+    for row in &rows {
+        assert_eq!((row.actor.as_str(), row.how), ("setup", Some(WayIn::Token)));
+        assert_eq!(row.credential.as_deref(), Some("setup-1"));
+        assert_eq!(row.client, Some(client));
+    }
+}
+
+/// Each kind of token has its own way in and out, so no token of an account comes or goes with no row.
+/// Break: let either function take the other kind.
+#[test]
+fn a_token_of_an_account_cannot_pass_as_the_setup_token() {
+    let (_dir, store) = store();
+    let alice = account(&store, "alice");
+    let at = UnixSeconds::new(200);
+    assert!(store.put_setup_token(&api_token("t1", &alice)).is_err());
+    assert!(
+        store
+            .put_token(&setup_token("setup", 1_000), &by(), at)
+            .is_err()
+    );
+    store
+        .put_token(&api_token("t1", &alice), &by(), at)
+        .unwrap();
+    store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
+    assert!(!store.forget_setup_token("t1").unwrap());
+    assert!(store.forget_token("setup", &by(), at).is_err());
+    assert!(store.token("t1").unwrap().is_some());
+    assert!(store.token("setup").unwrap().is_some());
 }

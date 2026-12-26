@@ -74,6 +74,7 @@ fn a_span_from_outside_the_crate_pins_what_it_reads() {
         revision: Revision::new(4),
         zone: "a-test",
         user: "operator",
+        by: &tadoru_core::Acting::server(),
         summary: "zone records",
         counts_shared_quotas: true,
         kind: state::RecordKind::Change,

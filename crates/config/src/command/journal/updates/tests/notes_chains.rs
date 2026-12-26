@@ -199,6 +199,7 @@ fn a_checkpoint_and_a_prune_keep_the_notes_of_the_head() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -326,6 +327,7 @@ fn a_checkpoint_that_would_lose_an_expiry_time_is_refused() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(300),
         )

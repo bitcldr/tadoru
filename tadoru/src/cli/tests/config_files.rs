@@ -617,6 +617,7 @@ fn delete(roots: &Roots, name: &str) {
                 id: config::CommandId::new(format!("gone-{name}")).unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::DeleteFile {
                     path: PathBuf::from(name),

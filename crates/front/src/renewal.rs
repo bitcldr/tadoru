@@ -423,6 +423,7 @@ mod tests {
                 id: CommandId::new(id).unwrap(),
                 origin: ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload,
             };
@@ -579,6 +580,7 @@ mod tests {
                 (
                     ChangeOrigin::Filesystem,
                     tadoru_core::rights::Authority::Server,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(300),
             )
@@ -633,6 +635,7 @@ mod tests {
             id: CommandId::new("other-names").unwrap(),
             origin: ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: Payload::ReplaceFile {
                 path: std::path::PathBuf::from("node.toml"),
@@ -692,6 +695,7 @@ mod tests {
                 id: CommandId::new(id).unwrap(),
                 origin: ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload,
             };
@@ -893,7 +897,11 @@ mod tests {
             .freeze(
                 &zone,
                 CommandId::new("freeze").unwrap(),
-                (origin.clone(), tadoru_core::rights::Authority::Server),
+                (
+                    origin.clone(),
+                    tadoru_core::rights::Authority::Server,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(300),
             )
             .unwrap();
@@ -909,7 +917,11 @@ mod tests {
             .thaw(
                 &zone,
                 CommandId::new("thaw").unwrap(),
-                (origin, tadoru_core::rights::Authority::Server),
+                (
+                    origin,
+                    tadoru_core::rights::Authority::Server,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(310),
                 config::ThawSerial::AsWritten,
             )
@@ -931,6 +943,7 @@ mod tests {
             id: CommandId::new("delete-zone").unwrap(),
             origin: ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: Payload::Batch(vec![
                 delete("zones/example-test/zone.toml"),

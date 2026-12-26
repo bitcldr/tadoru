@@ -1696,6 +1696,11 @@ fn a_zone_checkpoint_writes_the_updates_into_the_files_with_the_server_stopped()
         tadoru_core::ChangeOrigin::Api { user: whoami() },
         "{row:?}"
     );
+    // The identifier is the user of the kernel, which the environment of the shell cannot change.
+    let given = control.given(&row.id).unwrap().unwrap();
+    let uid = format!("uid:{}", rustix::process::getuid().as_raw());
+    assert_eq!(given.id, Some(uid), "{row:?}");
+    assert_eq!(given.how, Some(tadoru_core::WayIn::Cli), "{row:?}");
     drop(control);
     let records = held_text(&roots, "zones/home-arpa/records.zone");
     assert!(records.contains("192.0.2.3"), "the updates: {records}");
@@ -2105,6 +2110,7 @@ fn a_journal_command_that_fails_after_its_record_says_what_it_drops() {
                 .record_without_revision(
                     &waiting,
                     &origin,
+                    &tadoru_core::Acting::server(),
                     "update",
                     &["home-arpa"],
                     UnixSeconds::new(260),

@@ -38,7 +38,11 @@ fn unread(zone: &str, key: &str, text: &str, replace: bool) -> RecordSubmission 
         &IdempotencyKey::new(key).unwrap(),
         (Arc::from(text), replace),
         None,
-        (String::from("op"), tadoru_core::rights::Authority::Socket),
+        (
+            String::from("op"),
+            tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
+        ),
         QuotaScope::Shared,
     )
 }

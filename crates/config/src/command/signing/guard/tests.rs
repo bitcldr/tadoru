@@ -1046,6 +1046,7 @@ fn no_command_of_a_stopped_server_changes_the_journal_of_a_signed_zone() {
     let by_hand = (
         crate::command::tests::by_hand(),
         tadoru_core::rights::Authority::Socket,
+        tadoru_core::Acting::server(),
     );
     let now = UnixSeconds::new(130);
     let refusals = [

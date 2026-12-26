@@ -194,6 +194,7 @@ fn request_of<'a>(
         revision: Revision::new(revision),
         zone: change.zone().as_str(),
         user: submission.user(),
+        by: submission.acting(),
         counts_shared_quotas: matches!(submission.scope(), QuotaScope::Shared),
         kind: change.kind(),
         summary,
@@ -1547,7 +1548,7 @@ impl ConfigManager {
     /// it keeps, or `None`. A row of another caller shows nothing of itself, so nothing is asked for it.
     fn row_unasked(
         &self,
-        by: &(tadoru_core::ChangeOrigin, tadoru_core::rights::Authority),
+        by: &crate::command::By,
         row: Option<&state::RecordChange>,
         caller: &str,
     ) -> Option<RecordChangeAnswer> {

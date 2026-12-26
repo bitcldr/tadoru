@@ -30,6 +30,7 @@ pub(super) struct PairAsk {
     pub(super) payload: config::Payload,
     pub(super) origin: config::ChangeOrigin,
     pub(super) authority: config::Authority,
+    pub(super) acting: config::Acting,
     pub(super) caller: String,
     pub(super) against: Option<config::Against>,
     pub(super) deadline: Instant,
@@ -172,6 +173,7 @@ impl Parts<'_> {
             id: id.clone(),
             origin: ask.origin,
             authority: ask.authority,
+            acting: ask.acting,
             revision: ask.against,
             payload: ask.payload,
         };

@@ -190,7 +190,7 @@ async fn a_token_made_before_a_new_password_is_refused_after_it() {
                 expires_at: None,
                 spent_at: None,
             },
-            None,
+            &tadoru_core::Acting::cli("test", "test"),
             tadoru_core::UnixSeconds::new(100),
         )
         .unwrap();
@@ -332,7 +332,7 @@ async fn a_password_changed_during_a_mint_makes_no_token() {
             &tester.id,
             &verifier,
             None,
-            &state::Actor::nobody("test"),
+            &tadoru_core::Acting::cli("test", "test"),
             tadoru_core::UnixSeconds::new(200),
         )
         .unwrap();

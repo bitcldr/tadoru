@@ -64,6 +64,7 @@ fn submitted(
         id: config::CommandId::new(format!("test-{at}")).expect("an id"),
         origin: config::ChangeOrigin::Filesystem,
         authority: config::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload,
     };

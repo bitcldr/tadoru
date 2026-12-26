@@ -49,6 +49,7 @@ fn operator_command(name: &str, payload: Payload) -> Command {
             user: String::from("operator"),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload,
     }
@@ -67,6 +68,7 @@ fn add_host(name: &str) -> Command {
             zone: zone.as_str().into(),
         },
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ZoneUpdate {
             zone,

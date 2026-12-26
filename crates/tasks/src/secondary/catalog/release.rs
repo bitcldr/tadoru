@@ -125,9 +125,9 @@ pub(super) fn run(
     mut pending: Pending,
     (fenced, shown): (&mut bool, &mut Option<usize>),
 ) -> (Pending, CatalogReleased, Ran) {
-    let Some((catalog, digest, authority)) = pending.release.as_ref().map(|release| {
-        let authority = release.authority.clone();
-        (release.catalog.clone(), release.digest, authority)
+    let Some((catalog, digest, authority, acting)) = pending.release.as_ref().map(|release| {
+        let (authority, acting) = (release.authority.clone(), release.acting.clone());
+        (release.catalog.clone(), release.digest, authority, acting)
     }) else {
         return (pending, CatalogReleased::NotHeld, None);
     };
@@ -176,6 +176,7 @@ pub(super) fn run(
             release: Some(config::SyncRelease {
                 digest,
                 authority: authority.clone(),
+                acting: acting.clone(),
             }),
             attempt,
         };

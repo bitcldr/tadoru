@@ -248,6 +248,7 @@ mod tests {
             id,
             origin,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: config::Payload::Batch(payloads),
         };

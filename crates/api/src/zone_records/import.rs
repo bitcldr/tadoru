@@ -273,7 +273,11 @@ fn read(
         &key,
         (Arc::from(text), replace),
         precondition,
-        (caller.name.clone(), caller.authority()),
+        (
+            caller.name.clone(),
+            caller.authority(),
+            caller.acting.clone(),
+        ),
         scope_of(caller),
     ))
 }

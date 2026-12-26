@@ -189,6 +189,7 @@ fn a_frozen_zone_behind_its_row_waits_for_the_bump() {
                     (
                         crate::command::tests::by_hand(),
                         tadoru_core::rights::Authority::Socket,
+                        tadoru_core::Acting::server(),
                     ),
                     UnixSeconds::new(NOW + 50),
                 )
@@ -274,6 +275,7 @@ fn a_freeze_refuses_a_zone_that_waits() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(NOW + 150),
         )
@@ -293,6 +295,7 @@ fn a_freeze_refuses_a_zone_that_waits() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(NOW + 160),
         )

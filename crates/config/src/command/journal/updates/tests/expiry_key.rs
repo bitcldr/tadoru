@@ -372,6 +372,7 @@ fn a_checkpoint_of_a_zone_with_the_key_writes_the_expiry_time_of_the_journal() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -1178,7 +1179,11 @@ fn a_merge_that_times_the_last_apex_ns_is_apex_ns_expiry() {
         &IdempotencyKey::new("k1").unwrap(),
         (Arc::from(format!("$TTL 300\n{line}\n")), true),
         None,
-        (String::from("op"), tadoru_core::rights::Authority::Socket),
+        (
+            String::from("op"),
+            tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
+        ),
         QuotaScope::Shared,
     )
     .read_import(dns_proto::Name::from_text("example.test.").unwrap())

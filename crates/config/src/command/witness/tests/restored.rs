@@ -138,6 +138,7 @@ fn restored(
         id: CommandId::new(format!("restore:{now}")).unwrap(),
         origin: ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::Adopt,
     };

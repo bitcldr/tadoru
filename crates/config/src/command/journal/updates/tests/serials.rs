@@ -15,7 +15,11 @@ fn a_serial_bump_follows_the_scheme_of_the_zone() {
             .freeze(
                 &example_test(),
                 id("freeze-1"),
-                (operator(), tadoru_core::rights::Authority::Socket),
+                (
+                    operator(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(300),
             )
             .unwrap();
@@ -30,7 +34,11 @@ fn a_serial_bump_follows_the_scheme_of_the_zone() {
             .thaw(
                 &example_test(),
                 id("thaw-1"),
-                (operator(), tadoru_core::rights::Authority::Socket),
+                (
+                    operator(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(NOON),
                 crate::ThawSerial::Bump,
             )
@@ -100,7 +108,11 @@ fn a_serial_bump_of_a_split_file_is_refused() {
         .freeze(
             &inc,
             id("freeze-inc"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(200),
         )
         .unwrap();
@@ -114,7 +126,11 @@ fn a_serial_bump_of_a_split_file_is_refused() {
         .thaw(
             &inc,
             id("thaw-inc"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
             crate::ThawSerial::Bump,
         )

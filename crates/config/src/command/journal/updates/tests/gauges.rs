@@ -33,6 +33,7 @@ fn the_gauge_counts_the_transactions_past_the_base() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(300),
         )
@@ -50,7 +51,11 @@ fn the_gauge_counts_the_transactions_past_the_base() {
         .freeze(
             &id,
             crate::command::tests::id("freeze-count"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(320),
         )
         .unwrap();
@@ -60,7 +65,11 @@ fn the_gauge_counts_the_transactions_past_the_base() {
         .thaw(
             &id,
             crate::command::tests::id("thaw-count"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(330),
             crate::ThawSerial::AsWritten,
         )

@@ -23,7 +23,7 @@ fn a_restore_leaves_no_session_of_its_archive_in_the_file() {
                 tadoru_core::Role::Operator,
                 None,
                 Some(held),
-                &state::Actor::nobody("test"),
+                &tadoru_core::Acting::cli("test", "test"),
                 UnixSeconds::new(100),
             )
             .unwrap();

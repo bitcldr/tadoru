@@ -790,6 +790,7 @@ fn a_record_that_does_not_decode_keeps_the_update_undecided() {
         .record_without_revision(
             &id("u2"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(150),

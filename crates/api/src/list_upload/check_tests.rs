@@ -421,6 +421,7 @@ fn revise(manager: &config::ConfigManager, command: &str, id: &str, text: &str, 
         id: config::CommandId::new(command).unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::Batch(payloads),
     };

@@ -73,6 +73,7 @@ fn serving_with(
                 id: CommandId::new("add-zone").unwrap(),
                 origin: operator(),
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::Batch(vec![
                     file("zone.toml", meta),
@@ -99,6 +100,7 @@ fn add_host(name: &str, label: &[u8]) -> Command {
             zone: zone().as_str().into(),
         },
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ZoneUpdate {
             zone: zone(),
@@ -223,6 +225,7 @@ fn add_record(key: &str, label: &str) -> RecordSubmission {
         (
             String::from("operator"),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         QuotaScope::Shared,
     )

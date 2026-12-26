@@ -50,6 +50,7 @@ fn caller() -> crate::auth::Caller {
         role: Role::Admin,
         rights: tadoru_core::rights::Rights::of_role(Role::Admin),
         how: crate::auth::How::Token,
+        acting: tadoru_core::Acting::server(),
     }
 }
 
@@ -224,6 +225,7 @@ fn submit(manager: &config::ConfigManager, id: &str, payload: config::Payload) -
                 id: config::CommandId::new(id).unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload,
             },

@@ -401,6 +401,7 @@ async fn the_answer_lists_the_warnings_and_what_waits_for_a_restart() {
                 id: tadoru_core::CommandId::new("zones").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     config::Payload::CreateFile {
@@ -429,6 +430,7 @@ async fn the_answer_lists_the_warnings_and_what_waits_for_a_restart() {
                     id: tadoru_core::CommandId::new("open").unwrap(),
                     origin: tadoru_core::ChangeOrigin::Filesystem,
                     authority: tadoru_core::rights::Authority::Server,
+                    acting: tadoru_core::Acting::server(),
                     revision: None,
                     payload: config::Payload::ReplaceFile {
                         path: "server.toml".into(),

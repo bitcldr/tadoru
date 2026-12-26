@@ -133,6 +133,7 @@ async fn a_deletion_that_a_new_member_meets_reads_again() {
                 id: config::CommandId::new("join-empty").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("zones/lone/zone.toml"),

@@ -32,8 +32,8 @@ fn verifier_of(what: &str) -> String {
     format!("$argon2id$v=19$m=19456,t=2,p=1$MARK-{what}{TAIL}")
 }
 
-fn by() -> Actor {
-    Actor::nobody("test")
+fn by() -> Acting {
+    tadoru_core::Acting::cli("test", "test")
 }
 
 fn store() -> (tempfile::TempDir, AuthStore) {
@@ -83,9 +83,11 @@ fn token(store: &AuthStore, id: &str, kind: TokenKind, account: Option<&Account>
         expires_at: Some(UnixSeconds::new(10_000)),
         spent_at: None,
     };
-    store
-        .put_token(&token, Some(&by()), UnixSeconds::new(100))
-        .unwrap();
+    match token.kind {
+        TokenKind::Setup => store.put_setup_token(&token),
+        TokenKind::Api => store.put_token(&token, &by(), UnixSeconds::new(100)),
+    }
+    .unwrap();
     token
 }
 
@@ -263,14 +265,10 @@ fn a_revoked_token_leaves_no_verifier() {
 
     assert!(
         store
-            .forget_token(&api.id, Some(&by()), UnixSeconds::new(200))
+            .forget_token(&api.id, &by(), UnixSeconds::new(200))
             .unwrap()
     );
-    assert!(
-        store
-            .forget_token(&setup.id, None, UnixSeconds::new(200))
-            .unwrap()
-    );
+    assert!(store.forget_setup_token(&setup.id).unwrap());
     assert_eq!(left(dir.path(), &markers), []);
 }
 
@@ -302,6 +300,7 @@ fn the_setup_mend_leaves_no_old_verifier() {
             "setup",
             "dfisenko",
             super::tests::verifier(),
+            None,
             UnixSeconds::new(200),
         )
         .unwrap();

@@ -33,7 +33,14 @@ pub(super) fn waits(manager: &ConfigManager, name: &str, zones: &[&str]) -> Comm
     };
     manager
         .control
-        .record_without_revision(&command, origin, "an update", named, UnixSeconds::new(150))
+        .record_without_revision(
+            &command,
+            origin,
+            &tadoru_core::Acting::server(),
+            "an update",
+            named,
+            UnixSeconds::new(150),
+        )
         .unwrap();
     if zones.is_empty() {
         manager

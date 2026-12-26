@@ -535,6 +535,7 @@ mod tests {
             revision,
             zone: "other-zone",
             user: "operator",
+            by: &tadoru_core::Acting::server(),
             summary: "zone records",
             counts_shared_quotas: true,
             kind: state::RecordKind::Change,

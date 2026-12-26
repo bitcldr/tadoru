@@ -42,8 +42,10 @@ fn marked(store: Store) -> (&'static str, &'static str) {
 const MOVED_PARTS: [(&str, &str, i64); 8] = [
     (
         "account_changes",
-        "INSERT INTO account_changes (at, actor, actor_name, action, account, name, detail)
-         VALUES (?1, 'cli', 'cli', 'created', 'a', 'kept-account', 'kept-account')",
+        "INSERT INTO account_changes (at, actor, actor_name, action, account, name, detail,
+                                      how, credential, client)
+         VALUES (?1, 'cli', 'cli', 'created', 'a', 'kept-account', 'kept-account',
+                 'session', 's-1', '192.0.2.7')",
         3,
     ),
     (
@@ -76,8 +78,10 @@ const MOVED_PARTS: [(&str, &str, i64); 8] = [
     ),
     (
         "commands",
-        "INSERT INTO commands (id, revision, origin, summary, state, received_at)
-         VALUES ('kept-command-' || ?1, ?1, 'api', 'kept-command', 'failed', 1)",
+        "INSERT INTO commands (id, revision, origin, summary, state, received_at,
+                               actor_id, how, credential, client, actor_name)
+         VALUES ('kept-command-' || ?1, ?1, 'api', 'kept-command', 'failed', 1,
+                 'a-1', 'session', 's-1', '192.0.2.7', 'alice')",
         2,
     ),
     (

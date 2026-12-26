@@ -22,7 +22,7 @@ use dns_proto::Serial;
 use sha2::Digest;
 use state::{ControlStore, Recorded, StoreError};
 use tadoru_core::rights::{Authority, Touched};
-use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState};
+use tadoru_core::{Acting, Again, ChangeOrigin, CommandId, CommandState};
 
 use crate::command::applying::Purpose;
 use crate::generation::{ConfigGeneration, FileSet, Generations, KEEP, Ownership, Scope};
@@ -41,11 +41,18 @@ pub struct Command {
     /// On whose word the command changes the server. The applier asks it for each thing that the
     /// command touches, before anything is recorded (`command/touched.rs`).
     pub authority: Authority,
+    /// Who gave the command, how and from where. The ledger keeps it with the row, and nothing
+    /// decides by it.
+    pub acting: Acting,
     /// What the submitter was looking at, or `None` for "whatever is current". `None` is a
     /// choice rather than an accident.
     pub revision: Option<Against>,
     pub payload: Payload,
 }
+
+/// Who asks for a change that makes its own command: where it comes from, on whose word, and who gave
+/// it, as [`Command`] holds the three.
+pub type By = (ChangeOrigin, Authority, Acting);
 
 /// A revision and the record of that revision, as the entity tag of a read names them.
 /// A restore can bring a revision number back for other files, and the record of that number then
@@ -1436,7 +1443,7 @@ impl ConfigManager {
         let summary = summary.map_or_else(|| withheld::summary_of(&command.payload), str::to_owned);
         match self
             .control
-            .record(&command.id, &command.origin, &summary, now)?
+            .record(&command.id, &command.origin, &command.acting, &summary, now)?
         {
             state::Outcome::Recorded(_) => {
                 self.control
@@ -1760,6 +1767,7 @@ impl ConfigManager {
             id,
             origin: ChangeOrigin::Filesystem,
             authority: Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: Payload::Adopt,
         };
@@ -2309,6 +2317,7 @@ impl ConfigManager {
         let revision = match self.control.record_attempt(
             &command.id,
             &command.origin,
+            &command.acting,
             &summary,
             again,
             UnixSeconds::new(now),

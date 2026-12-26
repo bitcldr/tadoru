@@ -167,6 +167,7 @@ async fn a_zone_deleted_during_the_read_is_not_there() {
             id: config::CommandId::new("delete").unwrap(),
             origin: tadoru_core::ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: config::Payload::Batch(files.into()),
         };

@@ -48,6 +48,7 @@ fn first_revision(manager: &ConfigManager) {
             user: "test".into(),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("server.toml"),
@@ -928,6 +929,7 @@ fn frozen_beside_thawed() -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler,
                     user: "test".into(),
                 },
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(250),
         )
@@ -1022,6 +1024,7 @@ fn a_zone_added_over_a_frozen_journal_is_added() {
                     user: "test".into(),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::Batch(vec![
                     Payload::DeleteFile {
@@ -1070,6 +1073,7 @@ fn api_edit(manager: &ConfigManager, id: &str, now: i64) {
                     user: "test".into(),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::ReplaceFile {
                     path: PathBuf::from("server.toml"),
@@ -1248,6 +1252,7 @@ fn a_rollback_leaves_the_files_of_a_frozen_zone() {
                     user: "test".into(),
                 },
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(250),
         )
@@ -1260,6 +1265,7 @@ fn a_rollback_leaves_the_files_of_a_frozen_zone() {
                     user: "test".into(),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::Rollback { to: before },
             },
@@ -1308,6 +1314,7 @@ fn a_rollback_keeps_the_record_of_a_deleted_file_of_a_frozen_zone() {
                     user: "test".into(),
                 },
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(250),
         )
@@ -1321,6 +1328,7 @@ fn a_rollback_keeps_the_record_of_a_deleted_file_of_a_frozen_zone() {
                     user: "test".into(),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::Rollback { to: before },
             },
@@ -1548,7 +1556,11 @@ fn a_thaw_of_a_renamed_frozen_zone_names_the_move_back() {
         manager.zones().thaw(
             &home_arpa(),
             CommandId::new(name).unwrap(),
-            (origin(), tadoru_core::rights::Authority::Socket),
+            (
+                origin(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(now),
             crate::ThawSerial::AsWritten,
         )
@@ -1613,6 +1625,7 @@ fn frozen_with_history() -> (
                     user: "test".into(),
                 },
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(250),
         )
@@ -1636,6 +1649,7 @@ fn a_command_that_makes_a_zone_while_a_frozen_directory_is_gone_is_refused() {
             user: "test".into(),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::Batch(vec![
             file("zone.toml", "name = \"import.arpa\"\n".into()),
@@ -1677,6 +1691,7 @@ fn a_rollback_that_makes_a_zone_again_is_refused_only_over_a_directory_of_a_pers
             user: "test".into(),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::Rollback { to: with_lab },
     };
@@ -1710,6 +1725,7 @@ fn a_rollback_that_deletes_a_zone_removes_its_files_while_a_frozen_directory_is_
             user: "test".into(),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::Rollback {
             to: Revision::new(alone),
@@ -1843,6 +1859,7 @@ fn a_new_zone_is_named_again_for_a_second_vanished_directory() {
                     user: "test".into(),
                 },
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(260),
         )
@@ -1896,6 +1913,7 @@ fn a_thaw_reads_only_a_missing_directory_as_moved() {
                         user: "test".into(),
                     },
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(300),
                 crate::ThawSerial::AsWritten,
@@ -2124,6 +2142,7 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
                         user: "test".into(),
                     },
                     authority: tadoru_core::rights::Authority::Socket,
+                    acting: tadoru_core::Acting::server(),
                     revision: None,
                     payload: Payload::Rollback { to: added_at },
                 },
@@ -2191,7 +2210,11 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
         .freeze(
             &home_arpa(),
             CommandId::new("freeze").unwrap(),
-            (origin(), tadoru_core::rights::Authority::Socket),
+            (
+                origin(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(800),
         )
         .unwrap();
@@ -2206,7 +2229,11 @@ fn an_edit_of_a_static_zone_that_keeps_its_serial_warns() {
             .thaw(
                 &home_arpa(),
                 CommandId::new("thaw").unwrap(),
-                (origin(), tadoru_core::rights::Authority::Socket),
+                (
+                    origin(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(900),
                 crate::ThawSerial::AsWritten,
             )
@@ -2417,6 +2444,7 @@ fn before_the_replay_a_journal_that_does_not_say_holds_the_files() {
                             user: "test".into(),
                         },
                         tadoru_core::rights::Authority::Socket,
+                        tadoru_core::Acting::server(),
                     ),
                     UnixSeconds::new(260),
                 )
@@ -3397,6 +3425,7 @@ fn a_command_rebuilds_the_record_and_ends_the_refusal() {
                     user: "test".into(),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::ReplaceFile {
                     path: PathBuf::from("node.toml"),
@@ -3665,6 +3694,7 @@ fn reading(blocking: &str) -> (tempfile::TempDir, Arc<ConfigManager>, Reconciler
             user: "test".into(),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("blocking.toml"),

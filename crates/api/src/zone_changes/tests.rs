@@ -182,6 +182,7 @@ pub(super) fn with_defaults(manager: &config::ConfigManager, scheme: &str) {
                     id: config::CommandId::new("zone-defaults").unwrap(),
                     origin: tadoru_core::ChangeOrigin::Filesystem,
 authority: tadoru_core::rights::Authority::Server,
+acting: tadoru_core::Acting::server(),
                     revision: None,
                     payload: config::Payload::ReplaceFile {
                         path: std::path::PathBuf::from("server.toml"),
@@ -423,6 +424,7 @@ async fn a_try_with_no_time_left_records_nothing() {
         role: Role::Operator,
         rights: tadoru_core::rights::Rights::of_role(Role::Operator),
         how: crate::auth::How::Token,
+        acting: tadoru_core::Acting::server(),
     };
     let payload = config::Payload::ReplaceFile {
         path: std::path::PathBuf::from("server.toml"),
@@ -705,6 +707,7 @@ async fn a_static_stub_takes_ns_ttl_for_its_ns_set() {
                 id: config::CommandId::new("ns-ttl").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("server.toml"),
@@ -1406,6 +1409,7 @@ pub(super) fn written(manager: &config::ConfigManager, id: &str, path: &str, con
                     user: "tester".into(),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from(path),
@@ -1681,6 +1685,7 @@ fn with_stub(manager: &config::ConfigManager) {
                     id: config::CommandId::new("lab-stub").unwrap(),
                     origin: tadoru_core::ChangeOrigin::Filesystem,
 authority: tadoru_core::rights::Authority::Server,
+acting: tadoru_core::Acting::server(),
                     revision: None,
                     payload: config::Payload::Batch(vec![
                         file("zone.toml", "name = \"lab.example\"\nkind = \"stub\"\n"),
@@ -1901,6 +1906,7 @@ async fn a_repeat_of_a_deletion_does_not_delete_a_zone_made_again() {
                     id: config::CommandId::new(name).unwrap(),
                     origin: tadoru_core::ChangeOrigin::Filesystem,
                     authority: tadoru_core::rights::Authority::Server,
+                    acting: tadoru_core::Acting::server(),
                     revision: None,
                     payload,
                 },
@@ -1997,6 +2003,7 @@ async fn a_repeat_of_a_creation_gets_its_first_answer_after_the_defaults_moved()
                 id: config::CommandId::new("no-name-server").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("server.toml"),
@@ -2336,6 +2343,7 @@ fn turn_into_a_stub(manager: &config::ConfigManager) {
                 id: config::CommandId::new("static-to-stub").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Batch(vec![
                     config::Payload::ReplaceFile {
@@ -2618,6 +2626,7 @@ pub(crate) fn open_transfers(manager: &config::ConfigManager) {
                 id: config::CommandId::new("open-transfers").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("server.toml"),

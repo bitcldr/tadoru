@@ -36,8 +36,12 @@ fn example(level: Level) -> Touched {
     Touched::Zone(dns_proto::Name::from_text("example.test").unwrap(), level)
 }
 
-fn by(authority: Authority) -> (ChangeOrigin, Authority) {
-    (crate::command::tests::by_hand(), authority)
+fn by(authority: Authority) -> crate::command::By {
+    (
+        crate::command::tests::by_hand(),
+        authority,
+        tadoru_core::Acting::server(),
+    )
 }
 
 fn at(now: i64) -> UnixSeconds {

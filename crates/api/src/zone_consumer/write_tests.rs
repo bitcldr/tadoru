@@ -441,6 +441,7 @@ fn submit(manager: &config::ConfigManager, name: &str, payloads: Vec<config::Pay
                 id: config::CommandId::new(name).unwrap(),
                 origin: ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Batch(payloads),
             },

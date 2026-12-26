@@ -42,6 +42,7 @@ fn noted() -> (tempfile::TempDir, crate::ApiState) {
                     user: "tester".into(),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Batch(files),
             },

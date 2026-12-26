@@ -364,6 +364,7 @@ fn command(name: &str, payload: crate::command::Payload) -> crate::command::Comm
             user: "operator".into(),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload,
     }

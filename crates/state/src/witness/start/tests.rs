@@ -293,7 +293,7 @@ fn a_part_that_does_not_read_whole_is_damaged() {
                 tadoru_core::Role::Admin,
                 None,
                 Some("$argon2id$v=19$m=19456,t=2,p=1$held"),
-                &crate::Actor::nobody("test"),
+                &tadoru_core::Acting::cli("test", "test"),
                 UnixSeconds::new(100),
             )
             .unwrap();

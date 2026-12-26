@@ -47,7 +47,11 @@ impl Thawed {
             .freeze(
                 &id,
                 freeze,
-                (by(), tadoru_core::rights::Authority::Socket),
+                (
+                    by(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 at(5),
             )
             .unwrap();
@@ -62,7 +66,11 @@ impl Thawed {
             zones.thaw(
                 &id,
                 command(),
-                (by(), tadoru_core::rights::Authority::Socket),
+                (
+                    by(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 at(10),
                 written,
             )

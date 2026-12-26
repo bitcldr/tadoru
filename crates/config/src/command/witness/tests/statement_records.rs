@@ -105,6 +105,7 @@ fn make_cut(dir: &tempfile::TempDir, cut: crate::command::Cut) -> [u8; 16] {
     let command = state::JournalCommand {
         id: &id,
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal cut example-test",
         now: UnixSeconds::new(NOW + 150),
     };
@@ -282,6 +283,7 @@ fn checkpointed(manager: &ConfigManager, now: i64) {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(now),
         )

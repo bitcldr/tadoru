@@ -48,6 +48,7 @@ fn by_file(name: &str, payload: Payload) -> Command {
         id: CommandId::new(name).unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload,
     }

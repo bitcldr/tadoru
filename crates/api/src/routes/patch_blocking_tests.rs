@@ -111,6 +111,7 @@ pub(super) fn submit(manager: &config::ConfigManager, id: &str, payload: config:
                 id: config::CommandId::new(id).unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload,
             },

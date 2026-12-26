@@ -127,6 +127,7 @@ pub(super) fn acme_serving() -> (
             id: id(name),
             origin: ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload,
         };
@@ -212,6 +213,7 @@ fn an_acme_add_retried_with_its_id_answers_from_its_row() {
                     user: String::from("operator"),
                 },
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(200),
         );
@@ -251,6 +253,7 @@ fn an_acme_add_refused_under_a_clock_behind_answers_for_7_days() {
                 user: String::from("operator"),
             },
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(behind + DAY),
     );

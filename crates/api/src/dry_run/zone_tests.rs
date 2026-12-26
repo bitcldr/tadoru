@@ -342,6 +342,7 @@ async fn a_keyed_refusal_between_two_tries_answers_at_the_second() {
                     user: "another".into(),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: payload.clone(),
             };

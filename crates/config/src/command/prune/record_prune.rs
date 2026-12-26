@@ -83,6 +83,7 @@ pub(in crate::command) mod tests {
             revision: Revision::new(1),
             zone: "a-test",
             user: "operator",
+            by: Box::leak(Box::new(tadoru_core::Acting::server())),
             summary: "zone records",
             counts_shared_quotas: true,
             kind: state::RecordKind::Change,
@@ -271,7 +272,11 @@ pub(in crate::command) mod tests {
             &IdempotencyKey::new(key).unwrap(),
             lists,
             None,
-            (String::from("op"), tadoru_core::rights::Authority::Socket),
+            (
+                String::from("op"),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             QuotaScope::Shared,
         )
         .unwrap()

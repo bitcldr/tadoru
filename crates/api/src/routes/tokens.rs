@@ -231,6 +231,7 @@ pub(super) async fn create_token(
     };
     let auth = std::sync::Arc::clone(&state.auth);
     let by = actor(&caller);
+    let owner = id.clone();
     let password = tadoru_core::Secret::new(password);
     let held = Held::of(charge);
     let made = tokio::task::spawn_blocking(move || {
@@ -254,7 +255,7 @@ pub(super) async fn create_token(
             verifier: tadoru_core::hash_token(&presented.secret),
             kind: state::TokenKind::Api,
             label,
-            account: Some(by.id.clone()),
+            account: Some(owner),
             created_at: now,
             // Deliberately none. A token that expires breaks an automation at a moment
             // nobody chose, so rotation is an operator's decision. A new password of the
@@ -412,7 +413,7 @@ pub(super) async fn revoke_token(
         let id = id.clone();
         let by = actor(&caller);
         tokio::task::spawn_blocking(move || {
-            auth.forget_token(&id, Some(&by), UnixSeconds::new(now_seconds()))
+            auth.forget_token(&id, &by, UnixSeconds::new(now_seconds()))
         })
         .await
     };

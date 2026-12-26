@@ -119,7 +119,11 @@ fn a_cut_at_the_freeze_brings_a_damaged_frozen_zone_back() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(600),
             crate::ThawSerial::AsWritten,
         )
@@ -144,7 +148,11 @@ fn a_cut_at_a_freeze_that_a_thaw_waits_for_is_refused() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -295,7 +303,11 @@ fn a_frozen_journal_takes_no_remake_and_no_cut() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap();
@@ -976,6 +988,7 @@ fn a_cut_is_decided_at_the_last_whole_frame_and_counts_what_it_drops() {
                     .record_without_revision(
                         &id(name),
                         &origin(),
+                        &tadoru_core::Acting::server(),
                         "update",
                         &[zone],
                         UnixSeconds::new(260),
@@ -1472,6 +1485,7 @@ fn a_cut_of_a_file_that_changed_makes_nothing() {
         let command = state::JournalCommand {
             id: &id("cut-1"),
             origin: &origin,
+            by: &tadoru_core::Acting::server(),
             summary: "zone journal cut example-test",
             now: UnixSeconds::new(500),
         };
@@ -1517,6 +1531,7 @@ fn a_command_waits_across_a_cut_only_where_its_point_is_past_the_floor() {
             .record_without_revision(
                 &id("u0"),
                 &origin(),
+                &tadoru_core::Acting::server(),
                 "update",
                 &["example-test"],
                 UnixSeconds::new(260),
@@ -1801,6 +1816,7 @@ fn a_cut_that_keeps_a_breaking_frame_and_drops_its_mend_is_refused() {
     let journal_command = state::JournalCommand {
         id: &id("cut-1"),
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal cut other-test",
         now: UnixSeconds::new(500),
     };
@@ -1830,6 +1846,7 @@ fn a_retry_of_an_interrupted_cut_finishes_where_the_files_break_a_rule() {
     let journal_command = state::JournalCommand {
         id: &id("cut-1"),
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal cut other-test",
         now: UnixSeconds::new(500),
     };
@@ -1921,7 +1938,8 @@ fn a_stub_at_a_cut_that_an_update_added_passes() {
                 &example_test(),
                 (
                     crate::command::tests::by_hand(),
-                    tadoru_core::rights::Authority::Socket
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server()
                 ),
                 UnixSeconds::new(300)
             )
@@ -1953,6 +1971,7 @@ fn an_update_that_removes_the_cut_over_a_stub_is_refused() {
             zone: String::from("third-test"),
         },
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("third-test").unwrap(),
@@ -2246,6 +2265,7 @@ fn a_pair_through_a_cut_keeps_an_update_of_a_zone_with_no_anchor() {
                 .record_without_revision(
                     &id("u0"),
                     &origin(),
+                    &tadoru_core::Acting::server(),
                     "update",
                     &["example-test"],
                     UnixSeconds::new(90),
@@ -2330,6 +2350,7 @@ fn a_pair_through_a_cut_keeps_an_update_of_a_zone_with_no_anchor() {
             .record_without_revision(
                 &id("u1"),
                 &origin(),
+                &tadoru_core::Acting::server(),
                 "update",
                 &["example-test"],
                 UnixSeconds::new(100),
@@ -2384,6 +2405,7 @@ fn a_journal_cut_under_a_new_id_is_read() {
         .record_without_revision(
             &id("u1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(160),

@@ -15,7 +15,7 @@ use read_alone::{no_part, read_alone_failed, readable, sides_plain};
 use rusqlite::{Connection, OptionalExtension, params};
 use sqlite_base::part::Part;
 use sqlite_base::write::WriteQueue;
-use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
+use tadoru_core::{Acting, Again, ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 
 use crate::error::StoreError;
 use crate::open::Migration;
@@ -36,7 +36,12 @@ pub use hooks::{LostTable, OnOpen};
 // The make of a ledger at given steps, for the tests of this crate.
 #[cfg(test)]
 use hooks::{Durability, open};
+mod acme_rows;
+pub use acme_rows::{AcmeAction, AcmeEntry, AcmeTxt, HeldAdd};
 mod freeze_statements;
+mod given;
+use given::Facts;
+pub use given::Given;
 mod journal_history;
 mod keys_row;
 mod ledger_prune;
@@ -493,6 +498,14 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 26,
         statements: signing_overrides::MIGRATION_26,
     },
+    // Who gave a command, by an identifier that does not move and the name at that time, and how, with
+    // which credential and from where. The name is not always in `actor`: for the checkpoint that a
+    // person's freeze makes, that column holds the zone. `ADD COLUMN` touches no row, so
+    // a row from before this migration holds none.
+    Migration {
+        version: 27,
+        statements: given::MIGRATION_27,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -767,8 +780,9 @@ impl ControlStore {
     ///     ledger: &state::ControlStore,
     ///     id: &tadoru_core::CommandId,
     ///     origin: &tadoru_core::ChangeOrigin,
+    ///     by: &tadoru_core::Acting,
     /// ) {
-    ///     let _ = ledger.record(id, origin, "a change", 1_000_i64);
+    ///     let _ = ledger.record(id, origin, by, "a change", 1_000_i64);
     /// }
     /// ```
     ///
@@ -779,20 +793,22 @@ impl ControlStore {
     ///     ledger: &state::ControlStore,
     ///     id: &tadoru_core::CommandId,
     ///     origin: &tadoru_core::ChangeOrigin,
+    ///     by: &tadoru_core::Acting,
     /// ) {
     ///     let at = tadoru_core::UnixSeconds::new(1_000);
-    ///     let _ = ledger.record(id, origin, "a change", at);
+    ///     let _ = ledger.record(id, origin, by, "a change", at);
     /// }
     /// ```
     pub fn record(
         &self,
         id: &CommandId,
         origin: &ChangeOrigin,
+        by: &Acting,
         summary: &str,
         now: UnixSeconds,
     ) -> Result<Outcome, StoreError> {
         Ok(
-            match self.record_attempt(id, origin, summary, Again::Never, now)? {
+            match self.record_attempt(id, origin, by, summary, Again::Never, now)? {
                 Outcome::Recorded(attempt) => Outcome::Recorded(attempt.revision),
                 Outcome::AlreadyRecorded(recorded) => Outcome::AlreadyRecorded(recorded),
             },
@@ -814,6 +830,7 @@ impl ControlStore {
         &self,
         id: &CommandId,
         origin: &ChangeOrigin,
+        by: &Acting,
         summary: &str,
         again: Again,
         now: UnixSeconds,
@@ -826,6 +843,7 @@ impl ControlStore {
                 "command {id} holds `#`, which is kept for the names of attempts"
             )));
         }
+        let facts = Facts::of(by)?;
         // `BEGIN IMMEDIATE`, because this reads the highest revision and then writes a
         // row against it. A deferred transaction takes the write lock at the insert, and
         // SQLite refuses that at once when another connection committed since the read.
@@ -855,8 +873,9 @@ impl ControlStore {
             transaction
                 .execute(
                     "INSERT INTO commands
-                   (id, revision, origin, actor, summary, state, received_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                   (id, revision, origin, actor, summary, state, received_at, actor_id, how,
+                    credential, client, actor_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                     params![
                         name.as_str(),
                         revision,
@@ -865,6 +884,11 @@ impl ControlStore {
                         truncated(summary, MAX_TEXT),
                         CommandState::Received.label(),
                         now.value(),
+                        facts.id,
+                        facts.how,
+                        facts.credential,
+                        facts.client,
+                        facts.name,
                     ],
                 )
                 .map_err(|error| StoreError::failed("recording a command", &error))?;
@@ -931,22 +955,25 @@ impl ControlStore {
         &self,
         id: &CommandId,
         origin: &ChangeOrigin,
+        by: &Acting,
         summary: &str,
         zones: &[&str],
         now: UnixSeconds,
     ) -> Result<Outcome<()>, StoreError> {
         makes_no_revision(origin)?;
-        self.record_change(id, origin, summary, zones, Beside::Nothing, now)
+        self.record_change(id, origin, by, summary, zones, Beside::Nothing, now)
     }
 
     /// Record the command of the record of an ACME challenge, as
     /// [`ControlStore::record_without_revision`] records a change of the zone of `record`, with its
     /// entry and the record in words in the same transaction. The entry of an add is
     /// held. A repeated identifier writes nothing and answers with its row.
+    #[allow(clippy::too_many_arguments)]
     pub fn record_acme(
         &self,
         id: &CommandId,
         origin: &ChangeOrigin,
+        by: &Acting,
         summary: &str,
         entry: &AcmeEntry,
         record: &AcmeTxt,
@@ -962,6 +989,7 @@ impl ControlStore {
         self.record_change(
             id,
             origin,
+            by,
             summary,
             &[zone],
             Beside::Acme(entry, record),
@@ -969,62 +997,14 @@ impl ControlStore {
         )
     }
 
-    /// Each add of an ACME record that is held, in the order of its row, whatever its state: a
-    /// record that can stand in its zone until a removal of it settles. An add at
-    /// `received` can stand after the recovery of the next start. The record in words is `None`
-    /// for a row from before migration 8.
-    pub fn held_adds(&self) -> Result<Vec<HeldAdd>, StoreError> {
-        let connection = self.lock();
-        let mut statement = connection
-            .prepare(
-                "SELECT a.command, a.zone, a.owner, a.value, c.state
-                 FROM acme_records a JOIN commands c ON c.id = a.command
-                 WHERE a.action = 'add' AND a.held = 1
-                 ORDER BY c.received_at, c.id",
-            )
-            .map_err(|error| StoreError::failed("reading the held ACME records", &error))?;
-        let rows = statement
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, Option<String>>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, Option<String>>(3)?,
-                    row.get::<_, String>(4)?,
-                ))
-            })
-            .map_err(|error| StoreError::failed("reading the held ACME records", &error))?;
-        let mut held = Vec::new();
-        for row in rows {
-            let (id, zone, owner, value, state) =
-                row.map_err(|error| StoreError::failed("reading the held ACME records", &error))?;
-            // Migration 8 leaves all three empty in an older row. One or two empty is damage.
-            let record = match (zone, owner, value) {
-                (Some(zone), Some(owner), Some(value)) => Some(AcmeTxt { zone, owner, value }),
-                (None, None, None) => None,
-                _ => {
-                    return Err(StoreError::unreadable(
-                        "acme_records",
-                        id,
-                        "a part of its record in words and not the rest",
-                    ));
-                }
-            };
-            let state = CommandState::from_label(&state)
-                .ok_or_else(|| StoreError::unreadable("commands", id.as_str(), "a state"))?;
-            let id = CommandId::new(&id)
-                .ok_or_else(|| StoreError::unreadable("acme_records", "", "an empty id"))?;
-            held.push(HeldAdd { id, state, record });
-        }
-        Ok(held)
-    }
-
     /// The transaction of [`ControlStore::record_without_revision`], with the entry of an ACME
     /// record where there is one.
+    #[allow(clippy::too_many_arguments)]
     fn record_change(
         &self,
         id: &CommandId,
         origin: &ChangeOrigin,
+        by: &Acting,
         summary: &str,
         zones: &[&str],
         beside: Beside<'_>,
@@ -1036,6 +1016,7 @@ impl ControlStore {
             ));
         }
         not_a_record_change(id)?;
+        let facts = Facts::of(by)?;
         // `BEGIN IMMEDIATE` for the reason `record` gives: a read, then a write against it.
         self.queued(Length::Short, |transaction| {
             if let Some(existing) = read_one(transaction, id)? {
@@ -1051,8 +1032,8 @@ impl ControlStore {
                 .execute(
                     "INSERT INTO commands
                        (id, origin, actor, summary, state, received_at, changes, signing_act,
-                        signing_apex)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                        signing_apex, actor_id, how, credential, client, actor_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                     params![
                         id.as_str(),
                         origin.label(),
@@ -1063,6 +1044,11 @@ impl ControlStore {
                         changes,
                         act,
                         apex,
+                        facts.id,
+                        facts.how,
+                        facts.credential,
+                        facts.client,
+                        facts.name,
                     ],
                 )
                 .map_err(|error| StoreError::failed("recording a command", &error))?;
@@ -1102,61 +1088,6 @@ impl ControlStore {
             }
             Ok(Outcome::Recorded(()))
         })
-    }
-
-    /// The entry of the ACME record of command `id`, and whether it is held, or `None` where the
-    /// command is of another kind or the ledger holds no row of it.
-    pub fn acme_entry(&self, id: &CommandId) -> Result<Option<(AcmeEntry, bool)>, StoreError> {
-        let raw: Option<(String, Vec<u8>, Option<String>, bool)> = self
-            .lock()
-            .query_row(
-                "SELECT action, digest, removes, held FROM acme_records WHERE command = ?1",
-                params![id.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()
-            .map_err(|error| StoreError::failed("reading an ACME record", &error))?;
-        let Some((action, digest, removes, held)) = raw else {
-            return Ok(None);
-        };
-        Ok(Some((acme_entry_of(id, &action, digest, removes)?, held)))
-    }
-
-    /// The row of command `id` and the entry of its ACME record, in one read, or `None` where the
-    /// ledger holds no row of it. The entry is `None` for a command of another kind.
-    pub fn acme_row(
-        &self,
-        id: &CommandId,
-    ) -> Result<Option<(Recorded, Option<AcmeEntry>)>, StoreError> {
-        let connection = self.lock();
-        let found = connection
-            .query_row(
-                "SELECT c.id, c.revision, c.origin, c.actor, c.summary, c.state, c.problem,
-                        c.generation, c.received_at, c.finished_at,
-                        a.action, a.digest, a.removes
-                 FROM commands c LEFT JOIN acme_records a ON a.command = c.id
-                 WHERE c.id = ?1",
-                params![id.as_str()],
-                |row| {
-                    let raw: Option<(String, Vec<u8>, Option<String>)> =
-                        match row.get::<_, Option<String>>(10)? {
-                            Some(action) => Some((action, row.get(11)?, row.get(12)?)),
-                            None => None,
-                        };
-                    Ok((row_to_recorded(row)?, raw))
-                },
-            )
-            .optional()
-            .map_err(|error| {
-                StoreError::failed("reading a command", &crate::short_read::words(&error))
-            })?;
-        let Some((recorded, raw)) = found else {
-            return Ok(None);
-        };
-        let entry = raw
-            .map(|(action, digest, removes)| acme_entry_of(id, &action, digest, removes))
-            .transpose()?;
-        Ok(Some((recorded?, entry)))
     }
 
     /// Fail the removal `id` with `problem`, as [`ControlStore::set_state`] does, and let its add
@@ -1861,11 +1792,13 @@ impl ControlStore {
                     .map_err(|error| StoreError::failed("recording a link", &error))?;
             }
             if let Some(command) = command {
+                let facts = Facts::of(command.by)?;
                 transaction
                     .execute(
                         "INSERT INTO commands
-                       (id, origin, actor, summary, state, received_at, finished_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                       (id, origin, actor, summary, state, received_at, finished_at, actor_id,
+                        how, credential, client, actor_name)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7, ?8, ?9, ?10, ?11)",
                         params![
                             command.id.as_str(),
                             command.origin.label(),
@@ -1876,6 +1809,11 @@ impl ControlStore {
                             truncated(command.summary, MAX_TEXT),
                             CommandState::Activated.label(),
                             command.now.value(),
+                            facts.id,
+                            facts.how,
+                            facts.credential,
+                            facts.client,
+                            facts.name,
                         ],
                     )
                     .map_err(|error| StoreError::failed("recording a command", &error))?;
@@ -2595,64 +2533,6 @@ pub struct Attempt {
     pub revision: Revision,
 }
 
-/// The entry of command `id` from the columns of its row of `acme_records`.
-fn acme_entry_of(
-    id: &CommandId,
-    action: &str,
-    digest: Vec<u8>,
-    removes: Option<String>,
-) -> Result<AcmeEntry, StoreError> {
-    let unreadable = |why: &str| StoreError::unreadable("acme_records", id.as_str(), why);
-    let action = match (action, removes) {
-        ("add", None) => AcmeAction::Add,
-        ("remove", Some(add)) => AcmeAction::Remove {
-            add: CommandId::new(add).ok_or_else(|| unreadable("an empty add"))?,
-        },
-        _ => return Err(unreadable("an action that does not match its add")),
-    };
-    let digest = digest
-        .try_into()
-        .map_err(|_| unreadable("a digest of the wrong size"))?;
-    Ok(AcmeEntry { action, digest })
-}
-
-/// What a command of the record of an ACME challenge does, as the ledger keeps it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum AcmeAction {
-    /// It adds the record.
-    Add,
-    /// It removes the record that the command `add` added.
-    Remove { add: CommandId },
-}
-
-/// The entry of a command of the record of an ACME challenge, which the ledger writes with its row.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AcmeEntry {
-    pub action: AcmeAction,
-    /// The SHA-256 of the zone, the owner and the value of the record, which an add and each
-    /// removal of it share. The proof of a removal compares it.
-    pub digest: [u8; 32],
-}
-
-/// An add of an ACME record that the ledger holds, from [`ControlStore::held_adds`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HeldAdd {
-    pub id: CommandId,
-    /// The state of its command. Only an `activated` add proves a removal.
-    pub state: CommandState,
-    /// Its record in words, or `None` for a row from before migration 8.
-    pub record: Option<AcmeTxt>,
-}
-
-/// The record of an ACME command in words, as the ledger keeps it beside its entry: the id of the
-/// zone, the owner in text, and the value.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AcmeTxt {
-    pub zone: String,
-    pub owner: String,
-    pub value: String,
-}
-
 /// The audit row of a journal command, such as `tadoru zone journal remake`, which the ledger
 /// writes in the transaction that records its journal.
 #[derive(Debug, Clone, Copy)]
@@ -2663,6 +2543,8 @@ pub struct JournalCommand<'a> {
     /// user, as the other commands of the command line do. A dynamic update and an ACME record are
     /// refused.
     pub origin: &'a ChangeOrigin,
+    /// The same person, for the audit: by which way, credential and address.
+    pub by: &'a Acting,
     /// What it did, as the audit log shows it.
     pub summary: &'a str,
     /// When it ran, in seconds since 1970. The row is received and finished then.
@@ -2976,6 +2858,9 @@ mod hooks {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod given_tests;
 
 #[cfg(test)]
 mod queue_tests;

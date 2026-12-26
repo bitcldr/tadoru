@@ -126,7 +126,15 @@ fn a_stopped_server_keeps_every_octet() {
     let id = config::CommandId::new("left").unwrap();
     let origin = tadoru_core::ChangeOrigin::Filesystem;
     let at = tadoru_core::UnixSeconds::new(300);
-    store.record(&id, &origin, "left staged", at).unwrap();
+    store
+        .record(
+            &id,
+            &origin,
+            &tadoru_core::Acting::server(),
+            "left staged",
+            at,
+        )
+        .unwrap();
     store.stage(&id, b"a generation").unwrap();
     drop(store);
     let before = state_octets(&roots);

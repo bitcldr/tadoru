@@ -104,6 +104,7 @@ pub(crate) fn served_with(role: Role, secondaries: &[(&str, &str)]) -> Served {
                 id: config::CommandId::new("secondaries").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Batch(files),
             },

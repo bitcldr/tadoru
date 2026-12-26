@@ -27,7 +27,13 @@ fn ledger() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let store = crate::state_file::testing::control(dir.path()).unwrap();
     store
-        .record(&id("c-1"), &api(), "a change", UnixSeconds::new(100))
+        .record(
+            &id("c-1"),
+            &api(),
+            crate::control::tests::tester(),
+            "a change",
+            UnixSeconds::new(100),
+        )
         .unwrap();
     store
         .record_highest(JournalPlace {
@@ -396,7 +402,13 @@ fn a_read_alone_keeps_one_snapshot() {
     let dir = tempfile::tempdir().unwrap();
     let writer = crate::state_file::testing::control(dir.path()).unwrap();
     writer
-        .record(&id("c-1"), &api(), "a change", UnixSeconds::new(100))
+        .record(
+            &id("c-1"),
+            &api(),
+            crate::control::tests::tester(),
+            "a change",
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let read = ControlStore::open_read_only(dir.path()).unwrap();
     let state = |store: &ControlStore| {
@@ -415,7 +427,13 @@ fn a_read_alone_keeps_one_snapshot() {
         )
         .unwrap();
     writer
-        .record(&id("c-2"), &api(), "another", UnixSeconds::new(120))
+        .record(
+            &id("c-2"),
+            &api(),
+            crate::control::tests::tester(),
+            "another",
+            UnixSeconds::new(120),
+        )
         .unwrap();
     assert_eq!(state(&read), Some(CommandState::Received), "the old value");
     assert!(read.by_revision(Revision::new(2)).unwrap().is_none());
@@ -439,7 +457,13 @@ fn each_read_runs_inside_the_one_transaction_of_a_read_alone() {
     let alone = ControlStore::open_read_only(dir.path()).unwrap();
     let writer = crate::state_file::testing::control(dir.path()).unwrap();
     writer
-        .record(&id("c-2"), &api(), "a change", UnixSeconds::new(200))
+        .record(
+            &id("c-2"),
+            &api(),
+            crate::control::tests::tester(),
+            "a change",
+            UnixSeconds::new(200),
+        )
         .unwrap();
     let key = super::RecordKey::new([7; 16]);
     assert!(alone.placed_record_changes().unwrap().is_empty());
@@ -525,7 +549,13 @@ fn a_row_only_in_the_log_reads_alone() {
         .execute_batch("PRAGMA wal_autocheckpoint = 0")
         .unwrap();
     writer
-        .record(&id("c-1"), &api(), "a change", UnixSeconds::new(100))
+        .record(
+            &id("c-1"),
+            &api(),
+            crate::control::tests::tester(),
+            "a change",
+            UnixSeconds::new(100),
+        )
         .unwrap();
     let main: i64 = Connection::open_with_flags(
         format!(

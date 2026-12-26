@@ -77,6 +77,7 @@ impl crate::command::Locked<'_> {
             self.control.record_without_revision(
                 &command.id,
                 &command.origin,
+                &command.acting,
                 &summary,
                 &[id.as_str()],
                 UnixSeconds::new(now),

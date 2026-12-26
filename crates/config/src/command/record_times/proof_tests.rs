@@ -92,7 +92,11 @@ fn from_a_checkpoint(lose: bool) -> (tempfile::TempDir, u64, [u8; 32]) {
         .zones()
         .checkpoint(
             &example(),
-            (by_hand(), tadoru_core::rights::Authority::Socket),
+            (
+                by_hand(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(155),
         )
         .unwrap();
@@ -132,6 +136,7 @@ pub(super) fn cut(dir: &tempfile::TempDir, name: &str, now: i64) -> Option<u64> 
     let command = state::JournalCommand {
         id: &id,
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "cut",
         now: UnixSeconds::new(now),
     };
@@ -154,6 +159,7 @@ pub(super) fn remake(dir: &tempfile::TempDir, name: &str, now: i64, last: u8) ->
     let command = state::JournalCommand {
         id: &id,
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "remake",
         now: UnixSeconds::new(now),
     };

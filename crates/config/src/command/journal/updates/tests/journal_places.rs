@@ -109,7 +109,11 @@ fn a_waiting_thaw_over_a_place_that_cannot_be_read_is_not_appended() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap()
@@ -127,7 +131,11 @@ fn a_waiting_thaw_over_a_place_that_cannot_be_read_is_not_appended() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
-use state::{Actor, Grants, GroupMade, Holder, MemberAdded, RightsSet};
+use state::{Grants, GroupMade, Holder, MemberAdded, RightsSet};
 use tadoru_core::rights::{Level, Rights, Section, Touched};
 use tadoru_core::{Role, UnixSeconds};
 use tower::ServiceExt as _;
@@ -233,8 +233,8 @@ fn no_old_role_gained_or_lost_a_route() {
     }
 }
 
-fn by() -> Actor {
-    Actor::nobody("test")
+fn by() -> tadoru_core::Acting {
+    tadoru_core::Acting::cli("test", "test")
 }
 
 const NOW: UnixSeconds = UnixSeconds::new(100);
@@ -419,7 +419,10 @@ async fn an_admin_by_a_group_is_an_admin_in_each_handler() {
             expires_at: None,
             spent_at: None,
         };
-        state.auth.put_token(&theirs, None, NOW).unwrap();
+        state
+            .auth
+            .put_token(&theirs, &tadoru_core::Acting::cli("test", "test"), NOW)
+            .unwrap();
         let mut headers = axum::http::HeaderMap::new();
         headers.insert("authorization", format!("Bearer {token}").parse().unwrap());
         let client = Client(None, None);

@@ -262,6 +262,7 @@ pub(super) fn leave_untraced(history: Untraced, dir: &tempfile::TempDir, manager
                     on: state::StatedOn::Read,
                     stated: state::Stated::NotFrozen,
                     actor: "uid:1000",
+                    by: &tadoru_core::Acting::server(),
                     now: UnixSeconds::new(105),
                 })
                 .unwrap();
@@ -325,6 +326,7 @@ pub(super) fn leave(trace: Trace, dir: &tempfile::TempDir, manager: &ConfigManag
                 on: state::StatedOn::Gone,
                 stated: state::Stated::NotFrozen,
                 actor: "uid:1000",
+                by: &tadoru_core::Acting::server(),
                 now: UnixSeconds::new(105),
             };
             manager
@@ -436,7 +438,11 @@ pub(super) fn frozen_stub() -> (tempfile::TempDir, ConfigManager, Arc<Live>) {
         .freeze(
             &example_test(),
             id("freeze"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(130),
         )
         .unwrap();

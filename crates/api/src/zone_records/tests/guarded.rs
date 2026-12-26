@@ -270,6 +270,7 @@ async fn the_text_of_the_key_is_in_no_answer_and_no_log() {
         role: Role::Operator,
         rights: tadoru_core::rights::Rights::of_role(Role::Operator),
         how: crate::auth::How::Token,
+        acting: tadoru_core::Acting::server(),
     };
     let mut headers = axum::http::HeaderMap::new();
     headers.insert("idempotency-key", KEY.parse().unwrap());

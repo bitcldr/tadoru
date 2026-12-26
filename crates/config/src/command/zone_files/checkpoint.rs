@@ -12,8 +12,9 @@ pub use zone_store::journal::prune::{
     CHECKPOINT_BYTES, CHECKPOINT_TRANSACTIONS, CHECKPOINT_WAIT_SECONDS,
 };
 
-use tadoru_core::ChangeOrigin;
+use crate::command::By;
 use tadoru_core::rights::Authority;
+use tadoru_core::{Acting, ChangeOrigin};
 
 use super::hooks;
 use crate::command::StoppedHandle;
@@ -109,11 +110,11 @@ impl ZonesHandle<'_> {
     pub fn checkpoint(
         self,
         zone: &zone::ZoneId,
-        (origin, authority): (ChangeOrigin, Authority),
+        (origin, authority, acting): By,
         now: UnixSeconds,
     ) -> Result<Checkpointed, CommandError> {
         self.manager
-            .checkpoint_by_hand(zone, None, false, (origin, authority), now.value())
+            .checkpoint_by_hand(zone, None, false, (origin, authority, acting), now.value())
             .map(|done| done.checkpointed)
     }
 
@@ -123,11 +124,16 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         id: CommandId,
-        (origin, authority): (ChangeOrigin, Authority),
+        (origin, authority, acting): By,
         now: UnixSeconds,
     ) -> Result<HandCheckpoint, CommandError> {
-        self.manager
-            .checkpoint_by_hand(zone, Some(id), false, (origin, authority), now.value())
+        self.manager.checkpoint_by_hand(
+            zone,
+            Some(id),
+            false,
+            (origin, authority, acting),
+            now.value(),
+        )
     }
 
     /// [`ZonesHandle::checkpoint_named`] of a request that carries a key, so `id` names every try
@@ -139,11 +145,16 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         id: CommandId,
-        (origin, authority): (ChangeOrigin, Authority),
+        (origin, authority, acting): By,
         now: UnixSeconds,
     ) -> Result<HandCheckpoint, CommandError> {
-        self.manager
-            .checkpoint_by_hand(zone, Some(id), true, (origin, authority), now.value())
+        self.manager.checkpoint_by_hand(
+            zone,
+            Some(id),
+            true,
+            (origin, authority, acting),
+            now.value(),
+        )
     }
 }
 
@@ -154,7 +165,7 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         id: Option<CommandId>,
         keyed: bool,
-        by: (ChangeOrigin, Authority),
+        by: By,
         now: i64,
     ) -> Result<HandCheckpoint, CommandError> {
         // Every owed result is tried with the lock, as for every generation. A zone that
@@ -162,7 +173,7 @@ impl ConfigManager {
         // zone that the try stopped goes on to the answer for a stopped zone.
         let repeat = id.as_ref().filter(|_| keyed);
         let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Command, repeat)?;
-        let origin = by.0.clone();
+        let (origin, acting) = (by.0.clone(), by.2.clone());
         // What the checkpoint of the first try did is asked before its answer.
         let answered = || {
             let row = match &id {
@@ -213,6 +224,7 @@ impl ConfigManager {
                     if let state::Outcome::Recorded(()) = self.control.record_without_revision(
                         id,
                         &origin,
+                        &acting,
                         &summary,
                         &[zone.as_str()],
                         UnixSeconds::new(now),
@@ -244,7 +256,13 @@ impl ConfigManager {
                     | CommandError::Unfinished { .. },
                 ) => {
                     let summary = format!("zone checkpoint {zone}, refused");
-                    match self.keep_refused(id, &origin, &summary, &error.to_string(), now) {
+                    match self.keep_refused(
+                        id,
+                        (&origin, &acting),
+                        &summary,
+                        &error.to_string(),
+                        now,
+                    ) {
                         Ok(()) => Err(error),
                         Err(kept) => Err(kept),
                     }
@@ -306,7 +324,7 @@ impl StoppedHandle<'_> {
     pub fn checkpoint_with_server_stopped(
         self,
         zone: &zone::ZoneId,
-        (origin, authority): (ChangeOrigin, Authority),
+        (origin, authority, acting): By,
         now: UnixSeconds,
     ) -> Result<StoppedCheckpoint, CommandError> {
         let stopped = |reason: &str| {
@@ -429,7 +447,7 @@ impl StoppedHandle<'_> {
             now.value(),
             current.map(Revision::value),
             Asked::Hand,
-            (origin, authority),
+            (origin, authority, acting),
             None,
         )?;
         Ok(StoppedCheckpoint {
@@ -461,19 +479,20 @@ impl ConfigManager {
 
     /// [`ZonesHandle::checkpoint`] with the lock of the applier held, under the running revision
     /// `current` that the caller read before any check that can fail, for a trigger or a freeze.
-    /// Its command has the origin of the zone.
+    /// Its command has the origin of the zone, and `acting` of who asked for it: the server for a
+    /// trigger, and the person of a freeze.
     pub(in crate::command) fn checkpoint_locked(
         &self,
         tried: crate::command::applying::Tried<'_>,
         zone: &zone::ZoneId,
         now: i64,
         current: Option<u64>,
-        asked: Asked,
+        (asked, acting): (Asked, Acting),
     ) -> Result<Checkpointed, CommandError> {
         let origin = ChangeOrigin::DynamicUpdate {
             zone: zone.as_str().to_string(),
         };
-        let by = (origin, Authority::Server);
+        let by = (origin, Authority::Server, acting);
         self.checkpoint_kept(tried, zone, now, current, asked, by, None)
             .map(|(checkpointed, _)| checkpointed)
     }
@@ -488,7 +507,7 @@ impl ConfigManager {
         now: i64,
         current: Option<u64>,
         asked: Asked,
-        (origin, authority): (ChangeOrigin, Authority),
+        (origin, authority, acting): By,
         named: Option<CommandId>,
     ) -> Result<(Checkpointed, bool), CommandError> {
         tried.locked().settled(zone)?;
@@ -584,6 +603,7 @@ impl ConfigManager {
             id,
             origin,
             authority,
+            acting,
             revision: None,
             payload: Payload::Checkpoint {
                 zone: zone.clone(),
@@ -2117,7 +2137,7 @@ impl ZonesHandle<'_> {
                         &zone,
                         now.value(),
                         running.map(Revision::value),
-                        Asked::Trigger,
+                        (Asked::Trigger, Acting::server()),
                     ),
                     Err(shut) => Err(shut.into()),
                 };

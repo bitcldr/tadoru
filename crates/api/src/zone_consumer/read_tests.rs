@@ -310,6 +310,7 @@ async fn the_catalog_object_lists_the_zones_that_the_server_answers_itself() {
                 id: config::CommandId::new("local-zones-off").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("server.toml"),

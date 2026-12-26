@@ -181,6 +181,7 @@ async fn released(
         catalog: id.clone(),
         digest,
         authority: caller.authority(),
+        acting: caller.acting.clone(),
         reply: Box::new(move |released| {
             // The route can be gone, and nothing waits for the answer then.
             let _ = answer.send(released);

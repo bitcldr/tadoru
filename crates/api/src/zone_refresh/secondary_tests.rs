@@ -356,6 +356,7 @@ async fn a_right_on_a_zone_refreshes_a_secondary_alone() {
     let with = |rights| crate::auth::Caller {
         rights,
         how: crate::auth::How::Token,
+        acting: tadoru_core::Acting::server(),
         role: Role::Limited,
         ..crate::auth::Caller::local(crate::Local {
             uid: 998,

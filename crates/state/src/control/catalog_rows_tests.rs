@@ -15,7 +15,13 @@ fn catalog(zone: &str) -> ChangeOrigin {
 fn record(store: &ControlStore, id: &str, origin: &ChangeOrigin, at: i64) -> u64 {
     let id = CommandId::new(id).unwrap();
     match store
-        .record(&id, origin, "a change", UnixSeconds::new(at))
+        .record(
+            &id,
+            origin,
+            crate::control::tests::tester(),
+            "a change",
+            UnixSeconds::new(at),
+        )
         .unwrap()
     {
         crate::Outcome::Recorded(revision) => revision.value(),

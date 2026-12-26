@@ -549,8 +549,8 @@ fn remove(store: &AuthStore, name: &str, now: i64) -> Result<(), String> {
 }
 
 /// Who the history says made a change from a shell.
-fn by_the_command_line() -> state::Actor {
-    state::Actor::nobody(AccountChange::CLI)
+fn by_the_command_line() -> tadoru_core::Acting {
+    tadoru_core::Acting::cli(AccountChange::CLI, AccountChange::CLI)
 }
 
 /// What to say about an account this command cannot find.

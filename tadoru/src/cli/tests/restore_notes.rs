@@ -67,6 +67,7 @@ fn noted_node() -> (tempfile::TempDir, Roots) {
                 id: config::CommandId::new("expiry-on").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Set {
                     path: PathBuf::from("zones/home/zone.toml"),
@@ -118,7 +119,11 @@ fn note_www(manager: &ConfigManager, key: &str, comment: &str, expires_at: u64) 
         &IdempotencyKey::new(key).unwrap(),
         lists,
         None,
-        (String::from("op"), config::Authority::Socket),
+        (
+            String::from("op"),
+            config::Authority::Socket,
+            tadoru_core::Acting::server(),
+        ),
         QuotaScope::Shared,
     )
     .unwrap();
@@ -219,6 +224,7 @@ fn an_archive_holds_the_notes_of_the_files_alone() {
                 (
                     tadoru_core::ChangeOrigin::Filesystem,
                     tadoru_core::rights::Authority::Server,
+                    tadoru_core::Acting::server(),
                 ),
                 state::backup::now(),
             )
@@ -346,6 +352,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
                 (
                     tadoru_core::ChangeOrigin::Filesystem,
                     tadoru_core::rights::Authority::Server,
+                    tadoru_core::Acting::server(),
                 ),
                 state::backup::now(),
             )
@@ -378,6 +385,7 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
         (
             tadoru_core::ChangeOrigin::Filesystem,
             tadoru_core::rights::Authority::Server,
+            tadoru_core::Acting::server(),
         ),
         state::backup::now(),
     );
@@ -406,7 +414,11 @@ fn a_restored_zone_with_no_journal_names_the_remake_and_keeps_a_record_past_its_
             &IdempotencyKey::new("k-listed").unwrap(),
             lists,
             None,
-            (String::from("op"), config::Authority::Socket),
+            (
+                String::from("op"),
+                config::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             QuotaScope::Shared,
         )
         .unwrap();

@@ -47,6 +47,7 @@ async fn a_row_names_no_hidden_catalog() {
                 user: String::from("op"),
             },
             authority: config::Authority::Socket,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: config::Payload::ReplaceFile {
                 path: std::path::PathBuf::from("zones/plain-test/zone.toml"),
@@ -188,6 +189,7 @@ async fn a_catalog_that_moves_during_its_deletion_is_not_there() {
                 user: String::from("op"),
             },
             authority: config::Authority::Socket,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: file("cat", "name = \"moved.invalid\"\nkind = \"catalog\"\n"),
         };

@@ -384,8 +384,7 @@ pub fn update_command(
     let random: [u8; 16] = rand::random();
     let hex: String = random.iter().map(|byte| format!("{byte:02x}")).collect();
     let id = tadoru_core::CommandId::new(format!("update:{hex}")).unwrap_or_else(|| {
-        // Thirty-nine characters, never empty and under the limit, so this cannot run. It is here
-        // because the workspace lints deny `expect` outside tests.
+        // It cannot run. It is here because the workspace lints deny `expect` outside tests.
         unreachable!("the id of an update is 39 characters")
     });
     Command {
@@ -394,6 +393,7 @@ pub fn update_command(
             zone: zone.as_str().to_string(),
         },
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ZoneUpdate {
             zone,
@@ -1157,6 +1157,7 @@ impl ConfigManager {
             Writer::Client(..) => self.control.record_without_revision(
                 &command.id,
                 &command.origin,
+                &command.acting,
                 &summary,
                 &[id.as_str()],
                 UnixSeconds::new(now),
@@ -1164,6 +1165,7 @@ impl ConfigManager {
             Writer::Acme(record) => self.control.record_acme(
                 &command.id,
                 &command.origin,
+                &command.acting,
                 &summary,
                 &record.entry(),
                 &record.txt(),

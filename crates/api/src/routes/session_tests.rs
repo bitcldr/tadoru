@@ -362,7 +362,7 @@ async fn a_damaged_verifier_answers_as_a_wrong_password() {
             &alice.id,
             foreign,
             alice.verifier.as_deref(),
-            &state::Actor::nobody("test"),
+            &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
         .unwrap();

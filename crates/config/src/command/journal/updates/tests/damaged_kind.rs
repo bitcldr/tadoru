@@ -466,7 +466,11 @@ fn a_frozen_zone_with_a_damaged_zone_toml_is_refused() {
         .freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap();
@@ -494,7 +498,11 @@ fn a_frozen_zone_with_a_damaged_zone_toml_is_refused() {
             .thaw(
                 &example_test(),
                 id(name),
-                (operator(), tadoru_core::rights::Authority::Socket),
+                (
+                    operator(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 at,
                 serial,
             )

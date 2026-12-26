@@ -151,6 +151,7 @@ fn a_start_with_a_command_that_waits_does_not_wait_at_its_scan() {
         .record_without_revision(
             &id("w1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -200,6 +201,7 @@ fn a_checkpoint_refuses_a_journal_place_that_is_not_read() {
                     (
                         crate::command::tests::by_hand(),
                         tadoru_core::rights::Authority::Socket,
+                        tadoru_core::Acting::server(),
                     ),
                     UnixSeconds::new(300),
                 )
@@ -531,6 +533,7 @@ fn the_finish_of_a_new_journal_refuses_a_place_that_is_not_read() {
                         (
                             crate::command::tests::by_hand(),
                             tadoru_core::rights::Authority::Socket,
+                            tadoru_core::Acting::server(),
                         ),
                         UnixSeconds::new(310),
                     )

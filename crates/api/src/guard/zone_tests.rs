@@ -4,7 +4,7 @@
 use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
-use state::{Actor, Grants, Holder, RightsSet};
+use state::{Grants, Holder, RightsSet};
 use tadoru_core::UnixSeconds;
 use tadoru_core::rights::{Level, Section};
 use tadoru_core::{Role, hash_token};
@@ -44,7 +44,7 @@ pub(crate) fn limited_with(state: &ApiState, grants: &Grants) -> (String, String
 
 /// A token of a new account with `role` and `grants`, and the identifier of the account.
 pub(super) fn token_of(state: &ApiState, role: Role, grants: &Grants) -> (String, String) {
-    let by = Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let now = UnixSeconds::new(100);
     let (presented, whole) = tadoru_core::Presented::generate();
     let made = state
@@ -72,7 +72,10 @@ pub(super) fn token_of(state: &ApiState, role: Role, grants: &Grants) -> (String
         expires_at: None,
         spent_at: None,
     };
-    state.auth.put_token(&row, None, now).unwrap();
+    state
+        .auth
+        .put_token(&row, &tadoru_core::Acting::cli("test", "test"), now)
+        .unwrap();
     (whole.expose().to_string(), made.id)
 }
 
@@ -131,6 +134,7 @@ fn rename(manager: &config::ConfigManager, id: &str, apex: &str, more: &str) {
             user: String::from("op"),
         },
         authority: config::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::Batch(vec![
             file(
@@ -332,7 +336,7 @@ async fn a_right_on_a_zone_that_goes_behind_the_guard_counts() {
         let before = served.rows();
         let (state, id) = (served.state.clone(), served.id.clone());
         let body = Body::new(Late(Some(Box::new(move || {
-            let by = Actor::nobody("test");
+            let by = tadoru_core::Acting::cli("test", "test");
             let holder = Holder::Account(&id);
             let now = UnixSeconds::new(101);
             let set = state
@@ -461,6 +465,7 @@ async fn a_zone_that_moves_during_an_import_is_not_there() {
                 user: String::from("op"),
             },
             authority: config::Authority::Socket,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: config::Payload::ReplaceFile {
                 path: std::path::PathBuf::from("zones/off-zone/records.zone"),

@@ -1719,7 +1719,7 @@ pub(crate) mod testing {
         let store = state::testing::auth_store(&roots.state.path).unwrap();
         // An administrator as well as the caller, so a test that removes or demotes
         // the caller is not a test about the last administrator.
-        let by = state::Actor::nobody("test");
+        let by = tadoru_core::Acting::cli("test", "test");
         store
             .create_account(
                 "keeper",
@@ -1758,7 +1758,7 @@ pub(crate) mod testing {
                     expires_at: None,
                     spent_at: None,
                 },
-                None,
+                &tadoru_core::Acting::cli("test", "test"),
                 UnixSeconds::new(100),
             )
             .unwrap();

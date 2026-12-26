@@ -105,6 +105,7 @@ fn a_start_ends_a_command_that_wrote_nothing_for_a_signed_zone() {
         .record_without_revision(
             &command,
             &update("u9", add("c", 3)).origin,
+            &tadoru_core::Acting::server(),
             "an update",
             &["example-test"],
             UnixSeconds::new(150),

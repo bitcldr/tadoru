@@ -26,6 +26,7 @@ fn caller() -> auth::Caller {
         role: tadoru_core::Role::Operator,
         rights: tadoru_core::rights::Rights::of_role(tadoru_core::Role::Operator),
         how: auth::How::Token,
+        acting: tadoru_core::Acting::server(),
     }
 }
 
@@ -66,6 +67,7 @@ fn ask(id: config::CommandId) -> config::Command {
         id,
         origin: tadoru_core::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::Adopt,
     }
@@ -151,6 +153,7 @@ async fn an_if_match_of_another_revision_is_stale() {
                 id: config::CommandId::new("test:later").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: other,
             },
@@ -182,6 +185,7 @@ async fn a_record_read_past_the_deadline_is_out_of_time() {
                 id: config::CommandId::new("test:after").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: list(&manager, "a.example\n"),
             },
@@ -527,6 +531,7 @@ async fn confirm_holds_the_base_and_the_tag_and_records_nothing() {
         id: config::CommandId::new("test:moved").unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: list(&manager, "b.example\n"),
     };

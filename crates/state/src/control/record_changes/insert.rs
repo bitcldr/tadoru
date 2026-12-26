@@ -5,7 +5,9 @@ use std::num::NonZeroU64;
 use rusqlite::{OptionalExtension as _, params};
 use tadoru_core::{ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 
-use super::super::{ControlStore, Ending, Length, MAX_TEXT, ended, hex, kept_nothing, truncated};
+use super::super::{
+    ControlStore, Ending, Facts, Length, MAX_TEXT, ended, hex, kept_nothing, truncated,
+};
 use super::audit::{JournalBases, audit_room, current_era, pinned_count};
 use super::kinds::{
     AnswerBody, LinePlace, ProblemStatus, RECORD_CHANGE_WINDOW, RecordChange, RecordKey,
@@ -31,6 +33,8 @@ pub struct RecordRequest<'a> {
     pub zone: &'a str,
     /// The audit name: the account name, or `uid:<n>` for a peer of the socket.
     pub user: &'a str,
+    /// Who asked, by which way, credential and address, for the audit.
+    pub by: &'a tadoru_core::Acting,
     /// Whether the row counts against the quotas of its zone and of the server: not for a caller of
     /// the socket or an account with the role `admin`, which count against their own caller
     /// quotas alone. The row keeps it, whatever the role becomes.
@@ -420,11 +424,13 @@ impl ControlStore {
                 let origin = ChangeOrigin::Api {
                     user: truncated(request.user, MAX_TEXT),
                 };
+                let facts = Facts::of(request.by)?;
                 transaction
                     .execute(
                         "INSERT INTO commands
-                   (id, origin, actor, summary, state, problem, received_at, finished_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                   (id, origin, actor, summary, state, problem, received_at, finished_at, actor_id,
+                    how, credential, client, actor_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                         params![
                             id.as_str(),
                             origin.label(),
@@ -434,6 +440,11 @@ impl ControlStore {
                             problem.map(|problem| truncated(&problem, MAX_TEXT)),
                             now,
                             columns.settled_at,
+                            facts.id,
+                            facts.how,
+                            facts.credential,
+                            facts.client,
+                            facts.name,
                         ],
                     )
                     .map_err(failed)?;
@@ -882,6 +893,7 @@ mod tests {
             revision: Revision::new(4),
             zone: "example-test",
             user: "operator",
+            by: crate::control::tests::tester(),
             summary: "zone records example-test: 1 add",
             counts_shared_quotas: true,
             kind: crate::RecordKind::Change,
@@ -1113,6 +1125,7 @@ mod tests {
         let excerpt = format!("{}é", "a".repeat(MAX_EXCERPT - 1));
         let cut = RecordRequest {
             user: &user,
+            by: crate::control::tests::tester(),
             summary: &summary,
             ..request(1)
         };

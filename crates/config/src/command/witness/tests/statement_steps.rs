@@ -32,7 +32,7 @@ pub(super) fn make(
         .make_statement(
             statement,
             &crate::command::tests::id(name),
-            "uid:1000",
+            ("uid:1000", &tadoru_core::Acting::server()),
             UnixSeconds::new(AT),
         )
 }

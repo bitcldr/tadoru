@@ -168,7 +168,12 @@ pub(super) fn settle_freeze(
             .ok_or_else(|| String::from("could not name the command that records the statement"))?;
     let made = manager
         .stopped()
-        .make_statement(statement, &command, &actor(), UnixSeconds::new(at))
+        .make_statement(
+            statement,
+            &command,
+            (&actor(), &super::acting()),
+            UnixSeconds::new(at),
+        )
         .map_err(|error| error.to_string())?;
     Ok(made.lines())
 }

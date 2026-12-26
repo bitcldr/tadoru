@@ -2050,6 +2050,7 @@ mod landing {
                     (
                         crate::command::tests::by_hand(),
                         tadoru_core::rights::Authority::Socket,
+                        tadoru_core::Acting::server(),
                     ),
                     UnixSeconds::new(400),
                 )
@@ -2065,6 +2066,7 @@ mod landing {
                     (
                         crate::command::tests::by_hand(),
                         tadoru_core::rights::Authority::Socket,
+                        tadoru_core::Acting::server(),
                     ),
                     UnixSeconds::new(410),
                 )

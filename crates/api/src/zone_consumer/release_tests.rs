@@ -430,6 +430,7 @@ async fn a_release_with_no_answer_says_what_is_known() {
             catalog: zone::ZoneId::new("catalog").unwrap(),
             digest: PlanDigest::from_bytes([0; 32]),
             authority: config::Authority::Socket,
+            acting: tadoru_core::Acting::server(),
             reply: Box::new(|_| {}),
         })
         .unwrap();

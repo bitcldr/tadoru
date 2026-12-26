@@ -200,6 +200,7 @@ fn a_checkpoint_after_a_carry_keeps_the_time_of_the_carry() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(300),
         ));
@@ -258,6 +259,7 @@ fn a_kept_checkpoint_takes_away_a_mark_whose_time_the_zone_dropped() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -416,7 +418,11 @@ fn a_thaw_of_marks_alone_keeps_the_serial() {
         manager.zones().freeze(
             &example_test(),
             id("freeze-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
+            ),
             UnixSeconds::new(200)
         ),
         Ok(crate::command::Freeze::Made(_))
@@ -435,7 +441,11 @@ fn a_thaw_of_marks_alone_keeps_the_serial() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
             crate::ThawSerial::AsWritten,
         )

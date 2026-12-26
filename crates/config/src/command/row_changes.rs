@@ -546,6 +546,7 @@ mod tests {
                 (
                     super::super::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(300),
             )

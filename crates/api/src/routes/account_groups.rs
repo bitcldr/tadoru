@@ -1087,7 +1087,7 @@ fn rights_written(
     store: &state::AuthStore,
     holder: Holder<'_>,
     (new, old): (&Grants, &Grants),
-    (by, now): (&state::Actor, UnixSeconds),
+    (by, now): (&tadoru_core::Acting, UnixSeconds),
 ) -> Result<Written, state::StoreError> {
     Ok(match store.set_own_rights(holder, new, old, by, now)? {
         RightsSet::Applied { changed } => {
@@ -1174,7 +1174,7 @@ mod tests {
     #[test]
     fn a_change_in_between_is_not_lost() {
         let (_dir, state, _, _) = crate::testing::served();
-        let by = state::Actor::nobody("other");
+        let by = tadoru_core::Acting::cli("other", "other");
         let now = UnixSeconds::new(1);
         let id = state.auth.account_named("tester").unwrap().unwrap().id;
         let holder = Holder::Account(&id);

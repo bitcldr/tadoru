@@ -296,6 +296,7 @@ fn a_stopped_list_refresh_takes_the_routes_of_the_active_generation() {
         id: config::CommandId::new("lists").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::ReplaceFile {
             path: PathBuf::from("blocking.toml"),
@@ -349,6 +350,7 @@ fn swapped(at_opens: bool) {
                 id: config::CommandId::new("lists").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: PathBuf::from("blocking.toml"),

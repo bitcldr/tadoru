@@ -66,6 +66,7 @@ fn an_offline_rollback_over_a_damaged_zone_ends_in_a_start_past_the_serial() {
                 id: config::CommandId::new("answers").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Set {
                     path: PathBuf::from("zones/home-arpa/zone.toml"),

@@ -58,6 +58,7 @@ fn command(id: CommandId, payload: Payload) -> Command {
         id,
         origin: tadoru_core::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload,
     }

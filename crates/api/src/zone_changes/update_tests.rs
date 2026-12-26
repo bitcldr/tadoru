@@ -397,6 +397,7 @@ async fn the_table_of_the_rules_and_a_stub_are_refused() {
                 id: config::CommandId::new("stub").unwrap(),
                 origin: config::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Batch(files),
             },

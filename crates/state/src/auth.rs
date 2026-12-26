@@ -26,6 +26,7 @@
 //! `api`: how a password becomes a verifier, how a setup token is minted and spent, and what a
 //! session is worth.
 
+use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -33,7 +34,7 @@ use std::time::Duration;
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use sqlite_base::part::{Busy, Part};
 use sqlite_base::write::{Checkpoint, WriteQueue};
-use tadoru_core::{Role, UnixSeconds};
+use tadoru_core::{Acting, Role, UnixSeconds, WayIn};
 
 use crate::error::StoreError;
 use crate::open::Migration;
@@ -296,6 +297,16 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
             WHERE account_group IS NOT NULL;
     ",
     },
+    // How the actor of a change came to the server, the public identifier of the session or the token,
+    // and the address. `ADD COLUMN` touches no row, so a row from before this migration holds none.
+    Migration {
+        version: 3,
+        statements: "
+        ALTER TABLE account_changes ADD COLUMN how TEXT;
+        ALTER TABLE account_changes ADD COLUMN credential TEXT;
+        ALTER TABLE account_changes ADD COLUMN client TEXT;
+    ",
+    },
 ];
 
 /// The version of the part that this build writes.
@@ -432,27 +443,6 @@ pub struct Change {
     pub role: Option<Role>,
     /// `Some(None)` clears the display name, and `None` leaves it alone.
     pub display: Option<Option<String>>,
-}
-
-/// Who is making a change, for the audit row.
-///
-/// The name as well as the identifier. The identifier is what does not move, and the
-/// name is what a person reading the history recognises, so the row carries both
-/// rather than making a reader join a row that may be gone. Found by review.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Actor {
-    pub id: String,
-    pub name: String,
-}
-
-impl Actor {
-    /// The actor for a change nobody is logged in for.
-    pub fn nobody(what: &str) -> Self {
-        Self {
-            id: what.to_string(),
-            name: what.to_string(),
-        }
-    }
 }
 
 /// What `change_account` did.
@@ -642,11 +632,19 @@ pub struct AccountChange {
     /// gone.
     pub name: String,
     pub detail: Option<String>,
+    /// How the actor came to the server. `None` for a row from before the column, and for a word that
+    /// this build does not know.
+    pub how: Option<WayIn>,
+    /// The public identifier of the session or the token of the actor, and never of a token that the
+    /// change made or revoked.
+    pub credential: Option<String>,
+    /// The address of the actor. `None` on the socket and in a row from before the column.
+    pub client: Option<IpAddr>,
 }
 
 impl AccountChange {
     /// The actors for the changes nobody is logged in for.
-    pub const SETUP: &'static str = "setup";
+    pub const SETUP: &'static str = Acting::SETUP;
     pub const CLI: &'static str = "cli";
 }
 
@@ -855,7 +853,7 @@ impl AuthStore {
         role: Role,
         display: Option<&str>,
         verifier: Option<&str>,
-        by: &Actor,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<Account, StoreError> {
         allowed_name(name)?;
@@ -907,15 +905,11 @@ impl AuthStore {
                     }
                     write_change(
                         transaction,
-                        &AccountChange {
-                            at: now,
-                            actor: by.id.clone(),
-                            actor_name: by.name.clone(),
-                            action: Some(AccountAction::Create),
-                            account: account.id.clone(),
-                            name: account.name.clone(),
-                            detail: Some(role.label().to_string()),
-                        },
+                        now,
+                        by,
+                        AccountAction::Create,
+                        (&account.id, &account.name),
+                        Some(role.label()),
                     )?;
                     Ok(true)
                 },
@@ -1000,7 +994,8 @@ impl AuthStore {
         let connection = self.locked();
         let mut statement = connection
             .prepare(
-                "SELECT rowid, at, actor, actor_name, action, account, name, detail
+                "SELECT rowid, at, actor, actor_name, action, account, name, detail, how,
+                        credential, client
                  FROM account_changes WHERE rowid < ?1 ORDER BY rowid DESC LIMIT ?2",
             )
             .map_err(|error| StoreError::failed("reading the account history", &error))?;
@@ -1016,6 +1011,13 @@ impl AuthStore {
                         account: row.get(5)?,
                         name: row.get(6)?,
                         detail: row.get(7)?,
+                        how: row
+                            .get::<_, Option<String>>(8)?
+                            .and_then(|word| WayIn::from_label(&word)),
+                        credential: row.get(9)?,
+                        client: row
+                            .get::<_, Option<String>>(10)?
+                            .and_then(|text| text.parse().ok()),
                     },
                 ))
             })
@@ -1045,7 +1047,7 @@ impl AuthStore {
         &self,
         id: &str,
         asked: &Change,
-        by: &Actor,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<Changed, StoreError> {
         if let Some(name) = &asked.name {
@@ -1065,7 +1067,7 @@ impl AuthStore {
     pub fn remove_account(
         &self,
         id: &str,
-        by: &Actor,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<Removed, StoreError> {
         self.write(
@@ -1086,7 +1088,7 @@ impl AuthStore {
         id: &str,
         verifier: &str,
         expected: Option<&str>,
-        by: &Actor,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<Replaced, StoreError> {
         short_enough("verifier", verifier)?;
@@ -1110,15 +1112,11 @@ impl AuthStore {
                     .map_err(|error| StoreError::failed("writing a verifier", &error))?;
                 write_change(
                     transaction,
-                    &AccountChange {
-                        at: now,
-                        actor: by.id.clone(),
-                        actor_name: by.name.clone(),
-                        action: Some(AccountAction::Password),
-                        account: account.id.clone(),
-                        name: account.name.clone(),
-                        detail: None,
-                    },
+                    now,
+                    by,
+                    AccountAction::Password,
+                    (&account.id, &account.name),
+                    None,
                 )?;
                 let tokens_ended =
                     end_every_way_in(transaction, &account.id, &account.name, by, now)?;
@@ -1164,52 +1162,38 @@ impl AuthStore {
         )
     }
 
-    /// Store a token. The identifier is the caller's, and it is what a presented
+    /// Store a token that acts as an account. The identifier is the caller's, and it is what a presented
     /// token names.
     ///
-    /// `by` is who asked, for a token that acts as an account: the write and the history
-    /// row are one transaction, the same as every other change to an account. A token is
-    /// a credential, so a history that records a password change and not a token somebody
-    /// made is a history that answers half the question. `None` is the setup token, which
-    /// belongs to no account and has nothing to record against one. Found by review.
+    /// The write and the history row are one transaction, the same as every other change to an
+    /// account. A token is a credential, so a history that records a password change and not a token
+    /// somebody made is a history that answers half the question.
     pub fn put_token(
         &self,
         token: &Token,
-        by: Option<&Actor>,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
-        short_enough("token", &token.id)?;
-        short_enough("verifier", &token.verifier)?;
-        if let Some(account) = &token.account {
-            short_enough("account", account)?;
+        if token.account.is_none() {
+            return Err(StoreError::refused(
+                &"a token with no account has no history to record it in",
+            ));
         }
-
         self.write(
             |transaction| {
-                transaction
-                    .execute(
-                        "INSERT INTO tokens
-                     (id, verifier, kind, account, created_at, expires_at, spent_at, label)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                        params![
-                            token.id,
-                            token.verifier,
-                            token.kind.label(),
-                            token.account,
-                            token.created_at.value(),
-                            token.expires_at.map(UnixSeconds::value),
-                            token.spent_at.map(UnixSeconds::value),
-                            token.label,
-                        ],
-                    )
-                    .map_err(|error| StoreError::failed("writing a token", &error))?;
-                if let Some(by) = by {
-                    record_token(transaction, token, by, now)?;
-                }
-                Ok(())
+                insert_token(transaction, token)?;
+                record_token(transaction, token, by, now)
             },
             |()| false,
         )
+    }
+
+    /// Store the setup token. It acts as no account, so no history records it.
+    pub fn put_setup_token(&self, token: &Token) -> Result<(), StoreError> {
+        if token.kind != TokenKind::Setup {
+            return Err(StoreError::refused(&"only a setup token has no history"));
+        }
+        self.write(|transaction| insert_token(transaction, token), |()| false)
     }
 
     /// Store an API token that acts as its account, but only while the account's verifier is the
@@ -1224,7 +1208,7 @@ impl AuthStore {
         &self,
         token: &Token,
         expected: &str,
-        by: &Actor,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<bool, StoreError> {
         let Some(account) = token
@@ -1292,6 +1276,8 @@ impl AuthStore {
     /// `tadoru_core::verifier`'s and not this crate's. This store cannot enforce it, and saying so
     /// is better than implying otherwise.
     ///
+    /// `client` is the address of the caller, for the history.
+    ///
     /// `None` means the token was not usable: it does not exist, it is not a setup
     /// token, it is spent, or it has expired.
     pub fn redeem_setup_token(
@@ -1299,8 +1285,11 @@ impl AuthStore {
         id: &str,
         name: &str,
         verifier: &str,
+        client: Option<IpAddr>,
         now: UnixSeconds,
     ) -> Result<Option<SetUp>, StoreError> {
+        // Nobody is logged in to do this, so each row of it has the token as its actor.
+        let by = Acting::setup(id, client);
         allowed_name(name)?;
         short_enough("verifier", verifier)?;
 
@@ -1396,13 +1385,7 @@ impl AuthStore {
                         // A verifier that stopped working does not end a session or a token
                         // that was already there, and this setting of a password must not
                         // leave one behind.
-                        end_every_way_in(
-                            transaction,
-                            &id,
-                            name,
-                            &Actor::nobody(AccountChange::SETUP),
-                            now,
-                        )?;
+                        end_every_way_in(transaction, &id, name, &by, now)?;
                         let mended = Account {
                             id,
                             name: name.to_string(),
@@ -1452,15 +1435,11 @@ impl AuthStore {
                 // person: nobody was logged in to do this.
                 write_change(
                     transaction,
-                    &AccountChange {
-                        at: now,
-                        actor: String::from(AccountChange::SETUP),
-                        actor_name: String::from(AccountChange::SETUP),
-                        action: Some(action),
-                        account: account.id.clone(),
-                        name: account.name.clone(),
-                        detail,
-                    },
+                    now,
+                    &by,
+                    action,
+                    (&account.id, &account.name),
+                    detail.as_deref(),
                 )?;
 
                 Ok(Some(set_up))
@@ -1537,47 +1516,64 @@ impl AuthStore {
     /// Deleting the row rather than marking it, because a revoked token that is
     /// still in the table is a token somebody can un-revoke, and there is nothing
     /// to keep: what it did is in the audit log, which is a different database.
-    /// `by` is who asked, and a token that acts as an account records the revocation in
-    /// that account's history, in the transaction that removes it. `None` is the setup
-    /// token, which belongs to nobody.
+    /// The revocation is in the history of the account, in the transaction that removes the token.
+    /// `by` is who asked. The setup token is none of these: see [`AuthStore::forget_setup_token`].
     pub fn forget_token(
         &self,
         id: &str,
-        by: Option<&Actor>,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<bool, StoreError> {
         self.write(
             |transaction| {
-                let owner: Option<String> = transaction
+                let owner: Option<Option<String>> = transaction
                     .query_row(
                         "SELECT account FROM tokens WHERE id = ?1",
                         params![id],
                         |row| row.get(0),
                     )
                     .optional()
-                    .map_err(|error| StoreError::failed("reading a token", &error))?
-                    .flatten();
-                let removed = transaction
+                    .map_err(|error| StoreError::failed("reading a token", &error))?;
+                let owner = match owner {
+                    None => return Ok(false),
+                    Some(None) => {
+                        return Err(StoreError::refused(
+                            &"a token with no account has no history to record its end in",
+                        ));
+                    }
+                    Some(Some(owner)) => owner,
+                };
+                transaction
                     .execute("DELETE FROM tokens WHERE id = ?1", params![id])
                     .map_err(|error| StoreError::failed("revoking a token", &error))?;
-                if removed > 0
-                    && let (Some(account), Some(by)) = (owner, by)
-                    && let Some(held) = one_account(transaction, &account)?
-                {
+                if let Some(held) = one_account(transaction, &owner)? {
                     write_change(
                         transaction,
-                        &AccountChange {
-                            at: now,
-                            actor: by.id.clone(),
-                            actor_name: by.name.clone(),
-                            action: Some(AccountAction::RevokeToken),
-                            account: held.id,
-                            name: held.name,
-                            detail: Some(id.to_string()),
-                        },
+                        now,
+                        by,
+                        AccountAction::RevokeToken,
+                        (&held.id, &held.name),
+                        Some(id),
                     )?;
                 }
-                Ok(removed > 0)
+                Ok(true)
+            },
+            |removed| *removed,
+        )
+    }
+
+    /// Remove a setup token, which acts as no account, so no history records it. `false` means there
+    /// was no setup token with this identifier.
+    pub fn forget_setup_token(&self, id: &str) -> Result<bool, StoreError> {
+        self.write(
+            |transaction| {
+                transaction
+                    .execute(
+                        "DELETE FROM tokens WHERE id = ?1 AND kind = ?2",
+                        params![id, TokenKind::Setup.label()],
+                    )
+                    .map(|removed| removed > 0)
+                    .map_err(|error| StoreError::failed("removing a setup token", &error))
             },
             |removed| *removed,
         )
@@ -1791,7 +1787,7 @@ fn changed(
     transaction: &Transaction<'_>,
     id: &str,
     asked: &Change,
-    by: &Actor,
+    by: &Acting,
     now: UnixSeconds,
 ) -> Result<Changed, StoreError> {
     let Some(account) = one_account(transaction, id)? else {
@@ -1856,15 +1852,11 @@ fn changed(
     for (action, detail) in &audit {
         write_change(
             transaction,
-            &AccountChange {
-                at: now,
-                actor: by.id.clone(),
-                actor_name: by.name.clone(),
-                action: Some(*action),
-                account: account.id.clone(),
-                name: account.name.clone(),
-                detail: detail.clone(),
-            },
+            now,
+            by,
+            *action,
+            (&account.id, &account.name),
+            detail.as_deref(),
         )?;
     }
 
@@ -1878,7 +1870,7 @@ fn changed(
 fn removed(
     transaction: &Transaction<'_>,
     id: &str,
-    by: &Actor,
+    by: &Acting,
     now: UnixSeconds,
 ) -> Result<Removed, StoreError> {
     let Some(account) = one_account(transaction, id)? else {
@@ -1900,15 +1892,11 @@ fn removed(
         .map_err(|error| StoreError::failed("removing an account", &error))?;
     write_change(
         transaction,
-        &AccountChange {
-            at: now,
-            actor: by.id.clone(),
-            actor_name: by.name.clone(),
-            action: Some(AccountAction::Delete),
-            account: account.id.clone(),
-            name: account.name.clone(),
-            detail: None,
-        },
+        now,
+        by,
+        AccountAction::Delete,
+        (&account.id, &account.name),
+        None,
     )?;
     Ok(Removed::Applied(account))
 }
@@ -1969,26 +1957,13 @@ fn others_can_administer(
 /// One audit row, inside the transaction that made the change it describes.
 fn write_change(
     transaction: &rusqlite::Transaction<'_>,
-    change: &AccountChange,
+    at: UnixSeconds,
+    by: &Acting,
+    action: AccountAction,
+    account: (&str, &str),
+    detail: Option<&str>,
 ) -> Result<(), StoreError> {
-    let Some(action) = change.action else {
-        return Err(StoreError::failed(
-            "recording an account change",
-            &"it names no action",
-        ));
-    };
-    let by = Actor {
-        id: change.actor.clone(),
-        name: change.actor_name.clone(),
-    };
-    write_row(
-        transaction,
-        change.at,
-        &by,
-        action.label(),
-        (&change.account, &change.name),
-        change.detail.as_deref(),
-    )
+    write_row(transaction, at, by, action.label(), account, detail)
 }
 
 /// One audit row with the word of its action: what `by` did to `subject`, an account or a group, by
@@ -1996,14 +1971,17 @@ fn write_change(
 fn write_row(
     transaction: &rusqlite::Transaction<'_>,
     at: UnixSeconds,
-    by: &Actor,
+    by: &Acting,
     action: &str,
     subject: (&str, &str),
     detail: Option<&str>,
 ) -> Result<(), StoreError> {
     let (id, name) = subject;
-    short_enough("actor", &by.id)?;
-    short_enough("actor_name", &by.name)?;
+    short_enough("actor", by.id())?;
+    short_enough("actor_name", by.name())?;
+    if let Some(credential) = by.credential() {
+        short_enough("credential", credential)?;
+    }
     short_enough("name", name)?;
     if let Some(detail) = detail {
         short_enough("detail", detail)?;
@@ -2011,11 +1989,49 @@ fn write_row(
     transaction
         .execute(
             "INSERT INTO account_changes
-                 (at, actor, actor_name, action, account, name, detail)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![at.value(), by.id, by.name, action, id, name, detail],
+                 (at, actor, actor_name, action, account, name, detail, how, credential, client)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            params![
+                at.value(),
+                by.id(),
+                by.name(),
+                action,
+                id,
+                name,
+                detail,
+                by.how().label(),
+                by.credential(),
+                by.client().map(|client| client.to_string()),
+            ],
         )
         .map_err(|error| StoreError::failed("recording an account change", &error))?;
+    Ok(())
+}
+
+/// The row of a new token, inside a write.
+fn insert_token(transaction: &Transaction<'_>, token: &Token) -> Result<(), StoreError> {
+    short_enough("token", &token.id)?;
+    short_enough("verifier", &token.verifier)?;
+    if let Some(account) = &token.account {
+        short_enough("account", account)?;
+    }
+    transaction
+        .execute(
+            "INSERT INTO tokens
+                 (id, verifier, kind, account, created_at, expires_at, spent_at, label)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                token.id,
+                token.verifier,
+                token.kind.label(),
+                token.account,
+                token.created_at.value(),
+                token.expires_at.map(UnixSeconds::value),
+                token.spent_at.map(UnixSeconds::value),
+                token.label,
+            ],
+        )
+        .map_err(|error| StoreError::failed("writing a token", &error))?;
     Ok(())
 }
 
@@ -2024,7 +2040,7 @@ fn write_row(
 fn record_token(
     transaction: &rusqlite::Transaction<'_>,
     token: &Token,
-    by: &Actor,
+    by: &Acting,
     now: UnixSeconds,
 ) -> Result<(), StoreError> {
     let Some(account) = &token.account else {
@@ -2035,15 +2051,11 @@ fn record_token(
     };
     write_change(
         transaction,
-        &AccountChange {
-            at: now,
-            actor: by.id.clone(),
-            actor_name: by.name.clone(),
-            action: Some(AccountAction::Token),
-            account: held.id,
-            name: held.name,
-            detail: Some(token.label.clone().unwrap_or_else(|| token.id.clone())),
-        },
+        now,
+        by,
+        AccountAction::Token,
+        (&held.id, &held.name),
+        Some(token.label.as_deref().unwrap_or(&token.id)),
     )
 }
 
@@ -2058,7 +2070,7 @@ fn end_every_way_in(
     transaction: &rusqlite::Transaction<'_>,
     account: &str,
     name: &str,
-    by: &Actor,
+    by: &Acting,
     now: UnixSeconds,
 ) -> Result<usize, StoreError> {
     transaction
@@ -2078,15 +2090,11 @@ fn end_every_way_in(
     for id in &ended {
         write_change(
             transaction,
-            &AccountChange {
-                at: now,
-                actor: by.id.clone(),
-                actor_name: by.name.clone(),
-                action: Some(AccountAction::RevokeToken),
-                account: account.to_string(),
-                name: name.to_string(),
-                detail: Some(id.clone()),
-            },
+            now,
+            by,
+            AccountAction::RevokeToken,
+            (account, name),
+            Some(id),
         )?;
     }
     Ok(ended.len())

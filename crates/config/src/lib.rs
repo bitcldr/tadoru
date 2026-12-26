@@ -70,7 +70,7 @@ pub use command::hooks::{
 #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
 pub use command::hooks::{older_build_for_tests, refuse_dry_judge_for_tests};
 pub use command::{
-    Against, Applied, CheckedChange, Checkpointed, Command, CommandError, CommandOutcome,
+    Against, Applied, By, CheckedChange, Checkpointed, Command, CommandError, CommandOutcome,
     ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, DsState, Freeze, Gone, Granting,
     HandCheckpoint, JournalCommandError, JournalCount, KeyFaultKind, MachineRefusal, MoveOutcome,
     MovedSerial, NextStart, NotMade, NotRenewed, Overwrite, Payload, Projected, PublicKey,
@@ -139,7 +139,7 @@ pub use roots::{Bootstrap, Decided, RootArgs, Roots, Source};
 // Re-exported so a caller that builds a command does not need `tadoru-core`
 // for one enum. There stays one definition of it.
 pub use tadoru_core::rights::Authority;
-pub use tadoru_core::{ChangeOrigin, CommandId, Forwarder};
+pub use tadoru_core::{Acting, ChangeOrigin, CommandId, Forwarder};
 // The state root's owner, re-exported so a caller that claims it does not need
 // `state` for one type.
 pub use state::Owner;

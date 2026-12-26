@@ -6,12 +6,12 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 use sqlite_base::part::{FILE, Part};
 use tadoru_core::rights::{Level, Section};
-use tadoru_core::{Role, UnixSeconds};
+use tadoru_core::{Acting, Role, UnixSeconds};
 
 use super::*;
 use crate::state_file::testing::{break_table, command_store, state_file};
 use crate::{
-    Actor, Grants, GroupMade, Holder, MAX_GROUPS, MAX_GROUPS_OF_ACCOUNT, MAX_ZONE_RIGHTS,
+    Grants, GroupMade, Holder, MAX_GROUPS, MAX_GROUPS_OF_ACCOUNT, MAX_ZONE_RIGHTS,
     MAX_ZONES_OF_HOLDER, MemberAdded, RightsSet, WholeGroup,
 };
 
@@ -25,8 +25,8 @@ const NEW: [&str; 4] = [
     "account_groups",
 ];
 
-fn by() -> Actor {
-    Actor::nobody("test")
+fn by() -> Acting {
+    tadoru_core::Acting::cli("test", "test")
 }
 
 fn run(root: &Path, sql: &str) {
@@ -48,8 +48,24 @@ fn version_of(path: &Path) -> (u32, usize) {
     (version, usize::try_from(tables).unwrap())
 }
 
+/// The columns of version 3 of `account_changes`.
+const FACTS: [&str; 3] = ["how", "credential", "client"];
+
+/// Make the state file of `root` the one of a build of version 2: with no facts of the actor.
+fn as_version_2(root: &Path) {
+    let drops = FACTS.map(|name| format!("ALTER TABLE account_changes DROP COLUMN {name}; "));
+    run(
+        root,
+        &format!(
+            "{} UPDATE schema_parts SET version = 2 WHERE part = 'auth';",
+            drops.concat()
+        ),
+    );
+}
+
 /// Make the state file of `root` the one of a build of version 1: with none of the new tables.
 fn as_version_1(root: &Path) {
+    as_version_2(root);
     let drops: String = NEW.map(|name| format!("DROP TABLE {name}; ")).concat();
     run(
         root,
@@ -135,7 +151,7 @@ fn a_file_of_the_version_before_is_brought_up() {
     accounts_tests::with_a_session(root.path(), "alice");
     as_version_1(root.path());
     drop(open_at_start(root.path(), &mut |_| {}).unwrap());
-    assert_eq!(version_of(&root.path().join(FILE)), (2, 4));
+    assert_eq!(version_of(&root.path().join(FILE)), (3, 4));
     let store = command_store(root.path()).unwrap();
     assert!(store.session("alice-session").unwrap().is_some());
     assert_eq!(store.account_changes(10).unwrap().len(), 1);
@@ -161,7 +177,7 @@ fn an_archive_of_the_version_before_restores() {
     let new = tempfile::tempdir().unwrap();
     restored(new.path(), &archive);
     drop(open_at_start(new.path(), &mut |_| {}).unwrap());
-    assert_eq!(version_of(&new.path().join(FILE)), (2, 4));
+    assert_eq!(version_of(&new.path().join(FILE)), (3, 4));
     add_a_group(new.path());
     assert_the_group(new.path());
 }
@@ -173,7 +189,7 @@ fn the_groups_live_through_a_restore_and_a_salvage() {
     let root = root_with_a_group();
     let directory = tempfile::tempdir().unwrap();
     let archive = archive_of(root.path(), directory.path());
-    assert_eq!(version_of(&archive), (2, 4));
+    assert_eq!(version_of(&archive), (3, 4));
     accounts_can_restore(&archive).unwrap();
     let new = tempfile::tempdir().unwrap();
     restored(new.path(), &archive);
@@ -202,7 +218,7 @@ fn a_step_that_stops_in_its_middle_leaves_the_version_before() {
     assert_eq!(version_of(&root.path().join(FILE)), (1, 0));
     run(root.path(), "DROP INDEX zone_rights_by_group");
     drop(open_at_start(root.path(), &mut |_| {}).unwrap());
-    assert_eq!(version_of(&root.path().join(FILE)), (2, 4));
+    assert_eq!(version_of(&root.path().join(FILE)), (3, 4));
 }
 
 /// A state file of version 2 that lost one of the new tables is refused at the door, by the open of
@@ -313,4 +329,68 @@ fn an_archive_with_a_missing_table_or_past_a_bound_is_refused() {
         }
         std::fs::remove_file(&changed).unwrap();
     }
+}
+
+/// The first change that the history holds: who, by which word, credential and address.
+fn first_change(root: &Path) -> crate::AccountChange {
+    let store = command_store(root).unwrap();
+    store.account_changes(100).unwrap().pop().unwrap()
+}
+
+/// A row of version 2 reads with empty facts and the actor that it had, after a start and after the
+/// restore of an archive of that version. Break: give the new columns a default, or read an old row as
+/// the server.
+#[test]
+fn a_row_of_the_version_before_has_no_facts() {
+    let root = tempfile::tempdir().unwrap();
+    state_file(root.path()).unwrap();
+    accounts_tests::with_a_session(root.path(), "alice");
+    let before = first_change(root.path());
+    assert!(before.how.is_some());
+    as_version_2(root.path());
+    let directory = tempfile::tempdir().unwrap();
+    let archive = archive_of(root.path(), directory.path());
+    assert_eq!(version_of(&archive), (2, 4));
+    accounts_can_restore(&archive).unwrap();
+    let new = tempfile::tempdir().unwrap();
+    restored(new.path(), &archive);
+    let expected = crate::AccountChange {
+        how: None,
+        credential: None,
+        client: None,
+        ..before
+    };
+    for root in [root.path(), new.path()] {
+        drop(open_at_start(root, &mut |_| {}).unwrap());
+        assert_eq!(version_of(&root.join(FILE)), (3, 4));
+        assert_eq!(first_change(root), expected);
+    }
+}
+
+/// A backup with a restore, and a salvage, keep the facts of the actor. Break: name the columns of
+/// version 2 in a copy.
+#[test]
+fn the_facts_live_through_a_restore_and_a_salvage() {
+    let root = tempfile::tempdir().unwrap();
+    state_file(root.path()).unwrap();
+    let client = "192.0.2.7".parse().unwrap();
+    let by = Acting::session("a-9", "keeper", "s-1", Some(client));
+    command_store(root.path())
+        .unwrap()
+        .create_account("alice", Role::Admin, None, None, &by, NOW)
+        .unwrap();
+    let before = first_change(root.path());
+    assert_eq!(before.how, Some(tadoru_core::WayIn::Session));
+    assert_eq!(before.credential.as_deref(), Some("s-1"));
+    assert_eq!(before.client, Some(client));
+
+    let directory = tempfile::tempdir().unwrap();
+    let archive = archive_of(root.path(), directory.path());
+    let new = tempfile::tempdir().unwrap();
+    restored(new.path(), &archive);
+    assert_eq!(first_change(new.path()), before);
+
+    run(root.path(), "DROP TABLE times");
+    drop(open_at_start(root.path(), &mut |_| {}).unwrap());
+    assert_eq!(first_change(root.path()), before);
 }

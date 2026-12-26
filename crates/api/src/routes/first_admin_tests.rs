@@ -134,7 +134,7 @@ async fn setup_is_refused_once_somebody_can_administer() {
             Role::Admin,
             None,
             Some(&verifier),
-            &state::Actor::nobody("test"),
+            &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(1000),
         )
         .unwrap();
@@ -165,7 +165,7 @@ async fn setup_still_works_when_the_administrator_cannot_log_in() {
             Role::Admin,
             None,
             None,
-            &state::Actor::nobody("test"),
+            &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(1000),
         )
         .unwrap();

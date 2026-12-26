@@ -448,6 +448,12 @@ fn whoami() -> String {
         .unwrap_or_else(|_| "unknown".to_string())
 }
 
+/// Who makes the change, for the audit: the real uid of the process as the kernel gives it, and the
+/// name of [`whoami`] for a person who reads it, because the environment of the shell can set that.
+fn acting() -> config::Acting {
+    config::Acting::cli(witness::actor(), whoami())
+}
+
 fn unix_time() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

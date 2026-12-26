@@ -15,10 +15,10 @@ use std::collections::BTreeMap;
 use dns_proto::Name;
 use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use tadoru_core::rights::{Level, Rights, Section};
-use tadoru_core::{Role, UnixSeconds};
+use tadoru_core::{Acting, Role, UnixSeconds};
 
 use super::{
-    ACCOUNT_ID_BYTES, Account, AccountAction, Actor, AuthStore, IDENTIFIER_TRIES, allowed_name,
+    ACCOUNT_ID_BYTES, Account, AccountAction, AuthStore, IDENTIFIER_TRIES, allowed_name,
     read_account, write_row,
 };
 use crate::error::StoreError;
@@ -313,7 +313,7 @@ impl AuthStore {
         &self,
         name: &str,
         role: Role,
-        by: &Actor,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<GroupMade, StoreError> {
         self.create_group_as(name, role, by, now, || {
@@ -328,7 +328,7 @@ impl AuthStore {
         &self,
         name: &str,
         role: Role,
-        by: &Actor,
+        by: &Acting,
         now: UnixSeconds,
         mut next: impl FnMut() -> String,
     ) -> Result<GroupMade, StoreError> {
@@ -388,7 +388,7 @@ impl AuthStore {
         id: &str,
         name: Option<&str>,
         role: Option<Role>,
-        by: &Actor,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<GroupChanged, StoreError> {
         if let Some(name) = name {
@@ -409,7 +409,7 @@ impl AuthStore {
     pub fn remove_account_group(
         &self,
         id: &str,
-        by: &Actor,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<bool, StoreError> {
         self.write(
@@ -455,7 +455,7 @@ impl AuthStore {
         &self,
         group: &str,
         account: &str,
-        by: &Actor,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<MemberAdded, StoreError> {
         self.write(
@@ -473,7 +473,7 @@ impl AuthStore {
         &self,
         group: &str,
         account: &str,
-        by: &Actor,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<bool, StoreError> {
         self.write(
@@ -519,7 +519,7 @@ impl AuthStore {
         holder: Holder<'_>,
         new: &Grants,
         expected: &Grants,
-        by: &Actor,
+        by: &Acting,
         now: UnixSeconds,
     ) -> Result<RightsSet, StoreError> {
         self.write(
@@ -907,7 +907,7 @@ fn group_changed(
     id: &str,
     name: Option<&str>,
     role: Option<Role>,
-    by: &Actor,
+    by: &Acting,
     now: UnixSeconds,
 ) -> Result<GroupChanged, StoreError> {
     let Some(mut group) = groups_where(transaction, "WHERE id = ?1", Some(id))?.pop() else {
@@ -966,7 +966,7 @@ fn member_added(
     transaction: &Transaction<'_>,
     group: &str,
     account: &str,
-    by: &Actor,
+    by: &Acting,
     now: UnixSeconds,
 ) -> Result<MemberAdded, StoreError> {
     let Some(group_name) = name_of(transaction, Holder::Group(group))? else {
@@ -1025,7 +1025,7 @@ fn rights_set(
     holder: Holder<'_>,
     new: &Grants,
     expected: &Grants,
-    by: &Actor,
+    by: &Acting,
     now: UnixSeconds,
 ) -> Result<RightsSet, StoreError> {
     let Some(name) = name_of(transaction, holder)? else {

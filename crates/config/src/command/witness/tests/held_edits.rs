@@ -81,6 +81,7 @@ fn remade_lab(dir: &tempfile::TempDir) {
     let command = state::JournalCommand {
         id: &id,
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal remake lab-test",
         now: UnixSeconds::new(NOW + 50),
     };
@@ -161,7 +162,7 @@ fn a_statement_ends_the_hold_of_the_edit() {
                 .make_statement(
                     statement,
                     &crate::command::tests::id("settle-lab"),
-                    "uid:1000",
+                    ("uid:1000", &tadoru_core::Acting::server()),
                     UnixSeconds::new(NOW + 150),
                 )
                 .unwrap();
@@ -316,6 +317,7 @@ fn cut_lab(dir: &tempfile::TempDir) {
     let command = state::JournalCommand {
         id: &id,
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal cut lab-test",
         now: UnixSeconds::new(NOW + 60),
     };
@@ -351,7 +353,7 @@ fn a_command_is_refused_for_a_zone_whose_freeze_state_is_in_doubt() {
                 .make_statement(
                     statement,
                     &crate::command::tests::id("settle-lab"),
-                    "uid:1000",
+                    ("uid:1000", &tadoru_core::Acting::server()),
                     UnixSeconds::new(NOW + 60),
                 )
                 .unwrap();

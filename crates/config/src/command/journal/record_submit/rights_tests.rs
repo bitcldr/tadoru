@@ -60,7 +60,7 @@ fn sending(zone: &str, key: &str, word: Authority, lists: zone::Lists) -> Record
         &IdempotencyKey::new(key).unwrap(),
         lists,
         None,
-        (String::from("op"), word),
+        (String::from("op"), word, tadoru_core::Acting::server()),
         QuotaScope::Shared,
     )
     .unwrap()
@@ -74,7 +74,7 @@ fn merge(key: &str, word: Authority) -> RecordSubmission {
         &IdempotencyKey::new(key).unwrap(),
         (Arc::from("merged 300 IN A 192.0.2.7\n"), false),
         None,
-        (String::from("op"), word),
+        (String::from("op"), word, tadoru_core::Acting::server()),
         QuotaScope::Shared,
     )
     .read_import(Name::from_text("example.test").unwrap())

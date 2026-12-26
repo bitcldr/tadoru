@@ -40,6 +40,7 @@ fn no_policy_reads_a_record_change() {
         (
             String::from("operator"),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         QuotaScope::Shared,
     )
@@ -51,6 +52,7 @@ fn no_policy_reads_a_record_change() {
             user: String::from("operator"),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload,
     };
@@ -487,6 +489,7 @@ fn a_listed_zone_keeps_the_rule_of_the_base() {
         .record_without_revision(
             &id("u3"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(400),

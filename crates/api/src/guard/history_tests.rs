@@ -64,6 +64,7 @@ impl Served {
                 user: String::from("op-hidden"),
             },
             authority: config::Authority::Socket,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: config::Payload::Batch(files),
         };
@@ -325,6 +326,7 @@ impl Served {
                 user: String::from("op-hidden"),
             },
             authority: config::Authority::Socket,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload,
         };
@@ -393,6 +395,7 @@ async fn a_thaw_belongs_to_its_zone() {
         (
             config::ChangeOrigin::Api { user },
             config::Authority::Socket,
+            tadoru_core::Acting::server(),
         )
     };
     let id = zone::ZoneId::new("hidden").unwrap();
@@ -466,6 +469,7 @@ async fn a_sync_names_no_hidden_catalog() {
             zone: String::from("hidden-cat"),
         },
         authority: config::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: replace("zones/mine/records.zone", &records(4)),
     };

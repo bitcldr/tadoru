@@ -851,6 +851,7 @@ async fn a_refusal_says_where_the_save_can_answer_otherwise() {
         role: tadoru_core::Role::Admin,
         rights: tadoru_core::rights::Rights::of_role(tadoru_core::Role::Admin),
         how: crate::auth::How::Token,
+        acting: tadoru_core::Acting::server(),
     };
     let read = |response: axum::response::Response| async move {
         let status = response.status();
@@ -1255,6 +1256,7 @@ async fn an_unchanged_check_names_what_waits_of_its_revision() {
         role: tadoru_core::Role::Admin,
         rights: tadoru_core::rights::Rights::of_role(tadoru_core::Role::Admin),
         how: crate::auth::How::Token,
+        acting: tadoru_core::Acting::server(),
     };
     let raw: settings::raw::Server = toml::from_str("retention_days = 7").unwrap();
     let found = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();

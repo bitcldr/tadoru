@@ -209,7 +209,7 @@ pub(super) async fn setup(
             Err(error) => return Err(Refusal::Hashing(error.to_string())),
         };
         let redeemed = auth
-            .redeem_setup_token(&row.id, &name, &verifier, now)
+            .redeem_setup_token(&row.id, &name, &verifier, address, now)
             .map_err(Refusal::from)?;
         // The file goes with the row, so the state root does not keep a secret that no longer
         // works. In the step that spent the token, so a client that goes away does not leave it.

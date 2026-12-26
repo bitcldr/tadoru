@@ -93,7 +93,11 @@ fn the_kind_is_read_from_the_running_revision_where_nothing_is_published() {
             .freeze(
                 &zone,
                 id("freeze"),
-                (by_hand(), tadoru_core::rights::Authority::Socket),
+                (
+                    by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(200),
             )
             .expect_err("a freeze of a secondary"),
@@ -188,7 +192,11 @@ fn a_freeze_a_thaw_and_a_checkpoint_of_a_secondary_are_refused() {
             .freeze(
                 &zone,
                 id("freeze"),
-                (by_hand(), tadoru_core::rights::Authority::Socket),
+                (
+                    by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(200),
             )
             .expect_err("a freeze of a secondary"),
@@ -200,7 +208,11 @@ fn a_freeze_a_thaw_and_a_checkpoint_of_a_secondary_are_refused() {
             .thaw(
                 &zone,
                 id("thaw"),
-                (by_hand(), tadoru_core::rights::Authority::Socket),
+                (
+                    by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(210),
                 ThawSerial::AsWritten,
             )
@@ -212,7 +224,11 @@ fn a_freeze_a_thaw_and_a_checkpoint_of_a_secondary_are_refused() {
             .zones()
             .checkpoint(
                 &zone,
-                (by_hand(), tadoru_core::rights::Authority::Socket),
+                (
+                    by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(220),
             )
             .expect_err("a checkpoint of a secondary"),
@@ -234,7 +250,11 @@ fn a_checkpoint_with_the_server_stopped_refuses_a_secondary() {
             .stopped()
             .checkpoint_with_server_stopped(
                 &example_test(),
-                (by_hand(), tadoru_core::rights::Authority::Socket),
+                (
+                    by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(300),
             )
             .expect_err("a checkpoint of a secondary"),

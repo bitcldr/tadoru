@@ -71,6 +71,7 @@ fn named(roots: &Roots, file: &Path) {
         id: config::CommandId::new("pkcs12").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("node.toml"),
@@ -1073,6 +1074,7 @@ fn carried(roots: &Roots, relative: &str, name: &str) {
             .unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::CreateBytes {
             path: PathBuf::from(relative),

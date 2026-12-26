@@ -16,7 +16,9 @@ use dns_proto::Serial;
 use rusqlite::params;
 use tadoru_core::{ChangeOrigin, CommandId, CommandState, UnixSeconds};
 
-use super::{ControlStore, Length, MAX_TEXT, Outcome, not_a_record_change, read_one, truncated};
+use super::{
+    ControlStore, Facts, Length, MAX_TEXT, Outcome, not_a_record_change, read_one, truncated,
+};
 use crate::error::StoreError;
 
 /// Migration 21 of the ledger.
@@ -108,6 +110,8 @@ pub struct FreezeStating<'a> {
     pub stated: Stated,
     /// Who stated it: `uid:<n>`.
     pub actor: &'a str,
+    /// The same person, for the audit: by which way, credential and address.
+    pub by: &'a tadoru_core::Acting,
     /// When, in seconds since 1970.
     pub now: UnixSeconds,
 }
@@ -179,6 +183,7 @@ impl ControlStore {
                 statement.zone
             ),
         };
+        let facts = Facts::of(statement.by)?;
         let finished = (state == CommandState::Activated).then_some(statement.now.value());
         self.queued(Length::Short, |transaction| {
         if let Some(existing) = read_one(transaction, statement.command)? {
@@ -186,8 +191,10 @@ impl ControlStore {
         }
         transaction
             .execute(
-                "INSERT INTO commands (id, origin, actor, summary, state, received_at, finished_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO commands
+                   (id, origin, actor, summary, state, received_at, finished_at, actor_id, how,
+                    credential, client, actor_name)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     statement.command.as_str(),
                     origin.label(),
@@ -196,6 +203,11 @@ impl ControlStore {
                     state.label(),
                     statement.now.value(),
                     finished,
+                    facts.id,
+                    facts.how,
+                    facts.credential,
+                    facts.client,
+                    facts.name,
                 ],
             )
             .map_err(failed)?;
@@ -354,6 +366,7 @@ mod tests {
             on: StatedOn::Read,
             stated,
             actor: "uid:1000",
+            by: crate::control::tests::tester(),
             now: UnixSeconds::new(50),
         }
     }

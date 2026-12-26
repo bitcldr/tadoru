@@ -1056,6 +1056,7 @@ fn the_dry_run_gives_the_holds_and_the_decisions_of_the_run() {
             .record(
                 &archived,
                 &tadoru_core::ChangeOrigin::Filesystem,
+                &tadoru_core::Acting::server(),
                 "s",
                 UnixSeconds::new(NOW),
             )

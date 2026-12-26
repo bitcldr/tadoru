@@ -327,6 +327,7 @@ mod tests {
             id: CommandId::new("set-up").unwrap(),
             origin: ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: Payload::Batch(files),
         };
@@ -352,7 +353,15 @@ mod tests {
         };
         let id = CommandId::new(name).unwrap();
         control
-            .record_acme(&id, &origin, name, &entry, &record, UnixSeconds::new(200))
+            .record_acme(
+                &id,
+                &origin,
+                &tadoru_core::Acting::server(),
+                name,
+                &entry,
+                &record,
+                UnixSeconds::new(200),
+            )
             .unwrap();
         control
             .set_state(
@@ -522,6 +531,7 @@ mod tests {
             .record_acme(
                 &removing,
                 &origin,
+                &tadoru_core::Acting::server(),
                 "removing",
                 &removal,
                 &words,

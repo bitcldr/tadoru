@@ -334,6 +334,7 @@ fn a_waiting_command_names_its_zones() {
         .record_without_revision(
             &id("u1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -501,6 +502,7 @@ fn an_update_reads_a_zone_held_stopped_with_its_replay() {
     let journal_command = state::JournalCommand {
         id: &id("cut-1"),
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal cut other-test",
         now: UnixSeconds::new(300),
     };
@@ -802,6 +804,7 @@ fn the_recovery_checks_a_staged_generation_with_its_own_marks() {
             .record(
                 &id("staged"),
                 &ChangeOrigin::Filesystem,
+                &tadoru_core::Acting::server(),
                 "a copy",
                 UnixSeconds::new(300),
             )
@@ -1521,6 +1524,7 @@ fn a_command_in_the_journal_is_finished_by_the_recovery() {
         .record_without_revision(
             &id("u1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -1551,6 +1555,7 @@ fn a_command_not_in_the_journal_is_discarded() {
         .record_without_revision(
             &id("u1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -1558,7 +1563,13 @@ fn a_command_not_in_the_journal_is_discarded() {
         .unwrap();
     manager
         .control
-        .record(&id("c1"), &origin(), "a change", UnixSeconds::new(110))
+        .record(
+            &id("c1"),
+            &origin(),
+            &tadoru_core::Acting::server(),
+            "a change",
+            UnixSeconds::new(110),
+        )
         .unwrap();
     let recovered = manager.recover(UnixSeconds::new(200)).unwrap();
     assert!(recovered.journaled.is_empty());
@@ -1582,6 +1593,7 @@ fn a_place_held_by_another_command_is_written_off() {
         .record_without_revision(
             &id("u0"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(90),
@@ -1602,6 +1614,7 @@ fn a_place_held_by_another_command_is_written_off() {
         .record_without_revision(
             &id("u1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -1721,6 +1734,7 @@ fn a_command_whose_journal_cannot_be_read_waits() {
         .record_without_revision(
             &id("u1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -1747,6 +1761,7 @@ fn a_command_whose_journal_cannot_be_read_waits() {
         .record_without_revision(
             &id("u2"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -1814,6 +1829,7 @@ fn a_command_that_names_no_zone_waits_for_every_zone() {
         .record_without_revision(
             &id("u1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -1822,7 +1838,13 @@ fn a_command_that_names_no_zone_waits_for_every_zone() {
     forget_zones(&manager, "u1");
     manager
         .control
-        .record(&id("c1"), &origin(), "a change", UnixSeconds::new(110))
+        .record(
+            &id("c1"),
+            &origin(),
+            &tadoru_core::Acting::server(),
+            "a change",
+            UnixSeconds::new(110),
+        )
         .unwrap();
     let first = journal_naming(&dir, "u1");
     let zones = dir.path().join("state").join(crate::ZONES_DIR);
@@ -1889,6 +1911,7 @@ fn a_journal_behind_the_ledger_makes_the_command_wait() {
         .record_without_revision(
             &id("u0"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(90),
@@ -1912,6 +1935,7 @@ fn a_journal_behind_the_ledger_makes_the_command_wait() {
         .record_without_revision(
             &id("u1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -1966,6 +1990,7 @@ fn a_link_to_nothing_and_a_sequence_too_high_make_the_command_wait() {
             .record_without_revision(
                 &id("u1"),
                 &origin(),
+                &tadoru_core::Acting::server(),
                 "update",
                 &["example-test"],
                 UnixSeconds::new(100),
@@ -1990,6 +2015,7 @@ fn a_command_of_another_zone_is_decided() {
         .record_without_revision(
             &id("u1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -2120,6 +2146,7 @@ fn a_waiting_update_of_a_lost_zone_waits() {
             .record_without_revision(
                 &id("u1"),
                 &origin(),
+                &tadoru_core::Acting::server(),
                 "update",
                 &["example-test"],
                 UnixSeconds::new(100),
@@ -2133,6 +2160,7 @@ fn a_waiting_update_of_a_lost_zone_waits() {
             .record_without_revision(
                 &id("u2"),
                 &origin(),
+                &tadoru_core::Acting::server(),
                 "update",
                 &["other-zone"],
                 UnixSeconds::new(101),
@@ -2173,6 +2201,7 @@ fn a_ledger_that_cannot_answer_the_judge_keeps_the_update_waiting() {
             .record_without_revision(
                 &id("u1"),
                 &origin(),
+                &tadoru_core::Acting::server(),
                 "update",
                 &["example-test"],
                 UnixSeconds::new(100),
@@ -2206,6 +2235,7 @@ fn a_command_in_two_journals_gets_both_places() {
         .record_without_revision(
             &id("u1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -2259,13 +2289,20 @@ fn a_mixed_recovery_decides_each_command() {
     let (dir, manager) = crate::command::tests::manager();
     manager
         .control
-        .record(&id("c1"), &origin(), "a change", UnixSeconds::new(90))
+        .record(
+            &id("c1"),
+            &origin(),
+            &tadoru_core::Acting::server(),
+            "a change",
+            UnixSeconds::new(90),
+        )
         .unwrap();
     manager
         .control
         .record_without_revision(
             &id("u1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -2276,6 +2313,7 @@ fn a_mixed_recovery_decides_each_command() {
         .record_without_revision(
             &id("u2"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(110),
@@ -2379,6 +2417,7 @@ fn the_marks_alone_keep_a_command_waiting() {
             .record_without_revision(
                 &id("u2"),
                 &origin(),
+                &tadoru_core::Acting::server(),
                 "update",
                 &["example-test"],
                 UnixSeconds::new(150),
@@ -2415,6 +2454,7 @@ fn the_marks_alone_keep_a_command_waiting() {
             .record_without_revision(
                 &id("u2"),
                 &origin(),
+                &tadoru_core::Acting::server(),
                 "update",
                 &["example-test"],
                 UnixSeconds::new(150),
@@ -2465,6 +2505,7 @@ fn a_missing_journal_of_a_listed_zone_keeps_the_command_waiting() {
         .record_without_revision(
             &id("u2"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(300),
@@ -2490,6 +2531,7 @@ fn the_scan_reads_the_marks_of_the_generation_the_recovery_activates() {
         .record_without_revision(
             &id("u2"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(150),
@@ -2532,7 +2574,13 @@ fn the_scan_reads_the_marks_of_the_generation_the_recovery_activates() {
     drop(staged);
     manager
         .control
-        .record(&id("c2"), &origin(), "a change", UnixSeconds::new(160))
+        .record(
+            &id("c2"),
+            &origin(),
+            &tadoru_core::Acting::server(),
+            "a change",
+            UnixSeconds::new(160),
+        )
         .unwrap();
     manager
         .control
@@ -2561,6 +2609,7 @@ fn a_lost_pointer_keeps_the_update_waiting() {
         .record_without_revision(
             &id("u2"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(150),
@@ -2584,6 +2633,7 @@ fn a_store_that_is_a_link_to_nothing_keeps_the_update_waiting() {
         .record_without_revision(
             &id("u2"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(150),
@@ -2614,6 +2664,7 @@ fn a_state_root_that_is_gone_keeps_the_update_waiting() {
         .record_without_revision(
             &id("u2"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(150),
@@ -2672,6 +2723,7 @@ fn a_raised_file_with_another_head_leaves_the_command_waiting() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -2761,6 +2813,7 @@ fn a_raised_file_whose_replay_breaks_a_check_across_files_keeps_the_base() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(195),
     ));

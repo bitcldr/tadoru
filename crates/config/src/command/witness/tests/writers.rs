@@ -1010,6 +1010,7 @@ fn a_checkpoint_keeps_a_row_ahead_of_what_it_serves() {
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(NOW + 30),
             )

@@ -197,25 +197,21 @@ pub fn status(
 /// A new token: the row that proves it, and the file that carries it.
 fn write_new(state_root: &Path, auth: &AuthStore, now: i64) -> Result<Secret, SetupError> {
     let (presented, whole) = Presented::generate();
-    auth.put_token(
-        &Token {
-            id: presented.id,
-            verifier: hash_token(&presented.secret),
-            kind: TokenKind::Setup,
-            // One thing, so there is nothing to label it with.
-            label: None,
-            // Nobody. A setup token acts as no account and can do one thing, which is
-            // make the first account that can administer.
-            account: None,
-            created_at: UnixSeconds::new(now),
-            expires_at: Some(UnixSeconds::new(now.saturating_add(LIFETIME))),
-            spent_at: None,
-        },
-        // Nobody asked for it and it belongs to no account, so there is no account's
-        // history to record it in. The log says a token was written.
-        None,
-        UnixSeconds::new(now),
-    )?;
+    // Nobody asked for it and it belongs to no account, so there is no account's
+    // history to record it in. The log says a token was written.
+    auth.put_setup_token(&Token {
+        id: presented.id,
+        verifier: hash_token(&presented.secret),
+        kind: TokenKind::Setup,
+        // One thing, so there is nothing to label it with.
+        label: None,
+        // Nobody. A setup token acts as no account and can do one thing, which is
+        // make the first account that can administer.
+        account: None,
+        created_at: UnixSeconds::new(now),
+        expires_at: Some(UnixSeconds::new(now.saturating_add(LIFETIME))),
+        spent_at: None,
+    })?;
     write(&path(state_root), &whole)?;
     Ok(whole)
 }
@@ -367,10 +363,8 @@ pub fn forget(state_root: &Path, auth: &AuthStore) -> Result<(), StoreError> {
     }
     for token in auth.tokens()? {
         if token.kind == TokenKind::Setup {
-            // No actor and no moment: a setup token belongs to no account, so there is
-            // no account history to write a row into, and the clock is only read when
-            // there is.
-            auth.forget_token(&token.id, None, UnixSeconds::new(0))?;
+            // It belongs to no account, so there is no account history to write a row into.
+            auth.forget_setup_token(&token.id)?;
         }
     }
     Ok(())
@@ -558,7 +552,7 @@ mod tests {
             tadoru_core::Role::Operator,
             None,
             Some(crate::testing::verifier()),
-            &state::Actor::nobody("test"),
+            &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(1000),
         )
         .unwrap();
@@ -574,7 +568,7 @@ mod tests {
                 tadoru_core::Role::Admin,
                 None,
                 None,
-                &state::Actor::nobody("test"),
+                &tadoru_core::Acting::cli("test", "test"),
                 UnixSeconds::new(1000),
             )
             .unwrap();
@@ -588,7 +582,7 @@ mod tests {
             &administrator.id,
             crate::testing::verifier(),
             None,
-            &state::Actor::nobody("test"),
+            &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(2000),
         )
         .unwrap();
@@ -666,7 +660,7 @@ mod tests {
                 1000
             }),
             ("a row of the kind api", |root, auth, _| {
-                let by = state::Actor::nobody("test");
+                let by = tadoru_core::Acting::cli("test", "test");
                 let viewer = tadoru_core::Role::Viewer;
                 let bob =
                     auth.create_account("bob", viewer, None, None, &by, UnixSeconds::new(1000));
@@ -681,7 +675,12 @@ mod tests {
                     expires_at: None,
                     spent_at: None,
                 };
-                auth.put_token(&row, None, UnixSeconds::new(1000)).unwrap();
+                auth.put_token(
+                    &row,
+                    &tadoru_core::Acting::cli("test", "test"),
+                    UnixSeconds::new(1000),
+                )
+                .unwrap();
                 std::fs::write(path(root), format!("{}\n", whole.expose())).unwrap();
                 1000
             }),
@@ -749,7 +748,7 @@ mod tests {
             answer(UnixSeconds::new(1000)),
             serde_json::json!({"needed": true, "token_usable": true})
         );
-        let by = state::Actor::nobody("test");
+        let by = tadoru_core::Acting::cli("test", "test");
         let verifier = Some(crate::testing::verifier());
         auth.create_account(
             "op",
@@ -829,7 +828,7 @@ mod tests {
     #[test]
     fn a_state_root_with_nobody_who_can_administer_gets_a_token() {
         let (dir, auth) = store();
-        let by = state::Actor::nobody("test");
+        let by = tadoru_core::Acting::cli("test", "test");
 
         // An administrator who can log in, so no token.
         auth.create_account(
@@ -863,7 +862,7 @@ mod tests {
     #[test]
     fn removing_the_last_account_leaves_no_way_in() {
         let (dir, auth) = store();
-        let by = state::Actor::nobody("test");
+        let by = tadoru_core::Acting::cli("test", "test");
         let alice = auth
             .create_account(
                 "alice",
@@ -895,7 +894,7 @@ mod tests {
                 expires_at: None,
                 spent_at: None,
             },
-            None,
+            &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
         .unwrap();

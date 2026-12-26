@@ -414,6 +414,7 @@ fn a_frozen_zone_gets_its_row_at_the_serial_that_it_serves() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(150),
         )

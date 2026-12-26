@@ -42,6 +42,7 @@ fn door() -> (tempfile::TempDir, axum::Router, crate::ApiState, String) {
                 id: config::CommandId::new("trust-the-peer").unwrap(),
                 origin: tadoru_core::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::ReplaceFile {
                     path: std::path::PathBuf::from("node.toml"),
@@ -54,7 +55,7 @@ fn door() -> (tempfile::TempDir, axum::Router, crate::ApiState, String) {
     let tester = state.auth.account_named("tester").unwrap().unwrap();
     let verifier =
         tadoru_core::hash_password(&tadoru_core::Secret::new("the right passphrase")).unwrap();
-    let by = state::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     state
         .auth
         .set_password(&tester.id, &verifier, None, &by, UnixSeconds::new(100))
@@ -78,7 +79,12 @@ fn the_test_token_again(auth: &state::AuthStore, tester: &str) {
         expires_at: None,
         spent_at: None,
     };
-    auth.put_token(&token, None, UnixSeconds::new(100)).unwrap();
+    auth.put_token(
+        &token,
+        &tadoru_core::Acting::cli("test", "test"),
+        UnixSeconds::new(100),
+    )
+    .unwrap();
 }
 
 /// The lines of the threshold in what `kept` holds.
@@ -131,7 +137,7 @@ async fn failures_at_many_accounts_from_one_network_do_not_log() {
     let (_dir, router, state, _) = door();
     let verifier =
         tadoru_core::hash_password(&tadoru_core::Secret::new("another passphrase")).unwrap();
-    let by = state::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     for n in 1..=6 {
         let name = format!("user{n}");
         let role = tadoru_core::Role::Viewer;
@@ -298,7 +304,7 @@ async fn a_success_clears_no_count_of_the_account() {
     let (_dir, router, state, tester) = door();
     let verifier =
         tadoru_core::hash_password(&tadoru_core::Secret::new("another passphrase")).unwrap();
-    let by = state::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     state
         .auth
         .create_account(
@@ -477,7 +483,7 @@ async fn a_login_whose_session_does_not_start_keeps_no_prefix() {
     );
     let verifier =
         tadoru_core::hash_password(&tadoru_core::Secret::new("a newer passphrase")).unwrap();
-    let by = state::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     state
         .auth
         .set_password(&tester, &verifier, None, &by, UnixSeconds::new(200))
@@ -529,7 +535,7 @@ async fn refused_logins_reach_the_limit_of_their_address() {
 /// The account `name` with the password `password`, made in the store of `state`, and its id.
 fn account_of(state: &crate::ApiState, name: &str, password: &str) -> String {
     let verifier = tadoru_core::hash_password(&tadoru_core::Secret::new(password)).unwrap();
-    let by = state::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     state
         .auth
         .create_account(
@@ -571,7 +577,7 @@ async fn a_new_password_by_any_path_leaves_the_prefix_waiting() {
             let verifier =
                 tadoru_core::hash_password(&tadoru_core::Secret::new("a third long passphrase"))
                     .unwrap();
-            let by = state::Actor::nobody("test");
+            let by = tadoru_core::Acting::cli("test", "test");
             state
                 .auth
                 .set_password(&id, &verifier, None, &by, UnixSeconds::new(200))

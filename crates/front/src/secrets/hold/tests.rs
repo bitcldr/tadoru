@@ -111,6 +111,7 @@ impl Task {
             id: config::CommandId::new("first").unwrap(),
             origin: tadoru_core::ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: payload(&a),
         };
@@ -208,6 +209,7 @@ impl Task {
                     id: record.command.clone(),
                     origin: tadoru_core::ChangeOrigin::Filesystem,
                     authority: tadoru_core::rights::Authority::Server,
+                    acting: tadoru_core::Acting::server(),
                     revision: None,
                     payload: payload(file),
                 },
@@ -305,6 +307,7 @@ fn no_pkcs12_file(task: &Task) {
         id: config::CommandId::new("unset").unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::Unset {
             path: PathBuf::from("node.toml"),
@@ -384,6 +387,7 @@ fn a_save_waits_for_a_write_alone_under_the_lock_of_the_applier() {
                         id: config::CommandId::new("beside").unwrap(),
                         origin: tadoru_core::ChangeOrigin::Filesystem,
                         authority: tadoru_core::rights::Authority::Server,
+                        acting: tadoru_core::Acting::server(),
                         revision: None,
                         payload: payload(&c),
                     };

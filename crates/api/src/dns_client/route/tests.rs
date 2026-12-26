@@ -446,7 +446,7 @@ async fn the_handler_proves_the_caller_after_the_body() {
     let (_dir, state, token, script) = served(Role::Operator);
     let router = crate::testing::router(state.clone(), crate::Door::Api);
     let tester = state.auth.account_named("tester").unwrap().unwrap();
-    let by = state::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let now = crate::routes::now_seconds();
 
     let (body, read, send) = held();
@@ -508,7 +508,11 @@ async fn the_handler_proves_the_caller_after_the_body() {
     assert!(
         state
             .auth
-            .forget_token(&id, None, UnixSeconds::new(now))
+            .forget_token(
+                &id,
+                &tadoru_core::Acting::cli("test", "test"),
+                UnixSeconds::new(now)
+            )
             .unwrap()
     );
     send.send(axum::body::Bytes::from(

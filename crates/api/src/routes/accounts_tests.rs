@@ -31,7 +31,7 @@ async fn the_pages_cover_the_account_history_once() {
     let auth = std::sync::Arc::clone(&state.auth);
     let router = crate::testing::router(state, crate::Door::Socket);
     let account = auth.accounts().unwrap().remove(0);
-    let actor = state::Actor::nobody("test");
+    let actor = tadoru_core::Acting::cli("test", "test");
     let token = |id: String| state::Token {
         id,
         verifier: String::from("hashed"),
@@ -44,7 +44,7 @@ async fn the_pages_cover_the_account_history_once() {
     };
     let (_, first) = seqs_of(&router, "?limit=1000").await;
     for n in first.len()..250 {
-        auth.put_token(&token(format!("t{n}")), Some(&actor), UnixSeconds::new(100))
+        auth.put_token(&token(format!("t{n}")), &actor, UnixSeconds::new(100))
             .unwrap();
     }
 
@@ -72,12 +72,8 @@ async fn the_pages_cover_the_account_history_once() {
     assert_eq!(seen, (1..=newest).rev().collect::<Vec<u64>>());
 
     let (_, top) = seqs_of(&router, "?limit=100").await;
-    auth.put_token(
-        &token("late".to_owned()),
-        Some(&actor),
-        UnixSeconds::new(100),
-    )
-    .unwrap();
+    auth.put_token(&token("late".to_owned()), &actor, UnixSeconds::new(100))
+        .unwrap();
     let next = format!("?limit=100&before={}", top.last().unwrap());
     let (_, next) = seqs_of(&router, &next).await;
     assert_eq!(
@@ -383,7 +379,7 @@ async fn removing_an_account_takes_away_what_proved_it() {
         &bob.id,
         "verifier",
         None,
-        &state::Actor::nobody("test"),
+        &tadoru_core::Acting::cli("test", "test"),
         UnixSeconds::new(100),
     )
     .unwrap();
@@ -400,7 +396,7 @@ async fn removing_an_account_takes_away_what_proved_it() {
             expires_at: None,
             spent_at: None,
         },
-        None,
+        &tadoru_core::Acting::cli("test", "test"),
         UnixSeconds::new(100),
     )
     .unwrap();
@@ -561,7 +557,7 @@ async fn changing_your_own_password_needs_the_current_one() {
         &tester.id,
         &tadoru_core::hash_password(&tadoru_core::Secret::new("the first passphrase")).unwrap(),
         None,
-        &state::Actor::nobody("test"),
+        &tadoru_core::Acting::cli("test", "test"),
         UnixSeconds::new(100),
     )
     .unwrap();
@@ -624,5 +620,10 @@ fn the_test_token_again(auth: &state::AuthStore, tester: &str) {
         expires_at: None,
         spent_at: None,
     };
-    auth.put_token(&token, None, UnixSeconds::new(100)).unwrap();
+    auth.put_token(
+        &token,
+        &tadoru_core::Acting::cli("test", "test"),
+        UnixSeconds::new(100),
+    )
+    .unwrap();
 }

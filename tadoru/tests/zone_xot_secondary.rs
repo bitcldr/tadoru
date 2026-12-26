@@ -336,6 +336,7 @@ fn encrypted_zones_of_a_generation_in_force_transfer_at_the_first_start() {
                 id: config::CommandId::new("earlier").expect("an id"),
                 origin: config::ChangeOrigin::Filesystem,
                 authority: tadoru_core::rights::Authority::Server,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: config::Payload::Batch(files),
             },

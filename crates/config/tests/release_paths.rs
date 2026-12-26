@@ -80,6 +80,7 @@ fn a_save_a_pass_and_a_start_go_through_every_fallback_of_the_applier() {
                     user: String::from("admin"),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::ReplaceFile {
                     path: PathBuf::from(settings::node::FILE),
@@ -156,6 +157,7 @@ fn the_store_the_walk_and_a_pass_go_through_the_fallbacks_that_they_reach() {
                     user: String::from("admin"),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::ReplaceFile {
                     path: PathBuf::from(settings::node::FILE),
@@ -182,6 +184,7 @@ fn the_store_the_walk_and_a_pass_go_through_the_fallbacks_that_they_reach() {
                     user: String::from("admin"),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload: Payload::CreateFile {
                     path: PathBuf::from("notes/today.md"),
@@ -229,6 +232,7 @@ fn operator_command(name: &str, payload: Payload) -> Command {
         id: CommandId::new(name).unwrap(),
         origin: operator(),
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload,
     }
@@ -256,6 +260,7 @@ fn add_host(name: &str, label: &[u8]) -> Command {
             zone: zone.as_str().into(),
         },
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ZoneUpdate {
             zone,
@@ -328,7 +333,11 @@ fn a_zone_frozen_thawed_checkpointed_and_remade_goes_through_every_fallback_of_i
         .freeze(
             &zone,
             CommandId::new("freeze-1").unwrap(),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap()
@@ -343,7 +352,11 @@ fn a_zone_frozen_thawed_checkpointed_and_remade_goes_through_every_fallback_of_i
         .thaw(
             &zone,
             CommandId::new("thaw-1").unwrap(),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(400),
             config::ThawSerial::AsWritten,
         )
@@ -358,7 +371,11 @@ fn a_zone_frozen_thawed_checkpointed_and_remade_goes_through_every_fallback_of_i
         .zones()
         .checkpoint(
             &zone,
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(600),
         )
         .unwrap();
@@ -383,7 +400,11 @@ fn a_zone_frozen_thawed_checkpointed_and_remade_goes_through_every_fallback_of_i
         .stopped()
         .checkpoint_with_server_stopped(
             &zone,
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(660),
         )
         .unwrap();
@@ -412,6 +433,7 @@ fn a_zone_frozen_thawed_checkpointed_and_remade_goes_through_every_fallback_of_i
     let command = state::JournalCommand {
         id: &id,
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal remake example-test",
         now: UnixSeconds::new(700),
     };
@@ -440,7 +462,7 @@ fn a_zone_frozen_thawed_checkpointed_and_remade_goes_through_every_fallback_of_i
         .make_statement(
             statement,
             &CommandId::new("statement-1").unwrap(),
-            "uid:1000",
+            ("uid:1000", &tadoru_core::Acting::server()),
             UnixSeconds::new(900),
         )
         .unwrap();
@@ -743,7 +765,11 @@ fn a_tick_of_prunes_and_the_reads_of_the_syncs_go_through_every_fallback_of_thei
         .zones()
         .checkpoint(
             &zone,
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(seconds(now)),
         )
         .unwrap();
@@ -879,6 +905,7 @@ fn a_pass_that_owes_a_list_writes_its_record_through_the_fallbacks() {
             user: String::from("admin"),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::CreateFile {
             path: PathBuf::from(path),
@@ -908,6 +935,7 @@ fn a_pass_that_owes_a_list_writes_its_record_through_the_fallbacks() {
                     user: String::from("admin"),
                 },
                 authority: tadoru_core::rights::Authority::Socket,
+                acting: tadoru_core::Acting::server(),
                 revision: None,
                 payload,
             },

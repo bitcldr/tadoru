@@ -14,8 +14,8 @@
 use super::config_validate::{check_file_stopped, json_field, validate};
 use super::{
     Answer, CONFIG_WAY_OUT, ConfigManager, Outcome, Path, PathBuf, Payload, RESTORE_WAY_OUT, Roots,
-    Running, Subcommand, answering, asking, claim, open, problem_type, random_key, revision_of,
-    revision_of_tag, running_bytes, unix_time, whoami,
+    Running, Subcommand, acting, answering, asking, claim, open, problem_type, random_key,
+    revision_of, revision_of_tag, running_bytes, unix_time, whoami,
 };
 use std::io::Read as _;
 use tadoru_core::Revision;
@@ -716,6 +716,7 @@ pub(super) fn rolled_back_offline(roots: &Roots, revision: u64) -> Result<String
         id: config::command_id_salted("cli", &payload, attempt_salt(&manager)),
         origin: config::ChangeOrigin::Api { user: whoami() },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: acting(),
         revision: None,
         payload,
     };
@@ -970,6 +971,7 @@ pub(super) fn submit_payload(
         id: config::command_id_salted("cli", &payload, attempt_salt(manager)),
         origin: config::ChangeOrigin::Api { user: whoami() },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: acting(),
         revision: against
             .map(|revision| read_against(manager, revision))
             .transpose()?,

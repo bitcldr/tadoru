@@ -69,6 +69,7 @@ fn with_updates(marked: bool, updates: u8) -> (tempfile::TempDir, Roots) {
         id: config::CommandId::new("set").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: set,
     };
@@ -123,6 +124,7 @@ fn an_import_over_a_kept_journal_serves_past_the_first_updates() {
         id: config::CommandId::new("delete").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::Batch(vec![gone("zone.toml"), gone("records.zone")]),
     };

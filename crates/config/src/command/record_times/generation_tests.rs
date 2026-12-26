@@ -127,7 +127,11 @@ fn a_checkpoint_keeps_every_row_across_a_restart() {
         .zones()
         .checkpoint(
             &example(),
-            (by_hand(), tadoru_core::rights::Authority::Socket),
+            (
+                by_hand(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(300),
         )
         .unwrap();
@@ -181,7 +185,11 @@ fn a_thaw_is_one_change_at_its_time() {
         manager.zones().freeze(
             &example(),
             id("freeze-1"),
-            (by_hand(), tadoru_core::rights::Authority::Socket),
+            (
+                by_hand(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server()
+            ),
             UnixSeconds::new(300)
         ),
         Ok(crate::command::Freeze::Made(_))
@@ -194,7 +202,11 @@ fn a_thaw_is_one_change_at_its_time() {
     let thawed = manager.zones().thaw(
         &example(),
         id("thaw-1"),
-        (by_hand(), tadoru_core::rights::Authority::Socket),
+        (
+            by_hand(),
+            tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
+        ),
         UnixSeconds::new(310),
         crate::ThawSerial::Bump,
     );

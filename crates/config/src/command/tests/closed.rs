@@ -72,7 +72,11 @@ fn a_closed_manager_writes_nothing() {
             .zones()
             .checkpoint(
                 &zone,
-                (by_hand(), tadoru_core::rights::Authority::Socket),
+                (
+                    by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(200),
             )
             .map(drop),

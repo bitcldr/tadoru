@@ -48,9 +48,12 @@ fn make_with(
         panic!("a statement to make");
     };
     let command = crate::command::tests::id("stated");
-    manager
-        .stopped()
-        .make_statement(statement, &command, "uid:1000", at)
+    manager.stopped().make_statement(
+        statement,
+        &command,
+        ("uid:1000", &tadoru_core::Acting::server()),
+        at,
+    )
 }
 
 /// How a zone with a doubt is one that this server signs.
@@ -438,6 +441,7 @@ fn a_journal_command_writes_nothing_where_the_signing_does_not_read() {
     let command = state::JournalCommand {
         id: &crate::command::tests::id("remake"),
         origin: &crate::command::tests::by_hand(),
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal remake example-test",
         now: UnixSeconds::new(NOW + 50),
     };

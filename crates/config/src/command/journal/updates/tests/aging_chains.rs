@@ -623,6 +623,7 @@ fn a_checkpoint_after_a_time_dropped_by_frames_takes_the_mark_away() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(300),
         ));
@@ -658,6 +659,7 @@ fn a_checkpoint_after_frames_of_times_alone_gives_the_times_of_the_head() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));

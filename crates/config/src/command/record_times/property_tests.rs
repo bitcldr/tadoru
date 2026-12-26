@@ -227,7 +227,11 @@ fn online(
         5 => matches!(
             manager.zones().checkpoint(
                 &example(),
-                (by_hand(), tadoru_core::rights::Authority::Socket),
+                (
+                    by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server()
+                ),
                 at
             ),
             Ok(crate::Checkpointed::Made(_))
@@ -238,7 +242,11 @@ fn online(
             // the kept revisions move on first.
             let _ = manager.zones().checkpoint(
                 &example(),
-                (by_hand(), tadoru_core::rights::Authority::Socket),
+                (
+                    by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 at,
             );
             for turn in 0..=crate::generation::KEEP {

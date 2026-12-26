@@ -138,6 +138,7 @@ pub(super) fn command(name: &str, payload: Payload) -> Command {
         id: id(name),
         origin: api(),
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload,
     }
@@ -1669,7 +1670,13 @@ fn refused_stage(manager: &ConfigManager, name: &str) -> u64 {
     let files = manager.files_in(&manager.roots.config.path).unwrap();
     let state::Outcome::Recorded(revision) = manager
         .control
-        .record(&refused, &api(), "refused", UnixSeconds::new(100))
+        .record(
+            &refused,
+            &api(),
+            &tadoru_core::Acting::server(),
+            "refused",
+            UnixSeconds::new(100),
+        )
         .unwrap()
     else {
         panic!("a fresh identifier is recorded");
@@ -2883,6 +2890,7 @@ fn a_command_left_staged_is_finished_at_startup() {
         .record(
             &id("c2"),
             &api(),
+            &tadoru_core::Acting::server(),
             "replace server.toml",
             UnixSeconds::new(200),
         )
@@ -2938,6 +2946,7 @@ fn a_command_staged_after_its_flip_skips_the_preflight() {
         .record(
             &id("c2"),
             &api(),
+            &tadoru_core::Acting::server(),
             "replace server.toml",
             UnixSeconds::new(200),
         )
@@ -3035,6 +3044,7 @@ fn an_identifier_without_a_revision_is_refused_for_a_change() {
             .record_without_revision(
                 &id("u1"),
                 &update,
+                &tadoru_core::Acting::server(),
                 "update",
                 &["example-test"],
                 UnixSeconds::new(100),
@@ -3075,6 +3085,7 @@ fn a_command_left_received_is_discarded_and_its_number_is_spent() {
         .record(
             &id("c1"),
             &api(),
+            &tadoru_core::Acting::server(),
             "replace server.toml",
             UnixSeconds::new(100),
         )
@@ -3110,6 +3121,7 @@ fn a_staged_command_that_cannot_be_finished_is_failed_and_does_not_block() {
         .record(
             &id("broken"),
             &api(),
+            &tadoru_core::Acting::server(),
             "replace server.toml",
             UnixSeconds::new(100),
         )
@@ -3130,6 +3142,7 @@ fn a_staged_command_that_cannot_be_finished_is_failed_and_does_not_block() {
         .record(
             &id("good"),
             &api(),
+            &tadoru_core::Acting::server(),
             "replace server.toml",
             UnixSeconds::new(101),
         )
@@ -3235,6 +3248,7 @@ fn a_retry_before_recovery_says_the_command_is_unsettled() {
         .record(
             &id("c1"),
             &api(),
+            &tadoru_core::Acting::server(),
             "replace server.toml",
             UnixSeconds::new(100),
         )
@@ -5195,6 +5209,7 @@ fn a_ledger_with_a_refusal_of_an_older_build_adopts() {
         .record(
             &old,
             &ChangeOrigin::Filesystem,
+            &tadoru_core::Acting::server(),
             "adopt",
             UnixSeconds::new(100),
         )
@@ -6394,6 +6409,7 @@ fn a_staged_generation_this_machine_cannot_serve_is_written_off() {
         .record(
             &id("c2"),
             &api(),
+            &tadoru_core::Acting::server(),
             "replace server.toml",
             UnixSeconds::new(200),
         )

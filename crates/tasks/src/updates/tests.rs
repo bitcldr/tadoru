@@ -95,6 +95,7 @@ fn served_queued(
         id: config::CommandId::new("add-zone").unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::Batch(vec![
             files("zone.toml", zone_toml),
@@ -237,6 +238,7 @@ async fn an_update_that_waits_while_its_zone_freezes_gets_code_18() {
             (
                 config::ChangeOrigin::Filesystem,
                 tadoru_core::rights::Authority::Server,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(200),
         )
@@ -311,6 +313,7 @@ async fn a_freeze_waits_for_an_update_in_the_queue_and_it_applies_first() {
                 (
                     config::ChangeOrigin::Filesystem,
                     tadoru_core::rights::Authority::Server,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(300),
             )
@@ -892,6 +895,7 @@ fn rules(manager: &ConfigManager, name: &str, rules: &str, at: i64) {
         id: config::CommandId::new(name).unwrap(),
         origin: config::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: config::Payload::ReplaceFile {
             path: std::path::PathBuf::from("zones/home-arpa/zone.toml"),

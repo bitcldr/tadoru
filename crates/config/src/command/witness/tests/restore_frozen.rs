@@ -228,6 +228,7 @@ fn a_thawed_reading_that_can_hide_a_freeze_refuses_the_restore() {
     let command = state::JournalCommand {
         id: &id,
         origin: &origin,
+        by: &tadoru_core::Acting::server(),
         summary: "zone journal cut lab-test",
         now: UnixSeconds::new(NOW + 60),
     };

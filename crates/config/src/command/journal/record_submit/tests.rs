@@ -153,7 +153,11 @@ pub(in crate::command) fn submission_of(
         &IdempotencyKey::new(key).unwrap(),
         lists,
         precondition.map(|text| Precondition::new(text).unwrap()),
-        (user.to_owned(), tadoru_core::rights::Authority::Socket),
+        (
+            user.to_owned(),
+            tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
+        ),
         QuotaScope::Shared,
     )
     .unwrap()
@@ -221,6 +225,7 @@ pub(super) fn start_on(
         revision,
         zone: sent.change().zone().as_str(),
         user: "op",
+        by: &tadoru_core::Acting::server(),
         counts_shared_quotas: true,
         kind: sent.change().kind(),
         summary: &summary,
@@ -381,6 +386,7 @@ fn each_refusal_of_the_gates_is_stored_under_the_key() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(230),
         )
@@ -1722,6 +1728,7 @@ fn the_gates_answer_in_their_order() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(120),
         )
@@ -1844,6 +1851,7 @@ fn a_change_of_records_lets_a_zone_whose_journal_is_missing_freeze() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(now),
         )
@@ -2818,6 +2826,7 @@ fn a_set_past_the_room_notes_the_zones_with_updates_due() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(210),
         )
@@ -3088,6 +3097,7 @@ fn a_zone_that_owes_a_result_takes_no_change() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(320),
         )
@@ -3106,6 +3116,7 @@ fn a_zone_that_owes_a_result_takes_no_change() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(330),
         )
@@ -3121,6 +3132,7 @@ fn a_zone_that_owes_a_result_takes_no_change() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(335),
             crate::command::zone_files::thaw::ThawSerial::AsWritten,
@@ -3151,6 +3163,7 @@ fn a_zone_that_owes_a_result_takes_no_change() {
             (
                 crate::command::tests::by_hand(),
                 tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(350),
         )
@@ -4050,6 +4063,7 @@ fn a_row_started_before_the_admission_is_held() {
                 (
                     crate::command::tests::by_hand(),
                     tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
                 ),
                 UnixSeconds::new(215),
             )
@@ -4278,14 +4292,18 @@ fn what_holds_every_zone_names_no_command_to_the_owner_of_one() {
             &IdempotencyKey::new("k1").unwrap(),
             adds(1),
             None,
-            (String::from("op"), authority),
+            (String::from("op"), authority, tadoru_core::Acting::server()),
             QuotaScope::Shared,
         )
         .unwrap()
     };
     let freeze = |name: &str| {
         let user = String::from("op");
-        let by = (tadoru_core::ChangeOrigin::Api { user }, owner());
+        let by = (
+            tadoru_core::ChangeOrigin::Api { user },
+            owner(),
+            tadoru_core::Acting::server(),
+        );
         let name = CommandId::new(name).unwrap();
         manager.zones().freeze(&id, name, by, UnixSeconds::new(120))
     };

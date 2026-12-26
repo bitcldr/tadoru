@@ -225,6 +225,7 @@ pub(super) fn writing(
             user: String::from("operator"),
         },
         authority: tadoru_core::rights::Authority::Socket,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: crate::command::Payload::Batch(payloads),
     }

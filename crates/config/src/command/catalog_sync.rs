@@ -37,7 +37,7 @@ use tadoru_core::UnixSeconds;
 use tadoru_core::rights::{Authority, Touched};
 
 use dns_proto::{Name, Serial};
-use tadoru_core::{Again, ChangeOrigin, Revision};
+use tadoru_core::{Acting, Again, ChangeOrigin, Revision};
 use zone::ZoneId;
 use zone::catalog::{
     Broken, Budget, Catalog, CatalogPlan, Held, InForce, Inputs, Label, LastSync, MemberChange,
@@ -197,6 +197,8 @@ pub struct CatalogRelease {
     pub digest: PlanDigest,
     /// On whose word the members change.
     pub authority: Authority,
+    /// Who asked for the release, for the audit.
+    pub acting: Acting,
     /// Takes what the release did. The refresh task calls it once on every path.
     pub reply: Box<dyn FnOnce(CatalogReleased) + Send>,
 }
@@ -259,6 +261,8 @@ pub struct SyncRelease {
     pub digest: PlanDigest,
     /// On whose word the members change. The applier asks it for each of them.
     pub authority: Authority,
+    /// Who asked for the release, for the audit.
+    pub acting: Acting,
 }
 
 /// What [`ZonesHandle::submit_catalog_sync`] did.
@@ -423,9 +427,13 @@ impl ZonesHandle<'_> {
             release,
             attempt,
         } = sync;
-        let (release, authority) = match release {
-            Some(SyncRelease { digest, authority }) => (Some(digest), authority),
-            None => (None, Authority::Server),
+        let (release, authority, acting) = match release {
+            Some(SyncRelease {
+                digest,
+                authority,
+                acting,
+            }) => (Some(digest), authority, acting),
+            None => (None, Authority::Server, Acting::server()),
         };
         hooks::before_sync_lock(manager);
         let applying = manager.hold_applying_by(Purpose::Command, &authority, None)?;
@@ -441,6 +449,7 @@ impl ZonesHandle<'_> {
                 release: release.map(|digest| SyncRelease {
                     digest,
                     authority: authority.clone(),
+                    acting: acting.clone(),
                 }),
                 attempt,
             };
@@ -490,6 +499,7 @@ impl ZonesHandle<'_> {
                 zone: catalog.as_str().to_string(),
             },
             authority,
+            acting,
             revision: None,
             payload: Payload::CatalogSync {
                 catalog: catalog.clone(),

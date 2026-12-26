@@ -187,7 +187,11 @@ fn a_freeze_a_thaw_and_a_checkpoint_of_a_catalog_are_refused() {
             .freeze(
                 &zone,
                 id("freeze"),
-                (by_hand(), tadoru_core::rights::Authority::Socket),
+                (
+                    by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(200),
             )
             .expect_err("a freeze of a catalog"),
@@ -198,7 +202,11 @@ fn a_freeze_a_thaw_and_a_checkpoint_of_a_catalog_are_refused() {
             .thaw(
                 &zone,
                 id("thaw"),
-                (by_hand(), tadoru_core::rights::Authority::Socket),
+                (
+                    by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(210),
                 ThawSerial::AsWritten,
             )
@@ -209,7 +217,11 @@ fn a_freeze_a_thaw_and_a_checkpoint_of_a_catalog_are_refused() {
             .zones()
             .checkpoint(
                 &zone,
-                (by_hand(), tadoru_core::rights::Authority::Socket),
+                (
+                    by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(220),
             )
             .expect_err("a checkpoint of a catalog"),
@@ -267,6 +279,7 @@ fn a_remake_of_a_zone_with_no_journal_is_refused() {
         let command = state::JournalCommand {
             id: &command_id,
             origin: &origin,
+            by: &tadoru_core::Acting::server(),
             summary: "remake",
             now: tadoru_core::UnixSeconds::new(500),
         };

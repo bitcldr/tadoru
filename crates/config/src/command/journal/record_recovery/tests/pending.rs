@@ -47,6 +47,7 @@ fn by_operator<'a>(
     state::JournalCommand {
         id: command,
         origin,
+        by: Box::leak(Box::new(tadoru_core::Acting::server())),
         summary,
         now: UnixSeconds::new(180),
     }
@@ -458,6 +459,7 @@ fn a_base_past_a_pending_place_stops_its_zone_before_the_marks() {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(150),
     );
@@ -741,6 +743,7 @@ pub(super) fn pending_in(
         revision,
         zone,
         user: "op",
+        by: Box::leak(Box::new(tadoru_core::Acting::server())),
         counts_shared_quotas: true,
         kind: state::RecordKind::Change,
         summary: "a change that waits",
@@ -833,6 +836,7 @@ fn a_pending_row_is_decided_after_the_thaw_of_its_zone() {
         revision,
         zone: "example-test",
         user: "op",
+        by: Box::leak(Box::new(tadoru_core::Acting::server())),
         counts_shared_quotas: true,
         kind: state::RecordKind::Change,
         summary: "a change after the thaw",
@@ -891,6 +895,7 @@ fn a_change_that_waits_holds_back_the_prune_of_its_journal() {
         revision,
         zone: "example-test",
         user: "op",
+        by: Box::leak(Box::new(tadoru_core::Acting::server())),
         counts_shared_quotas: true,
         kind: state::RecordKind::Change,
         summary: "a change that waits",

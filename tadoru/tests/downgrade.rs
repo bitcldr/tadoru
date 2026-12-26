@@ -548,6 +548,7 @@ fn seeded(
         revision: Revision::new(revision),
         zone: "home",
         user: &caller,
+        by: &tadoru_core::Acting::server(),
         counts_shared_quotas: false,
         kind: state::RecordKind::Import,
         summary: "merge a file into the records of zone home",

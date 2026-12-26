@@ -1267,6 +1267,7 @@ fn command_of(mut group: Vec<Change>, revision: u64) -> Command {
         id: crate::command::command_id("fs", &payload, Revision::new(revision)),
         origin: ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         // Whatever is current. The person edited a file, not a revision,
         // and there is nothing for them to have been looking at.
         revision: None,

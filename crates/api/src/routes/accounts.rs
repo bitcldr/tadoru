@@ -489,11 +489,8 @@ async fn found(state: &ApiState, id: &str) -> Result<state::Account, Problem> {
 }
 
 /// Who the audit row says made the change.
-pub(super) fn actor(caller: &auth::Caller) -> state::Actor {
-    state::Actor {
-        id: caller.id.clone(),
-        name: caller.name.clone(),
-    }
+pub(super) fn actor(caller: &auth::Caller) -> tadoru_core::Acting {
+    caller.acting.clone()
 }
 
 /// The answer for a change to an account the store refused.

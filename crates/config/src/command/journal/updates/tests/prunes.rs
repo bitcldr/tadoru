@@ -62,6 +62,7 @@ fn the_recovery_reads_a_file_that_a_prune_raised() {
         .record_without_revision(
             &id("u5"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(400),
@@ -397,6 +398,7 @@ fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(300),
     ));
@@ -405,6 +407,7 @@ fn two_zones_due_one_damaged() -> (tempfile::TempDir, ConfigManager) {
         (
             crate::command::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(301),
     ));

@@ -1203,6 +1203,7 @@ mod tests {
             crate::auth::Caller {
                 rights: Rights::on_zone(apex, Level::Modify),
                 how: crate::auth::How::Token,
+                acting: tadoru_core::Acting::server(),
                 role: Role::Limited,
                 ..kernel()
             }
@@ -1265,6 +1266,7 @@ mod tests {
             ),
             read: std::time::Instant::now().checked_sub(age).unwrap(),
             how: crate::auth::How::Token,
+            acting: tadoru_core::Acting::server(),
             role: Role::Limited,
             ..kernel()
         };
@@ -1324,7 +1326,11 @@ mod tests {
             .freeze_keyed(
                 &zone,
                 asked("k-freeze").command,
-                (origin(), tadoru_core::rights::Authority::Socket),
+                (
+                    origin(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(400),
             )
             .unwrap()
@@ -1344,7 +1350,11 @@ mod tests {
             .thaw_keyed(
                 &zone,
                 asked("k-thaw").command,
-                (origin(), tadoru_core::rights::Authority::Socket),
+                (
+                    origin(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(410),
                 config::ThawSerial::AsWritten,
             )
@@ -1388,7 +1398,11 @@ mod tests {
             .thaw_keyed(
                 &zone,
                 command.clone(),
-                (origin(), tadoru_core::rights::Authority::Socket),
+                (
+                    origin(),
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                ),
                 UnixSeconds::new(400),
                 config::ThawSerial::AsWritten,
             )

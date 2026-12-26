@@ -298,6 +298,7 @@ fn a_restore_takes_a_list_file_at_its_bound_and_not_past_it() {
             id: config::CommandId::new("list").unwrap(),
             origin: config::ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: Payload::CreateFile {
                 path: PathBuf::from("blocklists/ours.txt"),

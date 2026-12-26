@@ -66,15 +66,15 @@ pub use auth::groups::{
     MemberAdded, RightsSet, WholeGroup,
 };
 pub use auth::{
-    Account, AccountAction, AccountChange, Actor, AuthStore, Change, Changed, LogCut, Removed,
-    Replaced, Session, SetUp, Token, TokenKind,
+    Account, AccountAction, AccountChange, AuthStore, Change, Changed, LogCut, Removed, Replaced,
+    Session, SetUp, Token, TokenKind,
 };
 /// The guards of the hooks of a test build that damage the ledger.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use control::hooks::{LostTable, OnOpen};
 pub use control::{
     AcmeAction, AcmeEntry, AcmeTxt, Attempt, CatalogMarks, ControlStore, EndsMark, FreezeRead,
-    FreezeStatement, FreezeStating, HeldAdd, JournalCommand, JournalPlace, JournalRow,
+    FreezeStatement, FreezeStating, Given, HeldAdd, JournalCommand, JournalPlace, JournalRow,
     LEDGER_BATCH, LEDGER_DELETES, LEDGER_HOLD, LEDGER_KEEP_SECONDS, LEDGER_MARGIN_SECONDS,
     LedgerCounts, LedgerFrame, MAX_AUDIT_ROWS, MAX_CHANGES_BYTES, MAX_GENERATION_BYTES, MAX_TEXT,
     NewOverride, NodeCopy, NodeLedger, NodeMark, OpenEnds, Outcome, OverrideEnd, OverrideRow,

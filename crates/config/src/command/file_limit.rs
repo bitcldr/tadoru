@@ -520,6 +520,7 @@ fn an_older_set_keeps_its_count_or_shrinks_and_never_grows() {
         (
             super::tests::by_hand(),
             tadoru_core::rights::Authority::Socket,
+            tadoru_core::Acting::server(),
         ),
         UnixSeconds::new(220),
     ) {

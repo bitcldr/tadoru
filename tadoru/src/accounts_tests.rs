@@ -46,7 +46,11 @@ fn token_of(store: &AuthStore, id: &str, owner: &state::Account) {
         spent_at: None,
     };
     store
-        .put_token(&token, None, UnixSeconds::new(100))
+        .put_token(
+            &token,
+            &tadoru_core::Acting::cli("test", "test"),
+            UnixSeconds::new(100),
+        )
         .unwrap();
 }
 
@@ -153,7 +157,7 @@ fn a_new_administrator_reads_where_a_group_does_not() {
     use tadoru_core::Role;
 
     let (_dir, roots, passphrase) = two_accounts();
-    let by = state::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let now = UnixSeconds::new(100);
     let store = AuthStore::open(&roots.state.path).unwrap();
     let alice = store.account_named("alice").unwrap().unwrap();
@@ -199,7 +203,7 @@ fn the_list_shows_the_groups_of_an_account() {
     use tadoru_core::Role;
 
     let (_dir, roots, _) = two_accounts();
-    let by = state::Actor::nobody("test");
+    let by = tadoru_core::Acting::cli("test", "test");
     let now = UnixSeconds::new(100);
     let store = AuthStore::open(&roots.state.path).unwrap();
     let alice = store.account_named("alice").unwrap().unwrap();

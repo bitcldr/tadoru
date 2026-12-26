@@ -595,6 +595,7 @@ fn a_rollback_stop_leaves_a_wait_for_a_thaw_as_it_is() {
                     (
                         crate::command::tests::by_hand(),
                         tadoru_core::rights::Authority::Socket,
+                        tadoru_core::Acting::server(),
                     ),
                     UnixSeconds::new(NOW + 10),
                 )

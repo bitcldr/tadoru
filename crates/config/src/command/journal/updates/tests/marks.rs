@@ -322,7 +322,11 @@ fn each_mark_rebuilds_one_state() {
         .thaw(
             &example_test(),
             id("thaw-1"),
-            (operator(), tadoru_core::rights::Authority::Socket),
+            (
+                operator(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            ),
             UnixSeconds::new(400),
             crate::ThawSerial::AsWritten,
         )
@@ -342,7 +346,8 @@ fn each_mark_rebuilds_one_state() {
                 &example_test(),
                 (
                     crate::command::tests::by_hand(),
-                    tadoru_core::rights::Authority::Socket
+                    tadoru_core::rights::Authority::Socket,
+                    tadoru_core::Acting::server()
                 ),
                 UnixSeconds::new(420)
             )
@@ -740,6 +745,7 @@ fn a_journal_of_an_anchored_zone_that_does_not_read_keeps_the_anchor() {
                 .record_without_revision(
                     &id("u9"),
                     &origin(),
+                    &tadoru_core::Acting::server(),
                     "update",
                     &["example-test"],
                     UnixSeconds::new(290),
@@ -1108,6 +1114,7 @@ fn an_unsettled_zone_stopped_for_its_journal_counts_by_its_name() {
             zone: "third-test".into(),
         },
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         payload: Payload::ZoneUpdate {
             zone: zone::ZoneId::new("third-test").unwrap(),
             update: update_in(b"\x05third\x04test\x00", &mx, b"\x02mx"),
@@ -1391,6 +1398,7 @@ fn only_marks_at_the_head_unlisted_leave_an_earlier_head_unnamed() {
             (
                 ChangeOrigin::Filesystem,
                 tadoru_core::rights::Authority::Server,
+                tadoru_core::Acting::server(),
             ),
             UnixSeconds::new(210),
         )
@@ -1818,6 +1826,7 @@ fn a_short_header_in_an_unmarked_zone_holds_nothing() {
         .record_without_revision(
             &id("u1"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(100),
@@ -1890,6 +1899,7 @@ fn a_zone_with_no_anchor_keeps_the_rule_of_the_base() {
         .record_without_revision(
             &id("u3"),
             &origin(),
+            &tadoru_core::Acting::server(),
             "update",
             &["example-test"],
             UnixSeconds::new(400),

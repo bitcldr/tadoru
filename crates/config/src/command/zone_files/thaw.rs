@@ -10,9 +10,8 @@ use std::path::{Path, PathBuf};
 use tadoru_core::Revision;
 use tadoru_core::UnixSeconds;
 
+use crate::command::By;
 use dns_proto::Serial;
-use tadoru_core::ChangeOrigin;
-use tadoru_core::rights::Authority;
 
 use super::hooks;
 use crate::command::StoppedHandle;
@@ -69,12 +68,18 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         id: CommandId,
-        (origin, authority): (ChangeOrigin, Authority),
+        (origin, authority, acting): By,
         now: UnixSeconds,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
-        self.manager
-            .thaw_as(zone, id, (origin, authority), now.value(), serial, false)
+        self.manager.thaw_as(
+            zone,
+            id,
+            (origin, authority, acting),
+            now.value(),
+            serial,
+            false,
+        )
     }
 
     /// [`ZonesHandle::thaw`] of a request that carries a key, so `id` names every try of it. A
@@ -84,12 +89,18 @@ impl ZonesHandle<'_> {
         self,
         zone: &zone::ZoneId,
         id: CommandId,
-        (origin, authority): (ChangeOrigin, Authority),
+        (origin, authority, acting): By,
         now: UnixSeconds,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
-        self.manager
-            .thaw_as(zone, id, (origin, authority), now.value(), serial, true)
+        self.manager.thaw_as(
+            zone,
+            id,
+            (origin, authority, acting),
+            now.value(),
+            serial,
+            true,
+        )
     }
 }
 
@@ -99,7 +110,7 @@ impl ConfigManager {
         &self,
         zone: &zone::ZoneId,
         id: CommandId,
-        by: (ChangeOrigin, Authority),
+        by: By,
         now: i64,
         serial: ThawSerial,
         keyed: bool,
@@ -112,15 +123,17 @@ impl ConfigManager {
         })?;
         self.thaw_refusal(zone)?;
         self.owed_refusal(zone)?;
-        let origin = by.0.clone();
+        let (origin, acting) = (by.0.clone(), by.2.clone());
         let summary = format!("zone thaw {zone}, refused");
         match self.thaw_locked(tried.generation()?, zone, id.clone(), by, now, serial) {
             Ok(Thaw::NotFrozen) if keyed => {
                 let problem = format!("zone {zone} is not frozen, so there is nothing to thaw");
-                self.keep_refused(&id, &origin, &summary, &problem, now)?;
+                self.keep_refused(&id, (&origin, &acting), &summary, &problem, now)?;
                 Ok(Thaw::NotFrozen)
             }
-            Err(error) => Err(self.kept_refusal(keyed, &id, &origin, &summary, error, now)),
+            Err(error) => {
+                Err(self.kept_refusal(keyed, &id, (&origin, &acting), &summary, error, now))
+            }
             thawed => thawed,
         }
     }
@@ -131,7 +144,7 @@ impl ConfigManager {
         tried: crate::command::applying::Tried<'_>,
         zone: &zone::ZoneId,
         id: CommandId,
-        (origin, authority): (ChangeOrigin, Authority),
+        (origin, authority, acting): By,
         now: i64,
         serial: ThawSerial,
     ) -> Result<Thaw, CommandError> {
@@ -366,6 +379,7 @@ impl ConfigManager {
                 id,
                 origin,
                 authority,
+                acting,
                 revision: None,
                 payload: Payload::Thaw {
                     zone: zone.clone(),

@@ -314,6 +314,7 @@ impl Node {
             id: config::CommandId::new(id).expect("an id"),
             origin: config::ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: config::Payload::ReplaceFile {
                 path: PathBuf::from("node.toml"),

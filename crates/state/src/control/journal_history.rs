@@ -382,6 +382,7 @@ mod tests {
                     on: super::super::StatedOn::Read,
                     stated: super::super::Stated::NotFrozen,
                     actor: "uid:1000",
+                    by: crate::control::tests::tester(),
                     now: UnixSeconds::new(10),
                 })
                 .unwrap();

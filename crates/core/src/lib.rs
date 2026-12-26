@@ -8,6 +8,7 @@
 pub mod access;
 pub mod account;
 pub mod acme;
+pub mod acting;
 pub mod address;
 pub mod aname;
 pub mod anchors;
@@ -64,6 +65,7 @@ pub mod zone_folder;
 
 pub use access::{AccessEntry, AccessList, AccessProblem, AccessRefusal, Sign};
 pub use account::{Role, check_display, check_name};
+pub use acting::{Acting, WayIn};
 pub use aname::{AnameOwnerReport, AnameReport, AnameSetState};
 pub use anchors::{AnchorProblem, AnchorReport, AnchorStates, PendingAnchor};
 pub use blocked::Blocked;

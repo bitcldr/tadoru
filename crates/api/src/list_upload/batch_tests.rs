@@ -409,6 +409,7 @@ async fn each_batch_lands_as_one_revision() {
         id: config::CommandId::new("test:start").unwrap(),
         origin: tadoru_core::ChangeOrigin::Filesystem,
         authority: tadoru_core::rights::Authority::Server,
+        acting: tadoru_core::Acting::server(),
         revision: None,
         payload: Payload::ReplaceFile {
             path: PathBuf::from("blocking.toml"),
@@ -432,6 +433,7 @@ async fn each_batch_lands_as_one_revision() {
             id: config::command_id("api", &identity, base),
             origin: tadoru_core::ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: built.batch,
         };
@@ -502,6 +504,7 @@ async fn a_change_of_action_through_the_applier_keeps_every_other_source() {
             id,
             origin: tadoru_core::ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: Payload::ReplaceFile {
                 path: PathBuf::from("blocking.toml"),
@@ -522,6 +525,7 @@ async fn a_change_of_action_through_the_applier_keeps_every_other_source() {
             id: config::command_id("api", &identity, base),
             origin: tadoru_core::ChangeOrigin::Filesystem,
             authority: tadoru_core::rights::Authority::Server,
+            acting: tadoru_core::Acting::server(),
             revision: None,
             payload: built.batch,
         };

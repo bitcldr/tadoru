@@ -2,7 +2,7 @@
 //! names no octet of a key.
 
 use serde::{Deserialize, Serialize};
-use tadoru_core::{ChangeOrigin, CommandId, UnixSeconds};
+use tadoru_core::{Acting, ChangeOrigin, CommandId, UnixSeconds};
 
 use super::{Beside, ControlStore, Outcome, Recorded, changes_fit, makes_no_revision};
 use crate::error::StoreError;
@@ -139,6 +139,7 @@ impl ControlStore {
         &self,
         id: &CommandId,
         origin: &ChangeOrigin,
+        by: &Acting,
         summary: &str,
         row: &KeysRow,
         now: UnixSeconds,
@@ -147,7 +148,15 @@ impl ControlStore {
         let text = row.text()?;
         changes_fit(&text)?;
         let zones = [row.zone.as_str()];
-        self.record_change(id, origin, summary, &zones, Beside::Keys(row, &text), now)
+        self.record_change(
+            id,
+            origin,
+            by,
+            summary,
+            &zones,
+            Beside::Keys(row, &text),
+            now,
+        )
     }
 }
 
@@ -199,7 +208,14 @@ mod tests {
             user: String::from("a"),
         };
         let record = |name: &str, row: &KeysRow| {
-            store.record_keys(&id(name), &api, "keys", row, UnixSeconds::new(5))
+            store.record_keys(
+                &id(name),
+                &api,
+                crate::control::tests::tester(),
+                "keys",
+                row,
+                UnixSeconds::new(5),
+            )
         };
         let long = KeysRow {
             what: "x".repeat(super::super::MAX_CHANGES_BYTES),
@@ -277,6 +293,7 @@ mod tests {
             let done = store.record_keys(
                 &id,
                 &ChangeOrigin::Filesystem,
+                crate::control::tests::tester(),
                 "keys",
                 &row(),
                 UnixSeconds::new(5),
