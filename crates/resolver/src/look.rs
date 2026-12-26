@@ -395,6 +395,8 @@ fn below(reply: &Message<'_>, from: IpAddr, name: &Name<'static>, zone: &Name<'s
 struct Found {
     addresses: BTreeSet<IpAddr>,
     lacking: Option<Unasked>,
+    /// Whether an answer had more addresses than one name can have, so the reader left some out.
+    over: bool,
 }
 
 /// One descent from the root, which keeps the zones it met for the lookups of server names.
@@ -566,6 +568,7 @@ impl Descent {
             let failed = Found {
                 addresses: BTreeSet::new(),
                 lacking: Some(Unasked::Lookup),
+                over: false,
             };
             if depth > DEEPEST_LOOKUP {
                 return failed;
@@ -584,7 +587,10 @@ impl Descent {
                         let read =
                             |reply: &Message<'_>, _| addresses_in(reply, server, qtype, &zone);
                         match self.of_zone(&cut, server, qtype, depth, read).await {
-                            Ok(Some(of_type)) => found.addresses.extend(of_type),
+                            Ok(Some(of_type)) => {
+                                found.over |= of_type.len() > MOST_OF_ONE_NAME;
+                                found.addresses.extend(of_type);
+                            }
                             Ok(None) => found.lacking = found.lacking.or(Some(Unasked::Lookup)),
                             Err(error) => found.lacking = Some(why(error)),
                         }

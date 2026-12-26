@@ -103,7 +103,10 @@ async fn a_name_with_no_answer_lacks() {
     let found = found(&namespace, &names).await;
     assert_eq!(found.servers[0], set(&[v4(4), v4(9)]));
     let why: Vec<_> = found.missing.iter().map(|one| one.why).collect();
-    assert_eq!(why, [Unasked::Lookup, Unasked::NoAddress]);
+    assert_eq!(
+        (found.cut, why),
+        (false, vec![Unasked::Lookup, Unasked::NoAddress])
+    );
 }
 
 /// Each bound alone: the addresses of one name, of all names, and the names.
@@ -152,7 +155,8 @@ async fn each_bound_says_that_it_cut() {
     assert_eq!(more.servers.len(), MOST_NAMES + 9);
 }
 
-/// Break: a lookup that the end of the budget cut reads as a name with no address.
+/// Breaks: a lookup that the end of the budget cut reads as a name with no address. It does not say
+/// that addresses can be left out.
 #[tokio::test]
 async fn the_end_of_the_budget_is_said() {
     let namespace = usual(parent()).await;
@@ -164,12 +168,16 @@ async fn the_end_of_the_budget_is_said() {
         .zone_addresses(&names, &budget, deadline)
         .await;
     assert_eq!(found.servers, [set(&[v4(9)])]);
-    assert_eq!(whys(&found), [(None, Unasked::Spent)]);
+    assert_eq!(
+        (found.cut, whys(&found)),
+        (true, vec![(None, Unasked::Spent)])
+    );
 }
 
 /// A reply with twelve addresses is read up to the ninth. Where two of the nine are not asked, seven
 /// are left, and the list still says that a bound cut it.
-/// Breaks: only the addresses that are asked count for the bound, of a lookup or of the glue.
+/// Breaks: only the addresses that are asked count for the bound, of a lookup or of the glue. A lookup
+/// counts the addresses of each family, or of both together.
 #[tokio::test]
 async fn a_bound_that_a_reader_met_is_said_after_the_filter() {
     let loopback = |last: u8| IpAddr::from(Ipv4Addr::new(127, 0, 0, last));
@@ -187,6 +195,20 @@ async fn a_bound_that_a_reader_met_is_said_after_the_filter() {
         let expected = [unsendable(1), unsendable(2), (None, Unasked::OverBound)];
         assert_eq!((found.cut, whys(&found)), (true, expected.to_vec()));
     }
+
+    // Nine in one answer, one of them an IPv4 address in the form of IPv6, and eight are asked.
+    let mapped = Ipv4Addr::new(192, 0, 2, 200).to_ipv6_mapped();
+    let mut ten = vec![mapped.into(), IpAddr::V6(Ipv6Addr::LOCALHOST)];
+    ten.extend((1..=8).map(v6));
+    let mut mixed = parent();
+    let records = ten.iter().map(|ip| address("ns7.parent.test", *ip));
+    mixed.records.extend(records);
+    let namespace = usual(mixed).await;
+    let listed = found(&namespace, &[outside("ns7.parent.test", &[])]).await;
+    assert_eq!(
+        (listed.servers[0].len(), listed.cut),
+        (MOST_OF_ONE_NAME, true)
+    );
 
     // Five of each family are no more than the bound of one family, and the setting leaves five out.
     let mut both = parent();
