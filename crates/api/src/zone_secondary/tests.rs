@@ -990,7 +990,13 @@ fn the_values_of_a_secondary_are_named_by_literal() {
                 "frozen",
                 "zonemd_off",
                 "signatures_end_soon",
-                "signatures_ended"
+                "signatures_ended",
+                "zone_signatures_ended",
+                "signatures_from_the_future",
+                "renewal_failing",
+                "not_renewed",
+                "expire_too_long",
+                "no_room_for_rollover"
             ]),
         ),
         (

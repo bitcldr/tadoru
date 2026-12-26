@@ -79,6 +79,21 @@ pub(crate) fn held(
     (vec![dir, clock_dir], state, controls, path, token)
 }
 
+/// A clock at `wall` seconds that no time client set, past the grace window, after one tick. Its
+/// directory lives as long as the clock.
+pub(crate) fn clock_with_no_witness(wall: u64) -> (tempfile::TempDir, Arc<SharedClock>) {
+    let dir = tempfile::tempdir().unwrap();
+    let reading = Reading::new(
+        UNIX_EPOCH + Duration::from_secs(wall),
+        Duration::from_secs(1_000),
+    );
+    let (clock, _) = ZoneClock::start(dir.path(), reading, Reliance::Nothing);
+    let sample = move || Sample::Coherent(reading);
+    let shared = Arc::new(SharedClock::new(clock, sample, |_| Clock::Assumed));
+    shared.tick().unwrap();
+    (dir, shared)
+}
+
 /// The resume, with a bearer `token` where one is given.
 fn post(token: Option<&str>) -> Request<Body> {
     let mut request = Request::builder().method("POST").uri(super::PATH);

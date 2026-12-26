@@ -92,6 +92,24 @@ fn lines(answer: &Value) -> Option<Vec<String>> {
     if let (Some(serial), Some(source)) = (answer.get("serial"), answer.get("source_serial")) {
         lines.push(format!("serial {serial}, and its source has {source}"));
     }
+    if let Some(end) = answer.get("signatures_end") {
+        lines.push(format!(
+            "the first signature ends at {}",
+            super::when(end.as_i64()?)
+        ));
+    }
+    if let Some(renewal) = answer.get("renewal") {
+        lines.push(match renewal.get("due_at") {
+            Some(due) => format!("new signatures are due at {}", super::when(due.as_i64()?)),
+            None => String::from("the server can make no new signatures in this state of the zone"),
+        });
+        if let Some(fault) = text(renewal, "fault") {
+            lines.push(format!(
+                "the last try gave no signatures: {}. The log of the server has the reason",
+                renewal_words(&fault)
+            ));
+        }
+    }
     if let Some(fault) = text(answer, "key_fault") {
         lines.push(format!(
             "the key file gives no key: {}",
@@ -165,6 +183,21 @@ fn stop_words(code: &str) -> &str {
         "other" => {
             "something else than the signing stops the zone (other). `tadoru zone list` has the reason"
         }
+        other => other,
+    }
+}
+
+fn renewal_words(fault: &str) -> &str {
+    match fault {
+        "clock" => "the clock of the host allows none",
+        "no_key" => "the zone has no key file",
+        "key_unreadable" => "its key file does not read",
+        "key_changed" => "its key file is not the one that signed last",
+        "no_room" => "the server has no room for the new version",
+        "disk" => "a read or a write in the state root failed",
+        "not_settled" => "a change of the signing did not end",
+        "busy" => "there were too many changes at once",
+        "file_lost" => "the file of the new version was lost",
         other => other,
     }
 }

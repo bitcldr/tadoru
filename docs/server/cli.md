@@ -1245,6 +1245,10 @@ must have the signed zone first, and old answers must leave each cache. If you a
 early, resolvers that check signatures refuse the zone. This version gives each DS record that
 state.
 
+While the server runs and the zone serves its signed version, the command also prints when the first
+signature ends and when new signatures are due. If the last try gave none, it prints why.
+Right after a change of the zone, these lines can be absent for a moment.
+
 While the server runs, the command asks it over the socket, as `GET /api/zones/{id}/signing`. With
 the server stopped, it takes the lock of the state root and reads the files, so run it as the user
 of the server or as root. It changes no record, no key and no revision that the server did not
@@ -2265,6 +2269,17 @@ another state that it is in too. `tadoru zone list` gives the time of the freeze
 stays zero, because the rest of the server answers. [A zone that answers SERVFAIL, or takes no
 update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update) says what each state
 means.
+
+The line also counts each zone that this server signs and whose signatures need a look, such as `1
+zone late with new signatures`. It counts the names that the server holds back with no zone there,
+and it says where the signing waits for a proof of the time:
+
+```
+ok, revision 12, query log ready, 1 zone late with new signatures, the signing waits for a proof of the time
+```
+
+The `zones`, `withheld_names` and `signing_clock` fields of `--json` give the reason and what to do.
+The exit code stays zero, because the server answers.
 
 The line also counts each listener with a device whose sockets do not hold the device of its name,
 as the server last read them. The server reads them every 10 seconds:

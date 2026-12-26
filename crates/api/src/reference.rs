@@ -1202,6 +1202,8 @@ mod tests {
         ("ZoneExpiryRow", "retry_at", SIGNED),
         ("ExpiryHealth", "checked_at", SIGNED),
         ("ExpiryZoneHealth", "retry_at", SIGNED),
+        ("ZoneSigning", "signatures_end", SIGNED),
+        ("RenewalRow", "due_at", SIGNED),
         ("NodeSecretEntry", "changed_at", MAYBE_SIGNED),
         ("ZoneClockResumed", "resumed_at", UNSIGNED),
         ("Frozen", "since", UNSIGNED),

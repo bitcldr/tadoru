@@ -192,7 +192,9 @@ impl SigningStop {
         }
     }
 
-    pub(super) fn of(reason: &str) -> Self {
+    /// The stop that `reason` of a zone or of a withheld name says.
+    #[must_use]
+    pub fn of(reason: &str) -> Self {
         match reason {
             zone::Zone::WAITS_FOR_SIGNATURE => return Self::WaitsForSignature,
             NOT_SERVED => return Self::NotServed,

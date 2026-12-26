@@ -1,0 +1,217 @@
+//! The signing in the health report: the zones whose signatures need a look, the names that the server
+//! holds back with no zone there, and the clock that the signing waits for.
+//!
+//! The health answers with no credential on the socket. So each reason here is a fixed text for a
+//! word of the report: it names no path, no time and no serial.
+
+use serde::Serialize;
+use tadoru_core::signing_report::judge;
+use tadoru_core::{RenewalFault, SigningReport, SigningTrouble, UnixSeconds, ZoneSigningReport};
+use zone_store::zone_clock::ClockSnapshot;
+
+use crate::routes::{ZoneHealth, ZoneHealthState};
+use crate::zone_signing::SigningStopCode;
+
+/// A name that gives no answer, with no zone of the configuration there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct WithheldName {
+    /// The name, with its final dot.
+    pub name: String,
+    /// Why the server gives no answer for it.
+    pub reason: SigningStopCode,
+}
+
+/// The clock of the signing, where it needs a person.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct SigningClockHealth {
+    pub state: SigningClockState,
+    /// What to do, in the words of this server.
+    pub way_out: String,
+}
+
+/// Why the clock of the signing needs a person. A later server can add a value, so a client accepts
+/// one that it does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum SigningClockState {
+    /// No time client set the clock of the host, and nobody said that it is right.
+    NoTimeWitness,
+}
+
+/// What `report` knows of the version that `zone` serves now. An entry of another version says nothing
+/// of it, for example after a save that signed the zone.
+fn entry_of<'a>(zone: &zone::Zone, report: &'a SigningReport) -> Option<&'a ZoneSigningReport> {
+    let entry = report.zones.get(zone.id().as_str())?;
+    let served = zone.signed().map(|_| zone.served_soa().serial.value());
+    (entry.serial == served).then_some(entry)
+}
+
+/// The entries of each zone of `zones` that this server is to sign and that needs a look at `now`. A
+/// zone can have more than one. A stopped zone has none, because the report names its stop, and it
+/// keeps the serial of a version that it does not serve. `views_every_zone` says whether the reader
+/// can read a count over all zones.
+pub(crate) fn zones_of(
+    zones: &zone::Zones,
+    report: &SigningReport,
+    now: UnixSeconds,
+    views_every_zone: bool,
+) -> Vec<ZoneHealth> {
+    let signed = zones.iter().filter(|zone| {
+        zone.origin() == zone::Origin::Operator
+            && zone.enabled()
+            && zone.overrides().signing().is_some()
+            && zone.explicit_stop().is_none()
+    });
+    let mut listed = Vec::new();
+    for zone in signed {
+        let entry = entry_of(zone, report);
+        let mut push = |state, reason: String| {
+            listed.push(ZoneHealth {
+                zone: zone.id().to_string(),
+                state,
+                reason,
+                witness_stop: None,
+                note: None,
+            });
+        };
+        if let Some(trouble) = judge(entry, report, now) {
+            let fault = entry.and_then(|entry| entry.last_try);
+            let (state, reason) = words_of(trouble, fault);
+            push(state, reason.to_owned());
+        }
+        let Some(entry) = entry else {
+            continue;
+        };
+        if entry.long_expire.is_some() {
+            push(
+                ZoneHealthState::ExpireTooLong,
+                String::from(
+                    "the EXPIRE of its SOA record is too long for its signature_days, so a \
+                     secondary with no contact can serve signatures that ended. Make EXPIRE \
+                     shorter, or signature_days longer",
+                ),
+            );
+        }
+        if let Some((records, most)) = entry.rollover {
+            let counts = match views_every_zone {
+                true => format!(": {records} records, and a server holds {most} at most"),
+                false => String::new(),
+            };
+            push(
+                ZoneHealthState::NoRoomForRollover,
+                format!(
+                    "the server has no room for a change of the key of this zone, because each \
+                     signature is there twice for a time{counts}. Take records out of a zone"
+                ),
+            );
+        }
+    }
+    listed
+}
+
+/// The state of `trouble` with its reason. `fault` is why the last try to renew gave nothing.
+fn words_of(
+    trouble: SigningTrouble,
+    fault: Option<RenewalFault>,
+) -> (ZoneHealthState, &'static str) {
+    match trouble {
+        SigningTrouble::Ended => (
+            ZoneHealthState::ZoneSignaturesEnded,
+            "a signature of the zone ended, so a resolver that validates refuses its answers. The \
+             log of the server says why the zone got no new signatures",
+        ),
+        SigningTrouble::FromTheFuture => (
+            ZoneHealthState::SignaturesFromTheFuture,
+            "a signature of the zone begins later than now, so a resolver that validates refuses it. \
+             Set the clock of the host",
+        ),
+        SigningTrouble::RenewalFailing => (
+            ZoneHealthState::RenewalFailing,
+            match fault {
+                None => {
+                    "the zone is late with its new signatures. The old ones still hold. Read the \
+                     log of the server"
+                }
+                Some(RenewalFault::Clock) => {
+                    "the clock of the host allows no new signature. The old ones still hold. Set \
+                     the clock, or read `clock` and `signing_clock` of this report"
+                }
+                Some(RenewalFault::NoKey) => {
+                    "the zone has no key file, so it gets no new signatures. The old ones still \
+                     hold. Put its key file back"
+                }
+                Some(RenewalFault::KeyUnreadable) => {
+                    "its key file does not read, so it gets no new signatures. The old ones still \
+                     hold. Read the log of the server for the file"
+                }
+                Some(RenewalFault::KeyChanged) => {
+                    "its key file is not the one that signed last, so it gets no new signatures. \
+                     The old ones still hold. Put that key file back"
+                }
+                Some(RenewalFault::NoRoom) => {
+                    "the server has no room for a new signed version of the zone. The old \
+                     signatures still hold. Take records out of a zone"
+                }
+                Some(RenewalFault::Disk) => {
+                    "a read or a write in the state root failed, so the zone gets no new \
+                     signatures. The old ones still hold. Look at the disk and at the log of the \
+                     server"
+                }
+                Some(RenewalFault::NotSettled) => {
+                    "a change of its signing did not end, so it gets no new signatures. The old \
+                     ones still hold. Read the log of the server"
+                }
+                Some(RenewalFault::Busy) => {
+                    "the zone or the server has too many changes at once, so the zone gets no new \
+                     signatures. The old ones still hold. The server tries it again"
+                }
+                Some(RenewalFault::FileLost) => {
+                    "the file of its new version was lost. The old signatures still hold. The \
+                     server tries it again, and the log has more"
+                }
+                Some(RenewalFault::Other) => {
+                    "the zone gets no new signatures, and the log of the server says why. The old \
+                     ones still hold"
+                }
+            },
+        ),
+        SigningTrouble::NotRenewed => (
+            ZoneHealthState::NotRenewed,
+            "nothing makes new signatures for this zone, because the task for it ended or cannot \
+             look at the zones. Restart the server, and read its log",
+        ),
+    }
+}
+
+/// Each name that the server gives no answer for and at which no zone stands.
+pub(crate) fn withheld_of(zones: &zone::Zones) -> Vec<WithheldName> {
+    let withheld = zones.withheld_alone();
+    withheld
+        .map(|(name, reason)| WithheldName {
+            name: name.to_string(),
+            reason: config::SigningStop::of(reason).into(),
+        })
+        .collect()
+}
+
+/// The clock of the signing, where only a person can prove the time and a zone of `zones` is to be
+/// signed.
+pub(crate) fn clock_of(clock: ClockSnapshot, zones: &zone::Zones) -> Option<SigningClockHealth> {
+    let needs_a_person = clock.no_time_witness() && clock.needs_resume();
+    let signs = || {
+        zones
+            .iter()
+            .any(|zone| zone.enabled() && zone.overrides().signing().is_some())
+    };
+    (needs_a_person && signs()).then(|| SigningClockHealth {
+        state: SigningClockState::NoTimeWitness,
+        way_out: String::from(
+            "no time client set the clock of the host, so no wait of the signing ends. Make sure \
+             that the date of the host is right, then run `tadoru zone clock resume`",
+        ),
+    })
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests;

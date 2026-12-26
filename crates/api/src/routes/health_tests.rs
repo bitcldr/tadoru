@@ -1241,7 +1241,13 @@ fn serving_never_says_frozen_and_the_health_entry_does() {
             "frozen",
             "zonemd_off",
             "signatures_end_soon",
-            "signatures_ended"
+            "signatures_ended",
+            "zone_signatures_ended",
+            "signatures_from_the_future",
+            "renewal_failing",
+            "not_renewed",
+            "expire_too_long",
+            "no_room_for_rollover"
         ]
     );
 }

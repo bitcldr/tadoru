@@ -3814,10 +3814,9 @@ async fn run(
         lists_password,
     ));
 
-    // What the expiry sweep last knew of each zone, which its task publishes and the API reads.
-    let expiry_report: Arc<arc_swap::ArcSwap<tadoru_core::ExpiryReport>> = Arc::default();
-    // The zone clock of this run, started once on the active generation, and its tick once a
-    // minute. The expiry sweep reads it.
+    // What the expiry sweep and the renewal of the signatures last knew, for the API to read.
+    let (expiry_report, signing_report) = (Arc::default(), Arc::default());
+    // The zone clock of this run, started once on the active generation. It ticks once a minute.
     let zone_clock = zone_clock::start(
         &manager.roots().state.path,
         &live.snapshot().zones,
@@ -3859,6 +3858,7 @@ async fn run(
         clock: Some(Arc::clone(clock)),
         zone_clock: Some(Arc::clone(&zone_clock.shared)),
         expiry: Some(api::Published::new(Arc::clone(&expiry_report))),
+        signing: Some(api::Published::new(Arc::clone(&signing_report))),
         lifted: Arc::clone(lifted),
         anchors: Some(Arc::clone(anchors)),
         certificates: Some(certificates),
@@ -3908,12 +3908,8 @@ async fn run(
         Arc::clone(&expiry_report),
     ));
     // The signatures of the zones, on the same clock.
-    let resigning = resign::start(
-        Arc::clone(manager),
-        live,
-        Arc::clone(&zone_clock.shared),
-        Arc::default(),
-    );
+    let shared = Arc::clone(&zone_clock.shared);
+    let resigning = resign::start(Arc::clone(manager), live, shared, signing_report);
 
     let snapshot = live.snapshot();
     let listen = snapshot

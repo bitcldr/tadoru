@@ -90,6 +90,7 @@ fn operator_state(dir: &Path, control: DnsClientControl) -> api::ApiState {
         clock: None,
         zone_clock: None,
         expiry: None,
+        signing: None,
         lifted: Arc::default(),
         anchors: None,
         debug_report: None,

@@ -84,9 +84,22 @@ pub struct Health {
     /// than a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded
     /// with `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy
     /// that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and
-    /// `signatures_ended` say. Absent where no zone has a state to name.
+    /// `signatures_ended` say. A zone that this server signs answers as before, with an entry where its
+    /// signatures need a look: `zone_signatures_ended`, `signatures_from_the_future`,
+    /// `renewal_failing`, `not_renewed`, `expire_too_long` or `no_room_for_rollover`. Absent where no
+    /// zone has a state to name.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub zones: Vec<ZoneHealth>,
+    /// Each name that gives SERVFAIL for its signing, with no zone of the configuration there, so no
+    /// list of zones names it. An account that cannot view every zone does not get the list. Absent
+    /// where there is no such name.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub withheld_names: Vec<crate::signing_health::WithheldName>,
+    /// The clock of the signing, where a zone is to be signed and only a person can prove the time of
+    /// the host. Absent in each other case, and for an account that cannot view every zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub signing_clock: Option<crate::signing_health::SigningClockHealth>,
     /// The local root, where the revision holds one that is on and not idle: `not_in_use` says why
     /// the walk has not read its copy for more than 15 minutes, for a fault, and `serial_old` says
     /// that the serial of the copy names a date more than 2 days back. Absent with no local root,
@@ -518,14 +531,16 @@ impl QueryLogHealth {
 
 /// A zone that takes no dynamic update as its journal says, a zone that `zone.toml` turns off, or a
 /// secondary zone whose signed copy nothing checked, or has a set whose last good signature ended or
-/// ends soon. A secondary zone can have two entries, one for each of the two.
+/// ends soon. Or a zone that this server signs, whose signatures need a look. A zone can have more
+/// than one entry.
 #[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct ZoneHealth {
     /// The id of the zone, the name of its directory under `zones/`.
     pub zone: String,
     /// What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it
     /// off, or a freeze. Or `zonemd_off`, for a copy that nothing checked, `signatures_end_soon` or
-    /// `signatures_ended`.
+    /// `signatures_ended`. Or what the signatures of a zone that this server signs need. A later
+    /// server can add a value, so a client accepts one that it does not know.
     pub state: ZoneHealthState,
     /// Why, in plain words. An account that cannot view every zone reads fixed words where the
     /// reason can name another zone.
@@ -607,6 +622,22 @@ pub enum ZoneHealthState {
     /// Its copy, as before: a secondary zone of a signed zone, whose copy has a set whose last good
     /// signature ended. A resolver that validates refuses the answers with that set.
     SignaturesEnded,
+    /// As before: a signature of a zone that this server signs ended. A resolver that validates refuses
+    /// its answers.
+    ZoneSignaturesEnded,
+    /// As before: a signature of a zone that this server signs begins later than now. A resolver that
+    /// validates refuses it.
+    SignaturesFromTheFuture,
+    /// As before: a zone that this server signs has no new signatures an hour after they were due, or
+    /// sooner where less than 3 days are left. The old ones still hold.
+    RenewalFailing,
+    /// As before: nothing makes new signatures for the zone until a restart of the server.
+    NotRenewed,
+    /// As before: the EXPIRE of a zone that this server signs is so long that a secondary with no
+    /// contact can serve signatures that ended.
+    ExpireTooLong,
+    /// As before: the server has no room for a change of the key of the zone.
+    NoRoomForRollover,
 }
 
 /// The `zones` list of the health answer, in the order given. A zone of `secondaries` stopped with
@@ -1259,7 +1290,16 @@ pub(super) async fn health(
         .map(|gate| seconds(gate.report(wall, instant).floor));
     let zones = with_frozen(&snapshot.zones, zones, seconds(wall), floor);
     let zones = with_unchecked(&snapshot.zones, &snapshot.secondaries, zones);
-    let zones = with_ends(&snapshot.zones, &snapshot.secondaries, zones, wall);
+    let mut zones = with_ends(&snapshot.zones, &snapshot.secondaries, zones, wall);
+    let views_every_zone = part.as_ref().is_none_or(|caller| caller.views_every_zone());
+    if let Some(report) = &state.signing {
+        zones.extend(crate::signing_health::zones_of(
+            &snapshot.zones,
+            &report.load(),
+            UnixSeconds::of(wall),
+            views_every_zone,
+        ));
+    }
     let zones = zones
         .into_iter()
         .filter(|entry| sees_zone(&entry.zone))
@@ -1367,6 +1407,13 @@ pub(super) async fn health(
                 },
             }),
         zones,
+        withheld_names: match views_every_zone {
+            true => crate::signing_health::withheld_of(&snapshot.zones),
+            false => Vec::new(),
+        },
+        signing_clock: (state.zone_clock.as_ref())
+            .filter(|_| views_every_zone)
+            .and_then(|clock| crate::signing_health::clock_of(*clock.snapshot(), &snapshot.zones)),
         local_root: crate::zone_local_root::health_of(&state, &snapshot, (wall, instant))
             .filter(|_| views(Section::Zones)),
         expiry: crate::expiry::health_of(

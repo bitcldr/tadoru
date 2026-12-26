@@ -53,6 +53,7 @@ mod secret_decode;
 pub mod setting_rules;
 mod settings_file;
 pub mod setup;
+pub mod signing_health;
 pub mod tcp;
 pub mod telemetry;
 pub mod telemetry_health;
@@ -210,6 +211,10 @@ pub struct ApiState {
     /// `None` where the state is built by hand: a group past its time then reads as
     /// held by the clock.
     pub expiry: Option<Published<tadoru_core::ExpiryReport>>,
+    /// What the task that renews the signatures last knew of each signed zone, for the health report
+    /// and for `GET /api/zones/{id}/signing`. `None` where the state is built by hand, and then both
+    /// say nothing of a renewal.
+    pub signing: Option<Published<tadoru_core::SigningReport>>,
     /// The negative trust anchors that a probe lifted, which the NTA task publishes. Empty where
     /// nothing probes, and then an entry reads as `active` or `waiting` on its clock.
     pub lifted: Arc<arc_swap::ArcSwap<std::collections::HashSet<tadoru_core::NegativeAnchor>>>,
@@ -1514,6 +1519,7 @@ pub(crate) mod testing {
             clock: None,
             zone_clock: None,
             expiry: None,
+            signing: None,
             lifted: Arc::default(),
             anchors: None,
             certificates: None,
@@ -1870,6 +1876,7 @@ pub(crate) mod testing {
             clock: None,
             zone_clock: None,
             expiry: None,
+            signing: None,
             lifted: Arc::default(),
             anchors: None,
             certificates: None,

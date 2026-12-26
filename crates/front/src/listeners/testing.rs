@@ -210,6 +210,7 @@ pub fn api_state() -> (tempfile::TempDir, api::ApiState) {
         clock: None,
         zone_clock: None,
         expiry: None,
+        signing: None,
         lifted: Arc::default(),
         anchors: None,
         certificates: None,

@@ -111,6 +111,21 @@ pub(super) const HEALTH: &[Row] = &[
             row("note", Rule::Out),
         ]),
     ),
+    // The names stay out: no other part of the bundle has them.
+    row(
+        "withheld_names",
+        Rule::Table(&[
+            row("name", Rule::Out),
+            row("reason", Rule::Word("SigningStopCode")),
+        ]),
+    ),
+    row(
+        "signing_clock",
+        Rule::Table(&[
+            row("state", Rule::Word("SigningClockState")),
+            row("way_out", Rule::Out),
+        ]),
+    ),
     row("catalogs", Rule::Table(CATALOGS)),
     row("expiry", Rule::Table(EXPIRY)),
     row(

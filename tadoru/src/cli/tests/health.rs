@@ -111,10 +111,24 @@ fn the_health_line_reads_the_states_the_route_writes() {
             zone(api::routes::ZoneHealthState::ZonemdOff),
             zone(api::routes::ZoneHealthState::SignaturesEndSoon),
             zone(api::routes::ZoneHealthState::SignaturesEnded),
+            zone(api::routes::ZoneHealthState::ZoneSignaturesEnded),
+            zone(api::routes::ZoneHealthState::SignaturesFromTheFuture),
+            zone(api::routes::ZoneHealthState::RenewalFailing),
+            zone(api::routes::ZoneHealthState::NotRenewed),
+            zone(api::routes::ZoneHealthState::ExpireTooLong),
+            zone(api::routes::ZoneHealthState::NoRoomForRollover),
             zone(api::routes::ZoneHealthState::Frozen),
         ],
         local_root: None,
         expiry: None,
+        withheld_names: vec![api::signing_health::WithheldName {
+            name: String::from("gone.test."),
+            reason: api::zone_signing::SigningStopCode::SigningLost,
+        }],
+        signing_clock: Some(api::signing_health::SigningClockHealth {
+            state: api::signing_health::SigningClockState::NoTimeWitness,
+            way_out: String::from("w"),
+        }),
         catalogs: Vec::new(),
         exposure: Vec::new(),
         guessed_accounts: Vec::new(),
@@ -125,8 +139,11 @@ fn the_health_line_reads_the_states_the_route_writes() {
         "ok, revision 12, query log ready, 1 zone turned off, 1 zone stopped, 1 zone serving \
          files and taking no update, 1 zone unsettled and taking no update, 1 zone with a \
          signed copy that nothing checked, 1 zone with a signed copy whose signatures end \
-         soon, 1 zone with a signed copy whose signatures ended, 1 zone frozen, 1 for more than \
-         a day"
+         soon, 1 zone with a signed copy whose signatures ended, 1 zone whose own signatures \
+         ended, 1 zone with signatures that begin later, 1 zone late with new signatures, 1 zone \
+         with no new signatures before a restart, 1 zone with an EXPIRE too long for the \
+         signatures, 1 zone with no room for a change of the key, 1 zone frozen, 1 for more than \
+         a day, 1 name held back with no zone there, the signing waits for a proof of the time"
     );
 }
 
@@ -159,6 +176,8 @@ fn the_health_line_says_the_state_of_the_query_log() {
             zones: Vec::new(),
             local_root: None,
             expiry: None,
+            withheld_names: Vec::new(),
+            signing_clock: None,
             catalogs: Vec::new(),
             query_log: state,
             telemetry: None,

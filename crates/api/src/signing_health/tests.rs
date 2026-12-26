@@ -1,0 +1,399 @@
+use std::sync::Arc;
+
+use axum::http::{Method, StatusCode};
+use dns_proto::{Algorithm, Class, Dnskey, DnskeyFlags, Name, RData, Record, Serial, Ttl};
+use serde_json::Value;
+use tadoru_core::rights::{Level, Section};
+use tadoru_core::{Clock, Role, SigningTask};
+use zone_store::zone_clock::HoldEnd;
+
+use super::*;
+use crate::ApiState;
+use crate::guard::zone_tests::{limited_with, send};
+use crate::zone_clock_resume::tests::clock_with_no_witness;
+use crate::zones::tests::four_zones_state;
+
+const NOW: i64 = 1_790_000_000;
+const HOUR: i64 = 3_600;
+const DAY: i64 = 24 * HOUR;
+/// The served serial of each signed zone.
+const SERVED: u32 = 2_026_122_601;
+
+const FAULTS: [RenewalFault; 10] = [
+    RenewalFault::Clock,
+    RenewalFault::NoKey,
+    RenewalFault::KeyUnreadable,
+    RenewalFault::KeyChanged,
+    RenewalFault::NoRoom,
+    RenewalFault::Disk,
+    RenewalFault::NotSettled,
+    RenewalFault::Busy,
+    RenewalFault::FileLost,
+    RenewalFault::Other,
+];
+
+fn at(seconds: i64) -> UnixSeconds {
+    UnixSeconds::new(seconds)
+}
+
+/// The same zone with a `[signing]` table and no signed version.
+fn asked(zone: zone::Zone) -> zone::Zone {
+    let policy = zone::SigningPolicy::new(
+        zone::PolicyAlgorithm::EcdsaP256Sha256,
+        zone::signed_file::Denial::Nsec,
+        30,
+        false,
+    );
+    let overrides = zone.overrides().clone().with_signing(Some(policy));
+    zone.with_overrides(overrides)
+}
+
+/// The same zone, signed, at the served serial `serial`.
+fn signed(zone: zone::Zone, serial: u32) -> zone::Zone {
+    let zone = asked(zone);
+    let apex = zone.apex().clone();
+    let record = |ttl, rdata| Record::new(apex.clone(), Class::IN, Ttl::new(ttl).unwrap(), rdata);
+    let mut soa = zone.soa().clone();
+    soa.serial = Serial::new(serial);
+    let key = Dnskey::new(
+        DnskeyFlags::new(257),
+        Dnskey::PROTOCOL,
+        Algorithm::ECDSAP256SHA256,
+        vec![1; 64],
+    );
+    let mut overlay = vec![record(3_600, RData::Dnskey(key))];
+    overlay.extend(zone::fixtures::signed_chain(&zone, 1, 2));
+    zone.with_signed(record(300, RData::Soa(soa)), overlay)
+        .unwrap()
+}
+
+fn plain(id: &str, apex: &str) -> zone::Zone {
+    let text = "$TTL 300\n@ IN SOA ns admin 1 3600 600 604800 300\n@ IN NS ns\nns IN A 192.0.2.1\n";
+    let id = zone::ZoneId::new(id).unwrap();
+    zone::Zone::read(id, Name::from_text(apex).unwrap(), text).unwrap()
+}
+
+fn set(zones: Vec<zone::Zone>) -> zone::Zones {
+    zone::Zones::new(zones, zone::Served::Upstream).unwrap()
+}
+
+/// What the task knew of a version at [`SERVED`] with 10 days left and nothing wrong.
+fn healthy() -> ZoneSigningReport {
+    ZoneSigningReport {
+        serial: Some(SERVED),
+        first_end: Some(at(NOW + 10 * DAY)),
+        newest_inception: Some(at(NOW - 20 * DAY)),
+        due_at: Some(at(NOW + DAY)),
+        ..ZoneSigningReport::default()
+    }
+}
+
+/// A zone that is late for 2 hours, whose last try ended with `fault`.
+fn late(fault: Option<RenewalFault>) -> ZoneSigningReport {
+    ZoneSigningReport {
+        due_at: Some(at(NOW - 2 * HOUR)),
+        overdue_since: Some(at(NOW - 2 * HOUR)),
+        last_try: fault,
+        ..healthy()
+    }
+}
+
+fn report(task: SigningTask, zones: &[(&str, ZoneSigningReport)]) -> SigningReport {
+    let zones = zones
+        .iter()
+        .map(|(id, zone)| ((*id).to_owned(), zone.clone()));
+    SigningReport {
+        task,
+        is_blind: false,
+        zones: zones.collect(),
+    }
+}
+
+/// The states of the entries of `zones` under `report`, each with its zone.
+fn listed(zones: Vec<zone::Zone>, report: &SigningReport) -> Vec<(String, ZoneHealthState)> {
+    let entries = zones_of(&set(zones), report, at(NOW), true);
+    entries
+        .into_iter()
+        .map(|entry| (entry.zone, entry.state))
+        .collect()
+}
+
+/// The states of one signed zone of which the running task knew `entry`.
+fn states(entry: ZoneSigningReport) -> Vec<ZoneHealthState> {
+    let zones = vec![signed(plain("a", "a.test"), SERVED)];
+    let listed = listed(zones, &report(SigningTask::Running, &[("a", entry)]));
+    listed.into_iter().map(|(_, state)| state).collect()
+}
+
+/// Each state comes from its own fact, and the two notes stand beside a state. Breaks: two states change
+/// places; a note is dropped, or it hides the state.
+#[test]
+fn each_fact_gives_its_state() {
+    assert_eq!(states(healthy()), []);
+    let ended = ZoneSigningReport {
+        first_end: Some(at(NOW)),
+        ..healthy()
+    };
+    assert_eq!(states(ended), [ZoneHealthState::ZoneSignaturesEnded]);
+    let future = ZoneSigningReport {
+        newest_inception: Some(at(NOW + 1)),
+        ..healthy()
+    };
+    assert_eq!(states(future), [ZoneHealthState::SignaturesFromTheFuture]);
+    let notes = ZoneSigningReport {
+        long_expire: Some((604_800, 561_600)),
+        rollover: Some((120, 100)),
+        ..late(None)
+    };
+    assert_eq!(
+        states(notes),
+        [
+            ZoneHealthState::RenewalFailing,
+            ZoneHealthState::ExpireTooLong,
+            ZoneHealthState::NoRoomForRollover,
+        ]
+    );
+}
+
+/// A stopped zone keeps the serial of its last version, and the task knows no version of it. After the
+/// task failed it still has its stop alone, held or not. Break: the filter of the stop is gone.
+#[test]
+fn a_stopped_zone_has_no_entry_after_the_task_failed() {
+    let stopped = signed(plain("a", "a.test"), SERVED).with_stopped(Arc::from("signing-held: why"));
+    assert_eq!(stopped.served_soa().serial, Serial::new(SERVED));
+    let known = ZoneSigningReport::default();
+    for zones in [&[][..], &[("a", known)][..]] {
+        let failed = report(SigningTask::Failed, zones);
+        assert_eq!(listed(vec![stopped.clone()], &failed), []);
+        let blind = SigningReport {
+            is_blind: true,
+            ..report(SigningTask::Running, zones)
+        };
+        assert_eq!(listed(vec![stopped.clone()], &blind), []);
+    }
+}
+
+/// A zone that waits for its first signature waits for ever once the task failed, and has its stop alone
+/// while the task runs. Break: such a zone is passed over as a stopped one.
+#[test]
+fn a_waiting_zone_says_that_the_task_failed() {
+    let waits = || vec![asked(plain("a", "a.test"))];
+    let known = ZoneSigningReport {
+        due_at: Some(at(NOW)),
+        ..ZoneSigningReport::default()
+    };
+    let of = |task| report(task, &[("a", known.clone())]);
+    assert_eq!(listed(waits(), &of(SigningTask::Running)), []);
+    assert_eq!(
+        listed(waits(), &of(SigningTask::Failed)),
+        [(String::from("a"), ZoneHealthState::NotRenewed)]
+    );
+}
+
+/// The task ended, and then a save signed the zone. What the task knew was of the old version, so the
+/// new one is not judged by it, nor by its notes. Break: the serial is not compared.
+#[test]
+fn an_entry_of_another_version_does_not_judge_the_zone() {
+    let old = ZoneSigningReport {
+        serial: Some(SERVED - 1),
+        first_end: Some(at(NOW - 1)),
+        long_expire: Some((604_800, 561_600)),
+        rollover: Some((120, 100)),
+        ..healthy()
+    };
+    let zones = || vec![signed(plain("a", "a.test"), SERVED)];
+    let not_renewed = [(String::from("a"), ZoneHealthState::NotRenewed)];
+    let of = |task| report(task, &[("a", old.clone())]);
+    assert_eq!(listed(zones(), &of(SigningTask::Failed)), not_renewed);
+    assert_eq!(listed(zones(), &of(SigningTask::Running)), []);
+    // Each look panics from the start, so the task knows nothing.
+    let blind = SigningReport {
+        is_blind: true,
+        ..report(SigningTask::Running, &[])
+    };
+    assert_eq!(listed(zones(), &blind), not_renewed);
+    assert_eq!(listed(zones(), &SigningReport::default()), []);
+}
+
+/// A zone that is off, one with no `[signing]` table and an entry with no zone give nothing. Break: any
+/// of the filters is gone.
+#[test]
+fn only_a_zone_to_sign_is_named() {
+    let failed = report(SigningTask::Failed, &[("gone", late(None))]);
+    let zones = vec![
+        plain("plain", "plain.test"),
+        signed(plain("off", "off.test"), SERVED).with_enabled(false),
+        signed(plain("a", "a.test"), SERVED),
+    ];
+    assert_eq!(
+        listed(zones, &failed),
+        [(String::from("a"), ZoneHealthState::NotRenewed)]
+    );
+}
+
+/// The state of the API with `static-zone` signed and `dynamic-zone` signed too, with `known` of each
+/// in the report, and with a name held back that has no zone.
+fn served(known: ZoneSigningReport) -> (tempfile::TempDir, ApiState) {
+    let (dir, mut state, _manager) = four_zones_state(Role::Operator);
+    let mut zones = zone::Zones::clone(&state.live.snapshot().zones);
+    for id in ["static-zone", "dynamic-zone"] {
+        let held = zones.iter().find(|zone| zone.id().as_str() == id).unwrap();
+        let zone = signed(zone::Zone::clone(held), SERVED);
+        zones = zones.with_zone(zone).unwrap();
+    }
+    let gone = Name::from_text("gone.test").unwrap();
+    let why = Arc::from("signing-lost: secrets/dnssec/gone/keys.toml");
+    let zones = zones.with_withheld(&[(gone, why)]);
+    state.live.publish_zones(Arc::new(zones), |_| {});
+    let report = report(
+        SigningTask::Running,
+        &[("static-zone", known.clone()), ("dynamic-zone", known)],
+    );
+    state.signing = Some(crate::Published::new(Arc::new(
+        arc_swap::ArcSwap::from_pointee(report),
+    )));
+    (dir, state)
+}
+
+/// `entry` with its times around the clock of the host, which the route judges by.
+fn from_now(entry: ZoneSigningReport) -> ZoneSigningReport {
+    let moved = UnixSeconds::of(std::time::SystemTime::now()).value() - NOW;
+    let shift = |time: Option<UnixSeconds>| time.map(|time| at(time.value() + moved));
+    ZoneSigningReport {
+        first_end: shift(entry.first_end),
+        newest_inception: shift(entry.newest_inception),
+        due_at: shift(entry.due_at),
+        overdue_since: shift(entry.overdue_since),
+        ..entry
+    }
+}
+
+/// The health on the socket with no credential.
+async fn open_health(state: ApiState) -> Value {
+    let router = crate::testing::router(state, crate::Door::Socket);
+    let request = axum::http::Request::builder()
+        .uri("/api/health")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    let (status, _, body) = crate::zones::tests::call(&router, request).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    serde_json::from_str(&body).unwrap()
+}
+
+fn entries_of<'a>(health: &'a Value, id: &str) -> Vec<&'a Value> {
+    let zones = health["zones"].as_array().unwrap();
+    zones.iter().filter(|zone| zone["zone"] == id).collect()
+}
+
+/// With no credential, each fault has words of its own, with no path, no time and no serial. The name
+/// that is held back has the code of its reason, without the path. Breaks: two faults share words; the
+/// reason of the withheld name goes out as it is.
+#[tokio::test]
+async fn an_open_answer_names_no_path_and_no_time() {
+    let mut seen = std::collections::BTreeSet::new();
+    for fault in FAULTS.into_iter().map(Some).chain([None]) {
+        let (_dir, state) = served(from_now(late(fault)));
+        let health = open_health(state).await;
+        let entries = entries_of(&health, "static-zone");
+        let [entry] = entries[..] else {
+            panic!("{entries:?}");
+        };
+        assert_eq!(entry["state"], "renewal_failing");
+        let reason = entry["reason"].as_str().unwrap();
+        assert!(
+            !reason.contains(|octet: char| octet.is_ascii_digit()),
+            "{reason}"
+        );
+        assert!(!reason.contains(['/', '\\']), "{reason}");
+        assert!(seen.insert(reason.to_owned()), "{reason}");
+        assert_eq!(
+            health["withheld_names"],
+            serde_json::json!([{"name": "gone.test.", "reason": "signing_lost"}])
+        );
+        assert!(!health.to_string().contains("secrets/"), "{health}");
+    }
+}
+
+/// An account with one zone reads the entries of that zone, with no count over all zones, no name that
+/// is held back and no clock. One that views every zone reads all four. Breaks: each of the filters.
+#[tokio::test]
+async fn an_account_of_one_zone_reads_that_zone_alone() {
+    let known = ZoneSigningReport {
+        rollover: Some((123_456, 99_999)),
+        ..from_now(late(None))
+    };
+    let (_dir, mut state) = served(known);
+    let (clock_dir, clock) = clock_with_no_witness(NOW as u64);
+    state.zone_clock = Some(clock);
+    let apex = Name::from_text("static.test").unwrap();
+    let rights = state::Grants::new([(Section::Node, Level::View)], [(apex, Level::View)]);
+    let (one, _) = limited_with(&state, &rights.unwrap());
+    let router = crate::testing::router(state.clone(), crate::Door::Api);
+    let (status, _, body) = send(&router, &one, (&Method::GET, "/api/health"), &[], "").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let part: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(entries_of(&part, "static-zone").len(), 2, "{part}");
+    assert_eq!(entries_of(&part, "dynamic-zone").len(), 0, "{part}");
+    assert!(
+        !body.contains("123456") && !body.contains("99999"),
+        "{body}"
+    );
+    assert_eq!(part.get("withheld_names"), None, "{part}");
+    assert_eq!(part.get("signing_clock"), None, "{part}");
+    assert!(!body.contains("gone.test"), "{body}");
+
+    let whole = open_health(state).await;
+    assert_eq!(entries_of(&whole, "dynamic-zone").len(), 2, "{whole}");
+    let room = entries_of(&whole, "static-zone")[1]["reason"]
+        .as_str()
+        .unwrap();
+    assert!(room.contains("123456") && room.contains("99999"), "{room}");
+    assert_eq!(whole["signing_clock"]["state"], "no-time-witness");
+    drop(clock_dir);
+}
+
+/// The clock is named until a resume, and with no resume after it. Break: the gate alone decides.
+#[test]
+fn a_resume_ends_the_word_of_the_clock() {
+    let zones = set(vec![signed(plain("a", "a.test"), SERVED)]);
+    let (_dir, clock) = clock_with_no_witness(NOW as u64);
+    let shown = clock_of(*clock.snapshot(), &zones).unwrap();
+    assert_eq!(shown.state, SigningClockState::NoTimeWitness);
+    assert!(shown.way_out.contains("`tadoru zone clock resume`"));
+    clock.resume().unwrap();
+    assert!(clock.snapshot().no_time_witness());
+    assert_eq!(clock_of(*clock.snapshot(), &zones), None);
+}
+
+/// A hold that ends by a resume, with a time client, is not this state, and a server with no zone to
+/// sign has none. Breaks: the hold alone decides; the zones are not asked.
+#[test]
+fn the_clock_is_named_for_a_zone_to_sign_alone() {
+    let gate = |gate, held| ClockSnapshot {
+        gate: Some(gate),
+        held,
+        ..ClockSnapshot::default()
+    };
+    let assumed = gate(Clock::Assumed, None);
+    let signs = set(vec![signed(plain("a", "a.test"), SERVED)]);
+    assert!(clock_of(assumed, &signs).is_some());
+    let held = gate(Clock::Synchronized, Some(HoldEnd::Resume));
+    assert_eq!(clock_of(held, &signs), None);
+    for zones in [
+        set(vec![plain("a", "a.test")]),
+        set(vec![
+            signed(plain("a", "a.test"), SERVED).with_enabled(false),
+        ]),
+    ] {
+        assert_eq!(clock_of(assumed, &zones), None);
+    }
+}
+
+/// A state with no report says nothing of a renewal.
+#[tokio::test]
+async fn no_report_gives_no_entry() {
+    let (_dir, mut state) = served(from_now(late(None)));
+    state.signing = None;
+    let health = open_health(state).await;
+    assert_eq!(entries_of(&health, "static-zone").len(), 0, "{health}");
+}

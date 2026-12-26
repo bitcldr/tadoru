@@ -102,6 +102,7 @@ fn admin_state(dir: &Path, control: TsigControl) -> (api::ApiState, String) {
         clock: None,
         zone_clock: None,
         expiry: None,
+        signing: None,
         lifted: Arc::default(),
         anchors: None,
         debug_report: None,

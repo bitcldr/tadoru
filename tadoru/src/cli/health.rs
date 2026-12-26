@@ -300,6 +300,12 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
                 zones_of(ended)
             )),
         }
+        for (state, words) in SIGNING_STATES {
+            match count(state) {
+                0 => {}
+                found => said.push_str(&format!(", {} {words}", zones_of(found))),
+            }
+        }
         // A frozen zone answers as before, and one frozen for more than a day carries a note,
         // because a freeze that was forgotten refuses every update of a DHCP server. A zone in
         // another state that is frozen too carries the note in that entry, so it counts here too.
@@ -323,6 +329,18 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
             )),
         }
     }
+    match health
+        .get("withheld_names")
+        .and_then(serde_json::Value::as_array)
+        .map_or(0, Vec::len)
+    {
+        0 => {}
+        1 => said.push_str(", 1 name held back with no zone there"),
+        more => said.push_str(&format!(", {more} names held back with no zone there")),
+    }
+    if health.get("signing_clock").is_some() {
+        said.push_str(", the signing waits for a proof of the time");
+    }
     said.push_str(&device_part(health));
     if let Some(expiry) = health.get("expiry") {
         said.push_str(&expiry_part(expiry));
@@ -336,6 +354,25 @@ fn health_line(revision: u64, health: &serde_json::Value) -> String {
     }
     said
 }
+
+/// The states of a zone that this server signs, with the words of the line after the count.
+const SIGNING_STATES: [(&str, &str); 6] = [
+    ("zone_signatures_ended", "whose own signatures ended"),
+    (
+        "signatures_from_the_future",
+        "with signatures that begin later",
+    ),
+    ("renewal_failing", "late with new signatures"),
+    ("not_renewed", "with no new signatures before a restart"),
+    (
+        "expire_too_long",
+        "with an EXPIRE too long for the signatures",
+    ),
+    (
+        "no_room_for_rollover",
+        "with no room for a change of the key",
+    ),
+];
 
 /// The states of `listener_devices` that the line knows. A later server can send another, which
 /// the line counts apart. A test holds the list to the enum of the API.

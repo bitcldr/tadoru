@@ -35,6 +35,7 @@ impl Rig {
             clock: Some(Arc::clone(&self.gate)),
             zone_clock: None,
             expiry: None,
+            signing: None,
             lifted: Arc::default(),
             anchors: None,
             debug_report: None,

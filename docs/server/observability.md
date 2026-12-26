@@ -1119,7 +1119,10 @@ A zone is in one state at a time:
 
 The task sets these gauges at each look. It looks at least once an hour, after each try, and after
 each change of a zone. No label names a zone. The log names it, with the reason:
-`a zone has no new signatures yet, and a later try follows`.
+`a zone has no new signatures yet, and a later try follows`. The health report names it too:
+[A zone that answers SERVFAIL, or takes no
+update](troubleshooting.md#a-zone-that-answers-servfail-or-takes-no-update) gives each state and
+what to do.
 
 Alert on these conditions:
 

@@ -3355,8 +3355,12 @@ curl -s --unix-socket $S -H "$A" \
     }
   ],
   "name": "example.org.",
+  "renewal": {
+    "due_at": 1768345200
+  },
   "retired_keys": 0,
   "serial": 2026122501,
+  "signatures_end": 1769644800,
   "source_serial": 2026122500,
   "state": "signed",
   "warnings": [],
@@ -7887,11 +7891,13 @@ Whether the server is answering, and what it is answering with.
 | `query_log` | [`QueryLogHealth`](#schema-queryloghealth) | yes | The state of the query log: `opening` while the log opens, `ready` once its flow runs, and `off` when it did not open or this build has no query log. The server answers DNS in all three. A log that is `ready` can still drop questions or refuse reads: `telemetry` says why, as in `writes_stopped`, `full`, `rollups_waits` and `redaction_stopped`. |
 | `revision` | integer | yes | The generation the query path is using. |
 | `secrets` | array of [`SecretHealth`](#schema-secrethealth) | no | Each secret of the node that is unreadable, not absent, with the word of why. No setting reads a secret of the node yet. Fix the owner or the mode of the file, or remove it. Absent where every secret is set or not set, and on the answer that needs no credential. |
+| `signing_clock` | [`SigningClockHealth`](#schema-signingclockhealth) | no | The clock of the signing, where a zone is to be signed and only a person can prove the time of the host. Absent in each other case, and for an account that cannot view every zone. |
 | `telemetry` | [`TelemetryHealth`](#schema-telemetryhealth) | no | Where the query log is asked to run and where it runs, why it is off, full or beside an old copy, and the health of its flow: retention, damage, set asides, uncounted hours, how far its writes are behind, and each wait or stop of its writes, its counts and its redactions. Absent on the answer that needs no credential, and where this build has no query log. |
 | `transfer_identity` | [`TransferIdentityHealth`](#schema-transferidentityhealth) | no | The client identity of zone transfers, while the identity in force does not read: its key does not match its certificate, its chain holds more than one certificate, or `current` of `pki/transfer-client/` under the state root does not name a generation that reads. While it does not, each try of a zone that shows a client certificate fails with `tls-no-identity`. The node never makes a new identity by itself, because a new one has a new pin that no primary knows. A repair by hand that puts back `current` and its generation keeps the pin and takes effect at the next start, and `POST /api/node/transfer-identity` with `{"replace": true, "pin": null}` makes a new identity with a new pin, and only while none that reads is in force. `unopened` where the store did not open, such as one that a backup held or one of a wrong mode, while a zone that is on shows the identity: the server opens it again by itself, every 60 seconds at most, and each try of such a zone fails with `tls-no-identity` until it opens. Absent where the node has no identity, where it reads, where no call opened the store yet, where a change of the store is not settled yet, where a failed open meets no zone that is on and shows the identity, and on the answer that needs no credential. |
 | `tsig_keys` | [`TsigKeysHealth`](#schema-tsigkeyshealth) | no | Why the key file of TSIG, `secrets/tsig/keys.toml` under the state root, does not read. While it does not, the server holds no TSIG key at all, and a change of the keys is refused until a read of the file passes again. Fix the owner, the mode or the text of the file, or remove it. A fix by hand takes effect at the next start, or at the next change of the keys, which reads the file again first. `unsettled` clears the same way: the next start or the next change of the keys reads the disk again. Absent where the file reads or is absent, and on the answer that needs no credential. |
 | `upstreams` | integer | no | How many upstreams are configured. Absent for an account that cannot view `resolver`. |
-| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded with `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and `signatures_ended` say. Absent where no zone has a state to name. |
+| `withheld_names` | array of [`WithheldName`](#schema-withheldname) | no | Each name that gives SERVFAIL for its signing, with no zone of the configuration there, so no list of zones names it. An account that cannot view every zone does not get the list. Absent where there is no such name. |
+| `zones` | array of [`ZoneHealth`](#schema-zonehealth) | no | Each zone that takes no dynamic update as its journal says, with the reason, and each zone turned off. A zone turned off answers no name, a stopped zone answers SERVFAIL for every name in it, a zone at its files answers from its files, and the answers of an unsettled zone can hold an update that did not finish. A secondary zone with no copy yet, or whose copy expired, answers SERVFAIL for every name in it, as `unloaded` and `expired` say. A frozen zone answers as before until its thaw, and carries a note where it has been frozen for more than a day. None of them takes a dynamic update. A secondary zone whose signed copy loaded with `zonemd` `off` answers from it, as `zonemd_off` says. So does one with a signed copy that has a set whose last good signature ends soon or ended, as `signatures_end_soon` and `signatures_ended` say. A zone that this server signs answers as before, with an entry where its signatures need a look: `zone_signatures_ended`, `signatures_from_the_future`, `renewal_failing`, `not_renewed`, `expire_too_long` or `no_room_for_rollover`. Absent where no zone has a state to name. |
 
 <a id="schema-heldcounts"></a>
 
@@ -9580,6 +9586,26 @@ What a release did: the sync that applied the plan.
 | --- | --- | --- | --- |
 | `last_sync` | [`LastSyncRow`](#schema-lastsyncrow) | yes | The sync of the plan that waited, as `catalog.last_sync` of the read gives it. |
 
+<a id="schema-renewalfaultcode"></a>
+
+### RenewalFaultCode
+
+Why a try to renew the signatures of a zone gave nothing. The log has the reason in full. A later
+server can add a value, so a client accepts one that it does not know.
+
+One of `clock`, `no_key`, `key_unreadable`, `key_changed`, `no_room`, `disk`, `not_settled`, `busy`, `file_lost`, `other`.
+
+<a id="schema-renewalrow"></a>
+
+### RenewalRow
+
+The next new signatures of a zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `due_at` | integer | no | When the zone is due for new signatures, in seconds since 1970. Absent where the server can make none in the state of the zone. |
+| `fault` | [`RenewalFaultCode`](#schema-renewalfaultcode) | no | Why the last try gave no signatures. Absent where it gave some, and where no try ran since the state of the zone changed. |
+
 <a id="schema-replaceitem"></a>
 
 ### ReplaceItem
@@ -10213,6 +10239,26 @@ route.
 | --- | --- | --- | --- |
 | `needed` | boolean | yes | True while no account with the role `admin` can log in. That is when a start writes a setup token. |
 | `token_usable` | boolean | no | Whether a start would keep the setup token in the state root. There while `needed` is true. False means that the next start writes a new token: the file is missing, does not read, or no longer matches its row, its row expired, or, on Unix, its mode is wider than 0600. Until that start, a token copied before can still redeem. |
+
+<a id="schema-signingclockhealth"></a>
+
+### SigningClockHealth
+
+The clock of the signing, where it needs a person.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `state` | [`SigningClockState`](#schema-signingclockstate) | yes |  |
+| `way_out` | string | yes | What to do, in the words of this server. |
+
+<a id="schema-signingclockstate"></a>
+
+### SigningClockState
+
+Why the clock of the signing needs a person. A later server can add a value, so a client accepts
+one that it does not know.
+
+One of `no-time-witness`.
 
 <a id="schema-signingholdrow"></a>
 
@@ -11130,6 +11176,17 @@ the node, and one for the entry that counts the warnings past the cap.
 
 One of `transfer_whole_family`, `transfer_wide_network`, `transfer_past_query_from`, `transfer_past_descendants`, `transfer_aname`, `transfer_oversized`, `transfer_unheld_key`, `transfer_unheld_notify_key`, `transfer_unheld_primary_key`, `catalog_refuses`, `catalog_aname`, `catalog_unread`, `catalog_renamed`, `catalog_unsigned`, `catalog_members_unsigned`, `notify_refused`, `notify_aname`, `notify_no_source`, `notify_wide`, `forward_held_key`, `transfer_mixed_channels`, `transfer_unproven_client`, `transfer_plain_copy`, `transfer_no_encrypted_listener`, `below_signed`, `zone_reach_default`, `zone_reach_uncovered`, `exposure_private_range`, `exposure_open_recursion`, `exposure_open_bypass`, `more`.
 
+<a id="schema-withheldname"></a>
+
+### WithheldName
+
+A name that gives no answer, with no zone of the configuration there.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | yes | The name, with its final dot. |
+| `reason` | [`SigningStopCode`](#schema-signingstopcode) | yes | Why the server gives no answer for it. |
+
 <a id="schema-witnessstopcode"></a>
 
 ### WitnessStopCode
@@ -11228,13 +11285,14 @@ What blocks the expiry sweep of one zone. Present for a primary zone with `recor
 
 A zone that takes no dynamic update as its journal says, a zone that `zone.toml` turns off, or a
 secondary zone whose signed copy nothing checked, or has a set whose last good signature ended or
-ends soon. A secondary zone can have two entries, one for each of the two.
+ends soon. Or a zone that this server signs, whose signatures need a look. A zone can have more
+than one entry.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `note` | string | no | What to look at, for a zone frozen for more than a day: a freeze that was forgotten refuses every dynamic update of the zone, such as those of a DHCP server, with no other sign. A zone in another state that is frozen too carries it in that entry. The time of the freeze is on `GET /api/zones`, which needs a credential, as `frozen_since`. |
 | `reason` | string | yes | Why, in plain words. An account that cannot view every zone reads fixed words where the reason can name another zone. |
-| `state` | [`ZoneHealthState`](#schema-zonehealthstate) | yes | What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it off, or a freeze. Or `zonemd_off`, for a copy that nothing checked, `signatures_end_soon` or `signatures_ended`. |
+| `state` | [`ZoneHealthState`](#schema-zonehealthstate) | yes | What the zone answers, and why it takes no update: its journal, `zone.toml` that turns it off, or a freeze. Or `zonemd_off`, for a copy that nothing checked, `signatures_end_soon` or `signatures_ended`. Or what the signatures of a zone that this server signs need. A later server can add a value, so a client accepts one that it does not know. |
 | `witness_stop` | [`WitnessStopCode`](#schema-witnessstopcode) | no | The cause of the stop, where the serial witness stops the zone: a code that a client reads in place of the words of `reason`. Absent for every other state and for every other stop. |
 | `zone` | string | yes | The id of the zone, the name of its directory under `zones/`. |
 
@@ -11246,7 +11304,7 @@ What a zone of the health report answers, and why it takes no update: the states
 `serving` of a zone row gives, and a freeze. It is a type of its own, because `serving` never
 says `frozen`: a zone row says that in its `state`.
 
-One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`, `frozen`, `zonemd_off`, `signatures_end_soon`, `signatures_ended`.
+One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`, `frozen`, `zonemd_off`, `signatures_end_soon`, `signatures_ended`, `zone_signatures_ended`, `signatures_from_the_future`, `renewal_failing`, `not_renewed`, `expire_too_long`, `no_room_for_rollover`.
 
 <a id="schema-zonekeyrow"></a>
 
@@ -11338,8 +11396,10 @@ The signing of one zone.
 | `key_fault` | [`KeyFaultCode`](#schema-keyfaultcode) | no | Why the key file gave no key. Absent where the file read, and where none is there. |
 | `keys` | array of [`ZoneKeyRow`](#schema-zonekeyrow) | yes | The public part of each key, in the order of the key file. |
 | `name` | string | yes | The apex of the zone, with its final dot. |
+| `renewal` | [`RenewalRow`](#schema-renewalrow) | no | The next new signatures. Absent where `signatures_end` is. |
 | `retired_keys` | integer | no | How many old key files stay on the disk of the server. Absent where the list of them failed. |
 | `serial` | integer | no | The serial that the server serves. Absent where no signed version serves. |
+| `signatures_end` | integer | no | When the first signature of the zone ends, in seconds since 1970. Absent where no signed version serves, where the server is stopped, and for a moment after a change of the zone. |
 | `source_serial` | integer | no | The serial of the records before they were signed. Absent where `serial` is. |
 | `state` | [`SigningState`](#schema-signingstate) | yes |  |
 | `stop` | [`SigningStopCode`](#schema-signingstopcode) | no | Why the zone gives no signed answer. Present with `waits` and `stopped` alone. |

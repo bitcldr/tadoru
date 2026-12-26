@@ -278,3 +278,59 @@ fn each_code_has_its_word() {
                            {"code": "expire_too_long", "expire": 9, "at_most": 8}])
     );
 }
+
+/// The end of the signatures and the next renewal come from what the task knew of the served version
+/// alone. A zone that serves nothing has neither. Breaks: the serial is not compared; the fault of a
+/// renewal has the word of another one.
+#[test]
+fn the_renewal_is_the_one_of_the_served_version() {
+    use tadoru_core::ZoneSigningReport;
+    let id = zone::ZoneId::new("a-test").unwrap();
+    let answer = |serials: Option<u32>, known: Option<u32>, fault| {
+        let mut shown = bare("a.test", ShownState::Signed);
+        shown.serials = serials.map(|serial| (Serial::new(serial), Serial::new(1)));
+        let entry = ZoneSigningReport {
+            serial: known,
+            first_end: Some(UnixSeconds::new(500)),
+            due_at: Some(UnixSeconds::new(400)),
+            last_try: fault,
+            ..ZoneSigningReport::default()
+        };
+        let report = SigningReport {
+            zones: [(String::from("a-test"), entry)].into(),
+            ..SigningReport::default()
+        };
+        serde_json::to_value(ZoneSigning::of(&id, &shown).with_renewal(&report)).unwrap()
+    };
+    let fits = answer(Some(9), Some(9), None);
+    assert_eq!(fits["signatures_end"], 500);
+    assert_eq!(fits["renewal"], serde_json::json!({"due_at": 400}));
+    for (serials, known) in [
+        (Some(9), Some(8)),
+        (Some(9), None),
+        (None, None),
+        (None, Some(9)),
+    ] {
+        let other = answer(serials, known, Some(RenewalFault::Disk));
+        assert_eq!(other.get("signatures_end"), None, "{other}");
+        assert_eq!(other.get("renewal"), None, "{other}");
+    }
+    for fault in [
+        RenewalFault::Clock,
+        RenewalFault::NoKey,
+        RenewalFault::KeyUnreadable,
+        RenewalFault::KeyChanged,
+        RenewalFault::NoRoom,
+        RenewalFault::Disk,
+        RenewalFault::NotSettled,
+        RenewalFault::Busy,
+        RenewalFault::FileLost,
+        RenewalFault::Other,
+    ] {
+        let word = fault.as_str().replace('-', "_");
+        assert_eq!(
+            answer(Some(9), Some(9), Some(fault))["renewal"]["fault"],
+            word
+        );
+    }
+}

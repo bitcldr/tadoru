@@ -169,6 +169,7 @@ fn a_running_server_is_asked() {
         "hold": {"since": 1792397560, "key_file": "node", "by": "restore"}, "keys": [],
         "ds": [{"tag": 1, "record": "1 13 2 AB", "state": "later_state"}],
         "serial": 9, "source_serial": 7,
+        "signatures_end": 1792397560, "renewal": {"due_at": 1792311160, "fault": "key_unreadable"},
         "warnings": [{"code": "expire_too_long", "expire": 604800, "at_most": 561600},
                      {"code": "other_key_file"}, {"code": "other_policy"},
                      {"code": "later_warning"}]}"#;
@@ -184,6 +185,10 @@ fn a_running_server_is_asked() {
          why: later_stop\n\
          held since 2026-10-19 08:12:40 UTC, by a restore. Its key file: node\n\
          serial 9, and its source has 7\n\
+         the first signature ends at 2026-10-19 08:12:40 UTC\n\
+         new signatures are due at 2026-10-18 08:12:40 UTC\n\
+         the last try gave no signatures: its key file does not read. The log of the server has the \
+         reason\n\
          DS record for the parent zone, state wait:\n  a.test. IN DS 1 13 2 AB\n\
          WAIT\n\
          warning: the EXPIRE of the SOA record is 7 days. A secondary with no contact can then serve \

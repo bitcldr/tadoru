@@ -17,8 +17,8 @@ use config::{
     DsState, KeyFaultKind, PublicKey, ShowError, ShownState, SignWarning, SigningShown, SigningStop,
 };
 use serde::Serialize;
-use tadoru_core::UnixSeconds;
 use tadoru_core::rights::Level;
+use tadoru_core::{RenewalFault, SigningReport, UnixSeconds};
 
 use crate::guard::Needs;
 use crate::problem::Problem;
@@ -58,6 +58,15 @@ pub struct ZoneSigning {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub source_serial: Option<u32>,
+    /// When the first signature of the zone ends, in seconds since 1970. Absent where no signed version
+    /// serves, where the server is stopped, and for a moment after a change of the zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<i64>, nullable = false)]
+    pub signatures_end: Option<UnixSeconds>,
+    /// The next new signatures. Absent where `signatures_end` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub renewal: Option<RenewalRow>,
     /// How many old key files stay on the disk of the server. Absent where the list of them failed.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
@@ -213,7 +222,98 @@ pub enum SigningWarningCode {
     OtherPolicy,
 }
 
+impl From<SigningStop> for SigningStopCode {
+    fn from(stop: SigningStop) -> Self {
+        match stop {
+            SigningStop::Held => Self::SigningHeld,
+            SigningStop::SignedBefore => Self::SignedBefore,
+            SigningStop::Lost => Self::SigningLost,
+            SigningStop::Owed => Self::SigningOwed,
+            SigningStop::Files => Self::SigningFiles,
+            SigningStop::WaitsForSignature => Self::WaitsForSignature,
+            SigningStop::NotServed => Self::NotServed,
+            SigningStop::Other => Self::Other,
+        }
+    }
+}
+
+/// The next new signatures of a zone.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct RenewalRow {
+    /// When the zone is due for new signatures, in seconds since 1970. Absent where the server can
+    /// make none in the state of the zone.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<i64>, nullable = false)]
+    pub due_at: Option<UnixSeconds>,
+    /// Why the last try gave no signatures. Absent where it gave some, and where no try ran since the
+    /// state of the zone changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub fault: Option<RenewalFaultCode>,
+}
+
+/// Why a try to renew the signatures of a zone gave nothing. The log has the reason in full. A later
+/// server can add a value, so a client accepts one that it does not know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RenewalFaultCode {
+    /// The clock of the host allows no signature.
+    Clock,
+    /// The zone has no key file.
+    NoKey,
+    /// The key file does not read.
+    KeyUnreadable,
+    /// The key file is not the one that signed last.
+    KeyChanged,
+    /// The server has no room for the new version.
+    NoRoom,
+    /// A read or a write in the state root failed.
+    Disk,
+    /// A change of the signing did not end, or its facts are lost.
+    NotSettled,
+    /// Too many changes at once. The server tries it again.
+    Busy,
+    /// The file of the new version was lost. The server tries it again.
+    FileLost,
+    /// Another reason.
+    Other,
+}
+
+impl From<RenewalFault> for RenewalFaultCode {
+    fn from(fault: RenewalFault) -> Self {
+        match fault {
+            RenewalFault::Clock => Self::Clock,
+            RenewalFault::NoKey => Self::NoKey,
+            RenewalFault::KeyUnreadable => Self::KeyUnreadable,
+            RenewalFault::KeyChanged => Self::KeyChanged,
+            RenewalFault::NoRoom => Self::NoRoom,
+            RenewalFault::Disk => Self::Disk,
+            RenewalFault::NotSettled => Self::NotSettled,
+            RenewalFault::Busy => Self::Busy,
+            RenewalFault::FileLost => Self::FileLost,
+            RenewalFault::Other => Self::Other,
+        }
+    }
+}
+
 impl ZoneSigning {
+    /// This answer with what `report` knows of the version that the zone serves. An entry of another
+    /// version says nothing of it.
+    #[must_use]
+    pub fn with_renewal(mut self, report: &SigningReport) -> Self {
+        let entry = report.zones.get(&self.zone);
+        if let Some(entry) =
+            entry.filter(|entry| self.serial.is_some() && entry.serial == self.serial)
+        {
+            self.signatures_end = entry.first_end;
+            self.renewal = Some(RenewalRow {
+                due_at: entry.due_at,
+                fault: entry.last_try.map(RenewalFaultCode::from),
+            });
+        }
+        self
+    }
+
     /// The answer for `shown`, the signing of the zone `id`.
     pub fn of(id: &zone::ZoneId, shown: &SigningShown) -> Self {
         Self {
@@ -227,16 +327,7 @@ impl ZoneSigning {
                 ShownState::Signed => SigningState::Signed,
                 ShownState::Held => SigningState::Held,
             },
-            stop: shown.state.stop().map(|stop| match stop {
-                SigningStop::Held => SigningStopCode::SigningHeld,
-                SigningStop::SignedBefore => SigningStopCode::SignedBefore,
-                SigningStop::Lost => SigningStopCode::SigningLost,
-                SigningStop::Owed => SigningStopCode::SigningOwed,
-                SigningStop::Files => SigningStopCode::SigningFiles,
-                SigningStop::WaitsForSignature => SigningStopCode::WaitsForSignature,
-                SigningStop::NotServed => SigningStopCode::NotServed,
-                SigningStop::Other => SigningStopCode::Other,
-            }),
+            stop: shown.state.stop().map(SigningStopCode::from),
             hold: shown.hold.as_ref().map(|hold| SigningHoldRow {
                 since: hold.since,
                 key_file: hold.word.word(),
@@ -266,6 +357,8 @@ impl ZoneSigning {
                 .collect(),
             serial: shown.serials.map(|(served, _)| served.value()),
             source_serial: shown.serials.map(|(_, source)| source.value()),
+            signatures_end: None,
+            renewal: None,
             retired_keys: shown.retired.as_ref().ok().map(|retired| retired.total),
             warnings: shown.warnings.iter().map(warning_row).collect(),
         }
@@ -323,7 +416,7 @@ const LOOK: Duration = Duration::from_secs(2);
             body = ZoneSigning,
             description = "The signing of the zone. A key that does not apply is absent, never null. A secondary and a catalog zone read as `not_signed`, because this server does not sign them, unless the name is held or the signing stops the zone",
             headers(("cache-control" = String, description = "`no-store`, because the state moves with no new revision")),
-            example = json!({"zone": "example-org", "name": "example.org.", "state": "signed", "keys": [{"tag": 60485, "algorithm": "ecdsap256sha256", "role": "csk", "state": "active", "dnskey": "257 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWz"}], "ds": [{"tag": 60485, "record": "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A", "state": "wait"}], "serial": 2026122501, "source_serial": 2026122500, "retired_keys": 0, "warnings": []}),
+            example = json!({"zone": "example-org", "name": "example.org.", "state": "signed", "keys": [{"tag": 60485, "algorithm": "ecdsap256sha256", "role": "csk", "state": "active", "dnskey": "257 3 13 oJMRESz5E4gYzS/q6XDrvU1qMPYIjCWz"}], "ds": [{"tag": 60485, "record": "60485 13 2 D4B7D520E7BB5F0F67674A0CCEB1E3E0614B93C4F9E99B8383F6A1E4469DA50A", "state": "wait"}], "serial": 2026122501, "source_serial": 2026122500, "signatures_end": 1769644800, "renewal": {"due_at": 1768345200}, "retired_keys": 0, "warnings": []}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The id is not the id of a zone: lower-case letters, digits and hyphens, 40 at most"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -355,11 +448,14 @@ pub async fn show(
         config.zones().signing().shown(id, gate, Some(until))
     };
     match shown_to(&state, &caller, &id, read).await {
-        Ok(shown) => (
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(ZoneSigning::of(&id, &shown)),
-        )
-            .into_response(),
+        Ok(shown) => {
+            let answer = ZoneSigning::of(&id, &shown);
+            let answer = match &state.signing {
+                Some(report) => answer.with_renewal(&report.load()),
+                None => answer,
+            };
+            ([(header::CACHE_CONTROL, "no-store")], Json(answer)).into_response()
+        }
         Err(refused) => refused.into_response(),
     }
 }
