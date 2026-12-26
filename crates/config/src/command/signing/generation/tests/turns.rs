@@ -97,6 +97,28 @@ fn a_run_for_other_records_is_not_used() {
     assert_eq!(served.soa().serial.value(), 4);
 }
 
+/// A setting of the zone changes during the run, and its records do not, so it serves the same version.
+/// The save then makes its version again, and the zone that it serves has the new setting.
+/// Break: a run is found by the records and the policy alone.
+#[test]
+fn a_run_with_an_older_setting_is_not_used() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let (_hooked, runs) = outside(|manager, run| {
+        if run == 1 {
+            let meta = signed_for(14)
+                .replace("[signing]", "query_from = [\"198.51.100.0/24\"]\n[signing]");
+            manager
+                .submit(command("setting", replace(META, &meta)), at(25))
+                .unwrap();
+        }
+    });
+    server.edit("edit", 2, 9).unwrap();
+    assert_eq!(runs.get(), 2);
+    let settings = format!("{:?}", server.zone().overrides());
+    assert!(settings.contains("198.51.100.0"), "{settings}");
+}
+
 /// Three changes of the zone during three runs end the save as busy, with no row and no file. The
 /// same identifier lands later.
 /// Breaks: a fourth run. A row before the versions are there.
@@ -187,8 +209,8 @@ fn a_save_with_a_run_asks_for_the_grants_of_its_change() {
     assert!(server.serves().unwrap() > serial);
 }
 
-/// The same command comes twice, and the second one lands during the run of the first one. The first
-/// one gets the stored answer, and the ledger has one row.
+/// The same command comes twice, and the second one lands during the run of the first one, with another
+/// save after it. The first one gets the stored answer with no other run, and the ledger has one row.
 /// Break: the turn after a run does not ask for the answer.
 #[test]
 fn a_repeat_during_a_run_gets_the_stored_answer() {
@@ -198,6 +220,8 @@ fn a_repeat_during_a_run_gets_the_stored_answer() {
     let own = edit();
     let (_hooked, runs) = outside(move |manager, _| {
         manager.submit(own.clone(), at(25)).unwrap();
+        // So the first one would need a version of its own again.
+        other(manager, "later", 3);
     });
     let repeat = server.manager.submit(edit(), at(20)).unwrap_err();
     assert!(

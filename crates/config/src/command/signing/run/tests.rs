@@ -18,6 +18,8 @@ const T0: u64 = NOW as u64;
 const APEX: &str = "example.test";
 /// More than the threshold of the memory, so nothing starts beside it.
 const HUGE: usize = 3 << 30;
+/// The whole budget of the memory. A question for no room fits beside it, and each other one waits.
+const FULL: usize = 2_560 << 20;
 
 fn zone(serial: u32, more: &str) -> Arc<Zone> {
     let text = format!(
@@ -828,13 +830,13 @@ impl Attempt for Lost<'_> {
 }
 
 /// A question for a size waits for room as a run does, and nobody has its source during the wait.
-/// Break: the caller keeps the source.
+/// Breaks: the caller keeps the source. The size asks for no room.
 #[test]
 fn a_size_waits_for_room_with_no_source() {
     let lab = Lab::new();
     let filled = std::sync::Mutex::new(Some(zone(1, "")));
     let version = filled.lock().unwrap().clone().unwrap();
-    drop(lab.admission.retire(version, HUGE, Instant::now()));
+    drop(lab.admission.retire(version, FULL, Instant::now()));
     let given = std::sync::Mutex::new(std::sync::Weak::<Zone>::new());
     let mut one = Asks {
         source: zone(5, ""),

@@ -217,6 +217,7 @@ fn a_stop_wakes_a_caller_that_waits_for_its_turn() {
         }
         manager.stop_runs();
         assert_eq!(waits.join().unwrap(), Err(NoPass::Stopping));
+        assert!(Instant::now() < end, "the stop came with the deadline");
         drop(held);
     });
 }

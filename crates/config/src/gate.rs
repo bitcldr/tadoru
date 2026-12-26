@@ -453,6 +453,51 @@ mod tests {
         assert_eq!(gate.waiting(), 0);
     }
 
+    /// The free gate wakes the first caller alone, and that one gives up then. The one behind it gets the
+    /// gate all the same.
+    /// Break: the one that gives up wakes nobody.
+    #[test]
+    fn a_caller_that_gives_up_passes_the_gate_on() {
+        let gate = Gate::new(Mutex::new(Vec::new()));
+        let ended = AtomicBool::new(false);
+        std::thread::scope(|threads| {
+            let held = gate.lock();
+            let first = threads.spawn(|| {
+                gate.lock_until(None, || ended.load(Ordering::SeqCst))
+                    .is_none()
+            });
+            wait_for(&gate, 1);
+            let behind = threads.spawn(|| {
+                let end = Instant::now() + Duration::from_secs(10);
+                gate.lock_until(Some(end), || false).is_some()
+            });
+            wait_for(&gate, 2);
+            // Nobody is woken for it, so the first caller hears it with the free gate.
+            ended.store(true, Ordering::SeqCst);
+            drop(held);
+            assert!(first.join().unwrap());
+            assert!(behind.join().unwrap(), "nobody woke it");
+        });
+    }
+
+    /// A caller gives up at its deadline while another one has the gate, and leaves the line.
+    /// Break: the wait has no deadline.
+    #[test]
+    fn a_deadline_ends_the_wait_for_the_gate() {
+        let gate = Gate::new(());
+        let _held = gate.lock();
+        let end = Instant::now() + Duration::from_millis(50);
+        // It ends the wait also where the deadline does not.
+        let late = end + Duration::from_secs(10);
+        assert!(
+            gate.lock_until(Some(end), || Instant::now() > late)
+                .is_none()
+        );
+        let now = Instant::now();
+        assert!(now >= end && now < late);
+        assert_eq!(gate.waiting(), 0);
+    }
+
     /// Writers that follow each other without a pause do not keep another caller out: once it stands in
     /// the line, each writer has one turn at most before it.
     /// Break: a free gate goes to whoever asks first.
