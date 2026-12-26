@@ -1,0 +1,413 @@
+//! What one server of a signed zone says about it: the SOA, the DNSKEY set, the denial set at the
+//! apex, and the SOA again, each with the keys that signed it.
+//!
+//! Each server is asked on its own, with no cache. The keys of the zone are given, so no chain of
+//! trust takes part. An answer that none of them signed says nothing.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::time::SystemTime;
+
+use dns_proto::{Class, Dnskey, Message, Name, RData, Rcode, Record, RecordType, Serial, Ttl};
+use tadoru_core::RecordSet;
+use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+
+use super::{AT_ONCE, Delivery, LookBudget, NoReply, NoValidator, Wire};
+use crate::iterate::{DNS_PORT, Iteration};
+use crate::keys::{CandidateKeys, Support};
+use crate::serial_time::SerialTime;
+use crate::signature::{CryptoBudget, Signers};
+use crate::wall::Wall;
+
+/// The most signatures over one set, and the most keys of one DNSKEY set. An answer with more says
+/// nothing: a list that is cut can lack the signature of the key that has to go.
+const MOST_SIGNATURES: usize = 8;
+const MOST_KEYS: usize = 16;
+
+/// The denial set at the apex of a signed zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApexDenial {
+    Nsec,
+    Nsec3Param,
+}
+
+impl ApexDenial {
+    fn rtype(self) -> RecordType {
+        match self {
+            Self::Nsec => RecordType::NSEC,
+            Self::Nsec3Param => RecordType::NSEC3PARAM,
+        }
+    }
+}
+
+/// What a look asks each server of one zone.
+#[derive(Debug, Clone)]
+pub struct ServerQuestion {
+    pub apex: Name<'static>,
+    pub denial: ApexDenial,
+    /// The keys that the zone has by this server. No other key makes an answer valid.
+    pub keys: Vec<Dnskey<'static>>,
+}
+
+/// How far a server answered: the first of these that one of its questions gave.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Heard {
+    /// A reply with AA.
+    Authority,
+    /// Another reply, or something that is no reply.
+    Other,
+    /// A question that did not go out, or not with its full time.
+    NotAsked,
+    /// REFUSED or NOTAUTH, so no resolver gets data of the zone there.
+    Refused,
+    /// Each question went out as often as it can, with its full time, and nothing came back.
+    NoReply,
+}
+
+/// What an answer holds, with the keys whose signature over it verifies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedBy<T> {
+    pub what: T,
+    pub keys: Vec<Dnskey<'static>>,
+    /// Whether each signature was tried with each key that fits it. If so, a key of the question
+    /// signed. If not, the answer confirms nothing, and the keys that were found still count.
+    pub ended: bool,
+}
+
+/// The answer to the DNSKEY question.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeysReply {
+    Missing,
+    /// The server says with AA that the zone has no DNSKEY set. Nobody signs that.
+    NoSet,
+    Set(SignedBy<Vec<Dnskey<'static>>>),
+}
+
+/// What one server says. `None` is an answer that did not come, or that no key of the question
+/// signed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerReply {
+    pub server: SocketAddr,
+    pub heard: Heard,
+    /// Whether the clock was confirmed at each judgment. If not, no signature counts.
+    pub clock: bool,
+    /// Whether no later reply of this server comes.
+    pub last: bool,
+    pub soa: [Option<SignedBy<Serial>>; 2],
+    pub keys: KeysReply,
+    pub denial: Option<SignedBy<()>>,
+}
+
+impl ServerReply {
+    /// The reply of a server before its first question.
+    fn new(server: SocketAddr) -> Self {
+        Self {
+            server,
+            heard: Heard::NotAsked,
+            clock: true,
+            last: false,
+            soa: [None, None],
+            keys: KeysReply::Missing,
+            denial: None,
+        }
+    }
+}
+
+impl Iteration {
+    /// What each of `servers` says about the zone of `question`. The reply of a server goes to
+    /// `replies` again after each answer that was judged, before the next question to that server,
+    /// so an old thing is with the reader at once. The last one of each server says so, also where
+    /// the server was never asked. No question goes out after `deadline`, and every send counts in
+    /// `budget`. The result says whether each last reply went out.
+    ///
+    /// # Errors
+    ///
+    /// [`NoValidator`] where the walk has none, so no clock says whether a signature counts.
+    pub async fn server_answers(
+        &self,
+        servers: Vec<SocketAddr>,
+        question: &ServerQuestion,
+        budget: &LookBudget,
+        deadline: std::time::Instant,
+        replies: mpsc::Sender<ServerReply>,
+    ) -> Result<Delivery, NoValidator> {
+        if self.validator.is_none() {
+            return Err(NoValidator);
+        }
+        let look = Look {
+            wire: Wire {
+                walk: self.clone(),
+                budget: budget.clone(),
+                deadline: deadline.into(),
+            },
+            question: question.clone(),
+            replies,
+        };
+        // The servers with no last reply yet.
+        let mut open: BTreeMap<SocketAddr, ServerReply> = servers
+            .iter()
+            .map(|&server| (server, ServerReply::new(server)))
+            .collect();
+        let mut left = open.keys().copied().collect::<Vec<_>>().into_iter();
+        let mut asking = JoinSet::new();
+        let mut delivery = Delivery::Whole;
+        loop {
+            while asking.len() < AT_ONCE
+                && !look.wire.late()
+                && let Some(server) = left.next()
+            {
+                asking.spawn(look.clone().server(server));
+            }
+            let Some(joined) = asking.join_next().await else {
+                break;
+            };
+            // The reply of a task that panicked stays open.
+            let Ok((server, delivered)) = joined else {
+                continue;
+            };
+            open.remove(&server);
+            if !delivered {
+                delivery = Delivery::Part;
+            }
+            if look.replies.is_closed() {
+                return Ok(Delivery::Part);
+            }
+        }
+        for mut reply in open.into_values() {
+            reply.last = true;
+            if !look.deliver(reply).await {
+                delivery = Delivery::Part;
+            }
+        }
+        Ok(delivery)
+    }
+}
+
+/// One look at the servers of one zone.
+#[derive(Clone)]
+struct Look {
+    wire: Wire,
+    question: ServerQuestion,
+    replies: mpsc::Sender<ServerReply>,
+}
+
+impl Look {
+    /// Ask `server` each question, and give whether its last reply went out.
+    async fn server(self, server: SocketAddr) -> (SocketAddr, bool) {
+        let mut reply = ServerReply::new(server);
+        let mut worst = Heard::NoReply;
+
+        let first = self.asked(server, RecordType::SOA, &mut worst).await;
+        let first = first.and_then(|message| self.set(&message, RecordType::SOA));
+        reply.soa[0] = self.soa(first.clone(), &[], &mut reply.clock).await;
+        if !self.deliver(reply.clone()).await {
+            return (server, false);
+        }
+
+        let keys = self.asked(server, RecordType::DNSKEY, &mut worst).await;
+        let mut held = Vec::new();
+        if let Some(message) = keys {
+            if self.denies_keys(&message) {
+                reply.keys = KeysReply::NoSet;
+            } else if let Some(set) = self.set(&message, RecordType::DNSKEY)
+                && set.count() <= MOST_KEYS
+            {
+                held = dnskeys(&set);
+                let signed = self.signed(set, &held, &mut reply.clock).await;
+                if let Some(signed) = signed {
+                    reply.keys = KeysReply::Set(signed.with(held.clone()));
+                }
+                // A key that only this server has can sign the SOA too.
+                reply.soa[0] = self.soa(first, &held, &mut reply.clock).await;
+            }
+        }
+        if !self.deliver(reply.clone()).await {
+            return (server, false);
+        }
+
+        let denial = self.question.denial.rtype();
+        let message = self.asked(server, denial, &mut worst).await;
+        if let Some(set) = message.and_then(|message| self.set(&message, denial)) {
+            reply.denial = self.signed(set, &held, &mut reply.clock).await;
+        }
+        if !self.deliver(reply.clone()).await {
+            return (server, false);
+        }
+
+        let second = self.asked(server, RecordType::SOA, &mut worst).await;
+        let second = second.and_then(|message| self.set(&message, RecordType::SOA));
+        reply.soa[1] = self.soa(second, &held, &mut reply.clock).await;
+        reply.heard = worst;
+        reply.last = true;
+        (server, self.deliver(reply).await)
+    }
+
+    /// Whether `reply` went out before the deadline.
+    async fn deliver(&self, reply: ServerReply) -> bool {
+        let sent = tokio::time::timeout_at(self.wire.deadline, self.replies.send(reply)).await;
+        matches!(sent, Ok(Ok(())))
+    }
+
+    /// The reply of `server` to `qtype` for the apex where it has AA. What came joins `worst`.
+    async fn asked(
+        &self,
+        server: SocketAddr,
+        qtype: RecordType,
+        worst: &mut Heard,
+    ) -> Option<Message<'static>> {
+        // The walk names the port of an address on port 53 itself.
+        let at = match server.port() == DNS_PORT {
+            true => self.wire.walk.socket(server.ip()),
+            false => server,
+        };
+        let reply = self.wire.ask_at(&self.question.apex, qtype, at).await;
+        let heard = heard(&reply);
+        *worst = heard.min(*worst);
+        reply.ok().filter(|_| heard == Heard::Authority)
+    }
+
+    /// Whether `reply` says that the zone has no DNSKEY set. It needs no SOA, because a resolver can
+    /// keep such an answer for a short time too.
+    fn denies_keys(&self, reply: &Message<'_>) -> bool {
+        let refers = |record: &Record<'_>| record.record_type() == RecordType::NS;
+        !reply.flags.truncated()
+            && reply.answers.is_empty()
+            && !reply.authorities.iter().any(refers)
+    }
+
+    /// The set `qtype` of the apex in `reply`, with its signatures, where the answer section holds
+    /// that alone.
+    fn set(&self, reply: &Message<'static>, qtype: RecordType) -> Option<RecordSet> {
+        if reply.flags.truncated() || reply.rcode() != Rcode::NOERROR {
+            return None;
+        }
+        let signs = |record: &Record<'static>| matches!(&record.rdata, RData::Rrsig(rrsig) if rrsig.type_covered() == qtype);
+        let (signatures, records): (Vec<_>, Vec<_>) =
+            reply.answers.iter().cloned().partition(signs);
+        let set = RecordSet::new(records)?;
+        let is_asked =
+            set.rtype() == qtype && set.class() == Class::IN && *set.name() == self.question.apex;
+        is_asked.then(|| set.with_signatures(signatures)).flatten()
+    }
+
+    /// The serial of the SOA in `set`, with the keys that signed it.
+    async fn soa(
+        &self,
+        set: Option<RecordSet>,
+        held: &[Dnskey<'static>],
+        clock: &mut bool,
+    ) -> Option<SignedBy<Serial>> {
+        let set = set?;
+        let [RData::Soa(soa)] = set.rdata() else {
+            return None;
+        };
+        let serial = soa.serial;
+        Some(self.signed(set, held, clock).await?.with(serial))
+    }
+
+    /// The keys that signed `set`, of the question and of `held`, the DNSKEY set of the same server.
+    /// `None` where no key of the question signed, where the set has too many signatures, and under a
+    /// clock that is not confirmed, which `clock` then says.
+    async fn signed(
+        &self,
+        set: RecordSet,
+        held: &[Dnskey<'static>],
+        clock: &mut bool,
+    ) -> Option<SignedBy<()>> {
+        if set.signatures().len() > MOST_SIGNATURES {
+            return None;
+        }
+        let validator = self.wire.walk.validator.as_ref()?;
+        let now = std::time::Instant::now();
+        let wall = validator.wall(&self.question.apex, SystemTime::now(), now);
+        let Wall::Checked(time) = wall else {
+            *clock = false;
+            return None;
+        };
+        let mut keys = self.question.keys.clone();
+        keys.extend_from_slice(held);
+        let support = validator.support;
+        let deadline = self.wire.deadline;
+        let mut job = tokio::task::spawn_blocking(move || {
+            // The job can wait in the queue of a full pool.
+            match tokio::time::Instant::now() >= deadline {
+                true => None,
+                false => signers(&set, keys, support, time),
+            }
+        });
+        let found = match tokio::time::timeout_at(deadline, &mut job).await {
+            Ok(Ok(found)) => found,
+            _ => {
+                job.abort();
+                None
+            }
+        };
+        // Nobody knows who signed a set that was not tried.
+        let found = found.unwrap_or(Signers {
+            keys: Vec::new(),
+            ended: false,
+        });
+        let is_own = found
+            .keys
+            .iter()
+            .any(|key| self.question.keys.contains(key));
+        (is_own || !found.ended).then_some(SignedBy {
+            what: (),
+            keys: found.keys,
+            ended: found.ended,
+        })
+    }
+}
+
+impl SignedBy<()> {
+    fn with<T>(self, what: T) -> SignedBy<T> {
+        SignedBy {
+            what,
+            keys: self.keys,
+            ended: self.ended,
+        }
+    }
+}
+
+/// How far one question came.
+fn heard(reply: &Result<Message<'static>, NoReply>) -> Heard {
+    match reply {
+        Ok(reply) => match reply.rcode() {
+            Rcode::REFUSED | Rcode::NOTAUTH => Heard::Refused,
+            Rcode::NOERROR | Rcode::NXDOMAIN if reply.flags.authoritative() => Heard::Authority,
+            _ => Heard::Other,
+        },
+        Err(NoReply::Useless) => Heard::Other,
+        Err(NoReply::NoRoute | NoReply::Spent | NoReply::Untried) => Heard::NotAsked,
+        Err(NoReply::Silent) => Heard::NoReply,
+    }
+}
+
+fn dnskeys(set: &RecordSet) -> Vec<Dnskey<'static>> {
+    let keys = set.rdata().iter().filter_map(|rdata| match rdata {
+        RData::Dnskey(key) => Some(key.clone()),
+        _ => None,
+    });
+    keys.collect()
+}
+
+/// Which of `keys` signed `set` at `time`. `None` where there is no key.
+fn signers(
+    set: &RecordSet,
+    keys: Vec<Dnskey<'static>>,
+    support: Support,
+    time: SerialTime,
+) -> Option<Signers> {
+    let record = |key| {
+        Record::new(
+            set.name().clone(),
+            set.class(),
+            Ttl::ZERO,
+            RData::Dnskey(key),
+        )
+    };
+    let keys = RecordSet::new(keys.into_iter().map(record).collect())?;
+    let candidates = CandidateKeys::new(&keys, support)?;
+    Some(candidates.signers(set, time, &mut CryptoBudget::default()))
+}

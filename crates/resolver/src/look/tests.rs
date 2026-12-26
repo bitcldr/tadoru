@@ -10,6 +10,7 @@ use super::*;
 use crate::{Delegations, Limits, UpstreamClient};
 
 mod parent;
+mod server;
 
 fn name(text: &str) -> Name<'static> {
     Name::from_text(text).expect("a name")

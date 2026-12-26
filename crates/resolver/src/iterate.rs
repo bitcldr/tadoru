@@ -70,7 +70,7 @@ use group::{Dropped, Fate, Group, Member};
 use resolved::{Resolved, reply_of};
 
 /// The port a name server listens on (RFC 1035 section 4.2).
-const DNS_PORT: u16 = 53;
+pub(crate) const DNS_PORT: u16 = 53;
 
 /// The most servers one probe of a negative trust anchor asks, one address each, so a zone with
 /// many servers costs a bounded count of queries.

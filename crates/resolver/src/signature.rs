@@ -16,6 +16,8 @@ use crate::telemetry;
 
 mod signers;
 
+pub(crate) use signers::Signers;
+
 /// The bounds on the crypto work of one resolution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CryptoLimits {

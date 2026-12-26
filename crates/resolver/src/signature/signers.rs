@@ -24,7 +24,6 @@ impl CandidateKeys {
     ///
     /// Nothing vouches for the candidates, so the result is no step of a chain of trust. The caller
     /// says which of the keys it knows.
-    #[allow(dead_code)]
     pub(crate) fn signers(
         &self,
         set: &RecordSet,

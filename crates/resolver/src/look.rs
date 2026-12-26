@@ -30,8 +30,10 @@ use crate::selection::Family;
 use crate::upstream::{UpstreamAddress, UpstreamProtocol};
 
 mod parent;
+mod server;
 
 pub use parent::{Delegated, Delivery, DsAnswer, LargestTtl, NoValidator, ParentReply};
+pub use server::{ApexDenial, Heard, KeysReply, ServerQuestion, ServerReply, SignedBy};
 
 /// The most sends of one look, each datagram and each connection counted.
 pub const LOOK_SENDS: u32 = 640;
