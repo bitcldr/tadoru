@@ -66,7 +66,9 @@ pub use record_changes::{
     RecordSettled, RecordSettlement, RecordStart, RecordStarted, RecordsVersion, RefusedLine,
     SettledRecordChange,
 };
-pub use signing_overrides::{NewOverride, OverrideEnd, OverrideRow, OverrideWay};
+pub use signing_overrides::{
+    EndsMark, NewOverride, OpenEnds, OverrideEnd, OverrideRow, OverrideWay,
+};
 
 /// The longest text this store keeps in a summary or a reason.
 ///
@@ -102,8 +104,9 @@ pub const MAX_AUDIT_ROWS: usize = 10_000;
 enum Beside<'a> {
     Nothing,
     Acme(&'a AcmeEntry, &'a AcmeTxt),
-    /// The text of [`ControlStore::set_changes`].
-    Changes(&'a str),
+    /// A change of the keys of a zone, with its text for the column of
+    /// [`ControlStore::set_changes`].
+    Keys(&'a KeysRow, &'a str),
 }
 
 fn changes_fit(text: &str) -> Result<(), StoreError> {
@@ -483,6 +486,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 25,
         statements: signing_overrides::MIGRATION_25,
+    },
+    // The ends of the signing that a person cleared, and what a command without a revision did to
+    // the keys of a zone.
+    Migration {
+        version: 26,
+        statements: signing_overrides::MIGRATION_26,
     },
 ];
 
@@ -1032,10 +1041,18 @@ impl ControlStore {
             if let Some(existing) = read_one(transaction, id)? {
                 return Ok(Outcome::AlreadyRecorded(existing));
             }
+            let (changes, act, apex) = match beside {
+                Beside::Keys(row, text) => {
+                    (Some(text), Some(row.kind.label()), Some(row.apex.as_str()))
+                }
+                Beside::Nothing | Beside::Acme(..) => (None, None, None),
+            };
             transaction
                 .execute(
-                    "INSERT INTO commands (id, origin, actor, summary, state, received_at, changes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    "INSERT INTO commands
+                       (id, origin, actor, summary, state, received_at, changes, signing_act,
+                        signing_apex)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         id.as_str(),
                         origin.label(),
@@ -1043,10 +1060,9 @@ impl ControlStore {
                         truncated(summary, MAX_TEXT),
                         CommandState::Received.label(),
                         now.value(),
-                        match beside {
-                            Beside::Changes(text) => Some(text),
-                            Beside::Nothing | Beside::Acme(..) => None,
-                        },
+                        changes,
+                        act,
+                        apex,
                     ],
                 )
                 .map_err(|error| StoreError::failed("recording a command", &error))?;

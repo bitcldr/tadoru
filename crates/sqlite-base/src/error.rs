@@ -299,6 +299,10 @@ pub enum StoreError {
     #[error("the last override of the signing of {apex} is not settled")]
     OverrideOpen { apex: String },
 
+    /// The ends of the signing of an apex are not those that the person was shown.
+    #[error("the ends of the signing of {apex} are not those that were shown")]
+    EndsChanged { apex: String },
+
     /// A decision of the signing, or a write on it, whose parts do not hold together or that the
     /// rows of the store do not allow. It writes nothing. The apex is empty where the whole
     /// decision is refused.

@@ -121,6 +121,8 @@ impl Part {
                 "witness_commands_next",
                 "witness_since",
                 "freeze_statements",
+                // Before the table that it refers to.
+                "signing_cleared",
                 "signing_overrides",
             ],
             Self::Serials => &[

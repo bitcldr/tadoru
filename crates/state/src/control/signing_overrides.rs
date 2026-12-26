@@ -1,5 +1,6 @@
 //! The audit rows of the overrides of the signing, in the ledger: a person ends the hold of a zone,
-//! or ends its signing, with no proof of the parent.
+//! or ends its signing, with no proof of the parent. A person can also state that the DS records of
+//! an ended signing are gone, before the zone is signed again.
 //!
 //! The row goes in at `received` before any other write of the override, and it gets its end after
 //! them, by the receipt that the part `serials` holds. It is no row of `commands`: a start fails
@@ -44,6 +45,74 @@ pub(super) const MIGRATION_25: &str = "
         WHERE state = 'received';
 ";
 
+/// Migration 26 of the ledger. SQLite changes no `CHECK` in place, so the table of the overrides is
+/// built again, and each row moves across.
+pub(super) const MIGRATION_26: &str = "
+    CREATE TABLE signing_overrides_new (
+        audit       BLOB    PRIMARY KEY CHECK (length(audit) = 16),
+        command     TEXT    NOT NULL UNIQUE CHECK (length(command) BETWEEN 1 AND 128),
+        -- The apex in lowercased wire form.
+        apex        BLOB    NOT NULL CHECK (length(apex) BETWEEN 1 AND 255),
+        asked       TEXT    NOT NULL CHECK (asked IN ('serve', 'leave', 'delete', 'resume')),
+        actor       TEXT    NOT NULL CHECK (length(CAST(actor AS BLOB)) BETWEEN 1 AND 4096),
+        shown       TEXT    NOT NULL CHECK (length(CAST(shown AS BLOB)) <= 4096),
+        said        TEXT    NOT NULL CHECK (length(CAST(said AS BLOB)) <= 4096),
+        state       TEXT    NOT NULL
+            CHECK (state IN ('received', 'applied', 'failed', 'unknown')),
+        result      TEXT    CHECK (result IS NULL OR length(CAST(result AS BLOB)) <= 4096),
+        received_at INTEGER NOT NULL,
+        settled_at  INTEGER,
+        proofs      INTEGER NOT NULL DEFAULT 0 CHECK (proofs >= 0),
+        CHECK ((state = 'received') = (settled_at IS NULL)),
+        CHECK ((state IN ('applied', 'failed')) = (result IS NOT NULL))
+    ) STRICT;
+    INSERT INTO signing_overrides_new
+        (audit, command, apex, asked, actor, shown, said, state, result, received_at, settled_at,
+         proofs)
+      SELECT audit, command, apex, asked, actor, shown, said, state, result, received_at,
+             settled_at, proofs
+      FROM signing_overrides;
+    DROP TABLE signing_overrides;
+    ALTER TABLE signing_overrides_new RENAME TO signing_overrides;
+    CREATE UNIQUE INDEX signing_overrides_received ON signing_overrides (apex)
+        WHERE state = 'received';
+    CREATE INDEX signing_overrides_by_time ON signing_overrides (received_at, audit);
+    CREATE INDEX signing_overrides_by_apex ON signing_overrides (apex, received_at, audit);
+    -- Which ends of the signing a `resume` clears, by the ids of their rows. A time of a row never
+    -- says it, because the clock can go back.
+    CREATE TABLE signing_cleared (
+        resume  BLOB NOT NULL REFERENCES signing_overrides (audit),
+        cleared BLOB NOT NULL REFERENCES signing_overrides (audit),
+        PRIMARY KEY (resume, cleared),
+        CHECK (resume <> cleared)
+    ) STRICT, WITHOUT ROWID;
+    CREATE INDEX signing_cleared_by_end ON signing_cleared (cleared, resume);
+    -- What a command without a revision did to the keys of a signed zone, and at which apex, as the
+    -- text of the name in lower case. Both are empty for each other command.
+    ALTER TABLE commands ADD COLUMN signing_act TEXT
+        CHECK (signing_act IS NULL OR signing_act IN ('import', 'new-key'));
+    ALTER TABLE commands ADD COLUMN signing_apex TEXT
+        CHECK ((signing_act IS NULL) = (signing_apex IS NULL) AND signing_apex <> '');
+    CREATE INDEX commands_signing_acts ON commands (received_at, id)
+        WHERE signing_act IS NOT NULL;
+    CREATE INDEX commands_signing_acts_by_apex ON commands (signing_apex, received_at, id)
+        WHERE signing_act IS NOT NULL;
+";
+
+/// The ends of the signing of the apex `?1` that no applied `resume` of it clears, in the order of
+/// their ids. An end at `unknown` counts, because nothing proves that the DS record of the parent is
+/// gone. A name that a damaged ledger gives to another row clears nothing.
+const OPEN_ENDS: &str = "
+    FROM signing_overrides AS ended
+     WHERE ended.apex = ?1 AND ended.state IN ('applied', 'unknown')
+       AND ended.asked IN ('leave', 'delete')
+       AND NOT EXISTS (
+           SELECT 1 FROM signing_cleared AS link
+             JOIN signing_overrides AS resumed ON resumed.audit = link.resume
+            WHERE link.cleared = ended.audit AND resumed.state = 'applied'
+              AND resumed.asked = 'resume' AND resumed.apex = ended.apex)
+     ORDER BY ended.audit";
+
 const COLUMNS: &str =
     "audit, command, apex, asked, actor, shown, said, state, result, received_at, settled_at";
 
@@ -56,6 +125,8 @@ pub enum OverrideWay {
     Leave,
     /// Delete the zone, whose source does not read, and end its signing.
     Delete,
+    /// Sign the zone again, because the DS records of its ended signing are gone.
+    Resume,
 }
 
 impl OverrideWay {
@@ -65,6 +136,7 @@ impl OverrideWay {
             Self::Serve => "serve",
             Self::Leave => "leave",
             Self::Delete => "delete",
+            Self::Resume => "resume",
         }
     }
 
@@ -73,6 +145,7 @@ impl OverrideWay {
             "serve" => Some(Self::Serve),
             "leave" => Some(Self::Leave),
             "delete" => Some(Self::Delete),
+            "resume" => Some(Self::Resume),
             _ => None,
         }
     }
@@ -148,41 +221,161 @@ impl OverrideRow {
     }
 }
 
+/// The mark of a set of ends: a digest of the apex and of the id of each row. It tells two sets
+/// apart, and it does not prove that two are equal. A person who was shown the set gives the mark
+/// back, so an end that came in between gives another mark.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndsMark([u8; 16]);
+
+impl EndsMark {
+    /// The mark that `text` writes, as 32 hex digits in lower case.
+    pub fn from_text(text: &str) -> Option<Self> {
+        let digit = |digit: u8| match digit {
+            b'0'..=b'9' => Some(digit - b'0'),
+            b'a'..=b'f' => Some(digit - b'a' + 10),
+            _ => None,
+        };
+        let digits: &[u8; 32] = text.as_bytes().try_into().ok()?;
+        let mut mark = [0; 16];
+        for (octet, [high, low]) in mark.iter_mut().zip(digits.as_chunks().0) {
+            *octet = digit(*high)? << 4 | digit(*low)?;
+        }
+        Some(Self(mark))
+    }
+
+    /// The mark of the rows `ends` of `apex`, which are in the order of their ids. The length of the
+    /// apex goes first and each id has 16 octets, so no two sets give the digest the same octets.
+    fn of<'a>(apex: &[u8], ends: impl Iterator<Item = &'a [u8; 16]>) -> Self {
+        let mut digest = ring::digest::Context::new(&ring::digest::SHA256);
+        digest.update(&(apex.len() as u64).to_be_bytes());
+        digest.update(apex);
+        for audit in ends {
+            digest.update(audit);
+        }
+        let digest = digest.finish();
+        let mut mark = [0; 16];
+        mark.copy_from_slice(&digest.as_ref()[..16]);
+        Self(mark)
+    }
+}
+
+impl std::fmt::Display for EndsMark {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0
+            .iter()
+            .try_for_each(|octet| write!(formatter, "{octet:02x}"))
+    }
+}
+
+/// The ends of the signing of one apex that nobody cleared: the parent zone can still have a DS
+/// record of each one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenEnds {
+    /// One row at least, each a `leave` or a `delete` that was applied or whose end is not known, in
+    /// the order of the ids.
+    pub rows: Vec<OverrideRow>,
+    pub mark: EndsMark,
+}
+
 impl ControlStore {
+    /// The ends of the signing of `apex`, in lowercased wire form, that no applied
+    /// [`OverrideWay::Resume`] clears, or `None` where there is none.
+    ///
+    /// # Errors
+    ///
+    /// As [`ControlStore::signing_override`].
+    pub fn open_ends(&self, apex: &[u8]) -> Result<Option<OpenEnds>, StoreError> {
+        let connection = self.lock();
+        let mut statement = connection
+            .prepare(&format!("SELECT {COLUMNS} {OPEN_ENDS}"))
+            .map_err(|error| failed(&error))?;
+        let mut rows = statement.query([apex]).map_err(|error| failed(&error))?;
+        let mut found = Vec::new();
+        while let Some(row) = rows.next().map_err(|error| failed(&error))? {
+            found.push(read(row)?);
+        }
+        let mark = EndsMark::of(apex, found.iter().map(|row| &row.audit));
+        Ok((!found.is_empty()).then_some(OpenEnds { rows: found, mark }))
+    }
+
+    /// Record `new`, a [`OverrideWay::Resume`], at `received`, at `now`, with each end of its apex
+    /// that is open. One transaction holds the look at them, the row and the names. The ends are
+    /// cleared once the row is applied, and only then.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::EndsChanged`] where `seen` is not the mark of the ends that are open now, also
+    /// where none is, and each error of [`ControlStore::record_override`]. Each writes nothing.
+    pub fn record_resume(
+        &self,
+        new: &NewOverride<'_>,
+        seen: EndsMark,
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
+        if new.asked != OverrideWay::Resume {
+            return Err(StoreError::refused(
+                &"only a resume clears an end of the signing",
+            ));
+        }
+        whole(new)?;
+        self.queued(Length::Short, |transaction| {
+            not_taken(transaction, new)?;
+            none_received(transaction, new.apex)?;
+            let mut statement = transaction
+                .prepare(&format!("SELECT ended.audit {OPEN_ENDS}"))
+                .map_err(|error| failed(&error))?;
+            let ends = statement
+                .query_map([new.apex], |row| row.get(0))
+                .and_then(Iterator::collect::<Result<Vec<[u8; 16]>, _>>)
+                .map_err(|error| failed(&error))?;
+            if ends.is_empty() || EndsMark::of(new.apex, ends.iter()) != seen {
+                return Err(StoreError::EndsChanged {
+                    apex: apex_text(new.apex).unwrap_or_default(),
+                });
+            }
+            insert(transaction, new, now, None)?;
+            for cleared in &ends {
+                transaction
+                    .execute(
+                        "INSERT INTO signing_cleared (resume, cleared) VALUES (?1, ?2)",
+                        params![new.audit, cleared],
+                    )
+                    .map_err(|error| failed(&error))?;
+            }
+            Ok(())
+        })
+    }
+
     /// Record `new` at `received`, at `now`. The store syncs it before it answers.
     ///
     /// # Errors
     ///
     /// [`StoreError::OverrideTaken`] for a command or an audit id that the ledger holds,
     /// [`StoreError::OverrideOpen`] while another override of the apex is at `received`, and
-    /// [`StoreError::Refused`] for an apex that is no name and a text past [`MAX_TEXT`].
+    /// [`StoreError::Refused`] for an apex that is no name, a text past [`MAX_TEXT`], and a
+    /// [`OverrideWay::Resume`], which goes in with the ends that it clears
+    /// ([`ControlStore::record_resume`]).
     pub fn record_override(
         &self,
         new: &NewOverride<'_>,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
         whole(new)?;
+        if new.asked == OverrideWay::Resume {
+            return Err(StoreError::refused(
+                &"a resume names each end of the signing that it clears",
+            ));
+        }
         self.queued(Length::Short, |transaction| {
             not_taken(transaction, new)?;
-            let is_open: bool = transaction
-                .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM signing_overrides
-                         WHERE apex = ?1 AND state = 'received')",
-                    [new.apex],
-                    |row| row.get(0),
-                )
-                .map_err(|error| failed(&error))?;
-            if is_open {
-                return Err(StoreError::OverrideOpen {
-                    apex: apex_text(new.apex).unwrap_or_default(),
-                });
-            }
+            none_received(transaction, new.apex)?;
             insert(transaction, new, now, None)
         })
     }
 
     /// Give the row of `new` the end `end` at `now`, and give the row that stands after it. A row
-    /// that has its end keeps it. Where the first write left no row, this one makes it.
+    /// that has its end keeps it. Where the first write left no row, this one makes it. A
+    /// [`OverrideWay::Resume`] that names no end is never applied, because it would clear nothing.
     ///
     /// It writes a page in each case, so its commit is a real one, and the sync of that commit
     /// proves the row. So a caller that deletes the receipt of the override calls this first.
@@ -199,6 +392,14 @@ impl ControlStore {
     ) -> Result<OverrideRow, StoreError> {
         whole(new)?;
         self.queued(Length::Short, |transaction| {
+            if new.asked == OverrideWay::Resume
+                && matches!(end, OverrideEnd::Applied(_))
+                && !names_an_end(transaction, new)?
+            {
+                return Err(StoreError::refused(
+                    &"no row says which ends of the signing this resume clears",
+                ));
+            }
             match stored(transaction, new.command)? {
                 None => {
                     not_taken(transaction, new)?;
@@ -311,6 +512,35 @@ fn not_taken(transaction: &Transaction<'_>, new: &NewOverride<'_>) -> Result<(),
         .map_err(|error| failed(&error))?;
     match is_taken {
         true => Err(taken(new)),
+        false => Ok(()),
+    }
+}
+
+/// Whether the `resume` of `new` names an end that it clears.
+fn names_an_end(transaction: &Transaction<'_>, new: &NewOverride<'_>) -> Result<bool, StoreError> {
+    transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM signing_cleared WHERE resume = ?1)",
+            params![new.audit],
+            |row| row.get(0),
+        )
+        .map_err(|error| failed(&error))
+}
+
+/// Refuse an apex whose last override has no end.
+fn none_received(transaction: &Transaction<'_>, apex: &[u8]) -> Result<(), StoreError> {
+    let is_received: bool = transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM signing_overrides
+                 WHERE apex = ?1 AND state = 'received')",
+            [apex],
+            |row| row.get(0),
+        )
+        .map_err(|error| failed(&error))?;
+    match is_received {
+        true => Err(StoreError::OverrideOpen {
+            apex: apex_text(apex).unwrap_or_default(),
+        }),
         false => Ok(()),
     }
 }

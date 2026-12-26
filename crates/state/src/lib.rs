@@ -73,12 +73,12 @@ pub use auth::{
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use control::hooks::{LostTable, OnOpen};
 pub use control::{
-    AcmeAction, AcmeEntry, AcmeTxt, Attempt, CatalogMarks, ControlStore, FreezeRead,
+    AcmeAction, AcmeEntry, AcmeTxt, Attempt, CatalogMarks, ControlStore, EndsMark, FreezeRead,
     FreezeStatement, FreezeStating, HeldAdd, JournalCommand, JournalPlace, JournalRow,
     LEDGER_BATCH, LEDGER_DELETES, LEDGER_HOLD, LEDGER_KEEP_SECONDS, LEDGER_MARGIN_SECONDS,
     LedgerCounts, LedgerFrame, MAX_AUDIT_ROWS, MAX_CHANGES_BYTES, MAX_GENERATION_BYTES, MAX_TEXT,
-    NewOverride, NodeCopy, NodeLedger, NodeMark, Outcome, OverrideEnd, OverrideRow, OverrideWay,
-    Recorded, Replacement, Stated, StatedOn, UnmatchedJournal, ZoneJournal,
+    NewOverride, NodeCopy, NodeLedger, NodeMark, OpenEnds, Outcome, OverrideEnd, OverrideRow,
+    OverrideWay, Recorded, Replacement, Stated, StatedOn, UnmatchedJournal, ZoneJournal,
 };
 pub use control::{
     AnswerBody, Excerpt, JournalBases, JournalSpan, LinePlace, MAX_ANSWER, MAX_EXCERPT,

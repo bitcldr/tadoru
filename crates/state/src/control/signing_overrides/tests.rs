@@ -5,6 +5,8 @@ use super::super::{Durability, MIGRATIONS, open};
 use super::*;
 use crate::state_file::STATE_FILE as FILE;
 
+mod resume;
+
 const AT: UnixSeconds = UnixSeconds::new(1_800_000_000);
 const LATER: UnixSeconds = UnixSeconds::new(1_800_000_100);
 const APEX: &[u8] = b"\x04home\x04arpa\x00";
@@ -307,7 +309,7 @@ fn a_ledger_of_version_24_gets_the_table() {
             refused,
             StoreError::PartFromTheFuture {
                 part: "control",
-                found: 25,
+                found: 26,
                 known: 24,
                 ..
             }

@@ -210,7 +210,7 @@ fn a_cut_of_the_step_leaves_a_whole_version() {
         let version = one("SELECT version FROM schema_parts WHERE part = 'serials'");
         let objects = one("SELECT COUNT(*) FROM sqlite_master
              WHERE (name LIKE 'signing%' OR name = 'served_signed')
-             AND tbl_name <> 'signing_overrides'");
+             AND tbl_name NOT IN ('signing_overrides', 'signing_cleared')");
         let columns = one("SELECT COUNT(*) FROM pragma_table_info('store')
              WHERE name IN ('last_restore', 'signing_lost')");
         match version {

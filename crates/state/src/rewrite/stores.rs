@@ -97,6 +97,7 @@ impl Store {
                     "witness_command_rows",
                     "witness_since",
                     "freeze_statements",
+                    "signing_cleared",
                     "signing_overrides",
                     "query_log_store",
                     "query_log_ids",

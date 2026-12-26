@@ -18,6 +18,16 @@ pub enum KeysKind {
     NewKey,
 }
 
+impl KeysKind {
+    /// The word of the column `signing_act`, which is also the one of the text.
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Import => "import",
+            Self::NewKey => "new-key",
+        }
+    }
+}
+
 /// The text of an apex, in the one form of this ledger: with its root dot, and with no capital letter.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -137,7 +147,7 @@ impl ControlStore {
         let text = row.text()?;
         changes_fit(&text)?;
         let zones = [row.zone.as_str()];
-        self.record_change(id, origin, summary, &zones, Beside::Changes(&text), now)
+        self.record_change(id, origin, summary, &zones, Beside::Keys(row, &text), now)
     }
 }
 
@@ -177,7 +187,9 @@ mod tests {
     /// The row of a change of keys has its zone and each fact from the first moment. A repeat of the
     /// id gives that row and writes nothing, and nothing is written later. A text over the limit and
     /// a change with no zone write no row.
-    /// Breaks: the text comes in a second write; the repeat takes the new text; a fact is left out.
+    /// Its act and its apex have columns of their own, by which a list finds it.
+    /// Breaks: the text comes in a second write; the repeat takes the new text; a fact is left out;
+    /// a column has no value.
     #[test]
     fn a_change_of_keys_lands_with_what_it_changes() {
         let dir = tempfile::tempdir().unwrap();
@@ -223,10 +235,18 @@ mod tests {
             assert_eq!(store.zones_of(&id(name)).unwrap(), ["a-test"]);
             let text = kept.changes.clone().unwrap();
             assert!(text.contains(&format!("kind = \"{name}\"")), "{text}");
+            let columns = || -> (String, String) {
+                let sql = "SELECT signing_act, signing_apex FROM commands WHERE id = ?1";
+                let read = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?));
+                store.lock().query_row(sql, [name], read).unwrap()
+            };
+            let expected = (String::from(name), String::from("a.test."));
+            assert_eq!(columns(), expected);
             let Outcome::AlreadyRecorded(again) = record(name, &other).unwrap() else {
                 panic!("a repeat");
             };
             assert_eq!(again, kept);
+            assert_eq!(columns(), expected);
             assert_eq!(store.get(&id(name)).unwrap(), Some(kept));
             assert_eq!(store.zones_of(&id(name)).unwrap(), ["a-test"]);
             assert!(store.set_changes(&id(name), "third").is_err());
