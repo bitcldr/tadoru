@@ -60,7 +60,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 use zone::ZoneId;
 use zone::copy::{
-    Copy, CopyMark, CopyOutcome, CopyTimers, CopyTransferKind, CopyVerification,
+    Copy, CopyMark, CopyOutcome, CopyTimers, CopyTransferKind, CopyVerification, Signer,
     VerificationOutcome,
 };
 use zone::signed_file::Denial;
@@ -932,20 +932,6 @@ impl With<'_> {
         }
     }
 
-    /// Whether the try takes the copy of a zone that another server signs. No start reads such a
-    /// copy back yet, so only a test takes one, and never as a catalog zone.
-    fn takes_signed(&self) -> bool {
-        #[cfg(test)]
-        let takes = self
-            .shared
-            .hooks
-            .takes_signed
-            .load(std::sync::atomic::Ordering::SeqCst);
-        #[cfg(not(test))]
-        let takes = false;
-        takes && !self.definition.catalog
-    }
-
     /// The check, then the transfer where the serial moved ahead or the zone holds no copy. A
     /// `Marked` try asks for AXFR at the serial of the copy too, and a `Whole` try asks for AXFR
     /// with no check.
@@ -1224,9 +1210,9 @@ impl With<'_> {
                 }
                 records.push(soa);
                 let (id, apex) = (self.id.clone(), self.definition.apex.clone());
-                let build = match self.takes_signed() {
-                    true => Copy::whole_signed,
-                    false => Copy::whole,
+                let build = match settings::zones::signer_of(self.definition.catalog) {
+                    Signer::Taken => Copy::whole_signed,
+                    Signer::Refused => Copy::whole,
                 };
                 let (copy, judged) = match self.built(move || build(id, apex, records)).await {
                     Ok(Ok(built)) => built,
@@ -1255,10 +1241,10 @@ impl With<'_> {
                 };
                 let transfer = CopyTransfer::incremental(&differences);
                 let base = Arc::clone(from.copy());
-                let signed = self.takes_signed();
-                let build = move || match signed {
-                    true => base.apply_signed(&differences),
-                    false => base.apply(&differences),
+                let signer = settings::zones::signer_of(self.definition.catalog);
+                let build = move || match signer {
+                    Signer::Taken => base.apply_signed(&differences),
+                    Signer::Refused => base.apply(&differences),
                 };
                 match self.built(build).await {
                     // AXFR gives the same zone, so a copy past the bound asks the next primary.
@@ -1468,7 +1454,17 @@ impl With<'_> {
         let (service, parent) = match asked {
             Ok(asked) => asked,
             Err(why) => {
-                let detail = format!("the DS set of the parent of the zone is not known: {why}");
+                // `verify` asks for a signed copy too, so for such a copy `off` is the one way out.
+                let off = match copy.zone().signed().is_some() {
+                    true => {
+                        ". Where no parent can prove it, zonemd = \"off\" in the zone.toml of this \
+                         zone alone takes its signed copy, with no check of its digest or its \
+                         signatures"
+                    }
+                    false => "",
+                };
+                let detail =
+                    format!("the DS set of the parent of the zone is not known: {why}{off}");
                 let refused = metered(&shared, || {
                     let (reason, at) = (REASON_PARENT_UNKNOWN, shared.wall.now());
                     zonemd::refused(reason, detail, false, serial, at)

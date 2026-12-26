@@ -3617,8 +3617,8 @@ this server no AXFR, or where the zone of the primary does not meet the value.
 A digest alone does not say who made it. So a copy that needs the word of its parent gets one more
 check: this server asks for the DS record set of the zone, and proves the answer with DNSSEC. The
 DS set names the keys of the zone. `require` asks the parent for each copy. `verify` asks only for a
-copy that holds signatures. This build refuses each signed copy at its transfer, so `verify` asks
-nobody yet.
+copy that holds signatures ([A secondary of a signed zone](#a-secondary-of-a-signed-zone)). `off`
+asks nobody.
 
 - The parent has a DS set that this server supports: the copy must hold a key that the set names.
   The keys must sign the ZONEMD record, the SOA record and the key set. A copy with no signatures is
@@ -3638,20 +3638,84 @@ The first check after a start, and the first one after the copy expired, ask for
 (AXFR), so the parent has its say again. A saved copy serves from a start to its deadline with the
 digest alone.
 
-`require` therefore needs a working path to the DNS servers of the parent, and DNSSEC validation. A
-server with no such path keeps `verify`. A private zone such as `corp.internal` loads under
-`require` where the question goes to the public DNS, which proves that the name does not exist. In
-these cases no such proof comes, and each copy gets `parent-unknown`:
+`require`, and `verify` for a signed copy, therefore need a working path to the DNS servers of the
+parent, and DNSSEC validation. A private zone such as `corp.internal` loads where the question goes
+to the public DNS, which proves that the name does not exist. In these cases no such proof comes, and
+each such copy gets `parent-unknown`:
 
-- This server holds the zone above, with no delegation for this one. Add the delegation, or keep
-  `verify`.
+- This server holds the zone above, with no delegation for this one. Add the delegation.
 - The zone is below a built-in zone of this server: `home.arpa`, `test`, `local`, or a reverse name
-  of `local_zones`, such as `1.168.192.in-addr.arpa` below `168.192.in-addr.arpa`. Keep `verify`,
-  or hold the zone above as a primary with a delegation for this one. For a reverse name,
-  `local_zones = false` also sends the question out.
+  of `local_zones`, such as `1.168.192.in-addr.arpa` below `168.192.in-addr.arpa`. Hold the zone
+  above as a primary with a delegation for this one. For a reverse name, `local_zones = false` also
+  sends the question out.
 - The zone is below the suffix of a [`[[forward]]`](#sending-some-names-to-a-resolver-you-choose)
-  with `dnssec = "insecure"`, and the replies of that forward give no proof. Keep `verify`, or
-  hold the zone above as a primary with a delegation for this one.
+  with `dnssec = "insecure"`, and the replies of that forward give no proof. Hold the zone above as a
+  primary with a delegation for this one.
+- The server does not validate, or it cannot reach the parent.
+
+Where none of this is possible, the way out depends on the copy:
+
+- A copy with no signatures loads under `verify`, by its digest alone.
+- A signed copy loads only with `zonemd = "off"` in the `zone.toml` of that one zone. This server then
+  checks neither the digest nor the signatures of the copy, so it serves what the primary sends. A
+  resolver that validates still finds a wrong signature. Use an encrypted transfer or a TSIG key, so
+  that nobody else sends the copy.
+
+### A secondary of a signed zone
+
+A secondary copies a zone that its primary signs with DNSSEC, with the signatures, the keys and the
+records that prove that a name does not exist. It answers with them, and a transfer to a server below
+sends them on. No setting turns this on.
+
+This server does not sign such a zone, and it holds no key of it. So the primary has to renew the
+signatures and raise the serial each time. If the serial stays, no secondary sees the new signatures.
+
+A signed copy loads where all of this is true. If not, the copy before it stays until it expires.
+
+- The SOA record and each DS set have a signature of the zone.
+- One chain of NSEC or NSEC3 records is whole. A chain with the opt-out flag or with more than 150
+  iterations does not count.
+- The copy has at most 100,000 records, with the signatures and the chain. That is about 25,000 names
+  with one record each.
+- The check against [the parent of the zone](#the-parent-of-the-zone) passes, where `zonemd` is not
+  `off`.
+
+A primary that turns signing on or off in small steps can send versions with no whole chain. This
+server keeps the version before them until the change is done.
+
+A copy whose signatures ran out still serves. This server does not stop a zone because of a time in a
+signature, but a resolver that validates refuses the answers. A new copy with such signatures loads
+under `off`, and where the parent proves that the zone has no DS set. Under a DS set it is refused
+where the signature over the keys, the SOA record, the ZONEMD record or the proof that there is none
+ran out. So where the primary stops its signer, the copy serves while this server runs. After a
+restart it serves to its deadline and then stops.
+
+To turn signing off, use this order. If you take the signatures out first, validators refuse the
+zone.
+
+1. Delete the DS record at the parent.
+2. Wait for the TTL of the DS record.
+3. Turn signing off at the primary, with a newer serial.
+
+To make a primary of a secondary with a signed copy, do these three steps first. Then wait until
+`secondary.copy` has the newer serial and no `denial`, and send the convert. The unsigned copy has to
+pass `zonemd` too. If your first convert had an `Idempotency-Key`, send a new key, because the old one
+gives the old refusal again. You can also delete the secondary and make a primary, but only after
+step 2.
+
+An answer that says "no such name" costs up to four hashes with NSEC3. With 0 iterations that is a
+few microseconds. With 150 iterations and a long salt, one answer costs about 0.1 milliseconds of one
+core of a server. [RFC 9276](https://datatracker.ietf.org/doc/html/rfc9276) asks for 0 iterations and
+no salt.
+
+A proof that does not fit in 65,535 octets goes out as whole sets with the TC bit. Only a zone with
+dozens of signatures for each set can meet that.
+
+A resolver has to validate the answers. This server sets no AD bit for a zone that it holds. The API
+and an export show the data of the zone, and not the signatures, the keys and the chain. Read those
+with `dig +dnssec`, or with a transfer.
+
+A secondary catalog zone takes no signed copy, because it answers nobody.
 
 ### Forwarding updates: `[[update.forward]]`
 

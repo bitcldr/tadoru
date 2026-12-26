@@ -758,7 +758,7 @@ fn the_words_of_a_refusal_and_of_each_warning() {
         }
         .to_string(),
         "zone home-arpa: the copy holds a RRSIG record at www.home.arpa., which a signer makes, \
-         and this server serves no signed zone yet"
+         and a catalog zone takes no signed copy"
     );
     assert_eq!(
         CopyError::Zone(ZoneError::NoSoa {

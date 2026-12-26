@@ -31,7 +31,7 @@ export const NEW_SECONDARY_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "zones.newSecondary.zonemdInfo.verify",
-    "A copy with a ZONEMD record that the server can check must match it. A copy with no ZONEMD record loads.",
+    "A copy with a ZONEMD record that the server can check must match it. A copy with no ZONEMD record loads. If the copy has signatures, the server also asks the parent zone, the zone above this one, which keys must sign it.",
   ],
   [
     "zones.newSecondary.zonemdInfo.require",

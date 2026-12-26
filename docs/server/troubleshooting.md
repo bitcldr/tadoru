@@ -897,19 +897,43 @@ failed`.
 | `malformed`   | A ZONEMD record holds fewer than 6 bytes of data                            | Fix or delete the record at the primary                                              |
 | `soa`         | The copy holds no SOA record at its apex, or two that differ                | Fix the zone at the primary                                                          |
 
-The other reasons come from the DNSSEC check. A secondary zone runs it where `zonemd` is `require`
+The other reasons come from the DNSSEC check. A secondary zone runs it where `zonemd` is `require`,
+and for a signed copy also where it is `verify`
 ([The parent of the zone](configuration.md#the-parent-of-the-zone)), and a local root always runs it
 ([The local root is not in use](#the-local-root-is-not-in-use)). For a secondary zone they mean:
 
 | `reason`         | Means                                                                    | Do                                                                                   |
 | ---------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------ |
-| `parent-unknown` | The parent of the zone did not prove whether the zone has a DS set. The words of the server say why, such as no answer in time, DNSSEC that is off, or a zone of this server above it with no delegation. A zone below a built-in zone, such as `home.arpa` or a reverse name of `local_zones`, gets this reason, and so does one below a `[[forward]]` with `dnssec = "insecure"` where the replies of that forward give no proof | Mend the path to the parent, or add the delegation to the zone above it. A built-in zone takes no delegation, so hold the zone above as a primary with one. For a reverse name, `local_zones = false` also sends the question out. Else set `zonemd` to `verify` |
-| `keys`           | The parent has a DS set, and the copy holds no key that it names. A copy with no signatures gives this too | If the zone is not signed, take its DS set out at the parent, or set `zonemd` to `verify` in the `zone.toml` of the zone. This version takes no signed copy yet. After a change of the DS set, wait until the old one ends in the cache |
+| `parent-unknown` | The parent of the zone did not prove whether the zone has a DS set. The words of the server say why, such as no answer in time, DNSSEC that is off, or a zone of this server above it with no delegation. A zone below a built-in zone, such as `home.arpa` or a reverse name of `local_zones`, gets this reason, and so does one below a `[[forward]]` with `dnssec = "insecure"` where the replies of that forward give no proof | Mend the path to the parent, or add the delegation to the zone above it. A built-in zone takes no delegation, so hold the zone above as a primary with one. For a reverse name, `local_zones = false` also sends the question out. If none of this is possible, set `zonemd` to `verify` for a copy with no signatures. For a signed copy, set `zonemd = "off"` in the `zone.toml` of that one zone. This server then checks neither the digest nor the signatures of the copy |
+| `keys`           | The parent has a DS set, and the copy holds no key that it names. A copy with no signatures gives this too | Take the zone from a primary that has its signed form, or correct the DS set at the parent. After a change of the DS set, wait until the old one ends in the cache |
 | `signature`      | A signature over the keys, the SOA record, the ZONEMD record or the proof that there is none does not verify, or it ended | Sign the zone again at its publisher                                                 |
 | `missing`        | A signed record says that the zone has a ZONEMD record, and the copy holds none | Something took the record out. Check the primary, and the path to it          |
 | `unproved`       | The copy holds no ZONEMD record, and no signed record proves that the zone has none | Fix the NSEC or NSEC3 records at the publisher of the zone                 |
 | `clock`          | The clock of this server is not trusted, so it cannot judge the signatures | Set the clock, or let NTP set it                                                     |
 | `budget`         | The check of the signatures needed more work than this server gives one copy | Take keys and signatures that nobody needs out of the zone                           |
+
+## A signed copy does not load
+
+A secondary of a zone that its primary signs takes a copy only where the answers can prove what they
+say ([A secondary of a signed zone](configuration.md#a-secondary-of-a-signed-zone)). A copy that is
+refused changes nothing: the copy before it serves until it expires. `last_try` of
+`GET /api/zones/{id}` has the words.
+
+| The words                                                                  | Do                                                                   |
+| -------------------------------------------------------------------------- | -------------------------------------------------------------------- |
+| `the {type} set at {name} of the signed copy has no usable signature`      | Sign the zone again at the primary                                   |
+| `the signed copy has no whole chain of denial (...)`                       | Read the reason in the brackets. For opt-out or more than 150 iterations, change NSEC3PARAM at the primary. For a gap, wait until the signer is done, or sign the zone again |
+| `the signed copy has {octets} octets, and the limit is {limit}`, or too many records | The zone is too large for this server                      |
+| `where no signer puts one`                                                 | Take the record out at the primary                                   |
+| `a catalog zone takes no signed copy`                                      | Turn signing off for the catalog zone at its producer                |
+| `zonemd: keys`, `signature`, `missing`, `unproved`, `clock`, `budget` or `parent-unknown` | See [A copy fails its ZONEMD verification](#a-copy-fails-its-zonemd-verification) |
+
+A copy can load and still have a fault that a validator finds. The log then has the line
+`a warning of the copy of a secondary zone` with the record set. Sign the zone again at the primary.
+
+If resolvers refuse the zone and this server serves it, the signatures of the copy ran out. This
+server does not renew them. Make sure that the signer of the primary runs, and that the primary raises
+the serial with each new signature.
 
 ## A secondary whose primaries fail the TSIG check
 

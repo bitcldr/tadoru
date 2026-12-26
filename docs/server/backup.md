@@ -597,6 +597,7 @@ mark and at each run:
   which deletes the rest.
 
 After the restore, each secondary zone serves nothing until it transfers again from its primaries.
+A secondary of a signed zone gets its signatures with that transfer.
 The local root has no copy either. Where the server walks from the root, the walk asks the root
 servers until the local root transfers again. The preview and the run name each secondary zone and
 the local root.

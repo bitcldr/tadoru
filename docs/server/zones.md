@@ -2389,7 +2389,9 @@ says what each refusal means.
 - No changes kept across a restart. After one, an IXFR gets the whole zone once.
 - No aging of records. A record that an update added stays until another update removes it.
 - No command turns a record off or on. Edit the `;off` line in the file.
-- No DNSSEC. A zone is not signed, and nothing sets the AD bit.
+- No signing of a zone. A secondary serves the signatures that its primary made
+  ([A secondary of a signed zone](configuration.md#a-secondary-of-a-signed-zone)). Nothing sets the AD
+  bit for a zone of this server.
 
 ## Checking a zone
 

@@ -4,12 +4,14 @@
 //! and its copy, and the line of a restore for a secondary.
 
 use dns_proto::Serial;
+use zone::copy::Copy;
 use zone::zonemd::HashAlgorithm;
 use zone_store::secondary_copies::{checked_path, damaged_path, path};
 
 use super::commands::{listed, stopped};
 use super::copies::*;
 use super::*;
+use crate::command::copies::{CheckRefused, LoadRefused};
 use crate::command::witness::command::CopyDeleted;
 use crate::command::witness::command::WitnessCommandStop;
 use crate::command::witness::hooks::stop_next_witness_command_for_tests;
@@ -908,13 +910,15 @@ fn signed_left(kind: &str, lost: bool) -> tempfile::TempDir {
     dir
 }
 
-/// A signed copy on the disk that no start touched, as each reader of it says: `list` and `accept`
-/// name it as a copy that does not read, `raise` with no `--max-expire` is refused, and none of them
-/// writes a row or moves the file. A start sets the file aside. Break: any of the readers takes the
-/// records of a signer.
+/// A signed copy on the disk that no start touched, as each reader of it says. The copy of a
+/// secondary reads as each other copy: `list` names its serial, `accept` writes its row, `raise`
+/// with no `--max-expire` takes the expire of it, and a start serves it with its signatures. A
+/// catalog zone takes none: `list` and `accept` name a copy that does not read, `raise` is refused,
+/// none of them writes a row or moves the file, and a start sets the file aside. Breaks: one of the
+/// readers with the rule of the other role.
 #[test]
-fn no_command_and_no_start_takes_a_signed_copy() {
-    for kind in ["secondary", "secondary_catalog"] {
+fn each_command_and_a_start_judge_a_signed_copy_by_the_kind_of_its_zone() {
+    for (kind, takes) in [("secondary", true), ("secondary_catalog", false)] {
         let unread = "holds a copy that does not read";
         let stands = |dir: &tempfile::TempDir| {
             assert!(on_disk(dir).0, "{kind}");
@@ -924,7 +928,7 @@ fn no_command_and_no_start_takes_a_signed_copy() {
         let dir = signed_left(kind, false);
         let lines = listed(&dir).unwrap().lines();
         let line = lines.iter().find(|line| line.starts_with("copy.test.:"));
-        assert!(line.unwrap().contains(unread), "{kind}: {line:?}");
+        assert_eq!(line.unwrap().contains(unread), !takes, "{kind}: {line:?}");
         stands(&dir);
 
         let dir = signed_left(kind, true);
@@ -932,9 +936,11 @@ fn no_command_and_no_start_takes_a_signed_copy() {
             .witness()
             .accept_witness(None, "uid:1000", UnixSeconds::new(NOW + 400))
             .unwrap();
-        let why = left_out_of(&accepted).expect("the signed copy is left out");
-        assert!(why.contains(unread), "{kind}: {why}");
-        assert!(copy_row(&dir).is_none(), "{kind}");
+        let why = left_out_of(&accepted);
+        assert_eq!(why.is_none(), takes, "{kind}: {why:?}");
+        assert!(why.is_none_or(|why| why.contains(unread)), "{kind}");
+        let row = copy_row(&dir).map(|row| row.serial.value());
+        assert_eq!(row, takes.then_some(6), "{kind}");
         stands(&dir);
 
         let dir = signed_left(kind, true);
@@ -946,20 +952,102 @@ fn no_command_and_no_start_takes_a_signed_copy() {
             "uid:1000",
             UnixSeconds::new(NOW + 400),
         );
-        assert!(raised.is_err(), "{kind}");
-        assert!(copy_row(&dir).is_none(), "{kind}");
+        assert_eq!(raised.is_ok(), takes, "{kind}: {raised:?}");
+        let row = copy_row(&dir).map(|row| row.serial.value());
+        assert_eq!(row, takes.then_some(9), "{kind}");
         stands(&dir);
 
         let dir = signed_left(kind, false);
         let (manager, live) = start(&dir, NOW + 400);
-        assert_eq!(
-            stop_in(&live, "copy-test"),
-            Some(Some(String::from(zone::Zone::UNLOADED))),
-            "{kind}"
+        let row = held_row(&manager).map(|row| row.serial.value());
+        match takes {
+            true => {
+                assert_eq!(standing(&manager, &live).0, Some((6, None)));
+                let held = manager.zones().held_copy(&copy_id()).unwrap();
+                assert!(held.copy().zone().signed().is_some());
+                assert_eq!(row, Some(6));
+                stands(&dir);
+            }
+            false => {
+                let unloaded = Some(Some(String::from(zone::Zone::UNLOADED)));
+                assert_eq!(stop_in(&live, "copy-test"), unloaded);
+                assert!(manager.zones().held_copy(&copy_id()).is_none());
+                assert!(!on_disk(&dir).0);
+                assert!(damaged_path(&state_root(&dir), &copy_id()).exists());
+                assert_eq!(row, Some(5));
+            }
+        }
+    }
+}
+
+/// Settings that do not read at a start say no role, so the signed copy stays stopped and its file
+/// stays in its place. Once they read, a check at the same serial changes nothing: not the stop, nor
+/// the deadline, nor `secondary.checked`. A whole transfer at that serial serves the copy of a
+/// secondary again, and a catalog zone refuses it. Breaks: a role that is not known read as a
+/// catalog, which sets the file aside; and a check that brings a stopped signed copy back.
+#[test]
+fn a_signed_copy_whose_settings_do_not_read_comes_back_by_a_transfer() {
+    for (kind, takes) in [("secondary", true), ("secondary_catalog", false)] {
+        let dir = signed_left(kind, false);
+        let mut kept = None;
+        let (manager, live) = start_between(&dir, NOW + 400, |manager, snapshot| {
+            let path = manager
+                .generations
+                .directory(snapshot.revision)
+                .join("zones/copy-test/zone.toml");
+            kept = Some((path.clone(), std::fs::read(&path).unwrap()));
+            std::fs::write(&path, "name = \"copy.test\"\n").unwrap();
+        });
+        let unread = crate::command::copies::STOP_SETTINGS_UNREAD;
+        let is_stopped = |serial| {
+            let zone = standing(&manager, &live).0.unwrap();
+            assert_eq!(zone.0, serial, "{kind}");
+            assert!(zone.1.is_some_and(|stop| stop.starts_with(unread)));
+        };
+        is_stopped(6);
+        assert!(!damaged_path(&state_root(&dir), &copy_id()).exists());
+
+        let (path, bytes) = kept.unwrap();
+        std::fs::write(path, bytes).unwrap();
+        let ask = crate::command::copies::CopyAsk {
+            catalog: !takes,
+            ..super::copy_committed::ask_of(&manager, &live, None)
+        };
+        let check = crate::command::copies::CheckAsk {
+            serial: Serial::new(6),
+            from: primary(),
+            at: at(NOW + 500),
+            ask,
+            zonemd: settings::zones::ZonemdPolicy::Verify,
+        };
+        let held = || manager.zones().held_copy(&copy_id()).unwrap();
+        let (before, deadline) = (standing(&manager, &live), held().deadline().at());
+        let checked = manager
+            .zones()
+            .checked_asked(&copy_id(), &check, || UnixSeconds::new(NOW + 500));
+        let refused = matches!(
+            (&checked, takes),
+            (Err(CheckRefused::Refused(LoadRefused::ParentUnasked)), true)
+                | (
+                    Err(CheckRefused::Refused(LoadRefused::SignedCatalog)),
+                    false
+                )
         );
-        assert!(manager.zones().held_copy(&copy_id()).is_none(), "{kind}");
-        assert!(!on_disk(&dir).0, "{kind}");
-        assert!(damaged_path(&state_root(&dir), &copy_id()).exists());
-        assert_eq!(held_row(&manager).map(|row| row.serial.value()), Some(5));
+        assert!(refused, "{kind}: {checked:?}");
+        assert_eq!(standing(&manager, &live), before, "{kind}");
+        assert_eq!(held().deadline().at(), deadline, "{kind}");
+
+        let same = Copy::clone(held().copy());
+        let loaded = load(&manager, same, NOW + 600);
+        match takes {
+            true => {
+                assert!(loaded.is_ok(), "{loaded:?}");
+                assert_eq!(standing(&manager, &live).0, Some((6, None)));
+            }
+            false => {
+                assert!(matches!(loaded, Err(LoadRefused::SignedCatalog)));
+                is_stopped(6);
+            }
+        }
     }
 }

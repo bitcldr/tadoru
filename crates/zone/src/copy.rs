@@ -206,11 +206,11 @@ fn faults_text(faults: &[ChainFault]) -> String {
 /// Why [`Copy::whole`] or [`Copy::whole_signed`] refused the records of a transfer.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CopyError {
-    /// A record that a signer makes, the first in canonical order. This build serves no signed
-    /// zone yet.
+    /// A record that a signer makes, the first in canonical order, in the copy of a catalog zone,
+    /// which takes none.
     #[error(
-        "zone {id}: the copy holds a {rtype} record at {name}, which a signer makes, and this \
-         server serves no signed zone yet"
+        "zone {id}: the copy holds a {rtype} record at {name}, which a signer makes, and a catalog \
+         zone takes no signed copy"
     )]
     Signed {
         id: ZoneId,

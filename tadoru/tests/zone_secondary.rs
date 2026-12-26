@@ -13,6 +13,7 @@ use std::os::unix::net::UnixStream;
 use std::path::Path;
 #[cfg(debug_assertions)]
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tadoru_core::Revision;
@@ -225,28 +226,28 @@ fn soa() -> Record<'static> {
     )
 }
 
-/// The answer of the fake primary to `query`: the SOA of [`APEX`], and over TCP the whole zone in
-/// one message, from its SOA to its SOA again.
-fn answer(query: &[u8], stream: bool) -> Option<Vec<u8>> {
+/// The records of [`APEX`] at [`SERIAL`], its SOA first.
+fn copy_test() -> Vec<Record<'static>> {
+    let ttl = Ttl::new(300).expect("a lifetime");
+    let at = |owner: &str, rdata| Record::new(name(owner), Class::IN, ttl, rdata);
+    vec![
+        soa(),
+        at(APEX, RData::Ns(name("ns.copy.test."))),
+        at("ns.copy.test.", RData::A(Ipv4Addr::new(192, 0, 2, 250))),
+    ]
+}
+
+/// The answer of the fake primary to `query`: the SOA of `zone`, its first record, and over TCP the
+/// whole zone in one message, from its SOA to its SOA again.
+fn answer(query: &[u8], stream: bool, zone: &[Record<'static>]) -> Option<Vec<u8>> {
     let query = Message::parse(query).ok()?.into_owned();
     let mut reply = Message::response_to(&query, 1232).into_owned();
     reply.flags = reply.flags.with_authoritative(true);
-    reply.answers.push(soa());
+    let soa = zone.first()?;
+    reply.answers.push(soa.clone());
     if stream {
-        let ttl = Ttl::new(300).expect("a lifetime");
-        reply.answers.push(Record::new(
-            name(APEX),
-            Class::IN,
-            ttl,
-            RData::Ns(name("ns.copy.test.")),
-        ));
-        reply.answers.push(Record::new(
-            name("ns.copy.test."),
-            Class::IN,
-            ttl,
-            RData::A(Ipv4Addr::new(192, 0, 2, 250)),
-        ));
-        reply.answers.push(soa());
+        reply.answers.extend(zone[1..].iter().cloned());
+        reply.answers.push(soa.clone());
     }
     let mut out = Vec::new();
     reply.write(&mut out).ok()?;
@@ -263,14 +264,29 @@ fn qtype_of(query: &[u8]) -> Option<RecordType> {
 type Asked = Arc<Mutex<Vec<(&'static str, RecordType)>>>;
 
 /// A fake primary on a port of `127.0.0.1`, over UDP and TCP, that serves [`APEX`] at [`SERIAL`]
-/// for the whole test.
+/// for the whole test, or another zone until it is `gone`.
 struct Primary {
     address: SocketAddr,
     asked: Asked,
+    gone: Arc<AtomicBool>,
 }
 
 impl Primary {
     fn new() -> Self {
+        Self::of(copy_test())
+    }
+
+    /// A primary of the zone of `records`, whose first record is its SOA.
+    fn of(records: Vec<Record<'static>>) -> Self {
+        let gone = Arc::new(AtomicBool::new(false));
+        let left = Arc::clone(&gone);
+        let answer = Arc::new(
+            move |query: &[u8], stream| match left.load(Ordering::SeqCst) {
+                true => None,
+                false => answer(query, stream, &records),
+            },
+        );
+        let over_tcp = Arc::clone(&answer);
         let (udp, tcp) = loop {
             let tcp = TcpListener::bind("127.0.0.1:0").expect("a TCP socket on loopback");
             let address = tcp.local_addr().expect("its address");
@@ -297,7 +313,7 @@ impl Primary {
         std::thread::spawn(move || {
             for stream in tcp.incoming() {
                 let Ok(mut stream) = stream else { continue };
-                let noted = Arc::clone(&noted);
+                let (noted, answer) = (Arc::clone(&noted), Arc::clone(&over_tcp));
                 std::thread::spawn(move || {
                     let mut length = [0u8; 2];
                     if stream.read_exact(&mut length).is_err() {
@@ -323,7 +339,11 @@ impl Primary {
                 });
             }
         });
-        Self { address, asked }
+        Self {
+            address,
+            asked,
+            gone,
+        }
     }
 
     /// Every query that the fake got.
@@ -370,25 +390,34 @@ fn wall() -> u64 {
         .as_secs()
 }
 
-/// The answer of the server at `listen` to the query of the SOA of [`APEX`] over UDP.
-fn soa_from(listen: &str) -> Message<'static> {
+/// The octets of the answer of the server at `listen` to `query` over UDP.
+fn octets_from(listen: &str, query: &Message<'_>) -> Vec<u8> {
     let socket = UdpSocket::bind("127.0.0.1:0").expect("a client socket");
     socket
         .set_read_timeout(Some(Duration::from_secs(3)))
         .expect("a read timeout");
-    let question = Question {
-        name: name(APEX),
-        qtype: RecordType::SOA,
-        qclass: Class::IN,
-    };
-    let mut query = Vec::new();
-    Message::query(0x5a35, Opcode::QUERY, question)
-        .write(&mut query)
-        .expect("the query writes");
-    socket.send_to(&query, listen).expect("the query goes out");
+    let mut sent = Vec::new();
+    query.write(&mut sent).expect("the query writes");
+    socket.send_to(&sent, listen).expect("the query goes out");
     let mut reply = [0u8; 1232];
     let (read, _) = socket.recv_from(&mut reply).expect("an answer");
-    Message::parse(&reply[..read])
+    reply[..read].to_vec()
+}
+
+/// The query of the type `qtype` at `owner`.
+fn asks(owner: &str, qtype: RecordType) -> Message<'static> {
+    let question = Question {
+        name: name(owner),
+        qtype,
+        qclass: Class::IN,
+    };
+    Message::query(0x5a35, Opcode::QUERY, question)
+}
+
+/// The answer of the server at `listen` to the query of the SOA of [`APEX`] over UDP.
+fn soa_from(listen: &str) -> Message<'static> {
+    let reply = octets_from(listen, &asks(APEX, RecordType::SOA));
+    Message::parse(&reply)
         .expect("an answer that reads")
         .into_owned()
 }
@@ -487,6 +516,58 @@ fn the_binary_serves_a_secondary_that_the_api_makes() {
         Some(&("tcp", RecordType::AXFR)),
         "a full refresh starts with its AXFR: {after:?}"
     );
+    stop(server);
+}
+
+/// The zone `example.test` as BIND signed it, with a chain of NSEC and signatures until 2037.
+const SIGNED: &str = include_str!("../../crates/zone/tests/data/signed/nsec.zone");
+
+/// The binary loads a zone that another server signs, and answers a name that does not exist with
+/// the records that prove it. It stops, the primary goes, and a new start answers with the same
+/// octets from the copy on the disk. `zonemd` is `off`, because `example.test` is below the built-in
+/// zone `test`, where no parent can prove its DS set. Breaks: a start, or a try, of the binary that
+/// takes no signed copy.
+#[test]
+fn a_signed_copy_answers_with_its_proof_after_a_restart() {
+    let mut records = zone::fixtures::generic_records(SIGNED);
+    // The answer to AXFR names the SOA at its end again.
+    let first = records.first().expect("a SOA record").clone();
+    let mut later = records.split_off(1);
+    later.retain(|record| *record != first);
+    records.extend(later);
+    let primary = Primary::of(records);
+    let (dir, roots) = data_dir();
+    let (server, listen) = started_on(dir.path(), 0, None);
+    let runtime = &roots.runtime.path;
+    let body = format!(
+        r#"{{"id": "copy-test", "name": "example.test", "kind": "secondary", "primaries": ["{}"], "zonemd": "off"}}"#,
+        primary.address
+    );
+    let (status, answer) = on_socket(runtime, "POST", "/api/zones", &body);
+    assert!(status.contains(" 200 "), "{status} {answer}");
+    let read = loaded(runtime);
+    assert_eq!(read["secondary"]["copy"]["denial"], "nsec", "{read}");
+
+    let mut query = asks("missing.example.test.", RecordType::A);
+    let mut edns = dns_proto::Edns::new(1232);
+    edns.dnssec_ok = true;
+    query.edns = Some(edns);
+    let before = octets_from(&listen, &query);
+    let reply = Message::parse(&before).expect("an answer that reads");
+    let has = |rtype| {
+        let mut records = reply.authorities.iter();
+        records.any(|record| record.record_type() == rtype)
+    };
+    assert_eq!(reply.rcode(), dns_proto::Rcode::NXDOMAIN, "{reply:?}");
+    assert!(
+        has(RecordType::NSEC) && has(RecordType::RRSIG) && has(RecordType::SOA),
+        "{reply:?}"
+    );
+    stop(server);
+
+    primary.gone.store(true, Ordering::SeqCst);
+    let (server, _) = started_on(dir.path(), 1, Some(&listen));
+    assert_eq!(octets_from(&listen, &query), before);
     stop(server);
 }
 

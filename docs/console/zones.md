@@ -209,13 +209,13 @@ fields are for a secondary zone:
   - "The check of the DNS settings": the zone uses "ZONEMD check of a secondary zone" of the DNS
     settings, also after a change of that setting. This is the first choice.
   - `verify`: a copy with a ZONEMD record that the server can check must match it. A copy with no
-    ZONEMD record loads.
+    ZONEMD record loads. If the copy has DNSSEC signatures, the server also asks the parent zone, as
+    for `require`.
   - `require`: only a copy that matches its ZONEMD record loads. The server also asks the parent zone,
     the zone above this one, which keys must sign the copy. If DNSSEC does not prove the answer, no
     copy loads. If the parent zone proves that this zone has no keys, the ZONEMD record alone decides.
-    This version takes no signed copy yet, so a zone with DS records at its parent zone does not load
-    with `require`. [The parent of the zone](../server/configuration.md#the-parent-of-the-zone) gives
-    each case.
+    If the parent zone has DS records for this zone, take the zone from a primary that has its signed
+    form. [The parent of the zone](../server/configuration.md#the-parent-of-the-zone) gives each case.
   - `off`: the server checks nothing.
 - "Certificate pins of the primaries": the pins of the certificates of primaries over TLS or QUIC,
   one on each line, 8 at most. A pin is the SHA-256 of the public key of a certificate in base64, 44

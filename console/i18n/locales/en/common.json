@@ -1093,7 +1093,7 @@
         "zonemd": {
           "label": "ZONEMD check of a secondary zone",
           "short": "What a copy of a secondary zone needs of its ZONEMD record before it loads.",
-          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. A ZONEMD record (RFC 8976) holds a check value of all the records of the zone, so the server can see that a copy is complete and unchanged. With \"verify\", a copy with no ZONEMD record loads, and a copy whose record the server can check must match it. With \"require\", only a copy that matches its ZONEMD record loads. The server then also asks the parent zone, the zone above it, which keys must sign the copy, and it needs an answer that DNSSEC proves. With \"off\", the server checks nothing. A secondary zone that names its own value in its zone.toml uses that value. The server checks each copy that it takes from the primary, and each saved copy as it starts. After a change of this setting, the zone keeps its copy, and the server takes the whole zone from the primary again."
+          "help": "A secondary zone is a copy of a zone that this server takes from another server, its primary. A ZONEMD record (RFC 8976) holds a check value of all the records of the zone, so the server can see that a copy is complete and unchanged. With \"verify\", a copy with no ZONEMD record loads, and a copy whose record the server can check must match it. With \"require\", only a copy that matches its ZONEMD record loads. The server then also asks the parent zone, the zone above it, which keys must sign the copy, and it needs an answer that DNSSEC proves. With \"verify\", it asks the parent zone only for a copy that has signatures. With \"off\", the server checks nothing. A secondary zone that names its own value in its zone.toml uses that value. The server checks each copy that it takes from the primary, and each saved copy as it starts. After a change of this setting, the zone keeps its copy, and the server takes the whole zone from the primary again."
         },
         "serial": {
           "label": "Serial number scheme",
@@ -3682,7 +3682,7 @@
       },
       "zonemdInfo": {
         "default": "The zone uses the check of the DNS settings, also after a change of those settings.",
-        "verify": "A copy with a ZONEMD record that the server can check must match it. A copy with no ZONEMD record loads.",
+        "verify": "A copy with a ZONEMD record that the server can check must match it. A copy with no ZONEMD record loads. If the copy has signatures, the server also asks the parent zone, the zone above this one, which keys must sign it.",
         "require": "Only a copy that matches its ZONEMD record loads. The server also asks the parent zone, the zone above this one, which keys must sign the copy. If DNSSEC does not prove the answer, no copy loads. If the parent zone proves that this zone has no keys, the ZONEMD record alone decides.",
         "off": "The server checks nothing."
       },
@@ -4773,13 +4773,13 @@
           "other": "Refused: {{reason}}"
         },
         "todo": {
-          "keys": "DS records at the parent zone name the keys of a zone. If this zone is not signed, take its DS records out at the parent zone, or set zonemd to verify in the zone.toml of this zone. This version takes no signed copy yet.",
+          "keys": "DS records at the parent zone name the keys of a zone, and the copy holds none of these keys. Take the zone from a primary that has its signed form, or correct the DS records at the parent zone.",
           "signature": "Sign the zone again at its publisher.",
           "missing": "Something took the record out. Look at the primary, and at the path from it to this server.",
           "unproved": "Correct the NSEC or NSEC3 records at the publisher of the zone. They prove which records a zone does not have.",
           "clock": "Set the clock of the machine, or start a time client, a program that sets the clock from the internet.",
           "budget": "At the publisher of the zone, take out the keys and the signatures that nobody needs.",
-          "parent-unknown": "Make sure that \"Check DNSSEC signatures\" is on in DNS, and that this server can reach the servers of the parent zone. If this server is the primary of the parent zone, add the delegation of this zone there. Or set zonemd to verify in the zone.toml of this zone."
+          "parent-unknown": "Make sure that \"Check DNSSEC signatures\" is on in DNS, and that this server can reach the servers of the parent zone. If this server is the primary of the parent zone, add the delegation of this zone there. If none of this is possible, set zonemd in the zone.toml of this zone: verify for a copy with no signatures, or off for a signed copy. With off, the server checks nothing."
         },
         "off": "Off: no copy is checked",
         "notYet": "No check yet in this run of the server",

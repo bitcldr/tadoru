@@ -1,0 +1,44 @@
+# The questions of `run.sh --bind-signed`, for each of its two signed zones: a name, a type and
+# options, as ../questions.txt has them. `do` asks for the signatures and the proofs.
+
+# The apex and its keys.
+@ SOA do
+@ DNSKEY do
+@ NS do
+@ MX do
+@ A do
+@ NSEC3PARAM do
+
+# Data, and the same with no DO, where no answer has a signature.
+www A do
+www A
+Mail AAAA do
+alias A do
+deep.empty A do
+
+# No such type, an empty name, and no such name.
+www TXT do
+empty A do
+missing A do
+missing A
+below.www A do
+
+# The wildcard: its data, no such type at it, and the name itself.
+any.wild TXT do
+a.b.wild TXT do
+any.wild A do
+*.wild TXT do
+
+# The DNAME.
+host.old A do
+
+# The cuts, with no DS record and with one.
+plain NS do
+host.plain A do
+plain DS do
+host.secure A do
+secure DS do
+
+# Over TCP, with no limit of 1232 octets.
+@ DNSKEY do tcp
+missing A do tcp

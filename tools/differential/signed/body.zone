@@ -1,0 +1,20 @@
+; The records of the two zones of `run.sh --bind-signed` but the SOA record, which the run writes with
+; its serial. BIND signs them, once with a chain of NSEC and once with one of NSEC3.
+@ IN NS ns1
+@ IN MX 10 Mail
+ns1 IN A 192.0.2.10
+Mail IN A 192.0.2.25
+Mail IN AAAA 2001:db8::25
+www IN A 192.0.2.80
+alias IN CNAME www
+deep.empty IN A 192.0.2.42
+*.wild IN TXT "one" "two"
+old IN DNAME www
+plain IN NS ns.plain
+ns.plain IN A 192.0.2.53
+secure IN NS ns.secure
+secure IN DS 12345 13 2 000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F
+ns.secure IN A 192.0.2.54
+; One set with many octets and one signature. A server sends the whole zone where the differences are
+; larger, and with this set the new signatures alone are smaller.
+$GENERATE 1-60 bulk IN TXT "line $ of one large set, which has one signature and many more octets than it"

@@ -224,9 +224,11 @@ impl Locked<'_> {
             jobs.push(Job {
                 id: id.clone(),
                 apex: served.apex().clone(),
+                // Settings that do not read say no role. The copy then stays stopped, and only a new
+                // load, which reads them again, brings it back.
                 signer: secondary
                     .as_ref()
-                    .map_or(Signer::Refused, SecondaryZone::signer),
+                    .map_or(Signer::Taken, SecondaryZone::signer),
                 policy: secondary.as_ref().ok().map(SecondaryZone::zonemd),
             });
             settings.push(secondary);

@@ -255,8 +255,6 @@ fn seconds(at: SystemTime) -> i64 {
 #[cfg(test)]
 #[derive(Debug)]
 struct Hooks {
-    /// Each try takes the copy of a zone that another server signs.
-    takes_signed: std::sync::atomic::AtomicBool,
     /// The service that asks the parents, in place of the one of the tests.
     parents: std::sync::Mutex<Option<pipeline::DnsService>>,
     /// The next try panics at its start.
@@ -464,7 +462,6 @@ impl Hooks {
 impl Default for Hooks {
     fn default() -> Self {
         Self {
-            takes_signed: std::sync::atomic::AtomicBool::new(false),
             parents: std::sync::Mutex::new(None),
             panic_next: std::sync::atomic::AtomicBool::new(false),
             checks: std::sync::atomic::AtomicUsize::new(0),

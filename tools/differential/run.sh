@@ -132,6 +132,16 @@
 #   --bind-zonemd-control
 #                   The control of --bind-zonemd: both zones of this server set zonemd to "off". The
 #                   zone with the wrong digest must then load. The exit status is 0 where it does.
+#   --bind-signed   BIND, on 127.0.0.1:THEIRS, is the primary of two zones that it signs, one with NSEC
+#                   and one with NSEC3. This server has their parent with the DS records, is a
+#                   secondary of both, and sends them to a second BIND on 127.0.0.1:SECOND. New
+#                   signatures alone must come over both legs by IXFR. This server starts again with
+#                   BIND stopped, delv must take its answers, and both BINDs must give the same
+#                   answers with DO. It needs curl. tools/differential/README.md has each step.
+#   --bind-signed-control
+#                   The control of --bind-signed: the zone with NSEC has one NSEC record less. Its
+#                   copy must then stay unloaded, and the other zone must load. The exit status is 0
+#                   where both hold.
 #   --unbound-scratch
 #                   This server and Unbound, both as validating resolvers with the same root anchor,
 #                   answer the names of unbound/scratch-names.txt twice, and must agree in the
@@ -186,6 +196,8 @@ BIND_RUN=""
 IXFR=""
 ZONEMD=""
 ZONEMD_RUN=""
+SIGNED=""
+SIGNED_RUN=""
 LOCALROOT=""
 CATALOG=""
 CATALOG_RUN=""
@@ -267,6 +279,8 @@ while [ $# -gt 0 ]; do
 	--xot) form "$1"; XOT=1; shift ;;
 	--bind-zonemd) form "$1"; ZONEMD=1; shift ;;
 	--bind-zonemd-control) form "$1"; ZONEMD=1; ZONEMD_RUN=off; shift ;;
+	--bind-signed) form "$1"; SIGNED=1; shift ;;
+	--bind-signed-control) form "$1"; SIGNED=1; SIGNED_RUN=torn; shift ;;
 	--unbound-scratch) form "$1"; UNBOUND_RUN=scratch; shift ;;
 	--unbound-control) form "$1"; UNBOUND_RUN=control; shift ;;
 	--unbound) form "$1"; UNBOUND_RUN=live; shift ;;
@@ -445,6 +459,17 @@ if [ -n "$ZONEMD" ]; then
 	# shellcheck source=tools/differential/bind-zonemd.sh
 	. "$here/bind-zonemd.sh"
 	bind_zonemd
+	exit 0
+fi
+
+# The signed zones of BIND: a run of its own, in bind-signed.sh, which takes the helpers of
+# bind-primary.sh.
+if [ -n "$SIGNED" ]; then
+	# shellcheck source=tools/differential/bind-primary.sh
+	. "$here/bind-primary.sh"
+	# shellcheck source=tools/differential/bind-signed.sh
+	. "$here/bind-signed.sh"
+	bind_signed
 	exit 0
 fi
 

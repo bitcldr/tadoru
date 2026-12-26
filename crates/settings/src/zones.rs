@@ -1297,9 +1297,12 @@ pub struct SecondaryZone {
 }
 
 /// Whether the copy of a secondary can hold the records of a signer, where `catalog` says that the
-/// secondary is a catalog zone. No secondary takes such a copy yet.
-pub fn signer_of(_catalog: bool) -> zone::copy::Signer {
-    zone::copy::Signer::Refused
+/// secondary is a catalog zone. A catalog zone answers nobody, so it takes none.
+pub fn signer_of(catalog: bool) -> zone::copy::Signer {
+    match catalog {
+        true => zone::copy::Signer::Refused,
+        false => zone::copy::Signer::Taken,
+    }
 }
 
 impl SecondaryZone {

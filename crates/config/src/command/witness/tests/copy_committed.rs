@@ -27,7 +27,7 @@ fn published(live: &Live) -> (u32, Option<CopyDeadline>) {
 
 /// The ask of a try that holds, for the generation of `copy-test` in force, with the EDNS EXPIRE
 /// `expire`.
-fn ask_of(manager: &ConfigManager, live: &Live, expire: Option<u32>) -> CopyAsk {
+pub(super) fn ask_of(manager: &ConfigManager, live: &Live, expire: Option<u32>) -> CopyAsk {
     let generation = manager
         .zones()
         .secondary_book(&live.snapshot(), &copy_id(), None)

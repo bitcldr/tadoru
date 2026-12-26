@@ -18,7 +18,7 @@ validates, the zones read as one set, and every question reads.
 ## Run it
 
 You need `docker`, `dig` and `python3`. The forms with BIND as the primary also need `nsupdate` and `curl`,
-`--bind-zonemd` needs `curl` alone of those two, and the
+`--bind-zonemd` and `--bind-signed` need `curl` alone of those two, and the
 forms of catalog zones need `curl`, and `--catalog-producer` also needs `nsupdate`. `--xot` needs `curl`, `nsupdate`, `openssl` and a `dig` with `+tls` (BIND 9.18 or later). `--tsig` needs `curl`, and runs
 nsupdate and faketime in the container of BIND. The forms with Unbound need `curl`.
 
@@ -180,6 +180,30 @@ with no `zonemd` key, so `zones.zonemd` holds.
 
 `--bind-zonemd-control` sets `zonemd = "off"` in both zones. `wrong.zonemd.test` must then load, with no verification,
 so nothing but the ZONEMD check kept it out. The exit status is 0 where it does.
+
+## A signed zone of BIND
+
+```bash
+./tools/differential/run.sh --bind-signed
+./tools/differential/run.sh --bind-signed-control
+```
+
+`--bind-signed` holds the copy of a zone that another server signs to the signer and the validator of BIND. It runs in
+the image of `tsig-record/`, which `--tsig` builds too. `dnssec-signzone` signs the records of `signed/body.zone`
+twice: `nsec.signed.example` with a chain of NSEC, and `nsec3.signed.example` with one of NSEC3. BIND serves both
+on 127.0.0.1:5301. This server holds `signed.example` as primary, with the DS record of each zone. It is a secondary of
+both, with no `zonemd` key, so it asks that parent. A second BIND on 127.0.0.1:5302 is a secondary of this server.
+
+- All three have the first serial, and `secondary.copy.denial` in the row of each zone names its chain.
+- BIND gets a version with new signatures and the next serial, and no other change. NOTIFY brings it to this server and
+  from there to the second BIND. Each leg is a real IXFR by the log of its primary, and its differences hold SOA and
+  RRSIG records alone. This server spaces its NOTIFY to one address, so the second leg can take 30 seconds.
+- This server starts again with the first BIND stopped, so it answers from its files. `delv` has the key of the zone as
+  its one trust anchor. It must take an address, a wildcard, a name that does not exist and a type that does not exist.
+- This server and each BIND give the same answer to each question of `signed/questions.txt`, most of them with DO.
+
+`--bind-signed-control` takes the NSEC record of one name, and its signature, out of the first zone. BIND serves the
+zone all the same. This server must refuse it for its chain and load the other zone. The exit status is 0 where it does.
 
 ## The local root
 
@@ -638,8 +662,10 @@ records file, and holds it to what the zone reader finds.
 | `compare.py`    | Asks both servers with `dig` and compares the answers                     |
 | `bind-zonemd.sh` | The steps of `--bind-zonemd`, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `zonemd/make.py` | The two zones of `--bind-zonemd` and their ZONEMD digests, on dnspython in the container |
+| `bind-signed.sh` | The steps of `--bind-signed`, which `run.sh` reads with the helpers of `bind-primary.sh` |
+| `signed/`       | The records and the questions of `--bind-signed`                          |
 | `bind-primary.sh` | The steps of the forms with BIND as the primary, which `run.sh` reads    |
-| `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary`, the catalog forms, `--tsig`, `--xot` and the forms with Unbound, and refuses beyond loopback |
+| `sockets.py`    | Reads where a server listens, for `--secondary`, `--bind-primary`, `--bind-signed`, the catalog forms, `--tsig`, `--xot` and the forms with Unbound, and refuses beyond loopback |
 | `local-root.sh` | The steps of `--local-root`, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `catalog-consumer.sh` | The steps of the forms with BIND as a consumer of catalog zones, which `run.sh` reads with the helpers of `bind-primary.sh` |
 | `tsig.sh`       | The keys and the loads of `--tsig`, which `run.sh` reads with the helpers of `bind-primary.sh` |

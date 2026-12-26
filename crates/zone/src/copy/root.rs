@@ -1,11 +1,10 @@
 //! The copy of the root zone that a local root holds: the records of a transfer of `.`, kept as the
 //! source sent them, the records that a signer makes among them, with no zone built.
 //!
-//! A [`Copy`](super::Copy) refuses a signed copy, because a secondary answers clients as the
-//! authority and this build has no answer path for the proofs of a signed zone. The copy of the
-//! root never answers a client. It feeds the walk of the resolver, which needs the RRSIG, NSEC and
-//! DNSKEY records, and the ZONEMD digest of the root covers them. So [`RootRecords::whole`] holds
-//! these rules, in this order, and no others:
+//! A [`Copy`](super::Copy) answers clients as the authority, so a signed one needs a whole chain and
+//! an index of it. The copy of the root never answers a client. It feeds the walk of the resolver,
+//! which needs the RRSIG, NSEC and DNSKEY records, and the ZONEMD digest of the root covers them. So
+//! [`RootRecords::whole`] holds these rules, in this order, and no others:
 //!
 //! 1. A record of another class than IN, or of a type that holds no data of a zone, is refused,
 //!    with the error of a [`Copy`](super::Copy).

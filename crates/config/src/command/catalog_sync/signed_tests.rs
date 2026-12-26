@@ -10,10 +10,12 @@ use zone::copy::{Copy, CopyOver};
 use zone::fixtures::{CopyChain, signed_copy};
 
 use super::channel_tests::{ask_now, load_over_at, pin, with_parent};
-use super::fixture::{CATALOG_META, Server, WEEK, at, catalog_copy, catalog_id, copy_of, name};
+use super::fixture::{
+    CATALOG_META, Server, WEEK, at, catalog_copy, catalog_id, copy_of, member_copy, name,
+};
 use super::tests::{
     ONE, TWO, adds, ended, id_of, list, meta_path, other_copy, other_id, other_synced, ready,
-    refusal, rows,
+    refusal, rows, stop, unloaded,
 };
 use super::{PlanRead, SyncEnded, Unplanned};
 use crate::command::Payload;
@@ -242,6 +244,35 @@ fn a_zone_that_turns_into_a_catalog_with_a_signed_copy_is_broken() {
         assert_eq!(adds(&ready(server.plan())), [id_of(ONE)]);
         assert!(check(&server, 2, true).is_ok());
     }
+}
+
+/// One start reads a signed copy of a catalog zone and one of its member: the member serves with its
+/// signatures, and the catalog has no copy, its file is aside, and the member stays. Breaks: a start
+/// that reads the catalog as a secondary, or the member as a catalog.
+#[test]
+fn a_start_serves_the_signed_copy_of_a_member_and_not_of_its_catalog() {
+    let mut server = Server::new("");
+    list(&server, 1, &[ONE]);
+    server.synced();
+    let member = id_of(ONE);
+    let copy = signed(&member_copy(&member, ONE.1, 3));
+    let loaded = load_over_at(&server, &member, copy, CopyOver::Tcp, CopyTransfer::Whole);
+    assert!(
+        matches!(loaded, Ok(CopyLoaded::Served { .. })),
+        "{loaded:?}"
+    );
+    server.leave_copy(&catalog_id(), &signed(&catalog_copy(2, &[ONE])));
+    server.restart();
+
+    let served = server.served(&member).unwrap();
+    assert_eq!(served.stopped(), None);
+    assert_eq!(served.soa().serial.value(), 3);
+    assert!(served.signed().is_some());
+    assert_eq!(stop(&server, &catalog_id()), unloaded());
+    assert!(!server.copy_file(&catalog_id()) && server.copy_file(&member));
+    let root = &server.manager().roots.state.path;
+    assert!(zone_store::secondary_copies::damaged_path(root, &catalog_id()).exists());
+    assert!(server.meta(&member).is_some());
 }
 
 /// The signed copy of a catalog that ran out is expired, and not broken, as each copy that ran out.

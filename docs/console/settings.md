@@ -789,12 +789,11 @@ say what a copy needs of its ZONEMD record:
   the server loads it. A ZONEMD record holds a check value of all the records of the zone. `verify`
   loads a copy with no ZONEMD record, and a copy whose record the server can check must match it.
   `require` loads only a copy that matches its ZONEMD record. It also asks the parent zone, the zone
-  above, which keys must sign the copy, and it needs an answer that DNSSEC proves. [The parent of the
-  zone](../server/configuration.md#the-parent-of-the-zone) says when no such answer comes. Some zones
-  do not load with `require` in this version: see "ZONEMD check" in [Add a
-  zone](zones.md#add-a-zone). `off` checks nothing. The server also
-  checks each saved copy as it starts. After a change, the zone keeps its copy, and the server takes
-  the whole zone from the primary again.
+  above, which keys must sign the copy, and it needs an answer that DNSSEC proves. `verify` asks the
+  parent zone too where the copy has DNSSEC signatures. [The parent of the
+  zone](../server/configuration.md#the-parent-of-the-zone) says when no such answer comes. `off`
+  checks nothing. The server also checks each saved copy as it starts. After a change, the zone keeps
+  its copy, and the server takes the whole zone from the primary again.
 
 The line under each field gives its limits and its default from the server. A longest time must
 be at least its shortest time. If the server refuses a value, the review gives the reason under its

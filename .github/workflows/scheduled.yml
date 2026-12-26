@@ -1158,6 +1158,12 @@ jobs:
       - name: Check that the zone with the wrong digest loads with zonemd off
         run: ./tools/differential/run.sh --bind-zonemd-control
 
+      - name: Load, follow and serve two zones that BIND signs, with delv as the validator
+        run: ./tools/differential/run.sh --bind-signed
+
+      - name: Check that a signed zone with one NSEC record less stays unloaded
+        run: ./tools/differential/run.sh --bind-signed-control
+
       - name: Ask a local copy of the root and BIND as its authority
         run: ./tools/differential/run.sh --local-root
 

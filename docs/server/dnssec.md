@@ -10,6 +10,10 @@ This page says what a client sends, what it gets back, and what each answer mean
 change the check are in [Configuration](configuration.md). The failures are in
 [Troubleshooting](troubleshooting.md).
 
+A zone that this server copies from a primary that signs it is another matter. Its answers carry the
+signatures of that primary ([A secondary of a signed
+zone](configuration.md#a-secondary-of-a-signed-zone)).
+
 ## What the server checks
 
 A zone owner signs each set of records in the zone. The key that signs a zone is in the zone, and a

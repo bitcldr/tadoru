@@ -283,7 +283,7 @@ export const ZONE_KINDS_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "zones.secondary.zonemd.todo.keys",
-    "DS records at the parent zone name the keys of a zone. If this zone is not signed, take its DS records out at the parent zone, or set zonemd to verify in the zone.toml of this zone. This version takes no signed copy yet.",
+    "DS records at the parent zone name the keys of a zone, and the copy holds none of these keys. Take the zone from a primary that has its signed form, or correct the DS records at the parent zone.",
   ],
   ["zones.secondary.zonemd.todo.signature", "Sign the zone again at its publisher."],
   [
@@ -304,7 +304,7 @@ export const ZONE_KINDS_WORDS: readonly (readonly [string, string])[] = [
   ],
   [
     "zones.secondary.zonemd.todo.parent-unknown",
-    'Make sure that "Check DNSSEC signatures" is on in DNS, and that this server can reach the servers of the parent zone. If this server is the primary of the parent zone, add the delegation of this zone there. Or set zonemd to verify in the zone.toml of this zone.',
+    'Make sure that "Check DNSSEC signatures" is on in DNS, and that this server can reach the servers of the parent zone. If this server is the primary of the parent zone, add the delegation of this zone there. If none of this is possible, set zonemd in the zone.toml of this zone: verify for a copy with no signatures, or off for a signed copy. With off, the server checks nothing.',
   ],
   ["zones.secondary.zonemd.refused.other", "Refused: {{reason}}"],
   ["zones.secondary.zonemd.off", "Off: no copy is checked"],

@@ -112,9 +112,8 @@ zone answers SERVFAIL for every name in it. A zone that somebody turned off is n
 does not show here. Under "The copy of the zone partner loaded with no check", the zone still
 answers. The ZONEMD check was off when this signed copy loaded, so the line says where to turn the
 check on. It goes away when a new copy passes the check. If no new copy passes, the zone stops
-answering when its copy expires, so look at the page of the zone after the change. This version loads
-no signed copy yet, so this line does not show. Under the
-local root, the words of the server say why the resolver does not read the copy.
+answering when its copy expires, so look at the page of the zone after the change. Under the local
+root, the words of the server say why the resolver does not read the copy.
 
 The server records the serials that each zone served, in its serial witness. A serial is the number
 that tells other servers that a zone changed. When the witness stops a zone, numbered steps under

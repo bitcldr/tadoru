@@ -863,8 +863,6 @@ finding	b	crates/tasks/src/secondary/attempt.rs	load	a statement under cfg(test)
 finding	b	crates/tasks/src/secondary/attempt.rs	load	a statement under cfg(test): shared.hooks.after_commit
 finding	b	crates/tasks/src/secondary/attempt.rs	metered	a statement under cfg(not(test)): let _
 finding	b	crates/tasks/src/secondary/attempt.rs	metered	a statement under cfg(test): if let Some
-finding	b	crates/tasks/src/secondary/attempt.rs	takes_signed	a statement under cfg(not(test)): let takes
-finding	b	crates/tasks/src/secondary/attempt.rs	takes_signed	a statement under cfg(test): let takes
 finding	b	crates/tasks/src/secondary/attempt.rs	transfer	a statement under cfg(test): self.held_before_transfer
 finding	b	crates/tasks/src/secondary/attempt.rs	transfer	a statement under cfg(test): self.held_before_transfer
 finding	b	crates/tasks/src/secondary/attempt.rs	verdict	a statement under cfg(test): shared.hooks.before_verification

@@ -31,6 +31,12 @@ pub(super) struct Shape {
     pub(super) forged: bool,
     /// When the signatures end, in seconds from the time of the tests.
     pub(super) ends: i64,
+    /// When the signature over the address of `www` ends, where it is not with the others.
+    pub(super) www_ends: Option<i64>,
+    /// The serial whose address `www` has, where it is not the serial of the zone.
+    pub(super) www: Option<u32>,
+    /// The refresh, the retry and the expire of the SOA.
+    pub(super) timers: (u32, u32, u32),
 }
 
 pub(super) const WHOLE: Shape = Shape {
@@ -38,21 +44,28 @@ pub(super) const WHOLE: Shape = Shape {
     named: true,
     forged: false,
     ends: 30 * 86_400,
+    www_ends: None,
+    www: None,
+    timers: TIMERS,
 };
 
 /// The records of the zone of `signer` at `serial` after its SOA, each set signed, with one chain
 /// of NSEC over its three names.
 pub(super) fn signed(signer: &Signed, serial: u32, shape: Shape) -> Vec<Record<'static>> {
     let time = |at: i64| u32::try_from(NOW + at).unwrap();
-    let window = (time(-7_200), time(shape.ends));
-    let sign = |record: Record<'static>| signer.sign_within(vec![record], window);
+    let www_owner = name(&format!("www.{}", signer.apex));
+    let sign = |record: Record<'static>| {
+        let of_www = record.record_type() == RecordType::A && record.name == www_owner;
+        let ends = shape.www_ends.filter(|_| of_www).unwrap_or(shape.ends);
+        signer.sign_within(vec![record], (time(-7_200), time(ends)))
+    };
     let apex = &signer.apex;
     let of = |owner: &Name<'static>, rdata| {
         Record::new(owner.clone(), Class::IN, Ttl::new(300).unwrap(), rdata)
     };
-    let mut plain = records(apex, serial);
+    let mut plain = records(apex, shape.www.unwrap_or(serial));
     let (ns, www) = (plain[1].name.clone(), plain[2].name.clone());
-    plain.push(soa(apex, serial, TIMERS));
+    plain.push(soa(apex, serial, shape.timers));
     plain.push(of(apex, RData::Dnskey(signer.dnskey.clone())));
     let mut types = vec![
         RecordType::NS,
@@ -95,14 +108,14 @@ pub(super) fn serves(signer: &Signed, serial: u32, shape: Shape) -> Served {
         ixfr: None,
     };
     Served {
-        timers: TIMERS,
+        timers: shape.timers,
         content: Some(Arc::new(content)),
         ..Served::at(serial)
     }
 }
 
 /// The records that are in `these` and not in `those`.
-fn less(these: &[Record<'static>], those: &[Record<'static>]) -> Vec<Record<'static>> {
+pub(super) fn less(these: &[Record<'static>], those: &[Record<'static>]) -> Vec<Record<'static>> {
     let not_there = |record: &&Record<'static>| !those.contains(record);
     these.iter().filter(not_there).cloned().collect()
 }
@@ -145,7 +158,7 @@ fn held_test(cuts: &[(&str, Option<&Signed>)]) -> Arc<zone::Zones> {
 }
 
 /// A validator that trusts the key of `root`, with a clock that is confirmed where `trusted`.
-fn validating(root: &Signed, trusted: bool) -> Arc<resolver::Validator> {
+pub(super) fn validating(root: &Signed, trusted: bool) -> Arc<resolver::Validator> {
     let clock = tadoru_core::ClockGate::new(
         std::time::UNIX_EPOCH,
         Instant::now(),
@@ -215,10 +228,9 @@ pub(super) fn unsigned_parents() -> DnsService {
     holding(&["copy.test", "need.test"].map(|cut| (cut, None)), true)
 }
 
-/// The hooks of a start whose tries take signed copies and ask `parents`.
+/// The hooks of a start whose tries ask `parents`.
 pub(super) fn asking(parents: DnsService) -> impl FnOnce(&Hooks, &std::path::Path) {
     move |hooks, _| {
-        hooks.takes_signed.store(true, Ordering::SeqCst);
         *hooks.parents.lock().unwrap() = Some(parents);
     }
 }
@@ -226,7 +238,7 @@ pub(super) fn asking(parents: DnsService) -> impl FnOnce(&Hooks, &std::path::Pat
 impl Running {
     /// What the last verification of `apex` decided: its outcome, its reason, and whether DNSSEC
     /// proved the apex.
-    fn decided(&self, apex: &str) -> (&'static str, Option<&'static str>, bool) {
+    pub(super) fn decided(&self, apex: &str) -> (&'static str, Option<&'static str>, bool) {
         let verification = self.tried(apex).verification.expect("a verification");
         let outcome: VerificationOutcome = verification.outcome;
         (outcome.as_str(), outcome.reason(), verification.dnssec)
