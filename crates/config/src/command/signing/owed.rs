@@ -4,24 +4,29 @@
 //! The order is the order of what a cut can leave. The result is proven before the ledger names it,
 //! the files go before the record that says whose they are, and each step can run twice.
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use signer::KeyFileId;
 use state::{
     DecisionHead, DecisionKind, DecisionResult, SigningDecision, StoreError, StoredTarget,
-    TargetState,
+    TargetRow, TargetState,
 };
 use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 use zone::ZoneId;
+use zone::signed_file::{Change, Header};
 
 use super::end::{self, Prepared};
-use super::guard::Protected;
+use super::guard::{Protected, meta_of};
 use super::next_keys::{self, Ended, NextFile};
 use super::retired_keys;
+use super::start::names;
 use super::walk::{self, Waits};
 use crate::command::applying::Purpose;
 use crate::command::applying::owner::State;
+use crate::command::witness::{CatalogMove, apex_key};
 use crate::command::{CommandError, ConfigManager, Locked};
+use crate::generation::{FileSet, manifest_of};
 
 /// Why a row of a command that no decision and no generation followed is `failed`.
 const NOT_STAGED: &str = "the server stopped before this was staged";
@@ -80,7 +85,11 @@ impl Locked<'_> {
                 Some(_) => Ok(()),
                 None => {
                     self.owner().put(command, Some(State::Walking));
-                    self.walk(command, now)
+                    let ended = self.walk(command, now);
+                    if ended.is_ok() {
+                        self.log_catalogs(command);
+                    }
+                    ended
                 }
             };
             if let Err(Waits(problem)) = ended {
@@ -96,10 +105,17 @@ impl Locked<'_> {
             self.owner().put(command, Some(State::Publishing));
             self.signing_ended(command, now);
         }
+        if let Err(Waits(problem)) = self.drop_orphans(now) {
+            tracing::warn!(
+                problem,
+                "the prepared signed versions of changes that were not decided were not all looked \
+                 at, and the next start looks again"
+            );
+        }
         self.reads_what_it_wrote()?;
         if let (Some(facts), Some(open)) = (self.protected_names(), &self.key_files) {
             // First, because a key file that has its place again lets a prepared one go.
-            retired_keys::settle(open, &facts, |id| self.said_name(id).map(|(name, _)| name));
+            retired_keys::settle(open, &facts, |id| self.said_name(id).map(|said| said.apex));
             next_keys::sweep(open, &facts);
         }
         Ok(())
@@ -125,6 +141,232 @@ impl Locked<'_> {
                 "the zones were not looked at for the files that a proof of the file system left"
             ),
         }
+    }
+
+    /// Log each catalog zone whose row the change `command` moved, once the walk of this start ended
+    /// it. A change logs its moves only at its end, so one that was open at a start logged none yet,
+    /// also where an earlier run moved the row.
+    fn log_catalogs(&self, command: &CommandId) {
+        let Ok(Some(decision)) = self.decision_of(command) else {
+            return;
+        };
+        let DecisionKind::Generation { revision, .. } = decision.head.kind else {
+            return;
+        };
+        for StoredTarget { target, state, .. } in &decision.targets {
+            let (TargetRow::Unsigned(row), Some(base)) = (target.row, target.base) else {
+                continue;
+            };
+            let Ok((id, apex)) = walk::zone_of(target) else {
+                continue;
+            };
+            if *state != TargetState::Done {
+                continue;
+            }
+            let text = self.running_text(Revision::new(revision), &meta_of(&id));
+            if text.is_some_and(|text| settings::zones::says_catalog(&text)) {
+                CatalogMove::made(id, apex.to_string(), (base.serial, row.serial)).log();
+            }
+        }
+    }
+
+    /// Delete each prepared version of a change that a crash left before its decision. Its zone can be
+    /// in no generation that ran. The change of an owner keeps its files, and so does a version that a
+    /// row names. A file that does not read stops nothing: the next start looks at it again.
+    fn drop_orphans(&self, now: UnixSeconds) -> Result<(), Waits> {
+        let look = end::prepared_decisions(&self.roots.state.path)?;
+        for (id, problem) in &look.unread {
+            tracing::warn!(
+                zone = id.as_str(),
+                problem = problem.to_string(),
+                "the prepared signed version of a zone does not read, and the next start looks again"
+            );
+        }
+        let found = look.prepared.into_iter();
+        let found = found.map(|(id, header)| (id, Some(header))).collect();
+        self.drop_prepared(found, None, now)
+    }
+
+    /// Delete each version of `found` whose change made no decision, and sync the directory of each
+    /// zone. `own` is the change that is written off, or `None` for the look of a start. A zone with no
+    /// header has no file of `own` any more, and its directory syncs all the same.
+    ///
+    /// The version of a change with an owner, a decision or a row that names it stays. One zone that
+    /// fails leaves the others to go.
+    ///
+    /// # Errors
+    ///
+    /// The proof that failed, and then nothing went. Or the last zone whose file or directory can still
+    /// have the version, so the caller asks again.
+    fn drop_prepared(
+        &self,
+        found: Vec<(ZoneId, Option<Header>)>,
+        own: Option<&CommandId>,
+        now: UnixSeconds,
+    ) -> Result<(), Waits> {
+        let headers = found.iter().filter_map(|(_, header)| header.as_ref());
+        let apexes: Vec<Vec<u8>> = headers.map(|header| apex_key(header.apex())).collect();
+        if !apexes.is_empty() {
+            let facts = self.protected_names();
+            if !facts.is_some_and(|facts| facts.knows_each_name()) {
+                return Err(Waits(String::from(
+                    "nothing says which changes of signed zones were decided",
+                )));
+            }
+            // It writes a page for each apex. So after it a power cut brings back no decision that the
+            // reads below do not find.
+            let active = self.generations.current()?;
+            self.on_store(active, |store, basis| store.prove_rows(&apexes, basis, now))?;
+        }
+        let held = self.owner().held();
+        let is_owned =
+            |made: &CommandId| own != Some(made) && held.iter().any(|(command, _)| command == made);
+        let mut left = None;
+        for (id, header) in found {
+            let made = match &header {
+                Some(header) => made_by(header),
+                None => own.cloned(),
+            };
+            let Some(made) = made else {
+                continue;
+            };
+            if let Some(header) = &header {
+                let key = apex_key(header.apex());
+                let is_named = self
+                    .witness_lock()
+                    .as_ref()
+                    .is_some_and(|held| names(held.row_at(&key), header));
+                if is_named || is_owned(&made) || self.decision_of(&made)?.is_some() {
+                    if own.is_some() {
+                        return Err(Waits(format!("the version of zone {id} was decided")));
+                    }
+                    continue;
+                }
+            }
+            self.changes().unlinks(&id, &made);
+            match end::discard_own(&self.roots.state.path, &id, &made) {
+                Ok(end) => {
+                    self.changes().is_synced(&id, &made);
+                    match end {
+                        Prepared::Gone if header.is_some() => tracing::info!(
+                            zone = id.as_str(),
+                            command = made.as_str(),
+                            "deleted the prepared signed version of a change that was not decided"
+                        ),
+                        Prepared::Gone => {}
+                        Prepared::Stays(why) => tracing::warn!(
+                            zone = id.as_str(),
+                            why,
+                            "a prepared signed version stays"
+                        ),
+                    }
+                }
+                Err(error) => {
+                    let problem = format!("zone {id}: {error}");
+                    tracing::warn!(
+                        zone = id.as_str(),
+                        problem,
+                        "a prepared signed version did not go for certain"
+                    );
+                    left = Some(problem);
+                }
+            }
+        }
+        left.map_or(Ok(()), |problem| Err(Waits(problem)))
+    }
+
+    /// The zones that can have a prepared version of `command`, each with its header where the file is
+    /// there. `zones` are the ones that this process made, or `None` for a change of an earlier run,
+    /// which says its zones only by its files and by its generation `revision`.
+    ///
+    /// # Errors
+    ///
+    /// A version that can be of `command` and did not read.
+    fn versions_of(
+        &self,
+        command: &CommandId,
+        zones: Option<Vec<ZoneId>>,
+        revision: Option<Revision>,
+    ) -> Result<Vec<(ZoneId, Option<Header>)>, Waits> {
+        let root = &self.roots.state.path;
+        if let Some(zones) = zones {
+            let mut found = Vec::new();
+            for id in zones {
+                match end::next_header(root, &id) {
+                    Ok(header) => {
+                        let header = header.filter(|one| made_by(one).as_ref() == Some(command));
+                        found.push((id, header));
+                    }
+                    Err(error) if end::can_read_later(&error) => {
+                        return Err(Waits(format!("zone {id}: {error}")));
+                    }
+                    // The delete says why such a file stays.
+                    Err(_) => found.push((id, None)),
+                }
+            }
+            return Ok(found);
+        }
+        let unsynced = self.changes().unsynced_of(command);
+        let look = end::prepared_decisions(root)?;
+        for (id, problem) in &look.unread {
+            if unsynced.contains(id) || self.can_have_signed(id, revision) {
+                return Err(Waits(format!("zone {id}: {problem}")));
+            }
+        }
+        let own = |(_, header): &(ZoneId, Header)| made_by(header).as_ref() == Some(command);
+        let mut found: Vec<_> = look
+            .prepared
+            .into_iter()
+            .filter(own)
+            .map(|(id, header)| (id, Some(header)))
+            .collect();
+        for id in unsynced {
+            if !found.iter().any(|(zone, _)| *zone == id) {
+                found.push((id, None));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Whether the change of generation `revision`, which never ran, can have made a version of the
+    /// zone `id`: the generation signs the zone, and it changes a file of the zone or `server.toml`. A
+    /// generation that is gone went after each version of it, and one that does not read says yes.
+    fn can_have_signed(&self, id: &ZoneId, revision: Option<Revision>) -> bool {
+        let Some(revision) = revision else {
+            return false;
+        };
+        if matches!(self.generations.directory(revision).try_exists(), Ok(false)) {
+            return false;
+        }
+        let Ok(files) = self.generations.files(revision) else {
+            return true;
+        };
+        let meta = meta_of(id);
+        let text = files
+            .get(&meta)
+            .map(|(bytes, _)| std::str::from_utf8(bytes));
+        let signs = text.and_then(Result::ok).is_some_and(|text| {
+            settings::zones::signing_in(text, &meta)
+                .is_ok_and(|declared| declared.policy.is_some() && declared.enabled)
+        });
+        if !signs {
+            return false;
+        }
+        let Ok(Some(Ok(before))) = self
+            .generations
+            .current()
+            .map(|current| current.map(|current| self.generations.files(current)))
+        else {
+            return true;
+        };
+        let zone = meta.parent();
+        let digests = |files: &FileSet| -> Vec<(PathBuf, [u8; 32])> {
+            let all = manifest_of(files).into_iter();
+            all.filter(|file| file.path.parent() == zone || file.path == Path::new("server.toml"))
+                .map(|file| (file.path, file.digest))
+                .collect()
+        };
+        digests(&files) != digests(&before)
     }
 
     /// Delete the prepared key file of each zone of the ended change `decision` that has another key
@@ -274,7 +516,7 @@ impl Locked<'_> {
         } else {
             // The record says which key file still goes, so it stays, and it holds no other writer.
             tracing::warn!(
-                %command,
+                command = command.as_str(),
                 "a change of signed zones is made, and the cleanup of a key file is left"
             );
         }
@@ -324,7 +566,7 @@ impl Locked<'_> {
                 };
                 self.control
                     .set_state(&head.command, state, problem.as_deref(), now)?;
-                tracing::warn!(
+                tracing::info!(
                     command = %head.command,
                     revision = revision.value(),
                     state = state.label(),
@@ -366,19 +608,16 @@ impl Locked<'_> {
 
     fn try_write_off(&self, command: &CommandId, now: UnixSeconds) -> Result<(), CommandError> {
         let (zones, own) = self.changes().dropped(command).unzip();
-        for id in zones.iter().flatten() {
-            let gone = end::discard_own(&self.roots.state.path, id, command);
-            let gone = gone.map_err(|error| {
+        let row = self.control.get(command)?;
+        let revision = row.as_ref().and_then(|row| row.revision);
+        self.versions_of(command, zones, revision)
+            .and_then(|found| self.drop_prepared(found, Some(command), now))
+            .map_err(|Waits(problem)| {
                 CommandError::Storage(StoreError::Failed {
                     operation: "deleting a prepared signed version",
-                    problem: error.to_string(),
+                    problem,
                 })
             })?;
-            if let Prepared::Stays(why) = gone {
-                tracing::warn!(zone = %id, why, "a prepared signed version stays");
-            }
-        }
-        let row = self.control.get(command)?;
         let Some(row) = row else {
             return Ok(());
         };
@@ -394,6 +633,14 @@ impl Locked<'_> {
         self.control
             .set_state(command, CommandState::Failed, Some(why), now)?;
         Ok(())
+    }
+}
+
+/// The command whose change made the version of `header`, or `None` for a version of no decision.
+fn made_by(header: &Header) -> Option<CommandId> {
+    match &header.made().change {
+        Change::Decision { command } => CommandId::new(command),
+        _ => None,
     }
 }
 

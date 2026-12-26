@@ -20,7 +20,8 @@ fn removes_a_zone(change: &Change) -> bool {
 }
 
 /// Whether the zone `id` has a signing policy after `changes`, and no hold. Such a zone needs the
-/// clock, and one that is held changes with no signature. A `zone.toml` that does not read says
+/// clock. One that is held or turned off changes with no signature. Another edit of a signed zone
+/// waits too, which costs only time. A `zone.toml` that does not read says
 /// nothing, so its command goes on and is refused.
 fn needs_clock(
     manager: &ConfigManager,
@@ -40,7 +41,7 @@ fn needs_clock(
         },
     };
     let read = settings::zones::signing_in(&text, &meta);
-    read.is_ok_and(|(name, policy)| policy.is_some() && !manager.is_held_at(&name))
+    read.is_ok_and(|read| read.policy.is_some() && read.enabled && !manager.is_held_at(&read.apex))
 }
 
 /// Take the changes out of `changes` that wait for the clock, and give the zones that they are of.
@@ -64,7 +65,7 @@ pub(super) fn hold(
     if waits.is_empty() {
         return BTreeMap::new();
     }
-    let Some(why) = manager.no_signing_now() else {
+    let Some(why) = manager.no_signing_now(&waits) else {
         return BTreeMap::new();
     };
     if changes.iter().any(removes_a_zone) {

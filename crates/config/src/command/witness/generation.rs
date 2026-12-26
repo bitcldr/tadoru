@@ -109,7 +109,7 @@ fn class_for(payload: &Payload, class: Class, id: &zone::ZoneId) -> Class {
 /// What the gate of a generation judged. The waits and the stops are in the snapshot of the
 /// judgment already, for a dry run and a save alike. A save keeps the rest: it writes the rows
 /// after its stage and before its flip, and holds the waits and the stops once it flips.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(in crate::command) struct GenerationGate {
     /// The rows that the zones of the generation serve, one per apex.
     pub(in crate::command) writes: Vec<WitnessRow>,

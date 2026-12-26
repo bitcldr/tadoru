@@ -35,21 +35,31 @@ pub(super) fn refuse_off_primary(
     ))
 }
 
-/// What the `zone.toml` with the text `text` at `meta` says of signing: the apex of the zone, and
-/// its policy, or `None` for a zone that is not signed.
+/// What a `zone.toml` says of the signing of its zone.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declared {
+    pub apex: dns_proto::Name<'static>,
+    /// `None` for a zone that is not signed.
+    pub policy: Option<SigningPolicy>,
+    /// Whether the zone is turned on.
+    pub enabled: bool,
+}
+
+/// What the `zone.toml` with the text `text` at `meta` says of signing.
 ///
 /// # Errors
 ///
 /// A text that does not read, or a value that [`super::validate_meta`] refuses.
-pub fn signing_in(
-    text: &str,
-    meta: &Path,
-) -> Result<(dns_proto::Name<'static>, Option<SigningPolicy>), ConfigError> {
+pub fn signing_in(text: &str, meta: &Path) -> Result<Declared, ConfigError> {
     let raw: raw::Zone =
         toml::from_str(text).map_err(|error| ConfigError::unparsable(meta, &error, text))?;
     let checked = super::validate_meta(&raw, meta)?;
     let policy = policy_of(raw.signing.as_ref(), meta)?;
-    Ok((checked.apex().clone(), policy))
+    Ok(Declared {
+        apex: checked.apex().clone(),
+        policy,
+        enabled: checked.enabled(),
+    })
 }
 
 /// The apex of the `zone.toml` with the text `text` at `meta`, where its `[signing]` asks for a

@@ -25,7 +25,12 @@ fn id(text: &str) -> ZoneId {
 
 fn side<'z>(id: &'z ZoneId, policy: Option<&'z SigningPolicy>, source: u8) -> Option<Side<'z>> {
     let source = Some([source; 32]);
-    Some(Side { id, policy, source })
+    Some(Side {
+        id,
+        policy,
+        enabled: true,
+        source,
+    })
 }
 
 /// The rows of the table, with a name for each. Each value of a side that a rule reads has a row
@@ -41,6 +46,12 @@ fn each_row_of_the_table_has_its_answer() {
     let unknown = Some(Side {
         source: None,
         ..signed.unwrap()
+    });
+    let [signed_off, more_off] = [1, 2].map(|source| {
+        side(&a, Some(&thirty), source).map(|side| Side {
+            enabled: false,
+            ..side
+        })
     });
     let served = Some(Cause::Served);
     let ok = |transition| Some(Ok(transition));
@@ -143,6 +154,36 @@ fn each_row_of_the_table_has_its_answer() {
             served,
             no(Refusal::OtherForm),
         ),
+        (
+            "turned off",
+            signed,
+            signed_off,
+            served,
+            no(Refusal::TurnsOff),
+        ),
+        (
+            "turned off before it was served",
+            signed,
+            signed_off,
+            None,
+            no(Refusal::TurnsOff),
+        ),
+        (
+            "off as before",
+            signed_off,
+            more_off,
+            served,
+            ok(Transition::Off),
+        ),
+        ("new and off", None, signed_off, None, ok(Transition::Off)),
+        (
+            "a policy and off",
+            plain,
+            signed_off,
+            None,
+            ok(Transition::Off),
+        ),
+        ("turned on", signed_off, signed, None, ok(Transition::Signs)),
         ("held", signed, signed, Some(Cause::Held), no(Refusal::Held)),
         (
             "held with no zone",
@@ -169,11 +210,14 @@ fn no_pair_of_sides_loses_a_signed_name() {
     for id in &ids {
         for policy in &policies {
             for source in [None, Some([1; 32]), Some([2; 32])] {
-                sides.push(Some(Side {
-                    id,
-                    policy: policy.as_ref(),
-                    source,
-                }));
+                for enabled in [true, false] {
+                    sides.push(Some(Side {
+                        id,
+                        policy: policy.as_ref(),
+                        enabled,
+                        source,
+                    }));
+                }
             }
         }
     }

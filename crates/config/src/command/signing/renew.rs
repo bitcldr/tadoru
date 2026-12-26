@@ -37,7 +37,7 @@ use crate::command::witness::{apex_key, system_time};
 use crate::command::{CommandError, KeyFileFault, Locked, Payload, ZonesHandle, touched_paths_of};
 
 #[cfg(test)]
-mod hooks;
+pub(super) mod hooks;
 /// The body of the hook in a build that is no test.
 #[cfg(not(test))]
 mod hooks {
@@ -814,4 +814,4 @@ fn same_row(one: Option<&WitnessRow>, other: Option<&WitnessRow>) -> bool {
 
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used)]
-mod tests;
+pub(super) mod tests;

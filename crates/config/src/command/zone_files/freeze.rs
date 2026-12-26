@@ -566,6 +566,33 @@ impl ConfigManager {
         self.first_logged(zone, WaitKey::Clock)
     }
 
+    /// Say which zones the running pass of the watcher leaves for the clock, in the place of the ones
+    /// before. No projection writes over an edit of such a zone, or brings back a file of it.
+    pub(crate) fn wait_for_clock(&self, zones: impl Iterator<Item = zone::ZoneId>) {
+        *self
+            .clock_waits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = zones.collect();
+    }
+
+    /// Whether `path` is a file of a zone whose edits wait for the clock.
+    pub(crate) fn waits_for_clock(&self, path: &std::path::Path) -> bool {
+        zone_of_path(path).is_some_and(|zone| {
+            self.clock_waits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(&zone)
+        })
+    }
+
+    /// The zones whose edits wait for the clock.
+    pub(crate) fn zones_at_clock(&self) -> std::collections::BTreeSet<zone::ZoneId> {
+        let waits = self.clock_waits.lock();
+        waits
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
     fn first_logged(&self, zone: &zone::ZoneId, key: WaitKey) -> bool {
         self.logged_waiting
             .lock()

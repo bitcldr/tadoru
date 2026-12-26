@@ -6,7 +6,7 @@ use zone::ZoneId;
 
 use crate::command::applying::owner::Owner;
 use crate::command::journal::book::ZoneBook;
-use crate::command::signing::generation::Book as ChangeBook;
+use crate::command::signing::generation::ChangeBook;
 use crate::command::signing::unsettled::Unsettled;
 use crate::command::touched::in_time;
 use crate::command::witness::book::WitnessBook;

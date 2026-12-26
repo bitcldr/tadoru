@@ -114,6 +114,20 @@ impl CatalogMove {
         })
     }
 
+    /// The move of the catalog zone `zone` at `apex` that a decision made.
+    pub(in crate::command) fn made(
+        zone: zone::ZoneId,
+        apex: String,
+        (from, to): (Serial, Serial),
+    ) -> Self {
+        Self {
+            zone,
+            apex,
+            from,
+            to,
+        }
+    }
+
     /// Write the line to the log.
     pub(in crate::command) fn log(&self) {
         tracing::info!(

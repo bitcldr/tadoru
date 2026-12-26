@@ -42,6 +42,7 @@ impl ConfigManager {
     /// A zone that the running generation does not hold is made, and passes: a zone made over a
     /// journal that ends in a freeze is published frozen. Any other zone with a file in the payload
     /// is refused where it is frozen, and a command that deletes it whole says to thaw it first.
+    /// A zone whose edit by hand waits for the clock takes no change of its files either.
     /// Before the first replay of a process, a journal that does not say whether its zone is frozen
     /// refuses a command that keeps the zone. A rollback is refused where it changes a file of a
     /// frozen zone, and where the record of the running revision cannot be read or names another
@@ -66,6 +67,7 @@ impl ConfigManager {
             return Ok(());
         };
         let parent = self.recorded_generation(current).ok().flatten();
+        self.check_clock_wait(payload, parent.as_ref(), Some(files))?;
         if let Payload::Rollback { .. } = payload {
             return self.check_rollback(parent.as_ref(), current.value(), files);
         }
@@ -167,6 +169,36 @@ impl ConfigManager {
         }
     }
 
+    /// Refuse `payload` where it changes a file of a zone whose edit by hand waits for the clock. The
+    /// pass that takes that edit later takes the whole file, so it would undo this change. The
+    /// commands of a pass never touch such a zone. `files` is what the command makes, where they
+    /// build. A rollback with no record of the running revision `parent` can change each zone.
+    fn check_clock_wait(
+        &self,
+        payload: &Payload,
+        parent: Option<&ConfigGeneration>,
+        files: Option<&FileSet>,
+    ) -> Result<(), CommandError> {
+        let waiting = self.zones_at_clock();
+        if waiting.is_empty() {
+            return Ok(());
+        }
+        let touched: Vec<zone::ZoneId> = match (payload, parent, files) {
+            (Payload::Rollback { .. }, None, _) => waiting.iter().cloned().collect(),
+            (Payload::Rollback { .. }, Some(_), None) => Vec::new(),
+            (Payload::Rollback { .. }, Some(parent), Some(files)) => changed_zones(parent, files),
+            _ => {
+                let mut edited = Vec::new();
+                edited_paths(payload, &mut edited);
+                edited.iter().filter_map(|path| zone_of(path)).collect()
+            }
+        };
+        match touched.iter().find(|id| waiting.contains(id)) {
+            Some(id) => Err(refusal(self, id, &waits_for_the_clock(id))),
+            None => Ok(()),
+        }
+    }
+
     /// Refuse `payload` where the applier refuses it for a frozen zone, or as a hand edit of a
     /// zone that takes updates, where revision `base` still runs, under the lock of the applier.
     /// It applies and records nothing, and gives [`CommandError::Moved`] where another revision
@@ -215,6 +247,7 @@ impl ConfigManager {
             return Ok(());
         };
         let parent = self.recorded_generation(current).ok().flatten();
+        self.check_clock_wait(payload, parent.as_ref(), None)?;
         // A rollback whose running record does not read, which is often why its files do not
         // build: the blind check, from the running directory, as [`check_frozen`] makes it. Review
         // found such a rollback over a frozen zone answered as a record that does not read.
@@ -720,29 +753,7 @@ impl ConfigManager {
                 self.check_no_vanished(parent, new, None)?;
             }
         }
-        let mut ids: Vec<zone::ZoneId> = Vec::new();
-        let before: std::collections::BTreeMap<&Path, [u8; 32]> = parent
-            .manifest
-            .iter()
-            .map(|entry| (entry.path.as_path(), entry.digest))
-            .collect();
-        let paths = before
-            .keys()
-            .copied()
-            .chain(files.keys().map(PathBuf::as_path));
-        for path in paths {
-            let after = files
-                .get(path)
-                .map(|(bytes, _)| crate::generation::digest_of(bytes));
-            if before.get(path).copied() == after {
-                continue;
-            }
-            if let Some(id) = zone_of(path)
-                && !ids.contains(&id)
-            {
-                ids.push(id);
-            }
-        }
+        let ids = changed_zones(parent, files);
         for id in ids {
             let kind = self.kind_in(parent, &id);
             let mut told = Told::Primary;
@@ -1251,6 +1262,34 @@ fn edited_paths(payload: &Payload, out: &mut Vec<PathBuf>) {
     out.extend(changes.into_iter().map(|(path, _)| path));
 }
 
+/// Each zone with a file that differs between the generation `parent` and the set `files`.
+fn changed_zones(parent: &ConfigGeneration, files: &FileSet) -> Vec<zone::ZoneId> {
+    let mut ids: Vec<zone::ZoneId> = Vec::new();
+    let before: std::collections::BTreeMap<&Path, [u8; 32]> = parent
+        .manifest
+        .iter()
+        .map(|entry| (entry.path.as_path(), entry.digest))
+        .collect();
+    let paths = before
+        .keys()
+        .copied()
+        .chain(files.keys().map(PathBuf::as_path));
+    for path in paths {
+        let after = files
+            .get(path)
+            .map(|(bytes, _)| crate::generation::digest_of(bytes));
+        if before.get(path).copied() == after {
+            continue;
+        }
+        if let Some(id) = zone_of(path)
+            && !ids.contains(&id)
+        {
+            ids.push(id);
+        }
+    }
+    ids
+}
+
 /// The zone whose directory holds `path`, `zones/<id>/<file>`, or `None` for any other path.
 /// Each of the three parts is a name: `zones/<id>/..` names no file of a zone, so it reads no
 /// journal, and the check of the files refuses the path.
@@ -1275,6 +1314,15 @@ pub(super) fn refusal(manager: &ConfigManager, id: &zone::ZoneId, problem: &str)
 /// [`refusal`], in words that name zone `id` alone, so whoever can view the zone can read them.
 fn own_refusal(manager: &ConfigManager, id: &zone::ZoneId, problem: &str) -> CommandError {
     CommandError::Invalid(refused(manager, id, problem).from_its_file())
+}
+
+/// The words of a refusal of zone `id`, whose edit by hand waits for the clock.
+fn waits_for_the_clock(id: &zone::ZoneId) -> String {
+    format!(
+        "zone {id} takes no change of its files: an edit by hand of them waits for the clock of the \
+         server. Correct the clock and wait until the server took the edit, or put the files in the \
+         configuration root back as they were. Then make this change again"
+    )
 }
 
 /// The words of a refusal of zone `id`, whose freeze state is in doubt: `what` it

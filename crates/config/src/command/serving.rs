@@ -149,8 +149,14 @@ impl Locked<'_> {
     }
 
     /// Write the running `generation` into the configuration root, and delete the generations that
-    /// nothing reaches. `carried` holds the files of the other commands of a pass.
-    pub(super) fn follow_generation(&self, generation: &ConfigGeneration, carried: Carried<'_>) {
+    /// nothing reaches. `carried` holds the files of the other commands of a pass, and `overwrite` says
+    /// what an edit in the root gets.
+    pub(super) fn follow_generation(
+        &self,
+        generation: &ConfigGeneration,
+        carried: Carried<'_>,
+        overwrite: Overwrite,
+    ) {
         // A command that is no part of a pass spends the lists that a pass owes, which the
         // ledger says from its row. Where the record of them cannot be used, its projection
         // leaves every file that can be such a list.
@@ -167,7 +173,7 @@ impl Locked<'_> {
         // generation is what the server runs, and the copy a person
         // reads is caught up by the next reconcile.
         hooks::crash_before_in_tests(hooks::CrashBefore::Projection);
-        match self.project_carrying(generation, Overwrite::Edits, carried) {
+        match self.project_carrying(generation, overwrite, carried) {
             Ok(projected) if !projected.is_empty() => tracing::debug!(
                 written = projected.written.len(),
                 removed = projected.removed.len(),

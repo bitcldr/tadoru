@@ -18,7 +18,7 @@ use state::{
     BaseRow, DecisionKind, DecisionResult, NewDecision, NewRow, SignedFact, SigningDecision,
     SigningTarget, StoreError, StoredTarget, TargetRow, TargetState, WitnessRow,
 };
-use tadoru_core::{CommandId, Revision, UnixSeconds};
+use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 use zone::sign::{SignedForm, SignedSize};
 use zone::signed_file::{Change, Header};
 use zone::{Origin, SerialScheme, Zone, ZoneId, Zones};
@@ -32,10 +32,10 @@ use super::version::{NewVersion, NotMade, Sources, VersionRun};
 use super::walk::{Waits, is_settled};
 use crate::command::applying::owner::State;
 use crate::command::copies::STOP_EXPIRED;
-use crate::command::witness::{GenerationGate, apex_key, system_time};
+use crate::command::witness::{CatalogMove, GenerationGate, apex_key, system_time};
 use crate::command::{
-    Carried, CommandError, ConfigManager, Flipped, Locked, MovedSerial, Payload, UnmovedLines,
-    ZonesHandle,
+    Carried, CommandError, ConfigManager, Flipped, Locked, MovedSerial, Overwrite, Payload,
+    UnmovedLines, ZonesHandle, hooks,
 };
 use crate::generation::ConfigGeneration;
 
@@ -125,7 +125,7 @@ struct Pending {
     apex: Vec<u8>,
     flipped: Flipped,
     lines: UnmovedLines,
-    filled: Vec<Filled>,
+    filled: Vec<Arc<Filled>>,
     /// Why the write of the decision has no known end.
     problem: String,
 }
@@ -139,14 +139,19 @@ struct Dropped {
 
 /// The change of this process that is not at its end, behind the gate of the applier.
 #[derive(Default)]
-pub(in crate::command) struct Book {
+pub(in crate::command) struct ChangeBook {
     pending: Mutex<Option<Pending>>,
     dropped: Mutex<Option<Dropped>>,
     /// The last change that this process decided or dropped. A change that a start found is not here.
     own: Mutex<Option<CommandId>>,
+    /// Each zone whose prepared version this process deletes, with the command that made it, until
+    /// the directory of the zone is synced. A restart loses the list, and it loses nothing with it:
+    /// where a power cut then brings a file back, its command says `failed` and no decision names it,
+    /// so the look of the next start deletes it with a proof.
+    unsynced: Mutex<Vec<(ZoneId, CommandId)>>,
 }
 
-impl Book {
+impl ChangeBook {
     fn pending(&self) -> std::sync::MutexGuard<'_, Option<Pending>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -171,6 +176,32 @@ impl Book {
         Some((own.zones.clone(), own.why.clone()))
     }
 
+    fn unsynced(&self) -> std::sync::MutexGuard<'_, Vec<(ZoneId, CommandId)>> {
+        self.unsynced.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The zones whose prepared version of `command` this process deleted, and whose directory did
+    /// not sync after it.
+    pub(super) fn unsynced_of(&self, command: &CommandId) -> Vec<ZoneId> {
+        let all = self.unsynced();
+        let own = all.iter().filter(|(_, made)| made == command);
+        own.map(|(id, _)| id.clone()).collect()
+    }
+
+    /// Note that the prepared version of `command` in the zone `id` goes next.
+    pub(super) fn unlinks(&self, id: &ZoneId, command: &CommandId) {
+        let mut all = self.unsynced();
+        if !all.iter().any(|(own, made)| own == id && made == command) {
+            all.push((id.clone(), command.clone()));
+        }
+    }
+
+    /// Note that no power cut brings the prepared version of `command` in the zone `id` back.
+    pub(super) fn is_synced(&self, id: &ZoneId, command: &CommandId) {
+        self.unsynced()
+            .retain(|(own, made)| own != id || made != command);
+    }
+
     fn drop_it(&self, dropped: Dropped) {
         *self.dropped.lock().unwrap_or_else(PoisonError::into_inner) = Some(dropped);
     }
@@ -180,6 +211,8 @@ impl Book {
 pub(in crate::command) struct Ended {
     pub(in crate::command) generation: ConfigGeneration,
     pub(in crate::command) moved_serials: Vec<MovedSerial>,
+    /// Whether the ledger says so. Until then no client hears of a success.
+    pub(in crate::command) is_told: bool,
 }
 
 impl ZonesHandle<'_> {
@@ -193,12 +226,18 @@ impl ZonesHandle<'_> {
 
 impl ConfigManager {
     /// Why no zone can be signed now, or `None`. It signs nothing.
-    pub(crate) fn no_signing_now(&self) -> Option<String> {
+    ///
+    /// `zones` are the zones to sign. A clock that nobody set must not read earlier than the
+    /// signatures that they serve, as it must not at the save.
+    pub(crate) fn no_signing_now<'z>(
+        &self,
+        zones: impl IntoIterator<Item = &'z ZoneId>,
+    ) -> Option<String> {
         let Some(clock) = self.signing_clock.get() else {
             return Some(String::from("the clock of the zones did not start yet"));
         };
         let ask = zone_store::zone_clock::Ask {
-            newest_inception: None,
+            newest_inception: self.newest_inception(zones),
             since: &[],
         };
         match clock.with_signing_time(ask, |moment| moment.signing) {
@@ -206,6 +245,19 @@ impl ConfigManager {
             Ok(Err(why)) => Some(why.to_string()),
             Err(_) => Some(NotRenewed::ClockStopped.to_string()),
         }
+    }
+
+    /// The newest inception of the signatures that `zones` serve.
+    fn newest_inception<'z>(
+        &self,
+        zones: impl IntoIterator<Item = &'z ZoneId>,
+    ) -> Option<SystemTime> {
+        let live = self.live.as_ref()?.snapshot();
+        let wall = system_time(self.wall_now());
+        let served = zones.into_iter().filter_map(|id| shared(&live, id));
+        served
+            .filter_map(|served| Some(served.signature_times(wall)?.newest_inception))
+            .max()
     }
 
     /// The text of the file `path` of revision `revision`, or `None` where it is not there or does not
@@ -268,14 +320,16 @@ impl Locked<'_> {
                 .as_ref()
                 .and_then(|live| shared(live, &id))
                 .filter(|served| served.explicit_stop().is_none() && served.apex() == zone.apex());
-            let was = before.as_ref().map(|policy| Side {
+            let was = before.as_ref().map(|(policy, is_on)| Side {
                 id: &id,
                 policy: policy.as_ref(),
+                enabled: *is_on,
                 source: served.map(|served| served.source_digest().octets()),
             });
             let now = Side {
                 id: &id,
                 policy: zone.overrides().signing(),
+                enabled: zone.enabled(),
                 source: Some(zone.source_digest().octets()),
             };
             let transition = match transition::judge(was, Some(now), cause) {
@@ -285,6 +339,9 @@ impl Locked<'_> {
                     return Err(refusal.error(&self.roots.config.path, &id, zone.apex()));
                 }
             };
+            if transition == Transition::Off {
+                continue;
+            }
             if transition != Transition::Signs
                 && let Some(served) = served
             {
@@ -351,8 +408,23 @@ impl Locked<'_> {
         snapshot: &Snapshot,
         current: Option<Revision>,
     ) -> Result<Vec<ZoneId>, CommandError> {
+        self.needs_a_server(changing)?;
         self.sized(changing, snapshot, current)?;
         Ok(changing.signed().cloned().collect())
+    }
+
+    /// Refuse a change of a signed zone by a command that has no store of the serial witness, such as
+    /// one with the server stopped. It can write no decision.
+    fn needs_a_server(&self, changing: &Changing) -> Result<(), CommandError> {
+        let can_decide = self.live.is_some() && self.witness_lock().is_some();
+        match changing.0.first() {
+            Some((id, _)) if !can_decide => {
+                let why =
+                    String::from("no server runs on this configuration. Start the server first");
+                Err(self.unsigned(id, End::Waits(why)))
+            }
+            _ => Ok(()),
+        }
     }
 
     /// Each zone of `changing` that gets a version, with its keys, where the whole set fits with all
@@ -459,6 +531,7 @@ impl Locked<'_> {
         (snapshot, gate): (&mut Snapshot, &GenerationGate),
         current: Option<Revision>,
     ) -> Result<Plan, CommandError> {
+        self.needs_a_server(changing)?;
         let sized = self.sized(changing, snapshot, current)?;
         let (made, time) = match sized.first() {
             None => (Vec::new(), None),
@@ -617,9 +690,11 @@ impl Locked<'_> {
             Ok(filled) => filled,
             Err(error) => return dropped(error),
         };
+        hooks::crash_before_in_tests(hooks::CrashBefore::Mark);
         if let Err(error) = self.stage_row(command, &flipped.generation) {
             return dropped(error);
         }
+        hooks::crash_before_in_tests(hooks::CrashBefore::Rows);
         let decision = NewDecision {
             command: command.clone(),
             kind: DecisionKind::Generation {
@@ -652,7 +727,7 @@ impl Locked<'_> {
                 Err(Waits(problem)) => {
                     tracing::error!(
                         command = command.as_str(),
-                        %error,
+                        error = error.to_string(),
                         problem,
                         "it is not known whether a change of signed zones is decided, so no other \
                          change is taken until the serial witness says it"
@@ -678,15 +753,15 @@ impl Locked<'_> {
     }
 
     /// Write each version as `signed.next`.
-    fn fill(&self, made: &[Made]) -> Result<Vec<Filled>, CommandError> {
+    fn fill(&self, made: &[Made]) -> Result<Vec<Arc<Filled>>, CommandError> {
         let fill = |one: &Made| {
             let header = self.write_next(&one.new);
-            Ok(Filled {
+            Ok(Arc::new(Filled {
                 version: Arc::clone(&one.new.zone),
                 header: header.map_err(|end| self.unsigned(one.source.id(), end))?,
                 source: Arc::clone(&one.source),
                 served: one.served.clone(),
-            })
+            }))
         };
         made.iter().map(fill).collect()
     }
@@ -765,38 +840,50 @@ impl Locked<'_> {
     fn publish_end(&self, command: &CommandId, now: UnixSeconds) -> Result<Ended, CommandError> {
         let open = |waits| still_open(command, waits);
         let (decision, runs) = self.end_of(command, now).map_err(open)?;
-        let unproven = match runs {
-            Some(revision) => self.unproven(&decision, revision).map_err(open)?,
-            None => Vec::new(),
-        };
-        let taken = self.change_book().pending().take();
-        let Some(pending) = taken else {
-            return Err(open(Waits(String::from(
-                "this process does not hold the set of the change",
-            ))));
-        };
-        if runs.is_none() {
-            self.stop_held();
+        let Some(revision) = runs else {
+            *self.change_book().pending() = None;
+            self.owner().put(command, Some(State::Result));
             self.signing_ended(command, now);
+            if !self.is_told(command) {
+                return Err(CommandError::NotSettled {
+                    command: command.clone(),
+                });
+            }
             let end = decision.head.end.and_then(|end| end.problem);
             return Err(self.no_set(format!(
                 "keep their signed versions, because the change failed: {}",
                 end.unwrap_or_else(|| String::from("a restore ended it"))
             )));
-        }
-        let Pending {
-            flipped,
-            lines,
-            filled,
-            ..
-        } = pending;
-        let ended = Ended {
-            generation: flipped.generation.clone(),
-            moved_serials: flipped.moved_serials.clone(),
         };
+        let unproven = self.unproven(&decision, revision).map_err(open)?;
+        // The book keeps the set until the publication returned, so a panic in it leaves the set to
+        // the next try.
+        let set = self.change_book().pending().as_ref().map(|pending| {
+            let filled = pending.filled.iter().map(Arc::clone).collect();
+            (pending.flipped.clone(), filled)
+        });
+        let Some((flipped, filled)) = set else {
+            return Err(open(Waits(String::from(
+                "this process does not hold the set of the change. Restart the server",
+            ))));
+        };
+        let (generation, moved_serials) =
+            (flipped.generation.clone(), flipped.moved_serials.clone());
+        let catalogs = flipped.gate.catalogs.clone();
         self.publish_change((flipped, filled), &decision, unproven, now);
-        lines.log();
+        let done = self.change_book().pending().take();
+        // The clients have the set, so only the last writes are left.
+        self.owner().put(command, Some(State::Result));
+        if let Some(done) = done {
+            done.lines.log();
+        }
+        catalogs.iter().for_each(CatalogMove::log);
         self.signing_ended(command, now);
+        let ended = Ended {
+            generation,
+            moved_serials,
+            is_told: self.is_told(command),
+        };
         tracing::info!(
             command = command.as_str(),
             revision = ended.generation.revision.value(),
@@ -804,6 +891,16 @@ impl Locked<'_> {
             "a change of signed zones is served"
         );
         Ok(ended)
+    }
+
+    /// Whether the ledger has the last state of `command`, so a client can hear it. A ledger with no
+    /// row has nothing to say later.
+    fn is_told(&self, command: &CommandId) -> bool {
+        self.control.get(command).is_ok_and(|row| {
+            row.is_none_or(|row| {
+                !matches!(row.state, CommandState::Received | CommandState::Staged)
+            })
+        })
     }
 
     /// The decision of `command` with its proven end, and the revision that runs by it, or `None`
@@ -839,7 +936,7 @@ impl Locked<'_> {
     /// a signature. A zone of `unproven` stops.
     fn publish_change(
         &self,
-        (mut flipped, filled): (Flipped, Vec<Filled>),
+        (mut flipped, filled): (Flipped, Vec<Arc<Filled>>),
         decision: &SigningDecision,
         unproven: Vec<(ZoneId, String)>,
         now: UnixSeconds,
@@ -980,7 +1077,17 @@ impl Locked<'_> {
     /// tried once more then.
     pub(super) fn retry_change(&self, command: &CommandId, state: State, now: UnixSeconds) -> bool {
         if !self.change_book().has(command) {
-            return false;
+            // Only a change of a start is published with no set here. For one of this process nothing
+            // says that the clients have its set, so the bar stays.
+            let is_lost = state == State::Publishing && self.change_book().is_own(command);
+            if is_lost {
+                tracing::error!(
+                    command = command.as_str(),
+                    "the publication of a change of signed zones did not end, and its set is gone, \
+                     so no other change is taken. Restart the server"
+                );
+            }
+            return is_lost;
         }
         let ended = match state {
             State::Deciding => match self.is_decided(command, now) {
@@ -1002,18 +1109,21 @@ impl Locked<'_> {
             State::OtherKind | State::Result | State::Dropping => return false,
         };
         match ended {
-            Ok(ended) => self.follow_generation(&ended.generation, Carried::NONE),
+            // The root can hold an edit that came while the change waited, and the next pass takes it.
+            Ok(ended) => {
+                self.follow_generation(&ended.generation, Carried::NONE, Overwrite::NotEdits);
+            }
             Err(CommandError::NotSettled { .. }) => {}
             Err(error) => tracing::error!(
                 command = command.as_str(),
-                error = %error.logged(),
+                error = error.logged().to_string(),
                 "a change of signed zones that waited failed"
             ),
         }
         true
     }
 
-    fn change_book(&self) -> &Book {
+    fn change_book(&self) -> &ChangeBook {
         self.changes()
     }
 }

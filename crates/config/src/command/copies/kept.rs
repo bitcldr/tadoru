@@ -17,7 +17,7 @@ use crate::command::Locked;
 
 /// The copies that the check of a revision puts into its set, and the copies of the book that take
 /// other values of `zone.toml`, which the book takes once the revision is published.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(in crate::command) struct KeptCopies {
     zones: Vec<Arc<Zone>>,
     renewed: Vec<(ZoneId, HeldCopy)>,

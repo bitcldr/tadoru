@@ -5,10 +5,10 @@ use std::cell::RefCell;
 use zone_store::signed_zones::SettleError;
 
 /// What a test does right before the file of a version takes its name, with the error to give there.
-pub(super) type BeforeSettle = Box<dyn FnOnce() -> Option<SettleError>>;
+pub(in crate::command::signing) type BeforeSettle = Box<dyn FnOnce() -> Option<SettleError>>;
 
 thread_local! {
-    pub(super) static BEFORE_SETTLE: RefCell<Option<BeforeSettle>> =
+    pub(in crate::command::signing) static BEFORE_SETTLE: RefCell<Option<BeforeSettle>> =
         const { RefCell::new(None) };
 }
 

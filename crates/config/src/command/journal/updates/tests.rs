@@ -1634,7 +1634,7 @@ fn mx_to(apex: &[u8]) -> Vec<u8> {
 }
 
 /// The update `update` of the zone `<label>.test`.
-fn command_in(label: &str, name: &str, update: Update<'static>) -> Command {
+pub(in crate::command) fn command_in(label: &str, name: &str, update: Update<'static>) -> Command {
     let zone = format!("{label}-test");
     Command {
         id: id(name),

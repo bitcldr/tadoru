@@ -1,5 +1,7 @@
 //! Which prepared version goes with the command that made it, and which one stays.
 
+use std::path::PathBuf;
+
 use dns_proto::{
     Algorithm, Class, Dnskey, DnskeyFlags, Name, RData, Record, RecordType, Rrsig, Serial, Ttl,
 };
@@ -92,6 +94,42 @@ pub(in crate::command::signing) fn prepare_on(
     };
     let encoded = encoded(zone, serial);
     zone_store::signed_zones::prepare(state_root, zone.id(), &encoded, &made).unwrap()
+}
+
+thread_local! {
+    /// The zone whose prepared version does not read on this thread.
+    pub(in crate::command::signing) static UNREAD: std::cell::RefCell<Option<ZoneId>> =
+        const { std::cell::RefCell::new(None) };
+    /// How many of the next deletes on this thread end with a directory that did not sync.
+    pub(in crate::command::signing) static UNSYNCED: std::cell::Cell<u32> =
+        const { std::cell::Cell::new(0) };
+}
+
+fn no_disk(path: PathBuf) -> SignedUnread {
+    let source = std::io::Error::from_raw_os_error(5);
+    SignedUnread::Place(PlaceError::Io { path, source })
+}
+
+/// The error of a read of the prepared version of `id`, where a test asked for one.
+pub(in crate::command::signing) fn unread(id: &ZoneId) -> Option<SignedUnread> {
+    let is_unread = UNREAD.with(|zone| zone.borrow().as_ref() == Some(id));
+    is_unread.then(|| no_disk(PathBuf::from(id.as_str())))
+}
+
+/// Delete the prepared version of `id` and give the error of the sync after it, where a test asked
+/// for one.
+pub(in crate::command::signing) fn unsynced(
+    state_root: &Path,
+    id: &ZoneId,
+) -> Option<SignedUnread> {
+    let left = UNSYNCED.get();
+    if left == 0 {
+        return None;
+    }
+    UNSYNCED.set(left - 1);
+    let directory = state_root.join(crate::ZONES_DIR).join(id.as_str());
+    let _ = std::fs::remove_file(directory.join(Which::Next.name()));
+    Some(no_disk(directory))
 }
 
 /// A state root with a prepared version that `change` made, and the path of the version.

@@ -112,8 +112,9 @@ pub(in crate::command) struct Bar {
     pub(in crate::command) proves: bool,
 }
 
-/// The name of a zone and its signing policy, or `None` for a zone that is not signed.
-pub(super) type Named = (Name<'static>, Option<zone::SigningPolicy>);
+/// The name of a zone, its signing policy, or `None` for a zone that is not signed, and whether it is
+/// turned on.
+pub(super) type Named = settings::zones::Declared;
 
 /// Why a `zone.toml` says no name.
 pub(super) struct Unread {
@@ -411,7 +412,7 @@ pub(in crate::command) fn has_signed(rows: &state::SigningRows, running: Option<
     each_meta(running, &mut |_, meta| {
         let policy = std::str::from_utf8(meta).map(|text| {
             let read = settings::zones::signing_in(text, Path::new(settings::zones::META));
-            read.is_ok_and(|(_, policy)| policy.is_some())
+            read.is_ok_and(|read| read.policy.is_some())
         });
         signed |= policy.unwrap_or(false);
     });
@@ -603,7 +604,7 @@ impl ConfigManager {
     /// ([`ConfigManager::last_said`]).
     pub(in crate::command) fn signing_bar(&self, id: &ZoneId) -> Option<String> {
         match self.served_zone(id) {
-            Some((name, policy)) => self.bar_at(id, &name, policy.is_some()),
+            Some(named) => self.bar_at(id, &named.apex, named.policy.is_some()),
             None => self.bar_in_files(id).0.map(|bar| bar.reason),
         }
     }
@@ -619,7 +620,9 @@ impl ConfigManager {
         }
         let said = self.last_said(id);
         let bar = match said.named {
-            Ok((name, policy)) => protected.bars(&name, policy.is_some()).map(|says| Bar {
+            Ok(Named {
+                apex: name, policy, ..
+            }) => protected.bars(&name, policy.is_some()).map(|says| Bar {
                 reason: barred(id, Some(&name), says),
                 proves: protected.knows(&name, policy.is_some()),
             }),
@@ -908,7 +911,11 @@ impl ConfigManager {
             .zones
             .iter()
             .find(|zone| zone.origin() == Origin::Operator && zone.id() == id)?;
-        Some((zone.apex().clone(), zone.overrides().signing().cloned()))
+        Some(Named {
+            apex: zone.apex().clone(),
+            policy: zone.overrides().signing().cloned(),
+            enabled: zone.enabled(),
+        })
     }
 }
 
@@ -962,9 +969,9 @@ pub(in crate::command) struct Policied {
 #[derive(Debug)]
 pub(in crate::command) struct Changed {
     pub(super) id: ZoneId,
-    /// The policy of the zone of this id at the same name in the generation before, or `None` for
-    /// no such zone.
-    pub(super) before: Option<Option<zone::SigningPolicy>>,
+    /// The policy of the zone of this id at the same name in the generation before, and whether it
+    /// was turned on, or `None` for no such zone.
+    pub(super) before: Option<(Option<zone::SigningPolicy>, bool)>,
     pub(super) cause: Option<Cause>,
 }
 
@@ -1054,7 +1061,7 @@ impl Locked<'_> {
                 // Another build can fill in another default for the same file.
                 && self
                     .served_zone(&id)
-                    .is_none_or(|(_, served)| served.as_ref() == policy);
+                    .is_none_or(|served| served.policy.as_ref() == policy);
             let (Some(policy), Some(name)) = (policy, &name) else {
                 match unchanged {
                     true => continue,
@@ -1070,23 +1077,27 @@ impl Locked<'_> {
             });
             let before = match before {
                 Before::None => None,
-                Before::Named((old, policy), _) if old == *name => Some(policy),
-                Before::Named((old, policy), read) => {
+                Before::Named(old, _) if old.apex == *name => Some((old.policy, old.enabled)),
+                Before::Named(old, read) => {
                     // The old name has no zone after this.
-                    match Says::of(policy.is_some(), protected.cause(&old)) {
+                    match Says::of(old.policy.is_some(), protected.cause(&old.apex)) {
                         Some(says) => return refused(says.read(read)),
                         None => None,
                     }
                 }
                 Before::Unknown => return refused(Says::UNKNOWN),
             };
-            let side = |policy| Side {
+            let side = |policy, enabled| Side {
                 id: &id,
                 policy,
+                enabled,
                 source: None,
             };
-            let was = before.as_ref().map(|policy| side(policy.as_ref()));
-            if let Some(Err(refusal)) = transition::judge(was, Some(side(Some(policy))), cause) {
+            let was = before
+                .as_ref()
+                .map(|(policy, is_on)| side(policy.as_ref(), *is_on));
+            let now = side(Some(policy), zone.is_none_or(Zone::enabled));
+            if let Some(Err(refusal)) = transition::judge(was, Some(now), cause) {
                 let error = refusal.error(root, &id, name);
                 return Err(says.refuses(error));
             }
@@ -1109,7 +1120,7 @@ impl Locked<'_> {
     fn name_in(&self, files: &FileSet, meta: &Path) -> Option<Name<'static>> {
         let text = std::str::from_utf8(&files.get(meta)?.0).ok()?;
         let read = settings::zones::signing_in(text, &self.roots.config.path.join(meta));
-        Some(read.ok()?.0)
+        Some(read.ok()?.apex)
     }
 
     /// What a refusal says of the zone `id` of `parent`, or `None` where `parent` holds no such zone,
@@ -1127,8 +1138,8 @@ impl Locked<'_> {
             Before::None => None,
             Before::Unknown => Some(Says::UNKNOWN),
             // Another set or generation gave the name, so this one proves nothing.
-            Before::Named((name, policy), read) => {
-                Some(Says::of(policy.is_some(), protected.cause(&name))?.read(read))
+            Before::Named(old, read) => {
+                Some(Says::of(old.policy.is_some(), protected.cause(&old.apex))?.read(read))
             }
         }
     }

@@ -676,6 +676,7 @@ fn decide(
     let moves = std::mem::take(&mut waiting.moves);
     let waiting = waiting.zones;
     let clock = clock_wait::hold(manager, Revision::new(revision), &mut changes.changes);
+    manager.wait_for_clock(clock.keys().cloned());
     let mut commands = Vec::new();
     let mut deleted = std::collections::HashMap::new();
     let mut paths = std::collections::HashMap::new();
@@ -830,7 +831,9 @@ fn without_a_record(
         differing = differing[..listed].join(", "),
         "and the config root is not what is running, so nothing can say which \
          files somebody edited and which this server wrote and did not finish. \
-         No edit is imported until the two agree or a command puts them in step"
+         No edit is imported until the two agree. A change of the configuration puts them in \
+         step, but it leaves the files of a zone that waits for the clock. Put those files back \
+         as they were"
     );
     Ok((
         Vec::new(),

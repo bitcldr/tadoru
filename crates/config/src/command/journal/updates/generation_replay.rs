@@ -9,7 +9,7 @@ use crate::command::CommandError;
 use crate::command::witness;
 
 /// What the check of a generation replayed ([`ConfigManager::replay_for_generation`]).
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(in crate::command) struct GenerationReplay {
     /// The head of each replayed zone, set once the generation is published.
     pub(super) heads: Vec<(ZoneId, Head)>,

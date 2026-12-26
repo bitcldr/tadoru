@@ -18,6 +18,8 @@ use crate::command::CommandError;
 pub(super) struct Side<'z> {
     pub(super) id: &'z ZoneId,
     pub(super) policy: Option<&'z SigningPolicy>,
+    /// Whether the zone answers. One that is turned off is in the set and answers nothing.
+    pub(super) enabled: bool,
     /// The digest of the source with its journal, or `None` where nothing says it.
     pub(super) source: Option<[u8; 32]>,
 }
@@ -31,6 +33,8 @@ pub(super) enum Transition {
     Signs,
     /// `signature_days` alone changes. No version is made: the next renewal takes the new value.
     LaterDays,
+    /// The zone was turned off and stays so. It answers nothing, so it gets no version.
+    Off,
 }
 
 /// Why this build leaves a signed name as it is.
@@ -38,6 +42,8 @@ pub(super) enum Transition {
 pub(super) enum Refusal {
     /// The name is signed, or was, and has no signed zone after the change.
     Ends,
+    /// The zone is turned off, so the signed name has no answer.
+    TurnsOff,
     /// Another zone id takes the name.
     OtherId,
     /// Another algorithm or another denial in a zone that is signed.
@@ -64,6 +70,10 @@ impl Refusal {
             Self::Ends => {
                 "was served signed, and this build cannot end the signing of a zone yet. Leave \
                  the zone and its [signing] table as they are"
+            }
+            Self::TurnsOff => {
+                "is signed, and this build cannot turn off a signed zone yet. Leave the zone turned \
+                 on"
             }
             Self::OtherId => {
                 "is signed under another zone id, and this build cannot move a signed zone to \
@@ -110,6 +120,14 @@ pub(super) fn judge(
     })
 }
 
+/// What a zone gets that has no signed version that it can keep.
+fn first(after: Side<'_>) -> Transition {
+    match after.enabled {
+        true => Transition::Signs,
+        false => Transition::Off,
+    }
+}
+
 /// [`judge`] for a zone that has `policy` after the change, at a name with no open step.
 fn judge_signed(
     before: Option<Side<'_>>,
@@ -119,17 +137,24 @@ fn judge_signed(
     cause: Option<Cause>,
 ) -> Result<Transition, Refusal> {
     let protected = was.is_some() || cause.is_some();
+    let was_on = before.is_some_and(|before| before.enabled);
+    if !after.enabled && protected && was_on {
+        return Err(Refusal::TurnsOff);
+    }
     let Some(before) = before else {
-        return Ok(Transition::Signs);
+        return Ok(first(after));
     };
     if protected && before.id != after.id {
         return Err(Refusal::OtherId);
     }
     let Some(was) = was else {
-        return Ok(Transition::Signs);
+        return Ok(first(after));
     };
     if (was.algorithm(), was.denial()) != (policy.algorithm(), policy.denial()) {
         return Err(Refusal::OtherForm);
+    }
+    if !after.enabled || !was_on {
+        return Ok(first(after));
     }
     let same_source = before.source.is_some() && before.source == after.source;
     Ok(match (same_source, was == policy) {

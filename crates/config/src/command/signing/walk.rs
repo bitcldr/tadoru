@@ -11,6 +11,8 @@
 //! row says that the frame is there. The room of the new versions is proven before the decision
 //! (`signing/generation.rs`), and not again here.
 
+use std::collections::BTreeMap;
+
 use dns_proto::Name;
 use settings::error::ConfigError;
 use settings::live::Snapshot;
@@ -28,6 +30,7 @@ use super::key_look::{self, KeyConflict, KeyLook};
 use super::key_swap::{self, KeyChange};
 use super::source::{How, NoSource};
 use crate::command::journal::updates::{Unreplayed, ZoneRecord};
+use crate::command::witness::apex_key;
 use crate::command::{
     CommandError, ConfigManager, KeyFileFault, KeyFiles, Locked, Run, catalog_sync, validate,
 };
@@ -216,7 +219,8 @@ impl Locked<'_> {
     }
 
     /// `decision` read again after a write that makes each earlier one durable. A read alone can
-    /// give a decision, or its end, that a power cut takes back.
+    /// give a decision, or its end, that a power cut takes back. The rows are read again with it, so
+    /// each zone that they hold stops before a step that can fail.
     pub(super) fn proven(
         &self,
         decision: &SigningDecision,
@@ -228,7 +232,10 @@ impl Locked<'_> {
             .map(|stored| stored.target.apex.clone())
             .into_iter()
             .collect();
-        self.on_store(active, |store, basis| store.prove_rows(&apexes, basis, now))?;
+        let proved = self.on_store(active, |store, basis| store.prove_rows(&apexes, basis, now));
+        // Also where the write failed: the read after it can have worked, and it brings each hold.
+        self.stop_held();
+        proved?;
         self.decision_of(&decision.head.command)
     }
 
@@ -509,7 +516,7 @@ impl Locked<'_> {
         }
     }
 
-    fn hold(
+    pub(super) fn hold(
         &self,
         active: Option<Revision>,
         held: &[&SigningTarget],
@@ -526,12 +533,13 @@ impl Locked<'_> {
                 word: HoldWord::Node,
             })
             .collect();
-        self.twice(active, now, targets, |store, basis| {
+        let held = self.twice(active, now, targets, |store, basis| {
             store.hold(&holds, HoldCause::KeyFile, basis, now)
-        })?;
-        // The held zone answers nothing from now on, however the change goes on.
+        });
+        // The held zone answers nothing from now on, however the change goes on. A write that has no
+        // known end can have made the hold, and then a read after it can show it.
         self.stop_held();
-        Ok(())
+        held.map(|_| ())
     }
 
     /// The key files, where a target of `targets` that is owed needs them.
@@ -574,7 +582,8 @@ impl Locked<'_> {
             .files(revision)
             .map_err(|error| unknown(error.into()))?;
         let new = settings::cross_file::Judged::New;
-        let checked = validate(&files, &self.roots, revision, new, &self.rows())
+        let rows = self.rows_after(decision);
+        let checked = validate(&files, &self.roots, revision, new, &rows)
             .map_err(|error| Unserved::Wrong(error.to_string()))?;
         let marks = Marks {
             zones: generation.journals.clone(),
@@ -602,6 +611,44 @@ impl Locked<'_> {
             served,
             at_files,
         })
+    }
+
+    /// The rows with the unsigned ones of `decision` over them. A catalog zone has no serial in its
+    /// files, so it is built at the serial of its row. With the row of before, a build in a later
+    /// second gives other records than the ones of the target.
+    fn rows_after(
+        &self,
+        decision: &SigningDecision,
+    ) -> impl Fn(&Name<'_>) -> Option<zone::Witnessed> {
+        let after: BTreeMap<&[u8], zone::Witnessed> = decision
+            .targets
+            .iter()
+            .filter(|stored| stored.state != TargetState::Failed)
+            .filter_map(|StoredTarget { target, .. }| {
+                let TargetRow::Unsigned(row) = &target.row else {
+                    return None;
+                };
+                let digest = zone::ContentDigest::new(row.digest);
+                let first = match &target.base {
+                    Some(base) => base.serial,
+                    None => row.serial,
+                };
+                let row = zone::Witnessed::new(
+                    first,
+                    row.serial,
+                    Some(digest),
+                    row.digest_version,
+                    zone::RowState::Served,
+                );
+                let row = row.ok()?;
+                Some((target.apex.as_slice(), row))
+            })
+            .collect();
+        let rows = self.rows();
+        move |apex| match after.get(apex_key(apex).as_slice()) {
+            Some(row) => Some(*row),
+            None => rows(apex),
+        }
     }
 
     /// Each zone of the ended change `decision` that is done and whose records are not the ones of
@@ -774,7 +821,7 @@ impl Locked<'_> {
 }
 
 /// The zone and the apex that `target` names, or why its record names none.
-fn zone_of(target: &SigningTarget) -> Result<(ZoneId, Name<'_>), &'static str> {
+pub(super) fn zone_of(target: &SigningTarget) -> Result<(ZoneId, Name<'_>), &'static str> {
     let Ok(id) = ZoneId::new(&target.zone_id) else {
         return Err("the record of the change names no zone");
     };

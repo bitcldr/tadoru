@@ -4490,6 +4490,46 @@ enabled = false
 - Before you install an older build, remove `[signing]` from each zone. An older build refuses the
   table, so it refuses the zone.
 
+No zone is signed in this release, so the rest of this section tells you how a signed zone behaves once
+a release opens the signing.
+
+A save that changes a signed zone also signs it. The zone keeps its old version until the new one is
+whole, and then the server publishes all zones of the save together. If you change `signature_days`
+alone, the save signs nothing, and the next renewal uses the new value. A dry run makes no signature. It
+names the zones that the save would sign. Such a change needs a running server: with the server stopped,
+the command refuses it.
+
+The server does not sign with a clock that it cannot trust, for example right after a start. A save is
+then refused. An edit by hand of a signed zone waits, and the watcher takes it once the clock is good.
+The edit also waits where it needs no new signature. If you delete the directory of another zone at the
+same time, every zone that you changed waits. While a zone waits, the server does not write over your
+files, and it refuses each other change of the files of that zone. To end the wait, correct the clock and
+wait for the watcher, or put the files back as they were.
+
+If the disk fails in the middle of such a save, the command says that the change is not settled. The
+server then takes no other change. It tries to end the open one before each new command, and about every
+30 seconds. After a restart the start ends it. If the start cannot, the log gives the cause. Correct the
+cause, then restart the server.
+
+These changes of a signed zone are refused in this release:
+
+- The end of the signing, and `enabled = false` for a zone that is signed. Leave the zone turned on.
+- `tadoru zone thaw`.
+- A new key, another `algorithm` or another `denial`.
+- A rename of the zone, or a delete of it.
+
+**The room for signed zones.** All zones together hold at most 1,000,000 records, and the records that
+the server makes for a signed zone count too. A save that does not fit is refused before the first
+signature. The table counts a zone with one record at each name and `denial = "nsec"`:
+
+| Keys that sign | Records for each name | Zones of 100,000 names that fit |
+| -------------- | --------------------- | ------------------------------- |
+| One            | 4: the record, its NSEC record and two signatures | Two, and about 50,000 signed names beside them |
+| Two, while a key is replaced | 6: two signatures more | One, and about 66,000 signed names beside it |
+
+A zone that fits with one key can have no room for a change of its key. The server takes your edits until
+then, as long as the new version fits.
+
 ## Changing a file by hand
 
 Edit it, save it, and the watcher notices. A file that validates becomes the next

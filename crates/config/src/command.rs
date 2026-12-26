@@ -763,6 +763,8 @@ pub struct ConfigManager {
     key_files: Option<Box<seams::OpenKeyFiles>>,
     /// The clock of the zones, by which a save signs ([`ZonesHandle::sign_by`]).
     signing_clock: std::sync::OnceLock<Arc<zone_store::zone_clock::SharedClock>>,
+    /// The zones whose edits by hand wait for that clock, from the last pass of the watcher.
+    clock_waits: Mutex<std::collections::BTreeSet<zone::ZoneId>>,
     /// The frame of the ledger arm of the prunes for this process (`command/prune/ledger_prune.rs`), set
     /// at its first batch, under the lock of the applier.
     ledger_frame: Mutex<Option<state::LedgerFrame>>,
@@ -886,6 +888,7 @@ impl ConfigManager {
             clock: None,
             key_files: None,
             signing_clock: std::sync::OnceLock::new(),
+            clock_waits: Mutex::default(),
             ledger_frame: Mutex::default(),
             witness: Mutex::default(),
             witness_serials: std::sync::Arc::default(),
@@ -1947,7 +1950,13 @@ impl ConfigManager {
         let applying = self.hold_for(Purpose::Read)?;
         // The word of the command, before each answer that says something of the state.
         let asked = applying.locked().ask_rights(command, again, now)?;
-        if if_changed && let Some(applied) = self.already_running(command)? {
+        // While a change of signed zones has a step left, the pointer can name a revision that no
+        // client has.
+        let is_open = !applying.locked().owner().held().is_empty();
+        if if_changed
+            && !is_open
+            && let Some(applied) = self.already_running(command)?
+        {
             return Ok(CheckedChange::Unchanged {
                 revision: applied.revision,
                 settings: self.settings_of(applied.revision.value()).map(Box::new),
@@ -2327,8 +2336,18 @@ impl ConfigManager {
                 let signing::generation::Ended {
                     generation,
                     moved_serials,
+                    is_told,
                 } = (*ended)?;
-                tried.locked().follow_generation(&generation, carried);
+                tried
+                    .locked()
+                    .follow_generation(&generation, carried, Overwrite::Edits);
+                // The clients have the set. The next try writes the row, and only then a success is
+                // said.
+                if !is_told {
+                    return Err(CommandError::NotSettled {
+                        command: command.id.clone(),
+                    });
+                }
                 Ok(Applied {
                     id: command.id.clone(),
                     revision,
@@ -2395,7 +2414,9 @@ impl ConfigManager {
                     UnixSeconds::new(finished_at),
                 )?;
 
-                tried.locked().follow_generation(&generation, carried);
+                tried
+                    .locked()
+                    .follow_generation(&generation, carried, Overwrite::Edits);
                 Ok(Applied {
                     id: command.id.clone(),
                     revision,
@@ -3945,6 +3966,7 @@ fn reads_empty_when_absent(relative: &std::path::Path) -> bool {
 struct UnverifiedParent(CommandError);
 
 /// A generation that flipped, and what the server runs because of it.
+#[derive(Clone)]
 struct Flipped {
     generation: ConfigGeneration,
     /// Built while validating, so publishing it cannot fail.
@@ -6181,7 +6203,7 @@ impl crate::command::Locked<'_> {
             Ok(found) if found.changed.is_empty() => {}
             Ok(_) => {
                 tracing::warn!(
-                    command = %command.id,
+                    command = command.id.as_str(),
                     "a staged revision changes a signed zone, and no decision followed it"
                 );
                 return Ok(Finished::Undecided);
@@ -6947,8 +6969,10 @@ impl ConfigManager {
                 && (carried.owns(&entry.path)
                     || !written.matches(&entry.path, existing.as_deref())
                     || (existing.is_none() && held_before(&entry.path)));
+            // An edit of a signed zone waits for the clock, whatever asked for the projection.
             if edited
-                && carried.overwrite_of(&entry.path, overwrite, recording) == Overwrite::NotEdits
+                && (carried.overwrite_of(&entry.path, overwrite, recording) == Overwrite::NotEdits
+                    || self.waits_for_clock(&entry.path))
             {
                 // Somebody's save, and the watcher is about to turn it into
                 // a command. Writing over it here would lose it.
@@ -7069,7 +7093,9 @@ impl ConfigManager {
             // copy, so a save racing a delete vanished.
             let mut kept = None;
             if carried.owns(&path) || !written.matches(&path, Some(&contents)) {
-                if carried.overwrite_of(&path, overwrite, recording) == Overwrite::NotEdits {
+                if carried.overwrite_of(&path, overwrite, recording) == Overwrite::NotEdits
+                    || self.waits_for_clock(&path)
+                {
                     projected.left.push(path);
                     continue;
                 }

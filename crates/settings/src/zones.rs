@@ -85,7 +85,7 @@ mod secondary_key_tests;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod secondary_tests;
 pub(crate) mod signing;
-pub use signing::{declared_signed, signing_in, signing_is_open};
+pub use signing::{Declared, declared_signed, signing_in, signing_is_open};
 pub mod update_forward;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]

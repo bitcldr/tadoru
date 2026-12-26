@@ -241,10 +241,11 @@ impl ConfigManager {
                 }),
             });
         }
-        let (apex, policy) = self.said_name(id).map_err(|problem| ShowError::NoZone {
-            zone: id.clone(),
-            problem,
-        })?;
+        let settings::zones::Declared { apex, policy, .. } =
+            self.said_name(id).map_err(|problem| ShowError::NoZone {
+                zone: id.clone(),
+                problem,
+            })?;
         Ok(Facts {
             apex,
             policy,

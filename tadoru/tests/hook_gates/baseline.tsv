@@ -1,4 +1,3 @@
-finding	a	crates/config/src/command/applying/owner.rs	-	#[cfg_attr( not(test), expect( dead_code, reason = "no path of this build writes a decision, so only a test makes one" ) )]
 finding	b	crates/acme/src/client.rs	-	a field under cfg(test): Fixture
 finding	b	crates/acme/src/client.rs	lookup	a statement under cfg(test): Self::Fixture
 finding	b	crates/acme/src/client.rs	open	a statement under cfg(test): Self::Fixture
@@ -164,6 +163,8 @@ finding	b	crates/config/src/command/rollback.rs	take	a statement under cfg(test)
 finding	b	crates/config/src/command/row_changes.rs	changes_for	a statement under cfg(test): if rewritten.is_some
 finding	b	crates/config/src/command/row_changes.rs	store_converted	a statement under cfg(test): if FAIL_CONVERTED.with
 finding	b	crates/config/src/command/signing/admission.rs	wait	a statement under cfg(test): tests::freed
+finding	b	crates/config/src/command/signing/end.rs	discard_own	a statement under cfg(test): if let Some
+finding	b	crates/config/src/command/signing/end.rs	next_header	a statement under cfg(test): if let Some
 finding	b	crates/config/src/command/view.rs	built_view	a statement under cfg(test): VIEWS_BUILT.with
 finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): labels: std::cell::Cell<u64>
 finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): octets: std::cell::Cell<u64>
@@ -1219,7 +1220,6 @@ call	crates/config/src/command.rs	apply_all_with	command::hooks::after_command	a
 call	crates/config/src/command.rs	apply_all_with	command::hooks::before_command	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command.rs	apply_named	command::hooks::after_the_gate	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command.rs	apply_named	command::hooks::crash_before_in_tests	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
-call	crates/config/src/command.rs	apply_named	command::hooks::crash_before_in_tests	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command.rs	apply_named	command::hooks::finished_later	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command.rs	check_held	command::hooks::after_the_gate	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command.rs	finish	command::hooks::crash_before_in_tests	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
@@ -1336,6 +1336,9 @@ call	crates/config/src/command/prune/journal_prune.rs	takes	command::prune::hook
 call	crates/config/src/command/prune/ledger_prune.rs	ledger_batch	command::prune::hooks::at_point	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/prune/ledger_prune.rs	ledger_batch	command::prune::hooks::at_point	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/prune/prune_rounds.rs	batch_of	command::prune::hooks::fake_arm	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/serving.rs	follow_generation	command::hooks::crash_before_in_tests	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/signing/generation.rs	decide_change	command::hooks::crash_before_in_tests	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
+call	crates/config/src/command/signing/generation.rs	decide_change	command::hooks::crash_before_in_tests	all(any(test, all(debug_assertions, feature = "test-support")), not(test)) | not(any(test, all(debug_assertions, feature = "test-support")))
 call	crates/config/src/command/signing/guard.rs	guard_signing	command::signing::guard::hooks::passes	not(test)
 call	crates/config/src/command/signing/guard.rs	meta_in	command::signing::guard::hooks::parent_read	not(test)
 call	crates/config/src/command/signing/guard.rs	protected_if_known	command::signing::guard::hooks::witness_looked	not(test)

@@ -71,7 +71,7 @@ pub(in crate::command) fn hold(dir: &tempfile::TempDir, apex: &str) {
 /// Give the zone `zone` of the set that `live` serves the policy of an empty `[signing]`, as a
 /// build that opens signing serves it.
 pub(in crate::command) fn sign_live(live: &Live, zone: &ZoneId) {
-    sign_live_for(live, zone, 14);
+    sign_live_for(live, zone, 30);
 }
 
 /// [`sign_live`] with signatures of `days` days.
@@ -211,12 +211,17 @@ fn changes() -> Vec<(&'static str, Payload)> {
     ]
 }
 
-/// The refusal that the guard gives.
-const REFUSED: &str = "this build cannot change a signed zone yet";
+/// The refusal of a generation that ends the signing of a zone.
+const REFUSED: &str = "this build cannot end the signing of a zone yet";
 
-/// No generation changes a zone with a policy, whoever makes it: a command of a running server, or
-/// one with the server stopped. The zone waits and gives no answer from its records, before and
-/// after. The same holds for a zone with no policy at a name that was served signed.
+/// The refusal of a writer of a journal, and of a generation whose parent does not read.
+const BARRED: &str = "this build cannot change a signed zone yet";
+
+/// With no clock and no key no generation changes the records of a zone with a policy, and none
+/// takes its signing away: a command of a running server, or one with the server stopped. The zone
+/// waits and gives no answer from its records, before and after. The same holds for a zone with no
+/// policy at a name that was served signed. Only the lifetime of the signatures changes with no
+/// signature.
 #[cfg(debug_assertions)]
 #[test]
 fn no_generation_changes_a_signed_zone() {
@@ -230,12 +235,27 @@ fn no_generation_changes_a_signed_zone() {
         for (number, (change, payload)) in changes().into_iter().enumerate() {
             let what = format!("{case}, {change}");
             let submit = |manager: &ConfigManager, at: i64| {
+                // A zone that waits for its first signature takes other days in a running server.
+                let passes = case == "a policy" && change == "another policy" && at > NOW + 10;
                 let before = manager.generations.current().unwrap();
                 // Its own id for each, because a command that came before gets its old answer.
                 let name = format!("c-{number}-{at}");
                 let command = crate::command::tests::command(&name, payload.clone());
-                let refused = manager.submit(command, UnixSeconds::new(at)).unwrap_err();
-                assert!(refused.to_string().contains(REFUSED), "{what}: {refused}");
+                let made = manager.submit(command, UnixSeconds::new(at));
+                if passes {
+                    made.unwrap();
+                    return;
+                }
+                let refused = made.unwrap_err().to_string();
+                let words = [
+                    REFUSED,
+                    "cannot turn off a signed zone",
+                    "gets no new signed version",
+                    "takes dynamic updates",
+                ];
+                let is_right = words.iter().any(|words| refused.contains(words))
+                    || refused.contains("no server runs on this configuration");
+                assert!(is_right, "{what}: {refused}");
                 assert_eq!(manager.generations.current().unwrap(), before, "{what}");
             };
             offline(&dir, NOW + 5, |manager| submit(manager, NOW + 5));
@@ -668,7 +688,8 @@ fn an_offline_rollback_removes_no_protected_zone() {
             true => drop(rolled.expect(&what)),
             false => {
                 let refused = rolled.expect_err(&what).to_string().to_lowercase();
-                assert!(refused.contains(REFUSED), "{what}: {refused}");
+                let is_right = refused.contains(REFUSED) || refused.contains(BARRED);
+                assert!(is_right, "{what}: {refused}");
                 assert_eq!(
                     manager.generations.current().unwrap(),
                     Some(running),
@@ -751,22 +772,23 @@ fn a_zone_that_is_not_there_is_not_called_signed() {
     assert_eq!(manager.signing_bar(&id()), None);
 }
 
-/// A generation is refused where the signed zone of a set does not have the policy that is served
-/// now: another build filled in another default for the same file.
+/// Another build filled in another default for the same file, so the policy that is served is not the
+/// one of the file. The next generation takes the value of the file.
+/// Break: the same file counts as no change, so the zone keeps the value of the other build.
 #[cfg(debug_assertions)]
 #[test]
 fn another_default_for_the_same_file_is_a_change() {
     let _open = settings::open_signing_for_tests();
     let dir = adopted(&signed_meta(), &[]);
     let (manager, live) = start(&dir);
+    let submit = |name: &str, payload: Payload| {
+        let command = crate::command::tests::command(name, payload);
+        manager.submit(command, UnixSeconds::new(NOW + 11))
+    };
     give_live(&live, &id(), Some(policy(21)));
-    let refused = manager
-        .submit(
-            crate::command::tests::command("note", note()),
-            UnixSeconds::new(NOW + 11),
-        )
-        .unwrap_err();
-    assert!(refused.to_string().contains(REFUSED), "{refused}");
+    submit("note", note()).unwrap();
+    let served = manager.served_zone(&id()).unwrap();
+    assert_eq!(served.policy, Some(policy(30)));
 }
 
 /// Where the `zone.toml` of the running generation does not have the octets of its record, the set
@@ -1015,7 +1037,7 @@ fn no_command_of_a_stopped_server_changes_the_journal_of_a_signed_zone() {
             .to_string(),
     ];
     for refused in refusals {
-        assert!(refused.contains(REFUSED), "{refused}");
+        assert!(refused.contains(BARRED), "{refused}");
     }
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
 }

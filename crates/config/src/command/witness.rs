@@ -57,10 +57,11 @@ pub use command::{
 };
 pub use freeze::STOP_FREEZE_UNCERTAIN;
 pub(super) use freeze::{FreezeDoubt, FreezeDoubts, read_of};
-use gate::{Wait, WaitKind};
 pub(super) use gate::{
-    count_move, judged_stop_reason, move_reason, reason_word, system_time, witnessed_of,
+    CatalogMove, count_move, judged_stop_reason, move_reason, reason_word, system_time,
+    witnessed_of,
 };
+use gate::{Wait, WaitKind};
 pub(super) use generation::{GenerationGate, Unmovable, unmoved_why};
 pub use lines::command_settle_line;
 pub(in crate::command) use lines::{apex_shown, hex, utc_text};

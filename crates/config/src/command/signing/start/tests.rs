@@ -382,8 +382,8 @@ fn the_version_of_the_last_frame_serves() {
 }
 
 /// A renewal and a release that the row does not name go, also where a hold stands for the
-/// release. A version of a decision stays, because only the decision says what becomes of it.
-/// Breaks: a release stays. A release goes with no look at the row. A decision goes.
+/// release. So does the version of a decision that the store does not hold.
+/// Breaks: a release stays. A release goes with no look at the row. A decision stays.
 #[test]
 fn a_version_that_no_fact_names_goes() {
     for (change, held, stays) in [
@@ -391,8 +391,8 @@ fn a_version_that_no_fact_names_goes() {
         (release(), false, false),
         (release(), true, false),
         (Change::Renewal, true, true),
-        (decision(), false, true),
-        (decision(), true, true),
+        (decision(), false, false),
+        (decision(), true, false),
     ] {
         let fixture = Fixture::new();
         fixture.prepare(3, change.clone());
@@ -1182,14 +1182,7 @@ fn each_mixture_of_files_is_judged_alike_twice() {
             } else {
                 assert_eq!(files.0, committed, "{case}, {start}");
             }
-            let is_decision =
-                |header: &Header| matches!(header.made().change, Change::Decision { .. });
-            if next.as_ref().is_some_and(is_decision) && named.is_none() {
-                assert_eq!(files.1, next, "{case}, {start}");
-            } else {
-                let stays = files.1.as_ref().is_some_and(is_decision);
-                assert!(files.1.is_none() || stays, "{case}, {start}: {files:?}");
-            }
+            assert!(files.1.is_none(), "{case}, {start}: {files:?}");
             let before = left.replace(files.clone());
             assert!(
                 before.is_none_or(|before| before == files),

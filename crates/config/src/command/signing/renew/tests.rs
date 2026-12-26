@@ -648,6 +648,8 @@ fn a_version_that_waits_for_its_row_keeps_its_room() {
         let edit = crate::command::tests::command(name, payload);
         run.manager.submit(edit, UnixSeconds::new(NOW + 90))
     };
+    // The save proves the row first, and the store does not answer yet.
+    run.store(state::SerialWitness::fail_next_write);
     let refused = edit("edit").unwrap_err().to_string();
     assert!(refused.contains("waits for the write"), "{refused}");
     assert!(run.settle().is_empty());
