@@ -4519,9 +4519,18 @@ cause, then restart the server.
 These changes of a signed zone are refused in this release:
 
 - The end of the signing, and `enabled = false` for a zone that is signed. Leave the zone turned on.
-- `tadoru zone thaw`.
+- `tadoru zone freeze`.
 - A new key, another `algorithm` or another `denial`.
 - A rename of the zone, or a delete of it.
+
+A signed zone can be frozen after a restore. `tadoru zone thaw` ends that freeze while the server runs. If
+you changed the records, the thaw also signs them, so it needs the key and a good clock. The serial in
+`records.zone` counts from the serial of the freeze, and the serial that the zone serves can be higher. A
+thaw with no change of a record signs nothing. You can also add `[signing]` to the files of a frozen zone,
+and its thaw then signs it.
+
+A held zone also takes a thaw, with no key and no clock. Its new records are in place then, but the zone
+stays held and answers SERVFAIL. Every other change of a held zone is refused.
 
 **The room for signed zones.** All zones together hold at most 1,000,000 records, and the records that
 the server makes for a signed zone count too. A save that does not fit is refused before the first

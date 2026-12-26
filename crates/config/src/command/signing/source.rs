@@ -228,6 +228,13 @@ impl ConfigManager {
         if how == How::Prove {
             return Ok(());
         }
+        let place = |sequence| JournalPlace {
+            journal: bound.journal,
+            sequence,
+        };
+        if let Some((thaw, _)) = &bound.thaw {
+            self.head_waits(id, place(thaw.sequence.saturating_sub(1)));
+        }
         journal.retract(&before)?;
         if let Some((thaw, _)) = &bound.thaw {
             journal.append(&thaw.transaction())?;
@@ -236,11 +243,11 @@ impl ConfigManager {
             let changed = "its journal changed while the transaction of the change was written";
             return Err(NoSource::Unknown(String::from(changed)));
         }
-        let place = JournalPlace {
-            journal: bound.journal,
-            sequence: bound.end.0,
-        };
-        if let Err(error) = self.control.record_highest(place) {
+        let end = place(bound.end.0);
+        if bound.thaw.is_some() {
+            self.head_moves(id, &will, end, revision)?;
+        }
+        if let Err(error) = self.control.record_highest(end) {
             // The next start raises it from the journal.
             tracing::warn!(zone = %id, %error, "the ledger did not take the place of a change");
         }

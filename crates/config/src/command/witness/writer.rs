@@ -103,6 +103,10 @@ impl crate::command::Locked<'_> {
         match self.judge_thaw(&applied.zone, false, from, scheme, serial_at) {
             ThawJudged::Unjudged => Ok((applied, Written::Unjudged)),
             ThawJudged::Held { reason } => Err(reason),
+            // The row is of the signed version, so this writer has no serial for it.
+            ThawJudged::SourceOnly => Err(format!(
+                "zone {id} is signed, and this step writes no signed version of it"
+            )),
             ThawJudged::AsWritten => {
                 let written = served_row(&applied.zone, row.as_ref(), now);
                 let same = row.as_ref().is_some_and(|row| {

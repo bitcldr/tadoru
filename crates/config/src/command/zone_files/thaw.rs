@@ -110,7 +110,7 @@ impl ConfigManager {
         tried.clear(&id, tadoru_core::Again::Never, |row| {
             self.ask_stored(&by.1, row, false)
         })?;
-        self.signing_refusal(zone)?;
+        self.thaw_refusal(zone)?;
         self.owed_refusal(zone)?;
         let origin = by.0.clone();
         let summary = format!("zone thaw {zone}, refused");
@@ -308,13 +308,15 @@ impl ConfigManager {
             (&ThawJudged::Move { to, .. }, ThawSerial::Bump) => {
                 self.bumped_to(zone, &edited, to)?
             }
-            (ThawJudged::Unjudged | ThawJudged::AsWritten, ThawSerial::Bump) => self
-                .bumped_records(
-                    zone,
-                    &edited,
-                    (&at_freeze, frozen.serial),
-                    (revision.value(), now),
-                )?,
+            (
+                ThawJudged::Unjudged | ThawJudged::SourceOnly | ThawJudged::AsWritten,
+                ThawSerial::Bump,
+            ) => self.bumped_records(
+                zone,
+                &edited,
+                (&at_freeze, frozen.serial),
+                (revision.value(), now),
+            )?,
             (_, ThawSerial::AsWritten) => None,
         };
         let mut bumped_from = None;

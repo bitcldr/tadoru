@@ -35,6 +35,9 @@ pub(super) enum Transition {
     LaterDays,
     /// The zone was turned off and stays so. It answers nothing, so it gets no version.
     Off,
+    /// A thaw writes its frame, and no version is made: the records are those of the version that
+    /// is there, or the name is held and answers nothing. No key and no clock is asked.
+    Thaws,
 }
 
 /// Why this build leaves a signed name as it is.
@@ -48,7 +51,7 @@ pub(super) enum Refusal {
     OtherId,
     /// Another algorithm or another denial in a zone that is signed.
     OtherForm,
-    /// The name is held.
+    /// The name is held, and the change is no thaw of its zone.
     Held,
     /// A step of its signing did not end.
     Owed,
@@ -84,8 +87,8 @@ impl Refusal {
                  values"
             }
             Self::Held => {
-                "is held, because nothing says which key its parent names, and this build cannot \
-                 change a held zone yet"
+                "is held, because nothing says which key its parent names, and this build \
+                 changes a held zone only by the thaw of a signed zone"
             }
             Self::Owed => {
                 "has a step of its signing that did not end. Try again once that step is done"
@@ -96,7 +99,8 @@ impl Refusal {
 
 /// What the generation does with a name that has the zone `before` in the generation of before and
 /// `after` in the new one, each `None` for no primary there. `cause` says why the store protects the
-/// name. `None` is for a name that is signed on neither side.
+/// name. `thaws` says that the generation thaws the zone `after`. `None` is for a name that is signed
+/// on neither side.
 ///
 /// A source that nothing says is another one, because a signed version with a wrong source would
 /// serve what the files do not say.
@@ -104,6 +108,7 @@ pub(super) fn judge(
     before: Option<Side<'_>>,
     after: Option<Side<'_>>,
     cause: Option<Cause>,
+    thaws: bool,
 ) -> Option<Result<Transition, Refusal>> {
     let was = before.and_then(|side| side.policy);
     let policy = after.and_then(|side| side.policy);
@@ -111,13 +116,39 @@ pub(super) fn judge(
         return None;
     }
     Some(match cause {
-        Some(Cause::Held) => Err(Refusal::Held),
+        Some(Cause::Held) if !thaws => Err(Refusal::Held),
         Some(Cause::Owed) => Err(Refusal::Owed),
-        Some(Cause::Served) | None => match (after, policy) {
-            (Some(after), Some(policy)) => judge_signed(before, was, after, policy, cause),
+        Some(Cause::Served | Cause::Held) | None => match (after, policy) {
+            (Some(after), Some(policy)) => judge_signed(before, was, after, policy, cause)
+                .and_then(|transition| match thaws {
+                    true => thawed(transition, was.is_some(), cause),
+                    false => Ok(transition),
+                }),
             _ => Err(Refusal::Ends),
         },
     })
+}
+
+/// What the thaw of a zone does that gets `transition` from any other change. `was_signed` says that
+/// the zone had a policy before.
+///
+/// A held zone makes no version, because nothing says which key signs it. One that had no policy is
+/// not the zone that the hold is for. A zone with the records of its version keeps that version, but
+/// the frame of the thaw still needs the decision.
+fn thawed(
+    transition: Transition,
+    was_signed: bool,
+    cause: Option<Cause>,
+) -> Result<Transition, Refusal> {
+    match transition {
+        Transition::Off => Ok(Transition::Off),
+        _ if cause == Some(Cause::Held) => match was_signed {
+            true => Ok(Transition::Thaws),
+            false => Err(Refusal::Held),
+        },
+        Transition::Carried => Ok(Transition::Thaws),
+        Transition::Signs | Transition::LaterDays | Transition::Thaws => Ok(transition),
+    }
 }
 
 /// What a zone gets that has no signed version that it can keep.

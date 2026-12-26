@@ -195,7 +195,7 @@ fn each_row_of_the_table_has_its_answer() {
         ("owed", signed, signed, Some(Cause::Owed), no(Refusal::Owed)),
     ];
     for (what, before, after, cause, expected) in rows {
-        assert_eq!(judge(before, after, cause), expected, "{what}");
+        assert_eq!(judge(before, after, cause, false), expected, "{what}");
     }
 }
 
@@ -232,7 +232,7 @@ fn no_pair_of_sides_loses_a_signed_name() {
             for cause in causes {
                 let signed =
                     |side: &Option<Side<'_>>| side.is_some_and(|side| side.policy.is_some());
-                let judged = judge(*before, *after, cause);
+                let judged = judge(*before, *after, cause, false);
                 let what = format!("{before:?} {after:?} {cause:?}");
                 assert_eq!(
                     judged.is_none(),
@@ -254,5 +254,103 @@ fn no_pair_of_sides_loses_a_signed_name() {
                 }
             }
         }
+    }
+}
+
+/// The thaw of a zone gets a decision for each signed zone, and it keeps each refusal but the one of a
+/// hold. A held zone with a policy before and after makes no version.
+/// Breaks: a thaw with no edit is carried. A hold passes another form, or a zone that was not signed.
+#[test]
+fn a_thaw_writes_its_frame_by_a_decision() {
+    let (a, b) = (id("a"), id("b"));
+    let (thirty, sixty) = (policy(30), policy(60));
+    let nsec3 = SigningPolicy::new(PolicyAlgorithm::EcdsaP256Sha256, Denial::Nsec3, 30);
+    let signed = side(&a, Some(&thirty), 1);
+    let plain = side(&a, None, 1);
+    let edited = side(&a, Some(&thirty), 2);
+    let (served, held) = (Some(Cause::Served), Some(Cause::Held));
+    let rows: Vec<Row<'_>> = vec![
+        ("not signed", plain, side(&a, None, 2), None, None),
+        (
+            "no edit",
+            signed,
+            signed,
+            served,
+            Some(Ok(Transition::Thaws)),
+        ),
+        (
+            "a record",
+            signed,
+            edited,
+            served,
+            Some(Ok(Transition::Signs)),
+        ),
+        (
+            "a first policy",
+            plain,
+            edited,
+            None,
+            Some(Ok(Transition::Signs)),
+        ),
+        (
+            "the days",
+            signed,
+            side(&a, Some(&sixty), 1),
+            served,
+            Some(Ok(Transition::LaterDays)),
+        ),
+        ("held", signed, signed, held, Some(Ok(Transition::Thaws))),
+        (
+            "held, a record",
+            signed,
+            edited,
+            held,
+            Some(Ok(Transition::Thaws)),
+        ),
+        (
+            "held, a first policy",
+            plain,
+            edited,
+            held,
+            Some(Err(Refusal::Held)),
+        ),
+        (
+            "held, a new zone",
+            None,
+            edited,
+            held,
+            Some(Err(Refusal::Held)),
+        ),
+        (
+            "held, another id",
+            side(&b, Some(&thirty), 1),
+            edited,
+            held,
+            Some(Err(Refusal::OtherId)),
+        ),
+        (
+            "held, another denial",
+            signed,
+            side(&a, Some(&nsec3), 1),
+            held,
+            Some(Err(Refusal::OtherForm)),
+        ),
+        (
+            "held, no policy",
+            signed,
+            plain,
+            held,
+            Some(Err(Refusal::Ends)),
+        ),
+        (
+            "owed",
+            signed,
+            signed,
+            Some(Cause::Owed),
+            Some(Err(Refusal::Owed)),
+        ),
+    ];
+    for (what, before, after, cause, expected) in rows {
+        assert_eq!(judge(before, after, cause, true), expected, "{what}");
     }
 }

@@ -30,6 +30,10 @@ pub(in crate::command) enum ThawJudged {
     /// The process holds no witness, the edited zone is turned off, or the seed of a first start
     /// owes the row of the apex: the rules without the witness alone.
     Unjudged,
+    /// The zone has a signing policy, so the row is of its signed version and not of the files. The
+    /// change takes the serial of the next version from the row itself, or a hold keeps the row as it
+    /// is. So the serial of the files counts from H alone.
+    SourceOnly,
     /// A stop of the witness holds the apex of the edited zone whatever the thaw writes: a fenced
     /// row, a row past the bound, or no row in a store whose history is lost. The thaw is refused
     /// with its reason, before its record.
@@ -78,10 +82,16 @@ impl ConfigManager {
         let row = held.rows.get(&apex);
         // A stop of the witness at the apex, as an edit of the frozen zone to another apex meets
         // it: the thaw would commit and publish the zone stopped.
-        if let Some(Stop::Lasting(reason) | Stop::Spent(reason) | Stop::Signing(reason)) =
-            held.stop_of(candidate)
-        {
-            return ThawJudged::Held { reason };
+        // The hold of a signed zone alone is no such stop: the records change, and the zone stays held.
+        match held.stop_of(candidate) {
+            Some(Stop::Signing(_)) if held.protected().is_held_alone(candidate) => {}
+            Some(Stop::Lasting(reason) | Stop::Spent(reason) | Stop::Signing(reason)) => {
+                return ThawJudged::Held { reason };
+            }
+            Some(Stop::Waits(_)) | None => {}
+        }
+        if candidate.overrides().signing().is_some() {
+            return ThawJudged::SourceOnly;
         }
         if held.seed_owed && row.is_none() {
             return ThawJudged::Unjudged;

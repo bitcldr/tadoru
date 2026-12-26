@@ -179,7 +179,11 @@ impl crate::command::Locked<'_> {
             Payload::Adopt => signing::guard::Policied::default(),
             _ => {
                 let before = signing::guard::Parent::of(current.is_some(), parent.as_ref());
-                self.guard_signing(before, &checked.zones, files)?
+                let thaws = match &command.payload {
+                    Payload::Thaw { thaw, .. } => std::slice::from_ref(thaw),
+                    _ => &[],
+                };
+                self.guard_signing(before, &checked.zones, files, thaws)?
             }
         };
         // A hand edit of a dynamic zone is refused.

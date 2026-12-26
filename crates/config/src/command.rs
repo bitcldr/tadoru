@@ -2519,7 +2519,8 @@ impl crate::command::Locked<'_> {
             true => None,
             false => {
                 let set = (&mut snapshot, &gate);
-                Some(self.plan_versions(&command.id, &changing, set, current)?)
+                let plan = self.plan_versions(&command.id, &changing, set, current)?;
+                Some(plan.with_thaws(&marks))
             }
         };
         // What cannot be published, checked before anything moves, on the set that the generation
@@ -6202,7 +6203,7 @@ impl crate::command::Locked<'_> {
         // Before the flip, because a pointer that moved cannot be refused any more.
         let named = generation.parent_revision.is_some();
         let before = signing::guard::Parent::of(named, parent.as_ref());
-        match self.guard_signing(before, &checked.zones, &files) {
+        match self.guard_signing(before, &checked.zones, &files, &generation.thaws) {
             Ok(found) if found.changed.is_empty() => {}
             Ok(_) => {
                 tracing::warn!(

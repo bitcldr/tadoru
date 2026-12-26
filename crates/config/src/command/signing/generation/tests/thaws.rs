@@ -1,0 +1,499 @@
+//! The thaw of a signed zone through the command of the operator: the frame, the version and the row
+//! after each stop, and the zone that a hold keeps from every signature.
+
+use std::collections::BTreeMap;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use tadoru_core::rights::Authority;
+use zone::journal::Kind;
+use zone_store::journal::{FAIL_NEXT_APPEND, FAIL_NEXT_SYNC};
+
+use super::faults::{held, let_proofs, stop_proofs};
+use super::*;
+use crate::command::applying::owner::State;
+use crate::command::hooks::{CRASH_BEFORE, CrashBefore};
+use crate::command::journal::updates::Head;
+use crate::command::signing::guard::hooks::with_later_build;
+use crate::command::{Freeze, Thaw, ThawSerial};
+
+/// What the thaw finds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Is {
+    /// Other records, at a serial ahead of the freeze.
+    Edited,
+    /// The records of the freeze.
+    Same,
+    /// Other records, in a zone that a hold stops.
+    Held,
+}
+
+const EACH: [Is; 3] = [Is::Edited, Is::Same, Is::Held];
+
+/// A signed zone in its freeze.
+struct Frozen {
+    disk: Disk,
+    is: Is,
+    /// The serial that it serves, or served before its hold.
+    serial: u32,
+    /// The text of its records in the configuration root.
+    text: String,
+}
+
+fn freeze_as(server: &Server, name: &str) -> Freeze {
+    let by = (crate::command::tests::by_hand(), Authority::Socket);
+    let name = CommandId::new(name).unwrap();
+    let made = server.manager.zones().freeze(&id(), name, by, at(15));
+    made.unwrap()
+}
+
+fn freeze(server: &Server) {
+    assert!(matches!(freeze_as(server, "freeze"), Freeze::Made(_)));
+}
+
+fn thaw(server: &Server, name: &str, serial: ThawSerial) -> Result<Thaw, CommandError> {
+    let by = (crate::command::tests::by_hand(), Authority::Socket);
+    let name = CommandId::new(name).unwrap();
+    server.manager.zones().thaw(&id(), name, by, at(20), serial)
+}
+
+impl Frozen {
+    fn new(is: Is) -> Self {
+        let (disk, serial) = Disk::signed();
+        let server = disk.start(T0);
+        // No freeze of a signed zone is taken yet. A restore can bring one.
+        with_later_build(|| freeze(&server));
+        drop(server);
+        let file = disk.dir.path().join("config").join(RECORDS);
+        if is != Is::Same {
+            std::fs::write(&file, records_at(APEX, 2, 9)).unwrap();
+        }
+        if is == Is::Held {
+            hold(&disk.dir, APEX);
+        }
+        if is != Is::Edited {
+            // Neither of the two makes a signature.
+            std::fs::remove_dir_all(disk.keys.root.path().join("secrets")).unwrap();
+        }
+        let text = std::fs::read_to_string(&file).unwrap();
+        Self {
+            disk,
+            is,
+            serial,
+            text,
+        }
+    }
+
+    fn start(&self) -> Server {
+        self.disk.start(T0)
+    }
+
+    fn frames(&self) -> Vec<Kind> {
+        let zone = state_root(&self.disk.dir).join("zones/example-test");
+        let octets = std::fs::read(zone.join(zone_store::journal::FILE)).unwrap();
+        let reading = zone::journal::outline(&octets).unwrap();
+        reading.frames.iter().map(|frame| frame.kind).collect()
+    }
+
+    /// The clients have what they had before the thaw.
+    fn serves_before(&self, server: &Server, case: &str) {
+        let expected = match self.is {
+            Is::Held => Err(String::from("signing-held")),
+            Is::Edited | Is::Same => Ok(self.serial),
+        };
+        assert_eq!(server.serves(), expected, "{case}");
+    }
+
+    /// The thaw `name` is whole: the frame, the row, the version, the ledger and what is served.
+    fn is_made(&self, server: &Server, name: &str, case: &str) {
+        let case = format!("{:?}, {case}", self.is);
+        assert_eq!(self.frames(), [Kind::Freeze, Kind::Thaw], "{case}");
+        assert!(held(server).is_empty(), "{case}");
+        assert!(!self.disk.is_open(), "{case}");
+        assert_eq!(server.state(name), CommandState::Activated, "{case}");
+        assert_eq!(self.disk.files(), (true, false), "{case}");
+        let row = self.disk.row(APEX).serial.value();
+        match self.is {
+            Is::Edited => {
+                assert!(row > self.serial, "{case}");
+                assert_eq!(server.serves(), Ok(row), "{case}");
+            }
+            Is::Same | Is::Held => {
+                assert_eq!(row, self.serial, "{case}");
+                self.serves_before(server, &case);
+            }
+        }
+        let zone = server.zone();
+        assert!(zone.frozen().is_none(), "{case}");
+        let serial = if self.is == Is::Same { 1 } else { 2 };
+        assert_eq!(zone.soa().serial.value(), serial, "{case}");
+        let file = self.disk.dir.path().join("config").join(RECORDS);
+        assert_eq!(std::fs::read_to_string(file).unwrap(), self.text, "{case}");
+        // The head of the journal is the frame, so no later change takes it for one of another writer.
+        if let Some(head) = server.manager.head(&id()) {
+            assert!(
+                matches!(head, Head::At { place, .. } if place.sequence == 2),
+                "{case}: {head:?}"
+            );
+        }
+        assert_eq!(server.manager.zones().waiting_thaw().unwrap(), None);
+    }
+}
+
+/// A thaw of a signed zone writes its frame and signs the edit. One with no edit, and one of a held
+/// zone, asks for no key and no clock, moves no row, and leaves the version and the hold. A change
+/// and a restart after it keep all of it.
+/// Breaks: a thaw with no edit makes no decision, so no start writes its frame. The row of the signed
+/// version judges the serial of the files. The hold ends. The head of the journal stays at the freeze.
+#[test]
+fn a_thaw_of_a_signed_zone_is_a_decision() {
+    for is in EACH {
+        let frozen = Frozen::new(is);
+        let server = frozen.start();
+        frozen.serves_before(&server, "frozen");
+        let row = frozen.disk.row(APEX);
+        let octets = std::fs::read(frozen.disk.path(Which::Committed)).unwrap();
+        let made = thaw(&server, "thaw", ThawSerial::AsWritten);
+        assert!(matches!(made, Ok(Thaw::Made(_))), "{is:?}: {made:?}");
+        assert!(server.manager.head(&id()).is_some(), "{is:?}");
+        frozen.is_made(&server, "thaw", "made");
+        assert_eq!(server.looks() > 0, is == Is::Edited, "{is:?}");
+        if is != Is::Edited {
+            assert_eq!(frozen.disk.row(APEX), row, "{is:?}");
+            let now = std::fs::read(frozen.disk.path(Which::Committed)).unwrap();
+            assert!(now == octets, "{is:?}");
+        }
+        let again = thaw(&server, "again", ThawSerial::AsWritten).unwrap();
+        assert_eq!(again, Thaw::NotFrozen, "{is:?}");
+        let lab = "zones/lab-test/zone.toml";
+        server
+            .save("other", replace(lab, &format!("{LAB}# a note\n")))
+            .unwrap();
+        server.update("u1", 7).unwrap();
+        frozen.is_made(&server, "thaw", "a later change");
+        drop(server);
+        frozen.is_made(&frozen.start(), "thaw", "a restart");
+    }
+}
+
+/// A stop at each step from the decision to the last row leaves the thaw open with the clients as
+/// they were, and the row of the zone moves only after the frame is synced. The next pass or the next
+/// start ends it.
+/// Breaks: the frame comes after the row. A held zone asks for its key. A failed append leaves a head
+/// that the frame then does not fit.
+#[test]
+fn a_thaw_that_stops_goes_on_with_its_frame() {
+    for is in EACH {
+        for step in ["decided", "pointer", "append", "sync", "ended"] {
+            for by in ["pass", "restart"] {
+                let case = format!("{step}, {by}");
+                let frozen = Frozen::new(is);
+                let disk = &frozen.disk;
+                let mut server = frozen.start();
+                let before = server.live.revision();
+                match step {
+                    "decided" => stop_proofs(disk, None),
+                    "pointer" => BEFORE_POINTER.with(|hook| {
+                        *hook.borrow_mut() = Some(Box::new(|_| fail_pointer_sync_for_tests(true)));
+                    }),
+                    "append" => FAIL_NEXT_APPEND.set(true),
+                    "sync" => FAIL_NEXT_SYNC.set(true),
+                    _ => stop_proofs(disk, Some("thaw")),
+                }
+                let refused = thaw(&server, "thaw", ThawSerial::AsWritten).unwrap_err();
+                BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+                assert!(
+                    matches!(refused, CommandError::NotSettled { .. }),
+                    "{is:?}, {case}: {refused:?}"
+                );
+                let state = held(&server);
+                assert!(
+                    matches!(state[..], [State::Walking | State::Publishing]),
+                    "{is:?}, {case}: {state:?}"
+                );
+                assert_eq!(server.live.revision(), before, "{is:?}, {case}");
+                frozen.serves_before(&server, &case);
+                assert_eq!(server.state("thaw"), CommandState::Staged, "{is:?}, {case}");
+                if step != "ended" {
+                    assert_eq!(
+                        disk.row(APEX).serial.value(),
+                        frozen.serial,
+                        "{is:?}, {case}"
+                    );
+                }
+                // A writer first tries the open change once, and a journal that failed once works then.
+                if !matches!(step, "append" | "sync") {
+                    assert!(server.update("barred", 6).is_err(), "{is:?}, {case}");
+                }
+                match step {
+                    "pointer" => fail_pointer_sync_for_tests(false),
+                    "append" | "sync" => {}
+                    _ => let_proofs(disk),
+                }
+                match by {
+                    "pass" => server.manager.settle_signing(at(40)),
+                    _ => {
+                        drop(server);
+                        server = frozen.start();
+                    }
+                }
+                frozen.is_made(&server, "thaw", &case);
+                server.update("u1", 7).unwrap();
+            }
+        }
+    }
+}
+
+/// A crash before the decision takes the thaw back whole: the zone is frozen, and the next thaw
+/// works. A crash after it ends at the next start.
+/// Break: the start takes a staged thaw with no edit for one that changes no signed zone, so it moves
+/// the pointer, and then nothing writes the frame.
+#[test]
+fn a_crash_beside_the_decision_of_a_thaw_leaves_a_whole_zone() {
+    for is in EACH {
+        for step in ["mark", "row", "pointer"] {
+            let frozen = Frozen::new(is);
+            let server = frozen.start();
+            match step {
+                "mark" => CRASH_BEFORE.set(Some(CrashBefore::Mark)),
+                "row" => CRASH_BEFORE.set(Some(CrashBefore::Rows)),
+                _ => BEFORE_POINTER.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(|_| panic!("the crash of the test")));
+                }),
+            }
+            let crashed = catch_unwind(AssertUnwindSafe(|| {
+                thaw(&server, "thaw", ThawSerial::AsWritten)
+            }));
+            CRASH_BEFORE.set(None);
+            BEFORE_POINTER.with(|hook| {
+                if let Ok(mut hook) = hook.try_borrow_mut() {
+                    hook.take();
+                }
+            });
+            assert!(crashed.is_err(), "{is:?}, {step}");
+            drop(server);
+            let server = frozen.start();
+            if step == "pointer" {
+                frozen.is_made(&server, "thaw", step);
+                continue;
+            }
+            assert_eq!(server.state("thaw"), CommandState::Failed, "{is:?}, {step}");
+            assert_eq!(frozen.frames(), [Kind::Freeze], "{is:?}, {step}");
+            assert_eq!(frozen.disk.files(), (true, false), "{is:?}, {step}");
+            frozen.serves_before(&server, step);
+            let made = thaw(&server, "again", ThawSerial::AsWritten);
+            assert!(
+                matches!(made, Ok(Thaw::Made(_))),
+                "{is:?}, {step}: {made:?}"
+            );
+            frozen.is_made(&server, "again", step);
+        }
+    }
+}
+
+/// The serial of the files counts from the freeze, and not from the row of the signed version, which
+/// is ahead of it here. An edit that keeps the serial is refused, and the bump writes the one after it.
+/// Break: the bump takes the serial of the next version, so the files run ahead with each renewal.
+#[test]
+fn the_serial_of_a_thaw_counts_from_the_freeze() {
+    for is in [Is::Edited, Is::Held] {
+        let mut frozen = Frozen::new(is);
+        assert!(frozen.serial > 1);
+        let file = frozen.disk.dir.path().join("config").join(RECORDS);
+        std::fs::write(&file, records_at(APEX, 1, 9)).unwrap();
+        let server = frozen.start();
+        let refused = thaw(&server, "written", ThawSerial::AsWritten).unwrap_err();
+        assert!(
+            refused.to_string().contains("the serial did not move"),
+            "{is:?}: {refused}"
+        );
+        assert_eq!(frozen.frames(), [Kind::Freeze], "{is:?}");
+        let made = thaw(&server, "bump", ThawSerial::Bump);
+        assert!(matches!(made, Ok(Thaw::Made(_))), "{is:?}: {made:?}");
+        frozen.text = records_at(APEX, 2, 9);
+        frozen.is_made(&server, "bump", "bumped");
+    }
+}
+
+/// Each refusal leaves the zone in its freeze with no trace of the thaw, and no signature is made.
+/// Breaks: a hold passes each other stop of the witness. A held zone changes its form. A thaw ends the
+/// signing.
+#[test]
+fn a_refused_thaw_of_a_signed_zone_leaves_the_freeze() {
+    let other = signed_for(14).replace(
+        "enabled = true\n",
+        "enabled = true\nalgorithm = \"ed25519\"\n",
+    );
+    let cases = [
+        (Is::Held, "fenced"),
+        (Is::Held, "no policy"),
+        (Is::Edited, "no policy"),
+        (Is::Held, "another algorithm"),
+        (Is::Edited, "another algorithm"),
+        (Is::Edited, "no key"),
+    ];
+    for (is, case) in cases {
+        let frozen = Frozen::new(is);
+        let disk = &frozen.disk;
+        let meta = disk.dir.path().join("config").join(META);
+        match case {
+            "fenced" => disk.outside("UPDATE witness SET state = 'fenced'"),
+            "no policy" => std::fs::write(&meta, PLAIN).unwrap(),
+            "no key" => std::fs::remove_dir_all(disk.keys.root.path().join("secrets")).unwrap(),
+            _ => std::fs::write(&meta, &other).unwrap(),
+        }
+        let row = disk.row(APEX);
+        let server = frozen.start();
+        let refused = thaw(&server, "thaw", ThawSerial::AsWritten).unwrap_err();
+        assert!(
+            matches!(refused, CommandError::Invalid(_)),
+            "{is:?}, {case}: {refused:?}"
+        );
+        assert_eq!(server.looks(), 0, "{is:?}, {case}");
+        assert_eq!(frozen.frames(), [Kind::Freeze], "{is:?}, {case}");
+        assert_eq!(disk.row(APEX), row, "{is:?}, {case}");
+        assert_eq!(disk.files(), (true, false), "{is:?}, {case}");
+        assert!(
+            held(&server).is_empty() && !disk.is_open(),
+            "{is:?}, {case}"
+        );
+    }
+}
+
+/// A thaw that brings the first policy of a zone signs it with its frame, also after a stop at the
+/// frame.
+/// Break: the target of a first version has no frame.
+#[test]
+fn a_thaw_that_brings_a_policy_signs_the_zone() {
+    for fails in [false, true] {
+        let disk = Disk::new();
+        let server = disk.start(T0);
+        freeze(&server);
+        let root = disk.dir.path().join("config");
+        std::fs::write(root.join(META), signed_for(14)).unwrap();
+        std::fs::write(root.join(RECORDS), records_at(APEX, 2, 9)).unwrap();
+        let frozen = Frozen {
+            serial: disk.row(APEX).serial.value(),
+            disk,
+            is: Is::Edited,
+            text: records_at(APEX, 2, 9),
+        };
+        FAIL_NEXT_APPEND.set(fails);
+        let made = thaw(&server, "thaw", ThawSerial::AsWritten);
+        assert_eq!(made.is_err(), fails, "{made:?}");
+        server.manager.settle_signing(at(40));
+        frozen.is_made(&server, "thaw", "a first policy");
+        assert!(server.zone().signed().is_some());
+        drop(server);
+        frozen.is_made(&frozen.start(), "thaw", "a restart");
+    }
+}
+
+/// Over random freezes, edits, faults and restarts, each freeze in the journal has one thaw after it
+/// and no row goes back. A thaw that says `failed` left no frame. Each later freeze takes the head
+/// that the thaw left. After a last restart no thaw is open, and the zone has the records of the last
+/// thaw that was made.
+/// Breaks: a head at another place than the frame. A retry that appends a second frame. A dropped
+/// thaw whose frame stays.
+#[test]
+fn no_order_of_faults_loses_or_repeats_a_frame() {
+    let mut counts = BTreeMap::new();
+    for seed in 1..=8_u64 {
+        let mut state = seed.wrapping_mul(0x5851_f42d_4c95_7f2d);
+        let mut draw = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % below
+        };
+        let frozen = Frozen::new(Is::Edited);
+        let disk = &frozen.disk;
+        let file = disk.dir.path().join("config").join(RECORDS);
+        let mut server = frozen.start();
+        let mut last_row = frozen.serial;
+        let mut steps = Vec::new();
+        let mut asked = Vec::new();
+        for step in 0..8_u32 {
+            let what = draw(7);
+            steps.push(what);
+            let case = format!("{seed}, {steps:?}");
+            with_later_build(|| freeze_as(&server, &format!("f-{step}")));
+            let host = u8::try_from(draw(200)).unwrap() + 10;
+            let text = records_at(APEX, step + 2, host);
+            std::fs::write(&file, &text).unwrap();
+            match what {
+                1 => server.store(state::SerialWitness::fail_next_write),
+                2 => server.store(state::SerialWitness::fail_next_write_after_commit),
+                3 => BEFORE_POINTER.with(|hook| {
+                    *hook.borrow_mut() = Some(Box::new(|_| fail_pointer_sync_for_tests(true)));
+                }),
+                4 => fail_pointer_sync_for_tests(true),
+                5 => FAIL_NEXT_APPEND.set(true),
+                6 => FAIL_NEXT_SYNC.set(true),
+                _ => {}
+            }
+            let name = format!("t-{step}");
+            let made = thaw(&server, &name, ThawSerial::AsWritten);
+            BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+            fail_pointer_sync_for_tests(false);
+            FAIL_NEXT_APPEND.set(false);
+            FAIL_NEXT_SYNC.set(false);
+            let word = match &made {
+                Ok(Thaw::Made(_)) => "made",
+                Err(CommandError::NotSettled { .. }) => "open",
+                Ok(other) => panic!("{case}: {other:?}"),
+                Err(_) => "refused",
+            };
+            *counts.entry((what, word)).or_insert(0_usize) += 1;
+            asked.push((name, text));
+            match draw(3) {
+                0 => {
+                    drop(server);
+                    server = frozen.start();
+                }
+                1 => server.update(&format!("u-{step}"), host).unwrap(),
+                _ => server.manager.settle_signing(at(40)),
+            }
+            assert!(held(&server).is_empty(), "{case}");
+            let row = disk.row(APEX).serial.value();
+            assert!(row >= last_row, "{case}");
+            last_row = row;
+            assert_eq!(server.serves(), Ok(row), "{case}");
+            let frames = frozen.frames();
+            let pairs = frames.chunks(2).all(|pair| {
+                matches!(pair, [Kind::Freeze, Kind::Thaw]) || matches!(pair, [Kind::Freeze])
+            });
+            assert!(pairs, "{case}: {frames:?}");
+            let state = server.state(&asked.last().unwrap().0);
+            let is_made = frames.last() == Some(&Kind::Thaw);
+            assert_eq!(state == CommandState::Activated, is_made, "{case}");
+            assert_eq!(state == CommandState::Failed, !is_made, "{case}");
+        }
+        drop(server);
+        let server = frozen.start();
+        let case = format!("{seed}, {steps:?}");
+        assert!(!disk.is_open(), "{case}");
+        let made = asked
+            .iter()
+            .rfind(|(name, _)| server.state(name) == CommandState::Activated);
+        if let Some((_, text)) = made {
+            let apex = dns_proto::Name::from_text(APEX).unwrap();
+            let records = Zone::read(id(), apex, text).unwrap();
+            assert_eq!(
+                server.zone().source_digest(),
+                records.source_digest(),
+                "{case}"
+            );
+        }
+    }
+    for fault in [
+        (0, "made"),
+        (1, "refused"),
+        (2, "made"),
+        (3, "open"),
+        (4, "refused"),
+        (5, "open"),
+        (6, "open"),
+    ] {
+        assert!(counts.contains_key(&fault), "{fault:?}: {counts:?}");
+    }
+}

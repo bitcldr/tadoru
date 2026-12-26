@@ -27,6 +27,7 @@ mod measure;
 mod property;
 mod room;
 mod rounds;
+mod thaws;
 
 const APEX: &str = "example.test";
 const RECORDS: &str = "zones/example-test/records.zone";

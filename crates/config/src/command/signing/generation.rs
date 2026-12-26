@@ -15,8 +15,8 @@ use settings::Snapshot;
 use settings::error::ConfigError;
 use signer::KeyFile;
 use state::{
-    BaseRow, DecisionKind, DecisionResult, NewDecision, NewRow, SignedFact, SigningDecision,
-    SigningTarget, StoreError, StoredTarget, TargetRow, TargetState, WitnessRow,
+    BaseRow, DecisionKind, DecisionResult, Frames, FramesOf, NewDecision, NewRow, SignedFact,
+    SigningDecision, SigningTarget, StoreError, StoredTarget, TargetRow, TargetState, WitnessRow,
 };
 use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 use zone::sign::{SignedForm, SignedSize};
@@ -37,7 +37,7 @@ use crate::command::{
     Carried, CommandError, ConfigManager, Flipped, Locked, MovedSerial, Overwrite, Payload,
     UnmovedLines, ZonesHandle, hooks,
 };
-use crate::generation::ConfigGeneration;
+use crate::generation::{ConfigGeneration, Marks};
 
 /// The zones with a policy that a generation signs again, or whose policy it changes.
 #[derive(Debug, Default)]
@@ -106,6 +106,26 @@ pub(in crate::command) struct Plan {
     targets: Vec<SigningTarget>,
     /// `None` where no zone is signed, and then no clock is asked.
     time: Option<Time>,
+}
+
+impl Plan {
+    /// The plan with the frame of each thaw of `marks` in the target of its zone.
+    pub(in crate::command) fn with_thaws(mut self, marks: &Marks) -> Self {
+        for target in &mut self.targets {
+            let is_own = |zone: &String| *zone == target.zone_id;
+            if !marks.thaws.iter().any(|thaw| is_own(&thaw.zone)) {
+                continue;
+            }
+            // The marks of a zone that thaws are the frame of its thaw.
+            let marked = marks.zones.iter().find(|marks| is_own(&marks.zone));
+            target.frames = marked.map(|marks| Frames {
+                journal: marks.head.journal,
+                first_sequence: marks.head.sequence,
+                what: FramesOf::Checksum(marks.head.checksum),
+            });
+        }
+        self
+    }
 }
 
 /// A version of this change whose file is there.
@@ -312,7 +332,13 @@ impl Locked<'_> {
         let live = self.live.as_ref().map(|live| live.snapshot());
         let mut changing = Changing::default();
         let mut kept = Vec::new();
-        for Changed { id, before, cause } in changed {
+        for Changed {
+            id,
+            before,
+            cause,
+            thaws,
+        } in changed
+        {
             let Some(zone) = operator(&snapshot.zones, &id) else {
                 continue;
             };
@@ -332,7 +358,7 @@ impl Locked<'_> {
                 enabled: zone.enabled(),
                 source: Some(zone.source_digest().octets()),
             };
-            let transition = match transition::judge(was, Some(now), cause) {
+            let transition = match transition::judge(was, Some(now), cause, thaws) {
                 None => continue,
                 Some(Ok(transition)) => transition,
                 Some(Err(refusal)) => {
@@ -358,8 +384,8 @@ impl Locked<'_> {
         Ok(changing)
     }
 
-    /// Refuse a sync and a thaw that change a signed zone. A sync writes the zones of its members, and
-    /// a thaw writes a frame, and no decision here takes one of them.
+    /// Refuse a sync that changes a signed zone, and a thaw that changes a signed zone beside its own.
+    /// A sync writes the zones of its members, and no decision here takes one of them.
     ///
     /// # Errors
     ///
@@ -375,9 +401,8 @@ impl Locked<'_> {
                 "belongs to a zone that a sync of a catalog zone changes, and no sync changes a \
                  signed zone"
             }
-            Payload::Thaw { .. } => {
-                "belongs to a zone that a thaw changes, and no thaw changes a signed zone yet. Thaw \
-                 the zone with no change of its signing policy, and then change the policy"
+            Payload::Thaw { zone, .. } if changing.0.iter().any(|(id, _)| id != zone) => {
+                "belongs to another zone than the one that thaws, and a thaw changes no other zone"
             }
             _ => return Ok(()),
         };
@@ -632,7 +657,7 @@ impl Locked<'_> {
             targets.push(target(source, TargetRow::Signed(row), SignedFact::Set, key));
         }
         for (id, transition) in &changing.0 {
-            if *transition == Transition::LaterDays
+            if matches!(transition, Transition::LaterDays | Transition::Thaws)
                 && let Some(zone) = operator(&snapshot.zones, id)
             {
                 targets.push(target(zone, TargetRow::Stays, SignedFact::Keep, None));

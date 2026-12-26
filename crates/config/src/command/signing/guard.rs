@@ -7,9 +7,9 @@
 //!
 //! 1. The stop. The store of the serial witness says which names it protects ([`Protected`]). A
 //!    zone there with no signing policy is stopped, and so is a name with no zone.
-//! 2. A generation changes a signed zone only by a decision, and no generation ends its signing
-//!    ([`Locked::guard_signing`]).
-//! 3. No writer of a journal and no end of an old command runs for a signed zone
+//! 2. A generation changes or thaws a signed zone only by a decision, and no generation ends its
+//!    signing ([`Locked::guard_signing`]).
+//! 3. No other writer of a journal and no end of an old command runs for a signed zone
 //!    ([`ConfigManager::signing_bar`]). A start asks once for each zone ([`StartBars`]), and each
 //!    of its steps that writes for a zone takes that answer.
 //!
@@ -32,7 +32,7 @@ use zone::{Origin, Zone, ZoneId, Zones};
 use super::transition::{self, Side};
 use crate::command::witness::{Held, apex_key, each_meta};
 use crate::command::{CommandError, ConfigManager, Locked};
-use crate::generation::{ConfigGeneration, FileSet};
+use crate::generation::{ConfigGeneration, FileSet, ThawRecord};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -603,7 +603,7 @@ impl ConfigManager {
         }
     }
 
-    /// Why no writer of a journal, no freeze, no thaw, no checkpoint and no end of an old command
+    /// Why no writer of a journal, no freeze, no checkpoint and no end of an old command
     /// runs for the zone `id`, or `None`: the zone has a signing policy, or the store protects its
     /// name. Each such step would change what the zone serves, or say that it is served, with no
     /// signature of it.
@@ -723,7 +723,7 @@ impl ConfigManager {
     /// it, because a later build takes the same change. A zone that the running server does not hold
     /// passes, because the command itself then says that there is no such zone.
     pub(in crate::command) fn signing_refusal(&self, zone: &ZoneId) -> Result<(), CommandError> {
-        if self.serves_a_set() && self.served_zone(zone).is_none() {
+        if hooks::passes() || (self.serves_a_set() && self.served_zone(zone).is_none()) {
             return Ok(());
         }
         match self.signing_bar(zone) {
@@ -937,7 +937,7 @@ impl ConfigManager {
 
     /// The name and the policy of the zone `id` that this process serves, or `None` where it serves
     /// no such zone.
-    fn served_zone(&self, id: &ZoneId) -> Option<Named> {
+    pub(super) fn served_zone(&self, id: &ZoneId) -> Option<Named> {
         let snapshot = self.live.as_ref()?.snapshot();
         let zone = snapshot
             .zones
@@ -1006,6 +1006,8 @@ pub(in crate::command) struct Changed {
     /// was turned on, or `None` for no such zone.
     pub(super) before: Option<(Option<zone::SigningPolicy>, bool)>,
     pub(super) cause: Option<Cause>,
+    /// Whether the generation thaws the zone.
+    pub(super) thaws: bool,
 }
 
 /// What the generation before says of a zone.
@@ -1024,8 +1026,10 @@ impl Locked<'_> {
     /// that stay as they are and those that change. The first generation of a server changes nothing,
     /// and a zone with a policy then waits for its signature.
     ///
-    /// A generation that ends the signing of a name is refused, and so is a change of a name that is
-    /// held or has a step of its signing that did not end.
+    /// A generation that ends the signing of a name is refused, and so is a change of a name that has a
+    /// step of its signing that did not end. A held name takes only the thaw of its zone. A zone of
+    /// `thaws` is one that changes, also with the same files, because the frame of a thaw needs a
+    /// decision.
     ///
     /// # Errors
     ///
@@ -1036,6 +1040,7 @@ impl Locked<'_> {
         parent: Parent<'_>,
         zones: &zone::UncheckedZones,
         files: &FileSet,
+        thaws: &[ThawRecord],
     ) -> Result<Policied, GuardRefused> {
         let mut found = Policied::default();
         if hooks::passes() {
@@ -1101,7 +1106,8 @@ impl Locked<'_> {
                     false => return refused(says),
                 }
             };
-            if unchanged {
+            let thaws = thaws.iter().any(|thaw| thaw.zone == id.as_str());
+            if unchanged && !thaws {
                 found.carried.push(id);
                 continue;
             }
@@ -1130,11 +1136,16 @@ impl Locked<'_> {
                 .as_ref()
                 .map(|(policy, is_on)| side(policy.as_ref(), *is_on));
             let now = side(Some(policy), zone.is_none_or(Zone::enabled));
-            if let Some(Err(refusal)) = transition::judge(was, Some(now), cause) {
+            if let Some(Err(refusal)) = transition::judge(was, Some(now), cause, thaws) {
                 let error = refusal.error(root, &id, name);
                 return Err(says.refuses(error));
             }
-            found.changed.push(Changed { id, before, cause });
+            found.changed.push(Changed {
+                id,
+                before,
+                cause,
+                thaws,
+            });
         }
         // Each zone that the parent holds and the new set does not.
         if let Some(parent) = parent {
