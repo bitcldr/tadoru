@@ -576,3 +576,133 @@ async fn a_rollback_that_turns_the_proxy_on_needs_an_admin() {
         back.body
     );
 }
+
+/// Roll back to `revision` as the account of `token`.
+#[cfg(debug_assertions)]
+async fn roll_back(router: &axum::Router, revision: u64, token: &str) -> Answer {
+    let path = format!("/api/revisions/{revision}/rollback");
+    call(
+        router,
+        ask("POST", &path, "text/plain", "", Some(token), false),
+    )
+    .await
+}
+
+/// The files of a test, `blocking.toml` and `node.toml`, as a new revision.
+#[cfg(debug_assertions)]
+fn both(manager: &config::ConfigManager, name: &str, [blocking, node]: [&str; 2]) -> u64 {
+    let file = |path: &str, content: &str| config::Payload::ReplaceFile {
+        path: std::path::PathBuf::from(path),
+        content: String::from(content),
+    };
+    let files = vec![file("blocking.toml", blocking), file("node.toml", node)];
+    submit(manager, name, config::Payload::Batch(files));
+    running(manager)
+}
+
+/// A rollback past the room of the configuration activates, and an operator still cannot bring a
+/// grant back with one, from `blocking.toml` or from `node.toml`. An admin can. An operator takes
+/// a rollback that gives nothing.
+/// Break: the judge of the grants refuses the room, and a refusal gives nothing.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_rollback_past_the_room_gives_no_grant() {
+    let long = format!("{PLAIN}refresh_hours = 6\n");
+    for (case, old, new, is_grant) in [
+        ("private", [HOUSE, ""], [PLAIN, ""], true),
+        ("proxied", [PLAIN, PROXY], [PLAIN, ""], true),
+        ("nothing", [long.as_str(), ""], [PLAIN, ""], false),
+    ] {
+        for role in [Role::Operator, Role::Admin] {
+            let (_dir, state, manager, token) = crate::testing::served_as(role);
+            let router = crate::testing::router(state, crate::Door::Api);
+            let old = both(&manager, "old", old);
+            let new = both(&manager, "new", new);
+            config::set_room_for_tests(&manager, u64::MAX, 1);
+            let answer = roll_back(&router, old, &token).await;
+            if is_grant && role == Role::Operator {
+                refused(&answer, "`house`");
+                assert_eq!(running(&manager), new, "{case}");
+                assert_eq!(text(&manager).as_deref(), Some(PLAIN), "{case}");
+            } else {
+                assert_eq!(answer.status, StatusCode::OK, "{case}: {}", answer.body);
+                assert_eq!(running(&manager), new + 1, "{case}");
+            }
+        }
+    }
+}
+
+/// The state of the row of the revision after `before`, in the ledger of `dir`.
+#[cfg(debug_assertions)]
+fn row_after(dir: &tempfile::TempDir, before: u64) -> tadoru_core::CommandState {
+    let ledger = state::state_file::testing::control(&dir.path().join("state")).unwrap();
+    let next = tadoru_core::Revision::new(before + 1);
+    ledger.by_revision(next).unwrap().unwrap().state
+}
+
+/// The judge of the grants refuses a change of an operator and the save passes it. The save asks
+/// for the grants itself: 403, a row that says `failed`, and nothing runs, for a hand edit and for
+/// a rollback.
+/// Break: the save does not ask, which answers 200.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_grant_that_only_the_save_finds_is_refused() {
+    let (dir, state, manager, token) = crate::testing::served_as(Role::Operator);
+    let router = crate::testing::router(state, crate::Door::Api);
+    let marked = both(&manager, "marked", [HOUSE, ""]);
+    let before = both(&manager, "plain", [PLAIN, ""]);
+    for (place, case) in [(0, "edit"), (1, "rollback")] {
+        config::refuse_dry_judge_for_tests(&manager);
+        let answer = match case {
+            "edit" => call(&router, put(HOUSE, Some(&token), false)).await,
+            _ => roll_back(&router, marked, &token).await,
+        };
+        assert_eq!(
+            answer.status,
+            StatusCode::FORBIDDEN,
+            "{case}: {}",
+            answer.body
+        );
+        assert_eq!(answer.json()["type"], "/problems/not-permitted", "{case}");
+        assert_eq!(text(&manager).as_deref(), Some(PLAIN), "{case}");
+        assert_eq!(
+            row_after(&dir, before + place),
+            tadoru_core::CommandState::Failed,
+            "{case}"
+        );
+    }
+}
+
+/// A rollback of an operator that does not judge is a 422 with its reason, its row says `failed`,
+/// and the same request with its key is `409 already-refused`. Nothing changes.
+/// Break: the judge of the grants answers with the refusal, so no row keeps it.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_rollback_that_does_not_judge_is_recorded() {
+    let (dir, state, manager, token) = crate::testing::served_as(Role::Operator);
+    let router = crate::testing::router(state, crate::Door::Api);
+    replaced(&manager, PLAIN);
+    let before = running(&manager);
+    let back = || {
+        let path = "/api/revisions/999/rollback";
+        let mut request = ask("POST", path, "text/plain", "", Some(&token), false);
+        let key = axum::http::HeaderValue::from_static("back-999");
+        request.headers_mut().insert("idempotency-key", key);
+        request
+    };
+    let answer = call(&router, back()).await;
+    assert_eq!(
+        answer.status,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "{}",
+        answer.body
+    );
+    assert_eq!(answer.json()["type"], "/problems/invalid-configuration");
+    assert!(answer.body.contains("999"), "{}", answer.body);
+    assert_eq!(row_after(&dir, before), tadoru_core::CommandState::Failed);
+    let again = call(&router, back()).await;
+    assert_eq!(again.status, StatusCode::CONFLICT, "{}", again.body);
+    assert_eq!(again.json()["type"], "/problems/already-refused");
+    assert_eq!(running(&manager), before);
+    assert_eq!(text(&manager).as_deref(), Some(PLAIN));
+}

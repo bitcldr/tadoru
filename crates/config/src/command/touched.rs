@@ -2,7 +2,9 @@
 //!
 //! A command carries an [`Authority`], and the applier asks it here, under its lock, before the
 //! ledger records anything. So a refused command has no row, no revision number and no file, and a
-//! restart never finishes one: what the recovery finds was judged before its row was written.
+//! restart never finishes one: what the recovery finds was judged before its row was written. The
+//! one exception is a grant that only the save finds ([`Locked::ask_grants`]). That refusal comes
+//! after the row, which then says `failed`, and before the stage, so it leaves no file.
 //!
 //! An account is judged in two steps. The first reads the names in the payload
 //! ([`ConfigManager::ask_names`]). It is what the caller must have whatever the state is, so it comes

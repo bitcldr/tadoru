@@ -4,6 +4,8 @@
 
 use super::tests::{command, manager, replace};
 use super::*;
+use tadoru_core::Role;
+use tadoru_core::rights::Rights;
 
 const PLAIN: &str = "[[source]]\nid = \"house\"\nurl = \"https://nas.example/l.txt\"\n";
 const HOUSE: &str =
@@ -228,4 +230,148 @@ fn a_rollback_is_judged_by_the_revision_it_puts_back() {
         .unwrap();
     let proxied: Vec<&str> = back.grants.proxied().iter().map(|id| id.as_str()).collect();
     assert_eq!(proxied, ["other"]);
+}
+
+/// `command` on the word of an account with `role`.
+fn by(role: Role, mut command: Command) -> Command {
+    command.authority = Authority::Account {
+        rights: Rights::of_role(role),
+        proved: false,
+        read: std::time::Instant::now(),
+    };
+    command
+}
+
+fn back_to(name: &str, to: Revision) -> Command {
+    command(name, Payload::Rollback { to })
+}
+
+/// A rollback past the room of the configuration activates, so its grants are judged, those of
+/// `blocking.toml` and those of `node.toml`. The save alone warns of the room.
+/// Break: the dry judge refuses the room of a rollback.
+#[test]
+fn a_rollback_past_the_room_is_judged_as_it_is_saved() {
+    let warnings = || zone_files::room::ROOM_WARNINGS.with(std::cell::Cell::get);
+    let proxy = "outbound_proxy = \"socks5://192.0.2.1:9050\"\n";
+    let through = PLAIN.replace("house", "other");
+    for (case, old, new) in [
+        ("private", [HOUSE, ""], [PLAIN, ""]),
+        ("proxied", [through.as_str(), proxy], [through.as_str(), ""]),
+    ] {
+        let (_dir, manager) = manager();
+        let set = |name: &str, [blocking, node]: [&str; 2], at: i64| {
+            let files = vec![
+                replace("blocking.toml", blocking),
+                replace("node.toml", node),
+            ];
+            let batch = command(name, Payload::Batch(files));
+            manager
+                .submit(batch, UnixSeconds::new(at))
+                .unwrap()
+                .revision
+        };
+        let old = set("old", old, 100);
+        let new = set("new", new, 110);
+        manager.set_room_for_tests(u64::MAX, 1);
+        let before = warnings();
+        let now = UnixSeconds::new(120);
+        let given = manager.grants_of(&back_to("back", old), true, now).unwrap();
+        assert_eq!(given.revision, Some(new), "{case}");
+        assert!(!given.grants.is_empty(), "{case}");
+        assert_eq!(warnings(), before, "{case}");
+        manager.submit(back_to("back", old), now).unwrap();
+        assert_eq!(warnings(), before + 1, "{case}");
+    }
+}
+
+/// A rollback that does not judge gives nothing, pinned to the revision that runs, and its save
+/// refuses it and keeps the refusal in its row.
+/// Break: the judge of the grants answers with the refusal, so no save records it.
+#[test]
+fn a_refused_rollback_is_refused_by_its_save() {
+    let (_dir, manager) = manager();
+    let plain = Revision::new(write(&manager, "plain", PLAIN, 100));
+    let missing = back_to("back", Revision::new(99));
+    let now = UnixSeconds::new(110);
+    let judged = manager.grants_of(&missing, true, now).unwrap();
+    assert_eq!(judged.revision, Some(plain));
+    assert!(judged.grants.is_empty());
+    let id = missing.id.clone();
+    let saved = manager.submit_on(by(Role::Operator, missing), plain, false, now);
+    assert!(matches!(saved, Err(CommandError::Invalid(_))), "{saved:?}");
+    let row = manager.control.get(&id).unwrap().unwrap();
+    assert_eq!(row.state, CommandState::Failed);
+}
+
+/// The judge of the grants refuses a change of an operator and the save passes it, as where the
+/// clock is set in between. The save asks for the grants, so a hand edit and a rollback alike give
+/// none, and their rows say `failed`.
+/// Break: the save does not ask.
+#[cfg(debug_assertions)]
+#[test]
+fn a_save_asks_where_the_judge_before_it_refused() {
+    let (_dir, manager) = manager();
+    let marked = Revision::new(write(&manager, "marked", HOUSE, 100));
+    let plain = Revision::new(write(&manager, "plain", PLAIN, 110));
+    let now = UnixSeconds::new(120);
+    let edit = command("edit", replace("blocking.toml", HOUSE));
+    for (name, change) in [("edit", edit), ("back", back_to("back", marked))] {
+        let change = by(Role::Operator, change);
+        refuse_dry_judge_for_tests(&manager);
+        let judged = manager.grants_of(&change, true, now).unwrap();
+        assert_eq!(judged.revision, Some(plain), "{name}");
+        assert!(judged.grants.is_empty(), "{name}: the seam refused it");
+        let again = manager.grants_of(&change, true, now).unwrap();
+        assert!(!again.grants.is_empty(), "{name}: the control sees it");
+        let id = change.id.clone();
+        let saved = manager.submit_on(change, plain, false, now);
+        assert!(
+            matches!(saved, Err(CommandError::NotAllowed { .. })),
+            "{name}: {saved:?}"
+        );
+        let row = manager.control.get(&id).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Failed, "{name}");
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(plain),
+            "{name}"
+        );
+    }
+}
+
+/// The save asks for the grants itself, so a change that nobody judged before it gives none: a hand
+/// edit and a rollback of an operator are refused, and those of an admin and of the socket are taken.
+/// Break: the save does not ask.
+#[test]
+fn a_save_gives_no_grant_that_nobody_judged() {
+    let (_dir, manager) = manager();
+    let marked = Revision::new(write(&manager, "marked", HOUSE, 100));
+    let plain = Revision::new(write(&manager, "plain", PLAIN, 110));
+    let edit = |name: &str| command(name, replace("blocking.toml", HOUSE));
+    let now = UnixSeconds::new(120);
+    for (name, change) in [("edit", edit("edit")), ("back", back_to("back", marked))] {
+        let id = change.id.clone();
+        let saved = manager.submit_on(by(Role::Operator, change), plain, false, now);
+        assert!(
+            matches!(saved, Err(CommandError::NotAllowed { .. })),
+            "{name}: {saved:?}"
+        );
+        assert_eq!(
+            manager.generations.current().unwrap(),
+            Some(plain),
+            "{name}"
+        );
+        let row = manager.control.get(&id).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Failed, "{name}");
+    }
+    let kept = command(
+        "kept",
+        replace("blocking.toml", &format!("{PLAIN}refresh_hours = 6\n")),
+    );
+    manager.submit(by(Role::Operator, kept), now).unwrap();
+    manager.submit(by(Role::Admin, edit("admin")), now).unwrap();
+    write(&manager, "plain-again", PLAIN, 130);
+    let mut local = edit("local");
+    local.authority = Authority::Socket;
+    manager.submit(local, UnixSeconds::new(140)).unwrap();
 }

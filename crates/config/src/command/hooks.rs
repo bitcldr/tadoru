@@ -37,6 +37,9 @@ pub(crate) struct Held {
     /// ([`older_build_for_tests`]).
     #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
     older_build: std::sync::atomic::AtomicBool,
+    /// Refuse the next judge that saves nothing ([`refuse_dry_judge_for_tests`]).
+    #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+    dry_refuses: std::sync::atomic::AtomicBool,
     /// The place of the telemetry store that a `node.toml` asks for, in the tests of the write
     /// path, where a test sets how it is read ([`ConfigManager::places_for_tests`]).
     #[cfg(test)]
@@ -48,6 +51,8 @@ pub(super) fn held() -> Held {
     Held {
         #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
         older_build: std::sync::atomic::AtomicBool::new(false),
+        #[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+        dry_refuses: std::sync::atomic::AtomicBool::new(false),
         #[cfg(test)]
         places: std::sync::OnceLock::new(),
     }
@@ -77,6 +82,41 @@ pub fn older_build_for_tests(manager: &ConfigManager, on: bool) {
         .hooks
         .older_build
         .store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Make the next judge of `manager` that saves nothing refuse the change, whatever it is, and the
+/// save after it judge it as always. For a test of a save that passes where the judge of the grants
+/// before it refused, as where the clock is set in between.
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub fn refuse_dry_judge_for_tests(manager: &ConfigManager) {
+    manager
+        .hooks
+        .dry_refuses
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// The refusal that [`refuse_dry_judge_for_tests`] asks for, once, of a `run` that saves nothing.
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub(super) fn dry_judge_refuses(held: &Held, run: super::Run) -> Result<(), CommandError> {
+    let refuses = run == super::Run::Dry
+        && held
+            .dry_refuses
+            .swap(false, std::sync::atomic::Ordering::SeqCst);
+    match refuses {
+        true => Err(CommandError::Invalid(ConfigError::invalid(
+            Path::new("test"),
+            "payload",
+            String::from("a test refuses this judge"),
+        ))),
+        false => Ok(()),
+    }
+}
+
+/// A test build without debug assertions judges as this build does.
+#[cfg(not(all(debug_assertions, any(test, feature = "test-support"))))]
+#[inline(always)]
+pub(super) fn dry_judge_refuses(_: &Held, _: super::Run) -> Result<(), CommandError> {
+    Ok(())
 }
 
 /// What reads the place of the telemetry store from the bytes of a `node.toml`, in a test.
@@ -444,6 +484,16 @@ pub fn set_checkpoint_limits_for_tests(manager: &ConfigManager, transactions: u6
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     checkpoints.limits.transactions = transactions;
     checkpoints.limits.bytes = bytes;
+}
+
+/// Make the caps of the room of `manager` `file` and `set`, for a test whose files are small.
+#[cfg(any(test, all(debug_assertions, feature = "test-support")))]
+pub fn set_room_for_tests(manager: &ConfigManager, file: u64, set: u64) {
+    manager
+        .checkpoints
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .caps = super::zone_files::room::Caps { file, set };
 }
 
 /// Hold the lock of the witness of `manager` until the value goes, as a writer holds it through

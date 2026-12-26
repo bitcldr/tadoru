@@ -455,6 +455,27 @@ async fn a_patch_of_a_stub_that_holds_a_journal_is_refused() {
     );
 }
 
+/// A rollback of an operator over a frozen zone is `409 /problems/zone-frozen` also where the
+/// record of the running revision does not parse, and not the error of that record. Break: the
+/// judge of the grants, which reads the record first, answers with its error.
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn a_rollback_over_a_frozen_zone_and_a_broken_record_names_the_freeze() {
+    let (dir, router, manager) = four_zones_as(Role::Operator);
+    let (zones, _) = seen(&manager);
+    let running = manager.generations().current().unwrap().unwrap();
+    let ledger = state::state_file::testing::control(&dir.path().join("state")).unwrap();
+    let row = ledger.by_revision(running).unwrap().unwrap();
+    ledger.stage_again_for_tests(&row.id, b"no record");
+    let row = ledger.by_revision(running).unwrap().unwrap();
+    assert!(!config::holds_record(&row), "the record does not parse");
+    let path = format!("/api/revisions/{}/rollback", zones - 1);
+    let (status, _, answer) = call(&router, send("POST", &path, &[], "")).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert!(answer.contains("/problems/zone-frozen"), "{answer}");
+    assert_eq!(manager.generations().current().unwrap(), Some(running));
+}
+
 /// A rollback that changes a stub over a journal of a primary zone, here back to the revision
 /// before its `PATCH`, is `422 /problems/invalid-configuration` with the words of the rule that a
 /// stub with a trace of a journal of a primary takes no change but its deletion, and the file and

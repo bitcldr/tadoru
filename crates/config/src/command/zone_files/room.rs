@@ -156,10 +156,10 @@ pub(in crate::command) type Running<'a> = (
 pub(in crate::command) enum Check<'a> {
     Write(&'a crate::command::Payload),
     Recovery,
-    /// A dry run of a hand edit: refused as `Write` is, and
+    /// A dry run with the payload of the command: refused or passed as `Write` is, and
     /// it notes no zone due for room and keeps no bound of a text, so the next save finds the
     /// state that it would have found with no dry run.
-    Dry,
+    Dry(&'a crate::command::Payload),
 }
 
 /// The room of the set of a generation, as [`ConfigManager::generation_set`] counts it.
@@ -837,14 +837,18 @@ impl crate::command::Locked<'_> {
         running: Running<'_>,
     ) -> Result<(), crate::command::CommandError> {
         let warn_only = match check {
-            Check::Write(crate::command::Payload::Checkpoint { .. }) => return Ok(()),
+            Check::Write(crate::command::Payload::Checkpoint { .. })
+            | Check::Dry(crate::command::Payload::Checkpoint { .. }) => return Ok(()),
             Check::Write(
                 crate::command::Payload::Rollback { .. } | crate::command::Payload::Adopt,
             )
+            | Check::Dry(
+                crate::command::Payload::Rollback { .. } | crate::command::Payload::Adopt,
+            )
             | Check::Recovery => true,
-            Check::Write(_) | Check::Dry => false,
+            Check::Write(_) | Check::Dry(_) => false,
         };
-        let dry = matches!(check, Check::Dry);
+        let dry = matches!(check, Check::Dry(_));
         let caps = self.room_caps();
         let count = self.generation_set(!dry, set, served, running);
         let total = count.total;
@@ -866,6 +870,10 @@ impl crate::command::Locked<'_> {
         let now = std::time::Instant::now();
         for (zone, place) in count.due.iter().filter(|_| !dry) {
             self.note_room(zone, *place, now);
+        }
+        // A dry run activates nothing, so it has nothing to warn of.
+        if warn_only && dry {
+            return Ok(());
         }
         if warn_only {
             let problem = room_problem(

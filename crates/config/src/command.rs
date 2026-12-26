@@ -296,7 +296,8 @@ pub enum CommandError {
     /// The word that the command comes on does not allow a thing that the command touches. Nothing
     /// was recorded, and no key keeps the refusal, so a caller who gets the right sends the change
     /// again. `missing` is the thing. A caller must not read the name of a zone in it that they
-    /// cannot see, so the words here name none.
+    /// cannot see, so the words here name none. The one exception is a grant that only the save
+    /// found ([`Locked::ask_grants`]): its row says `failed`, and its key keeps the refusal.
     #[error("{}", not_allowed(missing))]
     NotAllowed { missing: Touched },
 
@@ -550,8 +551,6 @@ pub use withheld::{WithheldRows, withheld_summary};
 // The hooks that the tests of this crate name at the path of the applier.
 #[cfg(test)]
 pub(crate) use applying::owner::tests::disk;
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub use hooks::older_build_for_tests;
 #[cfg(test)]
 pub(crate) use hooks::{
     AFTER_COMMAND, BEFORE_COMMAND, CRASH_BEFORE, CrashBefore, FAIL_NEXT_PROJECTION,
@@ -561,8 +560,11 @@ pub(crate) use hooks::{
 pub use hooks::{
     admit_any_count_for_tests, crash_next_stage_for_tests, hold_applier_for_tests,
     hold_witness_for_tests, limit_files_for_tests, note_due_for_tests, open_change_for_tests,
-    publish_view_for_tests, set_checkpoint_limits_for_tests, uncheck_hand_edits_for_tests,
+    publish_view_for_tests, set_checkpoint_limits_for_tests, set_room_for_tests,
+    uncheck_hand_edits_for_tests,
 };
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub use hooks::{older_build_for_tests, refuse_dry_judge_for_tests};
 use ids::adopt_id;
 pub(crate) use ids::summarize;
 pub use ids::{command_id, command_id_against, command_id_for_key, command_id_salted};
@@ -2037,8 +2039,15 @@ impl ConfigManager {
     /// without a key a change that writes what runs gives nothing. A hand edit is judged as its dry
     /// run judges it, and so is a rollback, by the configuration that it makes. A payload that names
     /// neither `blocking.toml` nor `node.toml`, and is not a rollback, gives nothing and takes no
-    /// lock. A change that the judge refuses gives nothing, pinned to the revision it judged: the
-    /// save refuses it the same way and records the refusal.
+    /// lock.
+    ///
+    /// The save is the one that decides. A change that the judge refuses here gives nothing, pinned
+    /// to the revision it judged: its save judges it again and records the refusal. Where that save
+    /// passes all the same, it asks for the grants itself ([`Locked::ask_grants`]).
+    ///
+    /// # Errors
+    ///
+    /// A missing right, and a failed read.
     pub fn grants_of(
         &self,
         command: &Command,
@@ -2069,23 +2078,17 @@ impl ConfigManager {
         // A hand edit and a rollback alike, by the configuration that the change makes: the judge
         // of a rollback builds the whole target revision, so its routes are the routes it brings.
         //
-        // A change that the judge refuses gives no grant, pinned to the revision it judged. The save
-        // that follows judges it again, refuses it the same way and records the refusal under its
-        // command, so a retry of the key answers `already-refused` and the row says `failed`.
-        // The refusal is dropped here: the save gives
-        // its own.
-        let Ok(mut next) = applying
-            .locked()
-            .next_set(command, current, now.value(), asked)
-        else {
+        // A change that the judge refuses gives nothing here, pinned to the revision it judged. The
+        // save that follows is the one that decides: it judges the change again and records its own
+        // refusal under its command, so a retry of the key answers `already-refused` and the row
+        // says `failed`. Where it passes, it asks for the grants before it stages anything.
+        let locked = applying.locked();
+        let Ok(mut next) = locked.next_set(command, current, now.value(), asked) else {
             return Ok(nothing);
         };
         let revision = self.control.next_revision()?;
-        let Ok(judged) =
-            applying
-                .locked()
-                .judge(command, revision, current, &mut next, now.value(), Run::Dry)
-        else {
+        let judged = locked.judge(command, revision, current, &mut next, now.value(), Run::Dry);
+        let Ok(judged) = judged else {
             return Ok(nothing);
         };
         Ok(Granting {
@@ -2431,6 +2434,31 @@ impl ConfigManager {
 }
 
 impl crate::command::Locked<'_> {
+    /// Refuse `command` where it gives what only an admin may give, and its word is not of an admin.
+    /// [`ConfigManager::grants_of`] finds that before the save and names each source. This is for a
+    /// change that it could not judge and that the save can: a file that did not read came back, the
+    /// clock was set, or a zone reached another state in between.
+    ///
+    /// # Errors
+    ///
+    /// [`CommandError::NotAllowed`]. The row of the command says `failed` then.
+    fn ask_grants(
+        &self,
+        command: &Command,
+        current: Option<Revision>,
+        judged: &Judged,
+    ) -> Result<(), CommandError> {
+        let admin = Touched::AdminOnly { proof: false };
+        if command.authority.allows(&admin) || !may_grant(&command.payload) {
+            return Ok(());
+        }
+        let (blocking, node) = (&judged.snapshot.blocking, &judged.snapshot.node);
+        match self.grants_between(current, blocking, node).is_empty() {
+            true => Ok(()),
+            false => Err(CommandError::NotAllowed { missing: admin }),
+        }
+    }
+
     /// Steps 2 to 4, with the command already recorded.
     ///
     /// Everything here is undoable by not having happened: a failure leaves the
@@ -2468,7 +2496,9 @@ impl crate::command::Locked<'_> {
         hooks::crash_before_in_tests(hooks::CrashBefore::Changes);
         let requested = self.changes_for(command, current, &next.files, &[]);
         hooks::crash_before_in_tests(hooks::CrashBefore::Judge);
-        let judged = self.judge(command, revision, current, &mut next, now, Run::Save);
+        let judged = self
+            .judge(command, revision, current, &mut next, now, Run::Save)
+            .and_then(|judged| self.ask_grants(command, current, &judged).map(|()| judged));
         let Judged {
             mut snapshot,
             replay,
@@ -6521,6 +6551,11 @@ mod hooks {
     #[inline(always)]
     pub(super) fn older_build(_: &Held) -> bool {
         false
+    }
+
+    #[inline(always)]
+    pub(super) fn dry_judge_refuses(_: &Held, _: super::Run) -> Result<(), CommandError> {
+        Ok(())
     }
 
     #[inline(always)]

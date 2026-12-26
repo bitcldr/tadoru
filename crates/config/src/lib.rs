@@ -61,14 +61,14 @@ pub use command::fail_next_thaw_append_for_tests;
 pub use command::hooks::admit_any_count_for_tests;
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub use command::hooks::crash_next_stage_for_tests;
-#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
-pub use command::hooks::older_build_for_tests;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 pub use command::hooks::{
     hold_applier_for_tests, hold_witness_for_tests, limit_files_for_tests, note_due_for_tests,
     open_change_for_tests, publish_view_for_tests, set_checkpoint_limits_for_tests,
-    uncheck_hand_edits_for_tests,
+    set_room_for_tests, uncheck_hand_edits_for_tests,
 };
+#[cfg(all(debug_assertions, any(test, feature = "test-support")))]
+pub use command::hooks::{older_build_for_tests, refuse_dry_judge_for_tests};
 pub use command::{
     Against, Applied, CheckedChange, Checkpointed, Command, CommandError, CommandOutcome,
     ConfigManager, Cut, CutDecision, DifferenceLists, DryRun, DsState, Freeze, Gone, Granting,

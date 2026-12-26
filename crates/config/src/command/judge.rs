@@ -68,6 +68,7 @@ impl crate::command::Locked<'_> {
             base_node,
             ..
         } = next;
+        super::hooks::dry_judge_refuses(&self.hooks, run)?;
         // Validating **is** building what the server will run. A generation that
         // validated can therefore always be published, because the value was
         // already made here. Building it after activation instead left the
@@ -437,7 +438,7 @@ impl crate::command::Locked<'_> {
         // zones that this generation serves.
         let room = match run {
             Run::Save => zone_files::room::Check::Write(&command.payload),
-            Run::Dry => zone_files::room::Check::Dry,
+            Run::Dry => zone_files::room::Check::Dry(&command.payload),
         };
         self.check_generation_room(
             room,
