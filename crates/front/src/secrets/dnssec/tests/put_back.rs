@@ -135,3 +135,21 @@ fn a_file_that_nobody_can_read_has_a_sure_answer() {
     set_mode(&case.at(KEYS), 0);
     assert_eq!(case.files.current(&case.zone), refused);
 }
+
+/// The keys of a retired file come with the apex that it names. A file that is cut or refused gives
+/// its fault. Break: an empty file with a wrong mode counts as damaged, as a prepared one does.
+#[test]
+fn a_retired_file_gives_its_keys() {
+    let (case, from) = Case::with(1);
+    let name = case.retired_name(from).unwrap();
+    let read = || case.files.read_retired(&case.zone, &name);
+    assert!(matches!(read(), Ok(None)));
+    assert_eq!(case.retire(from, &name), KeyRetirement::Done);
+    let file = read().unwrap().unwrap();
+    assert_eq!((file.identity(), file.apex()), (from, &apex()));
+    case.place(name.as_str(), b"");
+    assert_eq!(read().map(drop), Err(KeyFileError::NotTheForm.into()));
+    set_mode(&case.at(name.as_str()), 0);
+    let refused = KeyFileFault::Refused(SecretFault::WrongMode);
+    assert_eq!(read().map(drop), Err(refused));
+}

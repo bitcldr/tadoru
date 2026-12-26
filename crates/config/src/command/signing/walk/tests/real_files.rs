@@ -4,6 +4,7 @@ use signer::KeyFileError;
 
 use super::*;
 use crate::command::KeyFileFault;
+use crate::command::signing::key_swap::tests::RETIRED;
 use crate::command::witness::restore_keys::tests::{Files, id, key};
 
 /// A decided change over real key files, with the served names `example.test`, whose row has no key,
@@ -96,6 +97,131 @@ fn a_start_judges_the_real_key_files_of_each_end() {
     assert_eq!(real.prepared(), [false, false]);
 }
 
+impl Real {
+    /// The state of a cut between the two renames, where the store knows that `from` served last.
+    fn retired() -> Self {
+        let real = Self::new();
+        real.put(&real.from, true);
+        let from = KeyFileId::read_from(&mut real.from.as_slice()).unwrap();
+        let connection =
+            rusqlite::Connection::open(state_root(&real.left.dir).join(state::STATE_FILE));
+        let row = rusqlite::params![wire("example.test"), from.octets().as_slice()];
+        let set = "UPDATE served_signed SET key = ?2 WHERE apex = ?1";
+        assert_eq!(connection.unwrap().execute(set, row), Ok(1));
+        let keys = real.files.next_of(&id("example-test")).with_extension("");
+        std::fs::rename(&keys, keys.with_file_name(RETIRED)).unwrap();
+        real
+    }
+}
+
+/// A change that ended between its two renames leaves the served key file at its retired name. The
+/// start gives it its place again before it judges the prepared one, which can go then. The served file
+/// of a name whose zone is in no generation keeps its retired name. Breaks: the start does not ask; the
+/// prepared files come first; the zone of the directory is not asked.
+#[test]
+fn a_start_gives_a_served_key_file_its_place_again() {
+    let real = Real::retired();
+    std::fs::remove_file(real.left.next()).unwrap();
+    let other = real.files.next_of(&id("other-test")).with_extension("");
+    std::fs::rename(&other, other.with_file_name(RETIRED)).unwrap();
+    real.left.is_failed(&real.start(), "between the renames");
+    assert_eq!(
+        real.files.octets(&id("example-test")),
+        Some(real.from.clone())
+    );
+    assert_eq!(real.prepared(), [false, true]);
+    assert!(!other.exists() && other.with_file_name(RETIRED).exists());
+}
+
+/// A restore between the two renames ends the change without a walk and holds the name, so a start
+/// moves nothing. Its line says that the file is the served one, and gives the command. Break: the hold
+/// is not asked.
+#[test]
+fn a_restore_between_the_renames_leaves_the_move_to_a_person() {
+    let real = Real::retired();
+    let restore = crate::command::witness::tests::RESTORE;
+    real.left.store().restore_signing(&restore, at(5)).unwrap();
+    let logs = crate::testing::logged(|| drop(real.start()));
+    let line = logs
+        .lines()
+        .find(|line| line.contains("mv -n secrets/dnssec/example-test/keys.retired-1.toml"))
+        .unwrap();
+    assert!(line.contains("last served signed"), "{line}");
+    assert_eq!(real.files.octets(&id("example-test")), None);
+    let retired = real
+        .files
+        .next_of(&id("example-test"))
+        .with_file_name(RETIRED);
+    assert_eq!(std::fs::read(retired).unwrap(), real.from);
+    assert!(real.prepared()[0]);
+    let store = real.left.store().read_all().unwrap().signing;
+    assert!(
+        store
+            .holds
+            .iter()
+            .any(|hold| hold.apex == wire("example.test"))
+    );
+}
+
+/// A step of the clean-up that failed keeps the decision, because only that one has the pair of key
+/// files. So the retry of the running server and the next start each delete the prepared file. No other
+/// generation is taken until then. Break: the decision is forgotten after the fault.
+#[test]
+fn a_clean_up_that_failed_has_the_pair_at_its_next_try() {
+    for step in ["confirm", "discard"] {
+        for is_running in [true, false] {
+            let real = Real::new();
+            real.put(&real.from, true);
+            std::fs::remove_file(real.left.next()).unwrap();
+            crate::command::signing::guard::tests::hold(&real.left.dir, "example.test");
+            // The sweep has no other file to ask for, so it takes no fault.
+            std::fs::remove_file(real.files.next_of(&id("other-test"))).unwrap();
+            *real.files.fault.lock().unwrap() = Some((step, disk_fault()));
+            let manager = real.start();
+            assert_eq!(held(&manager), [(command(), State::Result)], "{step}");
+            assert!(real.prepared()[0], "{step}");
+            let there = real.left.store().decision(&command()).unwrap();
+            assert!(there.is_some(), "{step}");
+            let manager = match is_running {
+                true => {
+                    manager.settle_signing(at(20));
+                    manager
+                }
+                false => {
+                    drop(manager);
+                    real.start()
+                }
+            };
+            real.left.is_failed(&manager, step);
+            assert_eq!(real.prepared(), [false, false], "{step}");
+            assert_eq!(
+                real.files.octets(&id("example-test")),
+                Some(real.from.clone())
+            );
+        }
+    }
+}
+
+/// Key files that are refused hold no other generation, and the line says what to do where the file of
+/// the change then stays. Break: the line has no way out.
+#[test]
+fn refused_key_files_end_the_clean_up_with_a_way_out() {
+    let real = Real::new();
+    real.put(&real.from, true);
+    let decision = real.left.store().decision(&command()).unwrap().unwrap();
+    std::fs::remove_file(real.left.next()).unwrap();
+    let refused = KeyFileFault::Refused(tadoru_core::SecretFault::DirectoryWrongMode);
+    let manager = crate::command::with_key_files(real.start(), move || Err(refused));
+    let applying = manager.hold_applying().unwrap();
+    let logs = crate::testing::logged(|| {
+        assert!(applying.locked().drop_next_keys(&decision).is_ok());
+    });
+    assert!(
+        logs.contains("move keys.toml.next of that zone out of the state directory"),
+        "{logs}"
+    );
+}
+
 /// The look at one zone of an ended change that fails leaves the next zone its turn. Breaks: end at
 /// the first fault; the zone of another target.
 #[test]
@@ -122,9 +248,9 @@ fn a_look_that_fails_stops_no_other_zone_of_the_change() {
     let unread = KeyFileFault::Content(KeyFileError::Unread(std::io::ErrorKind::Other));
     *real.files.fault.lock().unwrap() = Some(("read_next", unread));
     let applying = manager.hold_applying().unwrap();
-    applying.locked().drop_next_keys(&decision);
+    assert!(applying.locked().drop_next_keys(&decision).is_err());
     assert_eq!(real.prepared(), [true, false]);
     // A look that works takes the file of the first zone too, and each zone has its own turn.
-    applying.locked().drop_next_keys(&decision);
+    assert!(applying.locked().drop_next_keys(&decision).is_ok());
     assert_eq!(real.prepared(), [false, false]);
 }

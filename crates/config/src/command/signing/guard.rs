@@ -111,7 +111,7 @@ pub(in crate::command) struct Bar {
 }
 
 /// The name of a zone and its signing policy, or `None` for a zone that is not signed.
-type Named = (Name<'static>, Option<zone::SigningPolicy>);
+pub(super) type Named = (Name<'static>, Option<zone::SigningPolicy>);
 
 /// Why a `zone.toml` says no name.
 pub(super) struct Unread {
@@ -752,6 +752,11 @@ impl ConfigManager {
             named: Err(String::from("no generation that ran holds the zone")),
             stays: true,
         }
+    }
+
+    /// The name and the policy of the zone `id` by the generations, or why nothing says them.
+    pub(super) fn said_name(&self, id: &ZoneId) -> Result<Named, String> {
+        self.last_said(id).named
     }
 
     /// The name and the policy of the zone `id` of `holder`, whose own `zone.toml` says none for

@@ -2,7 +2,13 @@
 //!
 //! It can be the last copy of the keys of a zone. So it goes only where no hold and no open change is
 //! on its name, and where the key file in place is on the disk and is one that the zone goes on with,
-//! or where no parent can name a key of the zone. Each doubt keeps it.
+//! or where no parent can name a key of the zone. Each doubt keeps it. The file of a change that
+//! ended before its keys came into place was in no use, so it goes from a held name too. The file with
+//! which the name was last served signed never goes.
+//!
+//! That a file was in no use is a fact of a key that this server made. An imported key can be one that
+//! the parent names, and with another revision its file has another identity, which no store knows. The
+//! person who imports it has its source then.
 
 use std::ops::Deref;
 
@@ -26,13 +32,21 @@ pub(super) enum NextFile {
     Stays(&'static str),
 }
 
+/// The key files of a change that ended, and of an attempt that made its file and no decision.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Ended {
+    /// The file of before, or `None` where the zone had none.
+    pub(super) from: Option<KeyFileId>,
+    /// The file of after, or `None` for a change that brings none.
+    pub(super) to: Option<KeyFileId>,
+}
+
 /// Delete the prepared key file of the zone `id` where nothing can need it. The one place of the
 /// server that deletes one, and it can run twice.
 ///
 /// The apex in the prepared file is the one to judge, because a later zone can have the id and
-/// another name. `expected` holds the key files with which the zone goes on: the one of before and
-/// the one of after for a change that ended, or `None` for the one with which the zone was last
-/// served signed.
+/// another name. `ended` is the change whose files the zone goes on with, or `None` for the file with
+/// which the zone was last served signed.
 ///
 /// # Errors
 ///
@@ -41,10 +55,10 @@ pub(super) fn drop_next(
     files: &dyn KeyFiles,
     facts: &Protected,
     id: &ZoneId,
-    expected: Option<&[KeyFileId]>,
+    ended: Option<Ended>,
 ) -> Result<NextFile, KeyFileFault> {
     match files.read_next(id) {
-        Ok(Some(next)) => judged(files, facts, (id, &next), expected),
+        Ok(Some(next)) => judged(files, facts, (id, &next), ended),
         // An earlier call can have deleted it with no sync, so the sync of this one runs for it too.
         Ok(None) => files.discard(id).map(|_| NextFile::Gone),
         Err(fault) => stays_or(fault, "the prepared key file does not read"),
@@ -55,12 +69,26 @@ fn judged(
     files: &dyn KeyFiles,
     facts: &Protected,
     (id, next): (&ZoneId, &KeyFile),
-    expected: Option<&[KeyFileId]>,
+    ended: Option<Ended>,
 ) -> Result<NextFile, KeyFileFault> {
     if !facts.knows_each_name() {
         return Ok(NextFile::Stays("the facts of the signing are lost"));
     }
     let apex = next.apex();
+    // An imported key can be one that served before, so this file can be the last copy of it.
+    if facts.served_key(apex) == Some(next.identity()) {
+        return Ok(NextFile::Stays(
+            "it is the key file with which its name was last served signed",
+        ));
+    }
+    if let Some(ended) = ended
+        && ended.to == Some(next.identity())
+        && !facts.is_changing(apex)
+        && never_moved(files, id, ended.from, next.identity())?
+    {
+        files.discard(id)?;
+        return Ok(NextFile::Gone);
+    }
     // A receipt of an old change can name the file in place, and says nothing of a later one.
     if !facts.is_settled(apex) {
         return Ok(NextFile::Stays(
@@ -77,8 +105,8 @@ fn judged(
         }
     };
     let served = facts.served_key(apex);
-    let is_expected = |current| match expected {
-        Some(expected) => expected.contains(&current),
+    let is_expected = |current| match ended {
+        Some(ended) => [ended.from, ended.to].contains(&Some(current)),
         None => served == Some(current),
     };
     if facts.protects(apex) {
@@ -99,6 +127,29 @@ fn judged(
     }
     files.discard(id)?;
     Ok(NextFile::Gone)
+}
+
+/// Whether the file `from` of an ended change is still in place, on the disk, so its new file `to`
+/// never was. Then this server signed no version with that one, whatever the store says of the name and
+/// whether the file in place reads. No parent can name a key that was made for it, and an imported one
+/// has its source. Else its keys can be needed.
+fn never_moved(
+    files: &dyn KeyFiles,
+    id: &ZoneId,
+    from: Option<KeyFileId>,
+    to: KeyFileId,
+) -> Result<bool, KeyFileFault> {
+    let stands = match files.current(id) {
+        Ok(current) if current == from => files.confirm(id, from, to),
+        Ok(_) => return Ok(false),
+        Err(fault) => Err(fault),
+    };
+    match stands {
+        Ok(stand) => Ok(stand == KeyStand::From),
+        Err(fault) if is_temporary(fault) => Err(fault),
+        // It has no identity, so it is not known to be the one of before.
+        Err(_) => Ok(false),
+    }
 }
 
 /// Delete each prepared key file that nothing can need, at a start, once the changes that the last
@@ -166,15 +217,23 @@ pub(super) fn say(id: &ZoneId, end: Result<NextFile, KeyFileFault>) {
 /// `fault` where it says nothing of the file, so a later look can work, and else that the file stays.
 /// A directory that is refused stays refused until a person acts, so it is no reason to wait.
 fn stays_or(fault: KeyFileFault, why: &'static str) -> Result<NextFile, KeyFileFault> {
-    match fault {
-        KeyFileFault::Step { .. }
-        | KeyFileFault::Content(KeyFileError::Unread(_))
-        | KeyFileFault::Refused(SecretFault::Unread | SecretFault::Unsettled) => Err(fault),
-        _ => Ok(NextFile::Stays(why)),
+    match is_temporary(fault) {
+        true => Err(fault),
+        false => Ok(NextFile::Stays(why)),
     }
+}
+
+/// Whether `fault` says nothing of a file, so the same look can work later.
+pub(super) fn is_temporary(fault: KeyFileFault) -> bool {
+    matches!(
+        fault,
+        KeyFileFault::Step { .. }
+            | KeyFileFault::Content(KeyFileError::Unread(_))
+            | KeyFileFault::Refused(SecretFault::Unread | SecretFault::Unsettled)
+    )
 }
 
 // The tests make their keys with `key_file_for_tests`, which a release build has not.
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used)]
-mod tests;
+pub(super) mod tests;

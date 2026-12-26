@@ -143,6 +143,10 @@ impl KeyFiles for Answers {
     fn retired_as(&self, _: &ZoneId, _: &RetiredName) -> Look<KeyFileId> {
         panic!("no change of these tests retires a file")
     }
+    fn read_retired(&self, _: &ZoneId, _: &RetiredName) -> Result<Option<KeyFile>, KeyFileFault> {
+        panic!("a look reads no retired file")
+    }
+
     fn put_back(&self, _: &ZoneId, _: KeyFileId, _: &RetiredName) -> Result<(), KeyFileFault> {
         panic!("a look puts nothing back")
     }

@@ -226,6 +226,11 @@ impl KeyFiles for Disk {
     ) -> Result<Option<KeyFileId>, KeyFileFault> {
         self.at(name.as_str())
     }
+    fn read_retired(&self, _: &ZoneId, _: &RetiredName) -> Result<Option<KeyFile>, KeyFileFault> {
+        // As in `read_next`: the test has no keys for it, so the start moves nothing.
+        Err(KeyFileFault::Linked)
+    }
+
     fn put_back(
         &self,
         _: &ZoneId,
@@ -243,7 +248,10 @@ impl KeyFiles for Disk {
         })?
     }
     fn retired(&self, _: &ZoneId) -> Result<RetiredFiles, KeyFileFault> {
-        panic!("a walk lists no retired file")
+        // The start asks for them after the walk, where the zone has no key file.
+        let names = self.names();
+        let names = names.keys().filter_map(|name| RetiredName::new(name));
+        Ok(RetiredFiles::of(names.collect()))
     }
     fn discard(&self, _: &ZoneId) -> Result<bool, KeyFileFault> {
         // The end of a change proves this way that none is there.

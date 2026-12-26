@@ -108,6 +108,14 @@ pub trait KeyFiles: Send + Sync {
         name: &RetiredName,
     ) -> Result<Option<KeyFileId>, KeyFileFault>;
 
+    /// The keys of the file with the retired `name`, as [`KeyFiles::read_next`] gives those of its
+    /// file, but for an empty one, whose wrong mode is refused.
+    fn read_retired(
+        &self,
+        zone: &ZoneId,
+        name: &RetiredName,
+    ) -> Result<Option<KeyFile>, KeyFileFault>;
+
     /// Rename the file `identity`, which has the retired `name`, to `keys.toml`, where nothing has
     /// that name, and sync the file and the directory. Where an earlier call did the rename, this one
     /// only syncs. With [`KeyFileFault::Other`] this call moved nothing: another file is at

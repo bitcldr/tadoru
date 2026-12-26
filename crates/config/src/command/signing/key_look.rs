@@ -162,7 +162,7 @@ fn of_fault(fault: KeyFileFault) -> KeyLook {
 
 /// Whether `fault` says nothing of the file, so a later look can work. Each variant is named here
 /// and in [`can_be_good`], so a new one gets its place in both.
-fn says_nothing(fault: KeyFileFault) -> bool {
+pub(super) fn says_nothing(fault: KeyFileFault) -> bool {
     match fault {
         KeyFileFault::Step { .. } => true,
         KeyFileFault::Refused(fault) => match fault {

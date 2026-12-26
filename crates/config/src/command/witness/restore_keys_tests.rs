@@ -132,12 +132,13 @@ impl KeyFiles for Files {
     fn confirm(
         &self,
         zone: &ZoneId,
-        _: Option<KeyFileId>,
+        from: Option<KeyFileId>,
         to: KeyFileId,
     ) -> Result<KeyStand, KeyFileFault> {
         self.call("confirm", zone)?;
         match self.current(zone)? {
             Some(current) if current == to => Ok(KeyStand::To),
+            current if current == from => Ok(KeyStand::From),
             _ => Ok(KeyStand::Other),
         }
     }
@@ -150,12 +151,48 @@ impl KeyFiles for Files {
         panic!("a restore asks for no retired file")
     }
 
-    fn put_back(&self, _: &ZoneId, _: KeyFileId, _: &RetiredName) -> Result<(), KeyFileFault> {
-        panic!("a restore puts no key file back")
+    fn read_retired(
+        &self,
+        zone: &ZoneId,
+        name: &RetiredName,
+    ) -> Result<Option<KeyFile>, KeyFileFault> {
+        self.call("read_retired", zone)?;
+        let mut fault = self.fault.lock().unwrap();
+        if let Some((_, fault)) = fault.take_if(|(at, _)| *at == name.as_str()) {
+            return Err(fault);
+        }
+        let path = slot_of(self.root.path(), zone).with_file_name(name.as_str());
+        let Ok(octets) = std::fs::read(path) else {
+            return Ok(None);
+        };
+        let apex = KeyFile::apex_of(&mut octets.as_slice())?;
+        Ok(Some(KeyFile::read_from(&apex, &mut octets.as_slice())?))
     }
 
-    fn retired(&self, _: &ZoneId) -> Result<RetiredFiles, KeyFileFault> {
-        panic!("a restore asks for no retired file")
+    fn put_back(
+        &self,
+        zone: &ZoneId,
+        identity: KeyFileId,
+        name: &RetiredName,
+    ) -> Result<(), KeyFileFault> {
+        self.call("put_back", zone)?;
+        let slot = slot_of(self.root.path(), zone);
+        let from = slot.with_file_name(name.as_str());
+        assert_eq!(self.identity(&from), Ok(Some(identity)));
+        assert!(!slot.exists());
+        std::fs::rename(from, slot).unwrap();
+        Ok(())
+    }
+
+    fn retired(&self, zone: &ZoneId) -> Result<RetiredFiles, KeyFileFault> {
+        self.call("retired", zone)?;
+        let slot = slot_of(self.root.path(), zone);
+        let Ok(entries) = std::fs::read_dir(slot.parent().unwrap()) else {
+            return Ok(RetiredFiles::default());
+        };
+        let names = entries
+            .filter_map(|entry| RetiredName::new(entry.unwrap().file_name().to_str().unwrap()));
+        Ok(RetiredFiles::of(names.collect()))
     }
 
     fn next_revision(

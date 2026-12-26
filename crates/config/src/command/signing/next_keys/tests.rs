@@ -13,10 +13,14 @@ const STEP: KeyFileFault = KeyFileFault::Step {
 
 /// Names that the store protects.
 #[derive(Default)]
-struct Facts(SigningRows);
+pub(in crate::command::signing) struct Facts(SigningRows);
 
 impl Facts {
-    fn served(mut self, apex: &str, key: Option<KeyFileId>) -> Self {
+    pub(in crate::command::signing) fn served(
+        mut self,
+        apex: &str,
+        key: Option<KeyFileId>,
+    ) -> Self {
         self.0.served_signed.push(ServedSigned {
             apex: apex_key(&name(apex)),
             since: UnixSeconds::new(1),
@@ -25,7 +29,7 @@ impl Facts {
         self
     }
 
-    fn held(mut self, apex: &str) -> Self {
+    pub(in crate::command::signing) fn held(mut self, apex: &str) -> Self {
         self.0.holds.push(SigningHold {
             apex: apex_key(&name(apex)),
             word: HoldWord::Node,
@@ -35,17 +39,17 @@ impl Facts {
         self
     }
 
-    fn changing(mut self, apex: &str) -> Self {
+    pub(in crate::command::signing) fn changing(mut self, apex: &str) -> Self {
         self.0.open.push(apex_key(&name(apex)));
         self
     }
 
-    fn lost(mut self) -> Self {
+    pub(in crate::command::signing) fn lost(mut self) -> Self {
         self.0.lost = Some(UnixSeconds::new(7));
         self
     }
 
-    fn of(&self) -> Protected {
+    pub(in crate::command::signing) fn of(&self) -> Protected {
         Protected::of(&self.0)
     }
 }
@@ -73,6 +77,77 @@ fn is_there(files: &Files, zone: &str) -> bool {
     files.next_of(&id(zone)).exists()
 }
 
+fn ended(from: Option<KeyFileId>, to: Option<KeyFileId>) -> Option<Ended> {
+    Some(Ended { from, to })
+}
+
+/// A change that replaces a key of a held name and is refused after it made its file leaves no
+/// prepared file, also where the file in place is damaged or none is there. So the same command works
+/// after it. Another prepared file stays, and so does each one where another file took the place, or
+/// where a change is open. Breaks: the file in place has to read; the prepared file is not compared;
+/// the file in place is not compared; the look is not on the disk.
+#[test]
+fn a_change_that_moved_nothing_leaves_no_prepared_file() {
+    let damaged = b"version = 1\nnot a key file\n".to_vec();
+    let damaged_id = KeyFileId::read_from(&mut damaged.as_slice()).unwrap();
+    let (to, to_id) = key(APEX);
+    let (third, third_id) = key(APEX);
+    let held = || Facts::default().served(APEX, Some(third_id)).held(APEX);
+    let drop = |files: &Files, facts: Facts, ended| {
+        let end = drop_next(files, &facts.of(), &id("example"), ended);
+        assert_eq!(is_there(files, "example"), end != Ok(NextFile::Gone));
+        end
+    };
+    let change = ended(Some(damaged_id), Some(to_id));
+    let files = slot(Some(&damaged), Some(&to));
+    assert_eq!(drop(&files, held(), change), Ok(NextFile::Gone));
+    assert_eq!(files.octets(&id("example")), Some(damaged.clone()));
+    let first = ended(None, Some(to_id));
+    let files = slot(None, Some(&to));
+    assert_eq!(drop(&files, held(), first), Ok(NextFile::Gone));
+
+    for (current, next, facts, ended) in [
+        (Some(&damaged), &third, held(), change),
+        (Some(&third), &to, held(), change),
+        (None, &to, held(), change),
+        (Some(&damaged), &to, held(), first),
+        (Some(&damaged), &to, held().changing(APEX), change),
+        (Some(&damaged), &to, held().lost(), change),
+        (Some(&damaged), &to, held(), None),
+    ] {
+        let files = slot(current.map(Vec::as_slice), Some(next));
+        assert!(matches!(drop(&files, facts, ended), Ok(NextFile::Stays(_))));
+    }
+    for step in ["current", "confirm", "discard"] {
+        let files = slot(Some(&damaged), Some(&to));
+        *files.fault.lock().unwrap() = Some((step, STEP));
+        assert_eq!(drop(&files, held(), change), Err(STEP), "{step}");
+        assert_eq!(drop(&files, held(), change), Ok(NextFile::Gone), "{step}");
+    }
+}
+
+/// The file with which the name was last served signed is not the one of a change that never ran: an
+/// import can make it again where the zone lost its key file, and then it can be the last copy. So it
+/// stays, with the pair and at a held name. Break: the served identity is not asked.
+#[test]
+fn the_file_that_served_last_never_goes() {
+    let (to, to_id) = key(APEX);
+    for facts in [
+        Facts::default().served(APEX, Some(to_id)),
+        Facts::default().served(APEX, Some(to_id)).held(APEX),
+    ] {
+        let files = slot(None, Some(&to));
+        let end = drop_next(
+            &files,
+            &facts.of(),
+            &id("example"),
+            ended(None, Some(to_id)),
+        );
+        assert!(matches!(end, Ok(NextFile::Stays(_))), "{end:?}");
+        assert!(is_there(&files, "example"));
+    }
+}
+
 /// Each thing that can stand at `keys.toml`, against what the store says of the apex in the prepared
 /// file. Only a file that the change knows, or a name that no parent can know, lets the prepared one
 /// go. A name that is held or changes keeps it, also beside a file that an old receipt names. Breaks:
@@ -85,7 +160,7 @@ fn the_prepared_file_goes_only_where_nothing_can_need_it() {
     let (third, _) = key(APEX);
     let (foreign, _) = key("example.net");
     let damaged = b"version = 1\nnot a key file\n".to_vec();
-    let known = [from_id, to_id];
+    let known = ended(Some(from_id), Some(to_id));
     let free = || Facts::default();
     let served = || Facts::default().served(APEX, Some(from_id));
     // The file in place, whether it goes after a change, and whether it goes by the served key.
@@ -98,14 +173,16 @@ fn the_prepared_file_goes_only_where_nothing_can_need_it() {
         ("one of another zone", Some(&foreign), false, false),
         ("a damaged one", Some(&damaged), false, false),
     ];
-    for (facts, is_settled) in [
-        (served(), true),
-        (served().held(APEX), false),
-        (served().changing(APEX), false),
+    for (facts, is_settled, is_changing) in [
+        (served(), true, false),
+        (served().held(APEX), false, false),
+        (served().changing(APEX), false, true),
     ] {
         for (case, current, after, by_served) in protected {
-            for (expected, goes) in [(Some(&known[..]), after), (None, by_served)] {
-                let goes = goes && is_settled;
+            for (expected, goes) in [(known, after), (None, by_served)] {
+                // The file of a change whose own one never came into place was in no use.
+                let unused = expected.is_some() && case == "the one of before" && !is_changing;
+                let goes = goes && is_settled || unused;
                 let files = slot(current, Some(&to));
                 let end = drop_next(&files, &facts.of(), &id("example"), expected).unwrap();
                 assert_eq!(end == NextFile::Gone, goes, "{case}: {end:?}");
@@ -123,7 +200,7 @@ fn the_prepared_file_goes_only_where_nothing_can_need_it() {
     }
     // Nothing is known of any name.
     let files = slot(Some(&from), Some(&to));
-    let end = drop_next(&files, &served().lost().of(), &id("example"), Some(&known));
+    let end = drop_next(&files, &served().lost().of(), &id("example"), known);
     assert!(matches!(end, Ok(NextFile::Stays(_))));
     assert!(is_there(&files, "example"));
 }
@@ -136,7 +213,7 @@ fn the_apex_is_the_one_of_the_prepared_file() {
     let (other, other_id) = key("example.net");
     let facts = Facts::default().served(APEX, None);
     let files = slot(Some(&other), Some(&to));
-    for expected in [None, Some(&[other_id][..])] {
+    for expected in [None, ended(Some(other_id), None)] {
         let end = drop_next(&files, &facts.of(), &id("example"), expected);
         assert!(matches!(end, Ok(NextFile::Stays(_))), "{end:?}");
     }
@@ -153,7 +230,12 @@ fn a_prepared_file_that_does_not_read_stays() {
     for next in [&b"no key file"[..], half, b""] {
         let files = slot(Some(&from), Some(next));
         let facts = Facts::default().served(APEX, Some(from_id));
-        let end = drop_next(&files, &facts.of(), &id("example"), Some(&[from_id]));
+        let end = drop_next(
+            &files,
+            &facts.of(),
+            &id("example"),
+            ended(Some(from_id), None),
+        );
         assert!(matches!(end, Ok(NextFile::Stays(_))), "{end:?}");
         assert!(is_there(&files, "example"));
     }
@@ -168,7 +250,14 @@ fn a_step_that_failed_is_asked_again() {
     let (from, from_id) = key(APEX);
     let (to, _) = key(APEX);
     let facts = Facts::default().served(APEX, Some(from_id));
-    let call = |files: &Files| drop_next(files, &facts.of(), &id("example"), Some(&[from_id]));
+    let call = |files: &Files| {
+        drop_next(
+            files,
+            &facts.of(),
+            &id("example"),
+            ended(Some(from_id), None),
+        )
+    };
     for step in ["read_next", "read", "confirm", "discard"] {
         let files = slot(Some(&from), Some(&to));
         *files.fault.lock().unwrap() = Some((step, STEP));

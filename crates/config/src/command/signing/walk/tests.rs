@@ -407,9 +407,9 @@ fn a_wrong_input_before_the_pointer_ends_the_change() {
 }
 
 /// A change that failed asks for the prepared key file of the zone whose key file it changed, also
-/// where that is gone and only its sync is owed. A step that fails stops no later change: the change
-/// is over, with one line of the log. A change with the same key file before and after asks for none.
-/// Breaks: ask for no file; ask for each signed zone; let a step that failed keep the change open.
+/// where that is gone and only its sync is owed. A step that failed keeps the decision with one line of
+/// the log, and the retry ends the change. A change with the same key file before and after asks for none.
+/// Breaks: ask for no file; ask for each signed zone; let a step that failed end the change.
 #[test]
 fn a_change_that_failed_asks_for_its_prepared_key_file() {
     let ends = |left: &Left| {
@@ -425,8 +425,13 @@ fn a_change_that_failed_asks_for_its_prepared_key_file() {
     DISCARD.set(Err(disk_fault()));
     let mut manager = None;
     let logs = crate::testing::logged(|| manager = Some(ends(&left)));
-    left.is_failed(manager.as_ref().unwrap(), "a step that failed");
+    let manager = manager.unwrap();
     assert!(logs.contains("was not settled"), "{logs}");
+    assert_eq!(held(&manager), [(command(), State::Result)]);
+    assert!(left.store().decision(&command()).unwrap().is_some());
+    DISCARD.set(Ok(0));
+    manager.settle_signing(at(30));
+    left.is_failed(&manager, "the retry of a step that failed");
 
     let left = Left::decided();
     left.sql("UPDATE signing_targets SET key_before = key_after WHERE row = 'signed'");

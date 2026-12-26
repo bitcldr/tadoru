@@ -92,8 +92,10 @@ impl KeyFiles for Keys {
         };
         Ok(Some(KeyFile::read_from(apex, &mut octets.as_slice())?))
     }
-    fn current(&self, _: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
-        panic!("the rule of the lost facts asks no identity")
+    /// The start asks it for the retired files, once the facts are known again.
+    fn current(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
+        let head = self.heads[zone].clone();
+        head.map(|apex| apex.map(|_| KeyFileId::from_octets([9; 32])))
     }
     fn apex(&self, zone: &ZoneId) -> Result<Option<Name<'static>>, KeyFileFault> {
         self.heads[zone].clone()
@@ -136,12 +138,16 @@ impl KeyFiles for Keys {
         panic!("the rule of the lost facts asks for no retired file")
     }
 
+    fn read_retired(&self, _: &ZoneId, _: &RetiredName) -> Result<Option<KeyFile>, KeyFileFault> {
+        panic!("the rule of the lost facts reads no retired file")
+    }
+
     fn put_back(&self, _: &ZoneId, _: KeyFileId, _: &RetiredName) -> Result<(), KeyFileFault> {
         panic!("the rule of the lost facts puts no key file back")
     }
 
     fn retired(&self, _: &ZoneId) -> Result<RetiredFiles, KeyFileFault> {
-        panic!("the rule of the lost facts asks for no retired file")
+        Ok(RetiredFiles::default())
     }
 
     fn next_revision(
@@ -229,8 +235,8 @@ const ARCHIVE: HoldWord = HoldWord::Archive;
 
 /// A key file holds the apex of its head, also with no zone there, and the id of its directory holds
 /// nothing: here a later zone has the id `wide-test`. A directory with no `keys.toml` says nothing.
-/// The mark goes with the holds. The second start opens no key file. The apex that comes back later
-/// answers nothing.
+/// The mark goes with the holds. The second start opens the key files
+/// once. The apex that comes back later answers nothing.
 /// Breaks: the id of a directory makes a hold. The holds come after the first publication.
 #[test]
 fn each_apex_of_a_key_file_is_held_and_the_mark_goes() {
@@ -240,7 +246,7 @@ fn each_apex_of_a_key_file_is_held_and_the_mark_goes() {
         .of("example-test", "example.test")
         .of("wide-test", "old.test")
         .head("empty", Ok(None));
-    for turn in [1, 2] {
+    for (turn, opens) in [(1, 2), (2, 3)] {
         let (manager, live) = start_with(&dir, NOW + 10 * turn, keys.clone());
         assert_eq!(word(&at(&live, "example.test")), STOP_HELD);
         assert_eq!(word(&at(&live, "a.old.test")), STOP_HELD);
@@ -252,7 +258,8 @@ fn each_apex_of_a_key_file_is_held_and_the_mark_goes() {
         drop(manager);
         let expected = ["old.test", "example.test"].map(|apex| (wire(apex), ARCHIVE));
         assert_eq!(holds(&dir), (expected.to_vec(), false));
-        assert_eq!(keys.opened(), 1);
+        // Each start opens them for the retired files, and the first one for the lost facts too.
+        assert_eq!(keys.opened(), opens);
     }
 }
 

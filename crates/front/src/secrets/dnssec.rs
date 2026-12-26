@@ -257,6 +257,27 @@ impl DnssecFiles {
         }
     }
 
+    /// The keys of the file `name` of `zone`, which says its own apex. An empty file with a wrong
+    /// mode is the fault `empty`.
+    fn read_own(
+        &self,
+        zone: &ZoneId,
+        name: &str,
+        empty: KeyFileFault,
+    ) -> Result<Option<KeyFile>, KeyFileFault> {
+        let walk = self.walk_to_keys(Some(zone))?;
+        let file = match walk.zone() {
+            Some(directory) => self.open_with(directory, name, empty)?,
+            None => None,
+        };
+        let Some(mut file) = file else {
+            return Ok(None);
+        };
+        let apex = KeyFile::apex_of(&mut file)?;
+        self.step(Step::Read, || file.rewind())?;
+        Ok(Some(KeyFile::read_from(&apex, &mut file)?))
+    }
+
     /// Open the file `name` and read its identity.
     fn identify(&self, zone: &File, name: &str) -> Result<Option<Kept>, KeyFileFault> {
         let Some(mut file) = self.open(zone, name)? else {
@@ -492,20 +513,9 @@ impl KeyFiles for DnssecFiles {
     }
 
     fn read_next(&self, zone: &ZoneId) -> Result<Option<KeyFile>, KeyFileFault> {
-        let walk = self.walk_to_keys(Some(zone))?;
         // A stop between the create and the change of the mode leaves an empty file, which can have
         // the mode that the umask gave. No key was in it, whatever its mode is.
-        let empty = KeyFileError::NotTheForm.into();
-        let file = match walk.zone() {
-            Some(directory) => self.open_with(directory, NEXT, empty)?,
-            None => None,
-        };
-        let Some(mut file) = file else {
-            return Ok(None);
-        };
-        let apex = KeyFile::apex_of(&mut file)?;
-        self.step(Step::Read, || file.rewind())?;
-        Ok(Some(KeyFile::read_from(&apex, &mut file)?))
+        self.read_own(zone, NEXT, KeyFileError::NotTheForm.into())
     }
 
     fn prepare(
@@ -665,6 +675,18 @@ impl KeyFiles for DnssecFiles {
         name: &RetiredName,
     ) -> Result<Option<KeyFileId>, KeyFileFault> {
         self.identity(zone, name.as_str())
+    }
+
+    fn read_retired(
+        &self,
+        zone: &ZoneId,
+        name: &RetiredName,
+    ) -> Result<Option<KeyFile>, KeyFileFault> {
+        self.read_own(
+            zone,
+            name.as_str(),
+            KeyFileFault::Refused(SecretFault::WrongMode),
+        )
     }
 
     fn put_back(

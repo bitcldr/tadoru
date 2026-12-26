@@ -16,7 +16,8 @@ use zone::ZoneId;
 
 use super::end::{self, Prepared};
 use super::guard::Protected;
-use super::next_keys::{self, NextFile};
+use super::next_keys::{self, Ended, NextFile};
+use super::retired_keys;
 use super::walk::Waits;
 use crate::command::applying::Purpose;
 use crate::command::applying::owner::State;
@@ -95,6 +96,8 @@ impl Locked<'_> {
         }
         self.reads_what_it_wrote()?;
         if let (Some(facts), Some(open)) = (self.protected_names(), &self.key_files) {
+            // First, because a key file that has its place again lets a prepared one go.
+            retired_keys::settle(open, &facts, |id| self.said_name(id).map(|(name, _)| name));
             next_keys::sweep(open, &facts);
         }
         Ok(())
@@ -102,38 +105,57 @@ impl Locked<'_> {
 
     /// Delete the prepared key file of each zone of the ended change `decision` that has another key
     /// file after it. Where the change was made, the rename took that file, so none is there. A file
-    /// that stays keeps the keys of its own zone from a change and stops nothing else, so a step that
-    /// failed is a line of the log, and the next start looks again.
-    pub(super) fn drop_next_keys(&self, decision: &SigningDecision) {
+    /// that stays keeps the keys of its own zone from a change and stops nothing else.
+    ///
+    /// Each zone has its turn, and then the first step that failed is the answer. Only the decision
+    /// has the pair of key files that lets the file of a held name go, so it stays until each step
+    /// worked.
+    pub(super) fn drop_next_keys(&self, decision: &SigningDecision) -> Result<(), Waits> {
         let changes = |target: &&StoredTarget| target.target.key_before != target.target.key_after;
         let mut changed = decision.targets.iter().filter(changes).peekable();
         if changed.peek().is_none() {
-            return;
+            return Ok(());
         }
         let (Some(facts), Some(open)) = (self.protected_names(), &self.key_files) else {
-            return;
+            return Ok(());
         };
         let files = match open() {
             Ok(files) => files,
+            Err(fault) if next_keys::is_temporary(fault) => {
+                return Err(Waits(format!("the key files did not open: {fault}")));
+            }
+            // It stays so until a person acts, and that must not hold each other generation. The pair of
+            // this change is lost then, so the file of a held name stays.
             Err(fault) => {
-                tracing::warn!(%fault, "the prepared key files of an ended change were not looked at");
-                return;
+                tracing::warn!(
+                    %fault,
+                    "the prepared key files of an ended change were not looked at. If a change of the \
+                     keys of a zone says later that a prepared key file is there, stop the server and \
+                     move keys.toml.next of that zone out of the state directory. Keep it"
+                );
+                return Ok(());
             }
         };
+        let mut failed = None;
         for StoredTarget { target, .. } in changed {
             let Ok(id) = ZoneId::new(&target.zone_id) else {
                 continue;
             };
-            let expected: Vec<KeyFileId> = [target.key_before, target.key_after]
-                .into_iter()
-                .flatten()
-                .map(KeyFileId::from_octets)
-                .collect();
-            let end = next_keys::drop_next(&*files, &facts, &id, Some(&expected));
-            if end != Ok(NextFile::Gone) {
-                next_keys::say(&id, end);
+            let ended = Ended {
+                from: target.key_before.map(KeyFileId::from_octets),
+                to: target.key_after.map(KeyFileId::from_octets),
+            };
+            match next_keys::drop_next(&*files, &facts, &id, Some(ended)) {
+                Ok(NextFile::Gone) => {}
+                Err(fault) => {
+                    failed.get_or_insert_with(|| {
+                        format!("zone {id}: its prepared key file was not settled: {fault}")
+                    });
+                }
+                stays => next_keys::say(&id, stays),
             }
         }
+        failed.map_or(Ok(()), |problem| Err(Waits(problem)))
     }
 
     fn protected_names(&self) -> Option<Arc<Protected>> {
@@ -212,7 +234,7 @@ impl Locked<'_> {
                 tracing::warn!(zone = %id, why, "a prepared signed version stays");
             }
         }
-        self.drop_next_keys(&decision);
+        self.drop_next_keys(&decision)?;
         self.on_store(current, |store, basis| {
             store.forget_decision(command, basis)
         })?;
