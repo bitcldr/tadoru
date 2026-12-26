@@ -124,7 +124,7 @@ impl DnsService {
 
 /// The walk of a look at the parent of `apex`: the walk that the stubs are made from, with the
 /// ordinary validator and no cache. Where the server forwards, that walk has no root hints, and
-/// the look takes the published ones.
+/// the look gives it those of the settings.
 fn look_walk(policy: &Policy, apex: &Name<'_>) -> Result<Iteration, NoLook> {
     match name_rule(policy, apex) {
         NameRule::Walk => {}
@@ -136,7 +136,7 @@ fn look_walk(policy: &Policy, apex: &Name<'_>) -> Result<Iteration, NoLook> {
     let walk = settings.stub_base().ok_or(NoLook::NoWalk)?.clone();
     let walk = match settings.recurse() {
         Some(_) => walk,
-        None => walk.with_hints(resolver::ROOT_HINTS.to_vec()),
+        None => walk.with_hints(settings.root_hints.clone()),
     };
     Ok(walk.with_validator(validator))
 }

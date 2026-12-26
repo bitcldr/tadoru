@@ -17,6 +17,7 @@ fn forwarding(world: &World, forwarder: SocketAddr, server: SocketAddr) -> Setti
         .with_hints(Vec::new());
     Settings {
         walk: Some(crate::WalkBase::Stubs(walk)),
+        root_hints: resolver::ROOT_HINTS.to_vec(),
         ..world.settings(forwarder)
     }
 }
@@ -61,6 +62,47 @@ async fn a_look_asks_from_the_root_where_the_server_forwards() {
     );
     assert!(!asked.lock().unwrap().is_empty());
     assert!(forwarded.lock().unwrap().is_empty());
+}
+
+/// The root hint of an operator with a root of its own: no address of a published root.
+const OWN_ROOT: std::net::Ipv4Addr = std::net::Ipv4Addr::new(192, 0, 2, 1);
+
+/// Break: start at the published hints, whatever the configuration names. Each published hint
+/// reaches a second server here, which must hear nothing.
+#[tokio::test]
+async fn a_look_asks_the_root_of_the_configuration() {
+    let world = World::new();
+    for forwards in [true, false] {
+        let (own, asked) = world.serve().await;
+        let (published, others) = world.serve().await;
+        let (forwarder, forwarded) = world.serve().await;
+        let walk = resolver::ROOT_HINTS
+            .iter()
+            .fold(walk(own), |walk, hint| walk.with_route(*hint, published))
+            .with_route(OWN_ROOT.into(), own);
+        let settings = match forwards {
+            true => Settings {
+                walk: Some(crate::WalkBase::Stubs(walk.with_hints(Vec::new()))),
+                root_hints: vec![OWN_ROOT.into()],
+                ..world.settings(forwarder)
+            },
+            false => Settings {
+                walk: Some(crate::WalkBase::Root(
+                    walk.with_hints(vec![OWN_ROOT.into()]),
+                )),
+                root_hints: vec![OWN_ROOT.into()],
+                forwarding: crate::Forwarding::to(Vec::new()),
+                ..world.settings(forwarder)
+            },
+        };
+        let service = DnsService::new().built_with(settings);
+        let (looked, replies) = look(&service, CHILD).await;
+        assert_eq!(looked.unwrap().servers.zone, name("example."), "{forwards}");
+        assert_eq!(replies.len(), 1, "{forwards}");
+        assert!(!asked.lock().unwrap().is_empty(), "{forwards}");
+        assert!(others.lock().unwrap().is_empty(), "{forwards}");
+        assert!(forwarded.lock().unwrap().is_empty(), "{forwards}");
+    }
 }
 
 /// Break: send a question for a name that a forward covers, for a name of local use, or with no

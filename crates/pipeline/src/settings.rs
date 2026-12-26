@@ -27,6 +27,9 @@ pub struct Settings {
     /// The walk of the server: from the root where it recurses, or for its stub zones alone where
     /// it forwards. [`Settings::recurse`] and [`Settings::stub_base`] read it.
     pub walk: Option<WalkBase>,
+    /// The root hints of the configuration. The walk of a server that forwards has none, so a
+    /// look at the parent of a zone starts at these.
+    pub root_hints: Vec<std::net::IpAddr>,
     /// How long a resolution failure is remembered, so an upstream outage does
     /// not become a flood this server aims at itself.
     pub failure_ttl: Ttl,
@@ -277,6 +280,7 @@ impl Default for Settings {
         Self {
             deadline: DnsService::DEFAULT_DEADLINE,
             walk: None,
+            root_hints: resolver::ROOT_HINTS.to_vec(),
             failure_ttl: DnsService::DEFAULT_FAILURE_TTL,
             stale_wait: DnsService::DEFAULT_STALE_WAIT,
             stale_reset_ttl: DnsService::DEFAULT_STALE_RESET_TTL,

@@ -217,3 +217,33 @@ pub(crate) fn needs_new_store(
         || walking.hints != hints
         || (recurses && !matches!(walking.previous, Some(pipeline::WalkBase::Root(_))))
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use tadoru_core::Revision;
+
+    use super::Walking;
+
+    /// Break: leave the hints of `server.toml` out of the settings of a server that forwards, so
+    /// a look at a parent starts at the published roots and not at the root of the operator.
+    #[test]
+    fn the_settings_carry_the_root_hints_where_the_server_forwards() {
+        let text = "forwarders = [\"192.0.2.1\"]\nroot_hints = [\"192.0.2.9\"]\n";
+        let raw: settings::raw::Server = toml::from_str(text).unwrap();
+        let server = settings::Server::validate(raw, std::path::Path::new("server.toml")).unwrap();
+        let snapshot = settings::Snapshot::new(
+            Revision::new(1),
+            settings::Node::default(),
+            server,
+            settings::Blocking::default(),
+            Default::default(),
+            std::collections::BTreeMap::new(),
+            std::sync::Arc::default(),
+        );
+        let settings = crate::build_settings(&snapshot, &Walking::default());
+        assert!(settings.recurse().is_none());
+        let own: std::net::IpAddr = [192, 0, 2, 9].into();
+        assert_eq!(settings.root_hints, [own]);
+    }
+}

@@ -2897,6 +2897,7 @@ fn build_settings(snapshot: &settings::Snapshot, walking: &Walking) -> pipeline:
         failure_ttl: Ttl::new(settings.failure_ttl()).unwrap_or(Ttl::ZERO),
         forwarding: build_forwarding(settings, &snapshot.node, walking),
         walk: Some(build_walk_base(snapshot, walking)),
+        root_hints: hints_of(settings),
         // The suffixes that go somewhere of the operator's choosing, checked where the revision
         // was. The pipeline builds one
         // client per entry, so the timeout and the retry policy of the list above apply to each.

@@ -114,6 +114,9 @@ impl AnswerIdentity {
         let Settings {
             deadline: _,
             walk,
+            // Only the looks at the parents of the signed zones start at them, and no cached answer
+            // comes from a look. The hints of the walk are in the identity with the walk.
+            root_hints: _,
             failure_ttl: _,
             stale_wait: _,
             stale_reset_ttl: _,
