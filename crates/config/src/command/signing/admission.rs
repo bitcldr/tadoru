@@ -93,8 +93,9 @@ struct Shared {
 #[derive(Debug, Default)]
 struct State {
     stopping: bool,
-    /// The octets that are taken, those of the versions before among them.
-    used: usize,
+    /// The octets that are taken, those of the versions before among them. It is exact, also above
+    /// all that a `usize` holds, so what goes back is what was taken.
+    used: u128,
     passes: usize,
     commands: usize,
     updates: usize,
@@ -120,7 +121,7 @@ impl State {
         self.read.retain(|(version, octets)| {
             let is_read = version.strong_count() > 0;
             if !is_read {
-                self.used = self.used.saturating_sub(*octets);
+                self.used -= *octets as u128;
             }
             is_read
         });
@@ -141,8 +142,8 @@ impl State {
         gone
     }
 
-    fn kept_octets(&self) -> usize {
-        self.kept.iter().map(|(_, octets, _)| octets).sum()
+    fn kept_octets(&self) -> u128 {
+        self.kept.iter().map(|(_, octets, _)| *octets as u128).sum()
     }
 }
 
@@ -151,13 +152,32 @@ impl Shared {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Enter a queue: `queue` gets a new number and gives the one that it entered with.
+    fn enter(&self, queue: impl FnOnce(&mut State, u64) -> u64) -> u64 {
+        let mut state = self.state();
+        let number = state.number();
+        queue(&mut state, number)
+    }
+
     /// Change the state, and wake each waiter to look again.
     fn change(&self, change: impl FnOnce(&mut State)) {
         change(&mut self.state());
         self.changed.notify_all();
     }
 
-    /// Wait until `take` gives something. It looks at each change and after [`LOOK`].
+    /// Why no wait goes on at `now`.
+    fn end(state: &State, until: Until, now: Instant) -> Result<(), NoPass> {
+        if state.stopping {
+            return Err(NoPass::Stopping);
+        }
+        match until.deadline {
+            Some(deadline) if deadline <= now => Err(NoPass::Late),
+            _ => Ok(()),
+        }
+    }
+
+    /// Wait until `take` gives something. It looks at each change and after [`LOOK`]. A waiter holds
+    /// no applier ([`waits_with_no_applier`]), so it frees the versions whose time ended.
     fn wait<T>(
         &self,
         until: Until,
@@ -165,15 +185,17 @@ impl Shared {
     ) -> Result<T, NoPass> {
         let mut state = self.state();
         loop {
-            if state.stopping {
-                return Err(NoPass::Stopping);
-            }
             let now = Instant::now();
+            Self::end(&state, until, now)?;
             let gone = state.let_go(|_, until| until <= now);
             if !gone.is_empty() {
                 drop(state);
                 drop(gone);
+                #[cfg(test)]
+                tests::freed();
+                // That took time, so the stop and the deadline come first again.
                 state = self.state();
+                continue;
             }
             state.forget_unread();
             if let Some(taken) = take(&mut state) {
@@ -183,9 +205,6 @@ impl Shared {
                 Some(deadline) => deadline.saturating_duration_since(now),
                 None => LOOK,
             };
-            if left.is_zero() {
-                return Err(NoPass::Late);
-            }
             let waited = self.changed.wait_timeout(state, left.min(LOOK));
             state = waited.unwrap_or_else(PoisonError::into_inner).0;
         }
@@ -217,9 +236,8 @@ impl Room {
 
 impl Drop for Room {
     fn drop(&mut self) {
-        let octets = self.octets;
-        self.shared
-            .change(|state| state.used = state.used.saturating_sub(octets));
+        let octets = self.octets as u128;
+        self.shared.change(|state| state.used -= octets);
     }
 }
 
@@ -247,15 +265,17 @@ pub(in crate::command) struct Pass {
     /// The room of the versions that the runs make. A finished version takes its share out.
     pub(in crate::command) keeps: Room,
     works: Room,
-    number: Number,
+    living: Living,
+    /// The number of the pass until it had the place once.
+    first_turn: Option<u64>,
     ticket: Ticket,
 }
 
-/// The number of a pass while it lives.
+/// Counts a pass while it lives.
 #[derive(Debug)]
-struct Number(Arc<Shared>, u64);
+struct Living(Arc<Shared>);
 
-impl Drop for Number {
+impl Drop for Living {
     fn drop(&mut self) {
         self.0.change(|state| state.passes -= 1);
     }
@@ -281,7 +301,7 @@ pub(in crate::command) struct RunPlace<'p>(&'p Pass);
 
 impl Drop for RunPlace<'_> {
     fn drop(&mut self) {
-        self.0.number.0.change(|state| state.placed = false);
+        self.0.living.0.change(|state| state.placed = false);
     }
 }
 
@@ -296,23 +316,34 @@ impl Pass {
         self.ticket
     }
 
-    /// Wait for the place of a run. The passes get it in their order. The caller gives it back after
-    /// one zone.
+    /// Wait for the place of a run. The passes get their first turn in their order, and a later turn
+    /// comes after each pass that waits already. The caller gives the place back after one zone. The
+    /// pass is borrowed until then, so it waits for one turn at a time.
     ///
     /// # Errors
     ///
     /// [`NoPass::Stopping`] and [`NoPass::Late`].
-    pub(in crate::command) fn place(&self, until: Until) -> Result<RunPlace<'_>, NoPass> {
+    pub(in crate::command) fn place(&mut self, until: Until) -> Result<RunPlace<'_>, NoPass> {
         waits_with_no_applier();
-        let Number(shared, number) = &self.number;
-        shared.state().for_place.insert(*number);
-        let _waiting = Waiting(shared, *number);
+        let shared = &self.living.0;
+        let turn = shared.enter(|state, number| {
+            let turn = self.first_turn.unwrap_or(number);
+            state.for_place.insert(turn);
+            turn
+        });
+        let waiting = Waiting(shared, turn);
         shared.wait(until, |state| {
-            (!state.placed && state.for_place.first() == Some(number)).then(|| state.placed = true)
+            (!state.placed && state.for_place.first() == Some(&turn)).then(|| state.placed = true)
         })?;
+        drop(waiting);
+        self.first_turn = None;
         Ok(RunPlace(self))
     }
 }
+
+/// A second turn of one pass while it has or waits for one does not compile: the call borrows the
+/// pass alone, for as long as the place lives.
+const _: for<'p> fn(&'p mut Pass, Until) -> Result<RunPlace<'p>, NoPass> = Pass::place;
 
 /// A wait here can be as long as a run, and the runner needs the applier for its next step.
 fn waits_with_no_applier() {
@@ -321,6 +352,11 @@ fn waits_with_no_applier() {
         0,
         "a wait for a run with the applier held"
     );
+}
+
+/// All that a pass takes.
+fn octets_of(wants: RunRoom) -> u128 {
+    wants.keeps as u128 + wants.works as u128
 }
 
 impl Admission {
@@ -336,8 +372,9 @@ impl Admission {
         }))
     }
 
-    /// A pass with the room of `wants`, where it is there now and nobody waits for one. It never
-    /// waits, so the holder of the applier can ask.
+    /// A pass with the room of `wants`, where it is there now and nobody waits for one, nor an update
+    /// for a ticket that this update would take. It never waits and frees no version, so the holder
+    /// of the applier can ask.
     pub(in crate::command) fn try_pass(
         &self,
         asker: Asker,
@@ -351,6 +388,8 @@ impl Admission {
         }
         let ticket = match ticket {
             Some(ticket) => ticket,
+            // One that waits asked before.
+            None if asker == Asker::Update && !state.for_ticket.is_empty() => return Err(None),
             None => self.ticket_in(&mut state, asker).ok_or(None)?,
         };
         Ok(self.pass_in(&mut state, ticket, wants))
@@ -374,8 +413,9 @@ impl Admission {
         let ticket = match ticket {
             Some(ticket) => ticket,
             None if asker == Asker::Update => {
-                let number = self.enter(|state, number| {
+                let number = shared.enter(|state, number| {
                     state.for_ticket.insert(number);
+                    number
                 });
                 let _waiting = Waiting(shared, number);
                 shared.wait(until, |state| {
@@ -383,12 +423,18 @@ impl Admission {
                     is_first.then(|| self.ticket_in(state, asker)).flatten()
                 })?
             }
-            None => shared.wait(until, |state| {
-                Some(self.ticket_in(state, asker).ok_or(NoPass::Busy))
-            })??,
+            // No wait, so it frees no version.
+            None => {
+                let mut state = shared.state();
+                Shared::end(&state, until, Instant::now())?;
+                self.ticket_in(&mut state, asker).ok_or(NoPass::Busy)?
+            }
         };
         let asked = Instant::now();
-        let number = self.enter(|state, number| state.queue.push_back((number, asked)));
+        let number = shared.enter(|state, number| {
+            state.queue.push_back((number, asked));
+            number
+        });
         let _waiting = Waiting(shared, number);
         shared
             .wait(until, |state| {
@@ -403,21 +449,9 @@ impl Admission {
             .map(|taken| self.pass_of(taken, ticket, wants))
     }
 
-    /// Enter a queue with a new number.
-    fn enter(&self, queue: impl FnOnce(&mut State, u64)) -> u64 {
-        let mut state = self.0.state();
-        let number = state.number();
-        queue(&mut state, number);
-        number
-    }
-
     /// Whether `wants` fits beside what is taken. Where nothing is, a wait would bring no more room.
     fn fits(&self, state: &State, wants: RunRoom) -> bool {
-        let all = state
-            .used
-            .saturating_add(wants.keeps)
-            .saturating_add(wants.works);
-        state.used == 0 || all <= self.0.limits.budget
+        state.used == 0 || state.used + octets_of(wants) <= self.0.limits.budget as u128
     }
 
     fn ticket_in(&self, state: &mut State, asker: Asker) -> Option<Ticket> {
@@ -440,10 +474,7 @@ impl Admission {
 
     /// Take the room of a pass and give its number.
     fn take_in(&self, state: &mut State, wants: RunRoom) -> u64 {
-        state.used = state
-            .used
-            .saturating_add(wants.keeps)
-            .saturating_add(wants.works);
+        state.used += octets_of(wants);
         state.passes += 1;
         state.number()
     }
@@ -461,7 +492,8 @@ impl Admission {
         Pass {
             keeps: room(wants.keeps),
             works: room(wants.works),
-            number: Number(Arc::clone(&self.0), number),
+            living: Living(Arc::clone(&self.0)),
+            first_turn: Some(number),
             ticket,
         }
     }
@@ -478,7 +510,7 @@ impl Admission {
     ) -> Vec<Arc<Zone>> {
         let limits = &self.0.limits;
         let mut state = self.0.state();
-        state.used = state.used.saturating_add(octets);
+        state.used += octets as u128;
         // One that is too large alone takes the place of no other.
         let too_large = (octets > limits.kept_octets).then(|| {
             state.read.push((Arc::downgrade(&version), octets));
@@ -489,7 +521,9 @@ impl Admission {
             state.kept.push_back((version, octets, until));
         }
         let mut gone = state.let_go(|state, until| {
-            until <= now || state.kept.len() > KEPT || state.kept_octets() > limits.kept_octets
+            until <= now
+                || state.kept.len() > KEPT
+                || state.kept_octets() > limits.kept_octets as u128
         });
         gone.extend(too_large);
         gone

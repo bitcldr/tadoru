@@ -163,6 +163,7 @@ finding	b	crates/config/src/command/record_times.rs	write	a statement under cfg(
 finding	b	crates/config/src/command/rollback.rs	take	a statement under cfg(test): let
 finding	b	crates/config/src/command/row_changes.rs	changes_for	a statement under cfg(test): if rewritten.is_some
 finding	b	crates/config/src/command/row_changes.rs	store_converted	a statement under cfg(test): if FAIL_CONVERTED.with
+finding	b	crates/config/src/command/signing/admission.rs	wait	a statement under cfg(test): tests::freed
 finding	b	crates/config/src/command/view.rs	built_view	a statement under cfg(test): VIEWS_BUILT.with
 finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): labels: std::cell::Cell<u64>
 finding	b	crates/dns-proto/src/compress.rs	-	a field under cfg(test): octets: std::cell::Cell<u64>
