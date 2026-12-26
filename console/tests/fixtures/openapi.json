@@ -10,6 +10,1038 @@
     "version": "5"
   },
   "paths": {
+    "/api/account-groups": {
+      "get": {
+        "tags": ["accounts"],
+        "summary": "The groups of accounts, with their members and their rights.",
+        "description": "Role: `admin`.",
+        "operationId": "read_account_groups",
+        "responses": {
+          "200": {
+            "description": "The groups, by name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AccountGroup"
+                  }
+                },
+                "example": [
+                  {
+                    "created_at": 1789137404,
+                    "id": "7de6046c6554b95c",
+                    "members": [
+                      {
+                        "id": "b470dfe3a6d01b92",
+                        "name": "alice"
+                      }
+                    ],
+                    "name": "dns-team",
+                    "rights": {
+                      "sections": [
+                        {
+                          "level": "modify",
+                          "section": "blocking"
+                        }
+                      ],
+                      "zones": [
+                        {
+                          "level": "modify",
+                          "zone": "home.lan."
+                        }
+                      ]
+                    },
+                    "role": "limited",
+                    "tag": "\"3f0c9a7b5d2e4f618091a2b3c4d5e6f7\"",
+                    "updated_at": 1789137404
+                  }
+                ]
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the store failed, or one group does not read in this build. Such a group can still be deleted by its identifier, which the answer names",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": ["accounts"],
+        "summary": "Make a group of accounts, with no member and no right.",
+        "description": "Role: `admin`.",
+        "operationId": "create_account_group",
+        "parameters": [
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAccountGroup"
+              },
+              "example": {
+                "name": "dns-team",
+                "role": "limited"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The group now exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountGroup"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another group has the name (`name-taken`), or there are 256 groups already (`too-many-groups`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The content type is not `application/json` (`wrong-content-type`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A name or a role that the server cannot use (`invalid-group`), or a body that does not read",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading or writing the store failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account-groups/{group}": {
+      "delete": {
+        "tags": ["accounts"],
+        "summary": "Delete a group of accounts, with its rights. The accounts in it stay, without what it gave them.",
+        "description": "Role: `admin`.",
+        "operationId": "delete_account_group",
+        "parameters": [
+          {
+            "name": "group",
+            "in": "path",
+            "description": "The identifier of the group",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7de6046c6554b95c"
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The group is gone"
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No group with that identifier",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading or writing the store failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": ["accounts"],
+        "summary": "Give a group of accounts another name or another role.",
+        "description": "Role: `admin`.",
+        "operationId": "patch_account_group",
+        "parameters": [
+          {
+            "name": "group",
+            "in": "path",
+            "description": "The identifier of the group, which a rename does not move",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7de6046c6554b95c"
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeAccountGroup"
+              },
+              "example": {
+                "role": "viewer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The group as it is now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountGroup"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No group with that identifier",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Another group has the name (`name-taken`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The content type is not `application/json` (`wrong-content-type`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A name or a role that the server cannot use (`invalid-group`), or a body that does not read",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading or writing the store failed, or the group does not read in this build",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account-groups/{group}/members/{account}": {
+      "put": {
+        "tags": ["accounts"],
+        "summary": "Put an account into a group. The same request again changes nothing and gets the same answer.",
+        "description": "Role: `admin`.",
+        "operationId": "add_group_member",
+        "parameters": [
+          {
+            "name": "group",
+            "in": "path",
+            "description": "The identifier of the group",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7de6046c6554b95c"
+          },
+          {
+            "name": "account",
+            "in": "path",
+            "description": "The identifier of the account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "b470dfe3a6d01b92"
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The account is in the group"
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No group or no account with that identifier",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The account is in 64 groups already (`too-many-groups`), or the role or the rights of the group do not read in this build (`group-unread`), so a member of it could do nothing",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading or writing the store failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": ["accounts"],
+        "summary": "Take an account out of a group.",
+        "description": "Role: `admin`.",
+        "operationId": "remove_group_member",
+        "parameters": [
+          {
+            "name": "group",
+            "in": "path",
+            "description": "The identifier of the group",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7de6046c6554b95c"
+          },
+          {
+            "name": "account",
+            "in": "path",
+            "description": "The identifier of the account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "b470dfe3a6d01b92"
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The account is not in the group any more"
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The account is not in the group",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 16 KiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading or writing the store failed",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account-groups/{group}/rights": {
+      "put": {
+        "tags": ["accounts"],
+        "summary": "Set all rights of a group. The body is the whole set, so two people who save at once cannot mix two\nhalves.",
+        "description": "Role: `admin`.",
+        "operationId": "set_group_rights",
+        "parameters": [
+          {
+            "name": "group",
+            "in": "path",
+            "description": "The identifier of the group",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "7de6046c6554b95c"
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The `tag` of the rights that this change was written against. Where they changed since, the answer is 409. Leave it out, or send `*`, to replace whatever this request finds. A change at the same moment is a 409 then too",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RightsList"
+              },
+              "example": {
+                "sections": [
+                  {
+                    "level": "modify",
+                    "section": "blocking"
+                  }
+                ],
+                "zones": [
+                  {
+                    "level": "modify",
+                    "zone": "home.lan"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The rights as they are now, with their new tag",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaggedRights"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON, or not an object, or `If-Match` is no list of entity tags. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No group with that identifier",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The rights changed since the read of the tag, or while this request ran, also with no tag (`stale-rights`), or the server would hold more than 10,000 rights on zones (`too-many-rights`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 2 MiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The content type is not `application/json` (`wrong-content-type`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A level that the section does not have, a section or a zone twice, a name that is no name of a zone, or more than 1,000 zones (`invalid-rights`, with the place in `setting`), or a body that does not read",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading or writing the store failed, or the rights that are there do not read in this build",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/accounts": {
       "get": {
         "tags": ["accounts"],
@@ -857,6 +1889,341 @@
           },
           "503": {
             "description": "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). Or: The bodies in flight filled their budget for 5 seconds (`busy`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/accounts/{account}/rights": {
+      "get": {
+        "tags": ["accounts"],
+        "summary": "What an account can do, and which role, right and group gives it.",
+        "description": "Role: any role for the own account, and `admin` for each other one.",
+        "operationId": "read_account_rights",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "description": "The identifier of the account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "b470dfe3a6d01b92"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The sum that decides each request, and each giver",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountRights"
+                },
+                "example": {
+                  "effective": {
+                    "admin": false,
+                    "sections": [
+                      {
+                        "level": "modify",
+                        "section": "blocking"
+                      }
+                    ],
+                    "zones": [
+                      {
+                        "level": "modify",
+                        "zone": "home.lan."
+                      }
+                    ]
+                  },
+                  "groups": [
+                    {
+                      "id": "7de6046c6554b95c",
+                      "name": "dns-team",
+                      "rights": {
+                        "sections": [
+                          {
+                            "level": "modify",
+                            "section": "blocking"
+                          }
+                        ],
+                        "zones": []
+                      },
+                      "role": "limited"
+                    }
+                  ],
+                  "own": {
+                    "rights": {
+                      "sections": [],
+                      "zones": [
+                        {
+                          "level": "modify",
+                          "zone": "home.lan."
+                        }
+                      ]
+                    },
+                    "tag": "\"3f0c9a7b5d2e4f618091a2b3c4d5e6f7\""
+                  },
+                  "role": "limited"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Another account than the own one, for a caller who is no admin, whether that account is there or not",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No account with that identifier, for an admin",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading the store failed, or a role or a right of the account or of one of its groups does not read in this build",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "A read of the accounts did not end within 3 seconds (`accounts-busy`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": ["accounts"],
+        "summary": "Set all own rights of an account. What its role and its groups give stays.",
+        "description": "Role: `admin`.",
+        "operationId": "set_account_rights",
+        "parameters": [
+          {
+            "name": "account",
+            "in": "path",
+            "description": "The identifier of the account",
+            "required": true,
+            "schema": {
+              "type": "string"
+            },
+            "example": "b470dfe3a6d01b92"
+          },
+          {
+            "name": "if-match",
+            "in": "header",
+            "description": "The `tag` of the own rights that this change was written against. Where they changed since, the answer is 409. Leave it out, or send `*`, to replace whatever this request finds. A change at the same moment is a 409 then too",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          },
+          {
+            "name": "x-csrf-token",
+            "in": "header",
+            "description": "The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token",
+            "required": false,
+            "schema": {
+              "type": ["string", "null"]
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RightsList"
+              },
+              "example": {
+                "sections": [],
+                "zones": [
+                  {
+                    "level": "modify",
+                    "zone": "home.lan"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The own rights as they are now, with their new tag",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaggedRights"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The body is not JSON, or not an object, or `If-Match` is no list of entity tags. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No account with that identifier",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "408": {
+            "description": "The body was not whole 10 seconds after the head (`body-too-slow`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The rights changed since the read of the tag, or while this request ran, also with no tag (`stale-rights`), or the server would hold more than 10,000 rights on zones (`too-many-rights`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body passes the limit of this route, 2 MiB (`body-too-large`).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "415": {
+            "description": "The content type is not `application/json` (`wrong-content-type`)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A level that the section does not have, a section or a zone twice, a name that is no name of a zone, or more than 1,000 zones (`invalid-rights`, with the place in `setting`), or a body that does not read",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Reading or writing the store failed, or the rights that are there do not read in this build",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -8447,6 +9814,52 @@
                   "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
                   "expires_at": 1789166216,
                   "id": "b470dfe3a6d01b92",
+                  "rights": {
+                    "admin": true,
+                    "sections": [
+                      {
+                        "level": "delete",
+                        "section": "zones"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "blocking"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "clients"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "resolver"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "node"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "cache"
+                      },
+                      {
+                        "level": "delete",
+                        "section": "queries"
+                      },
+                      {
+                        "level": "view",
+                        "section": "logs"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "dns_client"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "history"
+                      }
+                    ],
+                    "zones": []
+                  },
                   "role": "admin",
                   "user": "alice"
                 }
@@ -8541,6 +9954,52 @@
                   "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
                   "expires_at": 1789166216,
                   "id": "b470dfe3a6d01b92",
+                  "rights": {
+                    "admin": true,
+                    "sections": [
+                      {
+                        "level": "delete",
+                        "section": "zones"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "blocking"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "clients"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "resolver"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "node"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "cache"
+                      },
+                      {
+                        "level": "delete",
+                        "section": "queries"
+                      },
+                      {
+                        "level": "view",
+                        "section": "logs"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "dns_client"
+                      },
+                      {
+                        "level": "modify",
+                        "section": "history"
+                      }
+                    ],
+                    "zones": []
+                  },
                   "role": "admin",
                   "user": "alice"
                 }
@@ -13731,7 +15190,25 @@
       "AccountChangeAction": {
         "type": "string",
         "description": "What one change of the account history did.",
-        "enum": ["create", "rename", "role", "display", "password", "delete", "token", "revoke-token", "unknown"]
+        "enum": [
+          "create",
+          "rename",
+          "role",
+          "display",
+          "password",
+          "delete",
+          "token",
+          "revoke-token",
+          "group-create",
+          "group-rename",
+          "group-role",
+          "group-delete",
+          "member-add",
+          "member-remove",
+          "right",
+          "group-right",
+          "unknown"
+        ]
       },
       "AccountChangeRow": {
         "type": "object",
@@ -13740,11 +15217,11 @@
         "properties": {
           "account": {
             "type": "string",
-            "description": "Which account it was done to, by identifier."
+            "description": "Which account it was done to, by identifier, or which group for an action of a group."
           },
           "action": {
             "$ref": "#/components/schemas/AccountChangeAction",
-            "description": "What was done: `create`, `rename`, `role`, `display`, `password`, `delete`,\n`token` or `revoke-token`. `unknown` for a change that this build cannot name, which a\nnewer build wrote."
+            "description": "What was done: `create`, `rename`, `role`, `display`, `password`, `delete`,\n`token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:\n`group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and\n`member-remove` for an account that came into a group or went. `unknown` for a change that this\nbuild cannot name, which a newer build wrote."
           },
           "actor": {
             "type": "string",
@@ -13765,7 +15242,7 @@
           },
           "name": {
             "type": "string",
-            "description": "The name that account had at the time."
+            "description": "The name that the account or the group had at the time."
           },
           "seq": {
             "type": "integer",
@@ -13773,6 +15250,72 @@
             "description": "The place of the change in the order of the writes: it grows with each change and does\nnot move. The next page takes the smallest `seq` of a page as `before`.",
             "example": 42,
             "minimum": 0
+          }
+        }
+      },
+      "AccountGroup": {
+        "type": "object",
+        "description": "A group of accounts. Each member has its role and its rights, beside what the member has already.",
+        "required": ["id", "name", "role", "members", "rights", "tag", "created_at", "updated_at"],
+        "properties": {
+          "created_at": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "description": "The identifier of the group, which a rename does not move.",
+            "example": "7de6046c6554b95c"
+          },
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GroupMember"
+            },
+            "description": "By name."
+          },
+          "name": {
+            "type": "string"
+          },
+          "rights": {
+            "$ref": "#/components/schemas/RightsList"
+          },
+          "role": {
+            "$ref": "#/components/schemas/AccountRole"
+          },
+          "tag": {
+            "type": "string",
+            "description": "The entity tag of `rights`. Send it back in `If-Match` with the `PUT` of the rights."
+          },
+          "updated_at": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AccountRights": {
+        "type": "object",
+        "description": "What an account can do, and where each right comes from.",
+        "required": ["effective", "role", "own", "groups"],
+        "properties": {
+          "effective": {
+            "$ref": "#/components/schemas/EffectiveRights",
+            "description": "The sum, which decides each request."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GivingGroup"
+            },
+            "description": "Each group that it is in, by name."
+          },
+          "own": {
+            "$ref": "#/components/schemas/TaggedRights",
+            "description": "The rights of the account itself, with their tag."
+          },
+          "role": {
+            "$ref": "#/components/schemas/AccountRole",
+            "description": "The role of the account itself."
           }
         }
       },
@@ -15198,6 +16741,19 @@
             "description": "A new role: `admin`, `operator`, `viewer` or `limited`."
           }
         }
+      },
+      "ChangeAccountGroup": {
+        "type": "object",
+        "description": "The body of `PATCH /api/account-groups/{group}`. A field that is left out stays.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/AccountRole"
+          }
+        },
+        "additionalProperties": false
       },
       "ChangeResult": {
         "type": "string",
@@ -17015,6 +18571,31 @@
           }
         }
       },
+      "EffectiveRights": {
+        "type": "object",
+        "description": "Everything that an account can do: its role, its own rights and those of its groups, added up.",
+        "required": ["admin", "sections", "zones"],
+        "properties": {
+          "admin": {
+            "type": "boolean",
+            "description": "Whether it is an admin, by its own role or by a group. An admin has each level of each section, and\nwhat an admin alone can do."
+          },
+          "sections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SectionRight"
+            },
+            "description": "The highest level for each section with one."
+          },
+          "zones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ZoneRight"
+            },
+            "description": "Each zone with a right of its own. A right on the section `zones` holds for each zone beside them."
+          }
+        }
+      },
       "EmptiedReason": {
         "type": "string",
         "description": "Why a store in memory started empty. The set is closed.\nA client that meets a word that it does not know, from a later build, shows it as other.",
@@ -17523,6 +19104,25 @@
         "description": "The verdict of the clock gate.",
         "enum": ["wrong", "unconfirmed"]
       },
+      "GivingGroup": {
+        "type": "object",
+        "description": "One group that gives an account rights.",
+        "required": ["id", "name", "role", "rights"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "rights": {
+            "$ref": "#/components/schemas/RightsList"
+          },
+          "role": {
+            "$ref": "#/components/schemas/AccountRole"
+          }
+        }
+      },
       "Grant": {
         "type": "string",
         "description": "What a change gives that an admin alone gives, for one source.\n\nThe set is closed: a client that meets another word reads it as a grant it does not know.",
@@ -17540,6 +19140,19 @@
           "id": {
             "type": "string",
             "description": "The id of the source, as `blocking.toml` names it."
+          }
+        }
+      },
+      "GroupMember": {
+        "type": "object",
+        "description": "An account in a group.",
+        "required": ["id", "name"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
           }
         }
       },
@@ -18043,6 +19656,10 @@
           "id": {
             "type": "string",
             "description": "The account's immutable identifier, which is what a change to this account\nnames."
+          },
+          "rights": {
+            "$ref": "#/components/schemas/EffectiveRights",
+            "description": "Everything that the account can do, so a page hides what it cannot. The server judges each request\nby itself. Absent where no session started."
           },
           "role": {
             "$ref": "#/components/schemas/AccountRole",
@@ -19238,6 +20855,22 @@
             "description": "`admin`, `operator`, `viewer` or `limited`. Required: there is no safe one to assume."
           }
         }
+      },
+      "NewAccountGroup": {
+        "type": "object",
+        "description": "The body of `POST /api/account-groups`.",
+        "required": ["name", "role"],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "By the rule of the names of accounts: lower case letters, digits, and `-` `_` `.`, at most 64\ncharacters."
+          },
+          "role": {
+            "$ref": "#/components/schemas/AccountRole",
+            "description": "The role that each member has beside its own. `limited` gives nothing by itself."
+          }
+        },
+        "additionalProperties": false
       },
       "NewPassword": {
         "type": "object",
@@ -21866,6 +23499,49 @@
           }
         }
       },
+      "RightLevel": {
+        "type": "string",
+        "description": "How far a right goes. Each one holds the ones before it.",
+        "enum": ["view", "modify", "delete"]
+      },
+      "RightSection": {
+        "type": "string",
+        "description": "The part of the server that a right is about.",
+        "enum": [
+          "zones",
+          "blocking",
+          "clients",
+          "resolver",
+          "node",
+          "cache",
+          "queries",
+          "logs",
+          "dns_client",
+          "history"
+        ]
+      },
+      "RightsList": {
+        "type": "object",
+        "description": "A set of rights: at most one level for each section and for each zone.",
+        "required": ["sections", "zones"],
+        "properties": {
+          "sections": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SectionRight"
+            },
+            "description": "Always there, so an empty body takes no right away."
+          },
+          "zones": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ZoneRight"
+            },
+            "description": "Always there, for the same reason. At most 1,000."
+          }
+        },
+        "additionalProperties": false
+      },
       "Search": {
         "type": "object",
         "description": "What the blocking test does with the name for this client.\n\nThe search tests the rules alone. It does not resolve the name, so a block that a CNAME target\ncauses is not here: the query log row of such a query holds `block_name` and `chain`. It does\nnot apply the recursion access list, the decision of a zone transfer (`AXFR` and `IXFR`), or the\nanswers the server gives of its own before the rules, such as under `resolver.arpa`. An address does not\nread an `arrived_on` selector, which needs the listener that a query came to.",
@@ -22160,6 +23836,21 @@
             "description": "The secret, as a string: 1 to 1024 bytes of UTF-8, with no NUL and no line break."
           }
         }
+      },
+      "SectionRight": {
+        "type": "object",
+        "description": "A right on one section.",
+        "required": ["section", "level"],
+        "properties": {
+          "level": {
+            "$ref": "#/components/schemas/RightLevel",
+            "description": "Every section takes `view` and `modify`, but for these: `zones` takes `delete` too, `queries` takes\n`view` and `delete`, `logs` takes `view` alone, and `dns_client` takes `modify` alone."
+          },
+          "section": {
+            "$ref": "#/components/schemas/RightSection"
+          }
+        },
+        "additionalProperties": false
       },
       "SerialOld": {
         "type": "object",
@@ -23779,6 +25470,20 @@
           }
         }
       },
+      "TaggedRights": {
+        "type": "object",
+        "description": "A set of rights with its tag.",
+        "required": ["rights", "tag"],
+        "properties": {
+          "rights": {
+            "$ref": "#/components/schemas/RightsList"
+          },
+          "tag": {
+            "type": "string",
+            "description": "The entity tag of `rights`, for the `If-Match` of the next `PUT`."
+          }
+        }
+      },
       "TailoredEntry": {
         "type": "object",
         "description": "One answer stored for one client network.",
@@ -25241,6 +26946,22 @@
         "type": "string",
         "description": "What kind of zone it is.",
         "enum": ["primary", "stub", "catalog", "secondary", "local_root", "secondary_catalog"]
+      },
+      "ZoneRight": {
+        "type": "object",
+        "description": "A right on one zone, and on no zone below it.",
+        "required": ["zone", "level"],
+        "properties": {
+          "level": {
+            "$ref": "#/components/schemas/RightLevel"
+          },
+          "zone": {
+            "type": "string",
+            "description": "The name of the zone, in lower case and with its final dot. A request can leave the dot out. The\nzone does not have to exist: the right stays where the zone goes and comes again.",
+            "example": "home.lan."
+          }
+        },
+        "additionalProperties": false
       },
       "ZoneRow": {
         "type": "object",

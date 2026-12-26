@@ -51,7 +51,7 @@ enum Checked {
     security(),
     request_body(content = Login, example = json!({"user": "alice", "password": "a long enough passphrase"})),
     responses(
-        (status = 200, body = Identity, description = "Logged in, with the cookie set: `__Host-tadoru_session` with `Path=/` and `Secure` on a TCP door, where a second `Set-Cookie` ends an old `tadoru_session`, and `tadoru_session` with `Path=/api` on the socket. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
+        (status = 200, body = Identity, description = "Logged in, with the cookie set: `__Host-tadoru_session` with `Path=/` and `Secure` on a TCP door, where a second `Set-Cookie` ends an old `tadoru_session`, and `tadoru_session` with `Path=/api` on the socket. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "rights": {"admin": true, "sections": [{"section": "zones", "level": "delete"}, {"section": "blocking", "level": "modify"}, {"section": "clients", "level": "modify"}, {"section": "resolver", "level": "modify"}, {"section": "node", "level": "modify"}, {"section": "cache", "level": "modify"}, {"section": "queries", "level": "delete"}, {"section": "logs", "level": "view"}, {"section": "dns_client", "level": "modify"}, {"section": "history", "level": "modify"}], "zones": []}, "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows"),
@@ -200,16 +200,40 @@ pub(super) async fn log_in(
             user = stored.map_or("an unknown name", |(_, name)| name),
             "a login failed"
         );
-        return Problem::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthenticated",
-            "Those are not credentials this server knows",
-            "the name or the password is wrong",
-        )
-        .into_response();
+        return refused_login().into_response();
     };
     attempt.succeeded();
     drop(permit);
+
+    // Before the session is made, so rights that do not read leave no session that nobody holds.
+    let read = auth::read(&state, {
+        let id = account.id.clone();
+        move |store| {
+            let whole = store.account_rights(&id)?;
+            // The role of the same read, so the two never say different things.
+            Ok(whole.map(|whole| {
+                let sum = super::EffectiveRights::of(&whole.rights());
+                (whole.account.role, sum)
+            }))
+        }
+    });
+    let (role, rights) = match read.await {
+        Ok(Ok(Some(found))) => found,
+        // The account went since the password was checked.
+        Ok(Ok(None)) => return refused_login().into_response(),
+        Ok(Err(error)) => {
+            auth::rights_unread(&state, &account.id, &error);
+            return failed_login("The session could not be started").into_response();
+        }
+        // The 503 of a store that is busy says to come again. Any other failure is the server's own.
+        Err(problem) if problem.status == StatusCode::SERVICE_UNAVAILABLE.as_u16() => {
+            return problem.into_response();
+        }
+        Err(_) => {
+            tracing::error!(target: "api::routes", "the read of the rights of a login stopped before its answer");
+            return failed_login("The session could not be started").into_response();
+        }
+    };
 
     let (presented, whole) = tadoru_core::Presented::generate();
     let csrf = tadoru_core::Secret::generate(32);
@@ -226,13 +250,7 @@ pub(super) async fn log_in(
     // the sessions: without the check, this then writes one made with the password the
     // reset replaced. Found by review.
     let Some(expected) = account.verifier.as_deref() else {
-        return Problem::new(
-            StatusCode::UNAUTHORIZED,
-            "unauthenticated",
-            "Those are not credentials this server knows",
-            "the name or the password is wrong",
-        )
-        .into_response();
+        return refused_login().into_response();
     };
     let started = {
         let auth = std::sync::Arc::clone(&state.auth);
@@ -290,12 +308,23 @@ pub(super) async fn log_in(
         Json(Identity {
             id: account.id,
             user: account.name,
-            role: AccountRole::from(account.role),
+            role: AccountRole::from(role),
+            rights: Some(rights),
             csrf: Some(csrf.expose().to_string()),
             expires_at: Some(session.expires_at),
         }),
     )
         .into_response()
+}
+
+/// The one answer to a login that proves nobody.
+fn refused_login() -> Problem {
+    Problem::new(
+        StatusCode::UNAUTHORIZED,
+        "unauthenticated",
+        "Those are not credentials this server knows",
+        "the name or the password is wrong",
+    )
 }
 
 /// Whom a login names: the stored `account` with the verifier that the login read, or `name`
@@ -352,7 +381,7 @@ fn check_password(
         ("cookie" = String, Header, description = "The session cookie, as `__Host-tadoru_session=<id>.<secret>` on a TCP door and `tadoru_session=<id>.<secret>` on the socket. Each door reads its own name alone. This route is for a cookie only"),
     ),
     responses(
-        (status = 200, body = Identity, description = "The session of the cookie, with its forgery token and its end. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
+        (status = 200, body = Identity, description = "The session of the cookie, with its forgery token and its end. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "rights": {"admin": true, "sections": [{"section": "zones", "level": "delete"}, {"section": "blocking", "level": "modify"}, {"section": "clients", "level": "modify"}, {"section": "resolver", "level": "modify"}, {"section": "node", "level": "modify"}, {"section": "cache", "level": "modify"}, {"section": "queries", "level": "delete"}, {"section": "logs", "level": "view"}, {"section": "dns_client", "level": "modify"}, {"section": "history", "level": "modify"}], "zones": []}, "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A bearer token was sent, and this route reads a cookie's session. Or: the request carries the session cookie of its door more than once (`two-session-cookies`)"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No session: no cookie, a cookie this server does not know, or a session that ended"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait"),
@@ -375,6 +404,7 @@ pub(super) async fn read_session(
             id: caller.id,
             user: caller.name,
             role: AccountRole::from(caller.role),
+            rights: Some(super::EffectiveRights::of(&caller.rights)),
             csrf: Some(session.csrf),
             expires_at: Some(session.expires_at),
         }),

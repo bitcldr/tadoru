@@ -31,6 +31,8 @@ use crate::zone_consumer::release::ReleaseConflictsAreEither;
 use crate::zone_local_root::LocalRootFieldIsEither;
 use crate::{ApiState, WRITE_TIMEOUT, auth, setup as setup_token};
 
+#[path = "routes/account_groups.rs"]
+mod account_groups;
 #[path = "routes/accounts.rs"]
 mod accounts;
 #[path = "routes/blocking_sources.rs"]
@@ -70,6 +72,10 @@ mod zones;
 use queries::NOTHING_TO_AGGREGATE;
 use zones::AddZones;
 
+pub use account_groups::{
+    AccountGroup, AccountRights, ChangeAccountGroup, EffectiveRights, GivingGroup, GroupMember,
+    NewAccountGroup, RightLevel, RightSection, RightsList, SectionRight, TaggedRights, ZoneRight,
+};
 pub use accounts::{
     AccountChangeRow, AccountHistoryPage, AccountRow, ChangeAccount, NewAccount, NewPassword,
     PasswordSet,
@@ -196,6 +202,28 @@ pub fn router() -> Router<ApiState> {
         )
         .route("/accounts/history", get(accounts::account_history))
         .route(
+            "/accounts/{account}/rights",
+            get(account_groups::read_account_rights).put(account_groups::set_account_rights),
+        )
+        .route(
+            "/account-groups",
+            get(account_groups::read_account_groups).post(account_groups::create_account_group),
+        )
+        .route(
+            "/account-groups/{group}",
+            axum::routing::patch(account_groups::patch_account_group)
+                .delete(account_groups::delete_account_group),
+        )
+        .route(
+            "/account-groups/{group}/rights",
+            axum::routing::put(account_groups::set_group_rights),
+        )
+        .route(
+            "/account-groups/{group}/members/{account}",
+            axum::routing::put(account_groups::add_group_member)
+                .delete(account_groups::remove_group_member),
+        )
+        .route(
             "/setup",
             get(first_admin::setup_state).post(first_admin::setup),
         )
@@ -299,6 +327,11 @@ const OTHER_PATHS: &[&str] = &[
     "/api/accounts/{account}",
     "/api/accounts/{account}/password",
     "/api/accounts/history",
+    "/api/accounts/{account}/rights",
+    "/api/account-groups",
+    "/api/account-groups/{group}",
+    "/api/account-groups/{group}/rights",
+    "/api/account-groups/{group}/members/{account}",
     "/api/revisions",
     "/api/revisions/{revision}/rollback",
     "/api/revisions/{revision}/difference",
@@ -1266,6 +1299,15 @@ pub(crate) fn now_seconds() -> i64 {
         accounts::patch_account,
         accounts::delete_account,
         accounts::account_history,
+        account_groups::read_account_groups,
+        account_groups::create_account_group,
+        account_groups::patch_account_group,
+        account_groups::delete_account_group,
+        account_groups::add_group_member,
+        account_groups::remove_group_member,
+        account_groups::set_group_rights,
+        account_groups::set_account_rights,
+        account_groups::read_account_rights,
         revisions::revisions,
         revisions::rollback,
         crate::difference::difference,

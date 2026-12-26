@@ -2076,6 +2076,10 @@ const PART_WRITES: &[PartWrite] = &[
                 "crates/api/src/guard/rights_tests.rs",
                 "through ApiState::auth",
             ),
+            (
+                "crates/api/src/guard/groups_tests.rs",
+                "through ApiState::auth",
+            ),
             ("crates/api/src/guard/tests.rs", "through ApiState::auth"),
             (
                 "crates/api/src/guard/zone_tests.rs",
@@ -2100,6 +2104,10 @@ const PART_WRITES: &[PartWrite] = &[
             (
                 "crates/api/src/routes/account_failures_tests.rs",
                 "a test that builds the store",
+            ),
+            (
+                "crates/api/src/routes/account_groups.rs",
+                "through ApiState::auth: the groups of accounts and the rights",
             ),
             (
                 "crates/api/src/routes/accounts.rs",

@@ -2,7 +2,7 @@
 
 import { client } from './client.gen.ts';
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client/index.ts';
-import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, AddTsigKeyData, AddTsigKeyErrors, AddTsigKeyResponses, AskServerData, AskServerErrors, AskServerResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeNodePkcs12Data, ChangeNodePkcs12Errors, ChangeNodePkcs12Responses, ChangeResponses, ChangesData, ChangesErrors, ChangesResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckData, CheckErrors, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckResponses, CheckServerData, CheckServerErrors, CheckServerResponses, CheckZoneData, CheckZoneErrors, CheckZoneResponses, ClearNodeSecretData, ClearNodeSecretErrors, ClearNodeSecretResponses, ClientsData, ClientsErrors, ClientsResponses, ConvertData, ConvertErrors, ConvertResponses, CreateAccountData, CreateAccountErrors, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DebugReportData, DebugReportErrors, DebugReportResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportEntriesData, ExportEntriesErrors, ExportEntriesResponses, ExportErrors, ExportResponses, FindData, FindErrors, FindResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportEntriesData, ImportEntriesErrors, ImportEntriesResponses, ImportErrors, ImportResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MakeTransferIdentityData, MakeTransferIdentityErrors, MakeTransferIdentityResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadForwarderCatalogData, ReadForwarderCatalogErrors, ReadForwarderCatalogResponses, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadNodeSecretsData, ReadNodeSecretsErrors, ReadNodeSecretsResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, ReadTransferIdentityData, ReadTransferIdentityErrors, ReadTransferIdentityResponses, ReadTsigKeysData, ReadTsigKeysErrors, ReadTsigKeysResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, RefreshData, RefreshErrors, RefreshResponses, ReleaseData, ReleaseErrors, ReleaseResponses, RemoveTsigKeyData, RemoveTsigKeyErrors, RemoveTsigKeyResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, UploadData, UploadErrors, UploadResponses, UpstreamsData, UpstreamsErrors, UpstreamsResponses, WriteNodeSecretData, WriteNodeSecretErrors, WriteNodeSecretResponses } from './types.gen.ts';
+import type { AcceptBlocklistSourceData, AcceptBlocklistSourceErrors, AcceptBlocklistSourceResponses, AccountHistoryData, AccountHistoryErrors, AccountHistoryResponses, AddGroupMemberData, AddGroupMemberErrors, AddGroupMemberResponses, AddTsigKeyData, AddTsigKeyErrors, AddTsigKeyResponses, AskServerData, AskServerErrors, AskServerResponses, BlockingSourcesData, BlockingSourcesErrors, BlockingSourcesResponses, BlockingStateData, BlockingStateErrors, BlockingStateResponses, BrowseData, BrowseErrors, BrowseResponses, ChangeData, ChangeErrors, ChangeNodePkcs12Data, ChangeNodePkcs12Errors, ChangeNodePkcs12Responses, ChangeResponses, ChangesData, ChangesErrors, ChangesResponses, CheckBlockingData, CheckBlockingErrors, CheckBlockingResponses, CheckClientsData, CheckClientsErrors, CheckClientsResponses, CheckData, CheckErrors, CheckNodeData, CheckNodeErrors, CheckNodeResponses, CheckpointData, CheckpointErrors, CheckpointResponses, CheckResponses, CheckServerData, CheckServerErrors, CheckServerResponses, CheckZoneData, CheckZoneErrors, CheckZoneResponses, ClearNodeSecretData, ClearNodeSecretErrors, ClearNodeSecretResponses, ClientsData, ClientsErrors, ClientsResponses, ConvertData, ConvertErrors, ConvertResponses, CreateAccountData, CreateAccountErrors, CreateAccountGroupData, CreateAccountGroupErrors, CreateAccountGroupResponses, CreateAccountResponses, CreateData, CreateErrors, CreateResponses, CreateTokenData, CreateTokenErrors, CreateTokenResponses, DebugReportData, DebugReportErrors, DebugReportResponses, DeleteAccountData, DeleteAccountErrors, DeleteAccountGroupData, DeleteAccountGroupErrors, DeleteAccountGroupResponses, DeleteAccountResponses, DeleteData, DeleteErrors, DeleteListFileData, DeleteListFileErrors, DeleteListFileResponses, DeleteResponses, DifferenceData, DifferenceErrors, DifferenceResponses, ExportData, ExportEntriesData, ExportEntriesErrors, ExportEntriesResponses, ExportErrors, ExportResponses, FindData, FindErrors, FindResponses, FlushData, FlushErrors, FlushResponses, FreezeData, FreezeErrors, FreezeResponses, HealthData, HealthErrors, HealthResponses, HourlyData, HourlyErrors, HourlyResponses, ImportData, ImportEntriesData, ImportEntriesErrors, ImportEntriesResponses, ImportErrors, ImportResponses, LatencyData, LatencyErrors, LatencyResponses, ListData, ListErrors, ListResponses, ListTokensData, ListTokensErrors, ListTokensResponses, LogInData, LogInErrors, LogInResponses, LogOutData, LogOutErrors, LogOutResponses, LogsData, LogsErrors, LogsResponses, MakeTransferIdentityData, MakeTransferIdentityErrors, MakeTransferIdentityResponses, MergeData, MergeErrors, MergeResponses, OneData, OneErrors, OneResponses, OpenapiData, OpenapiErrors, OpenapiResponses, PatchAccountData, PatchAccountErrors, PatchAccountGroupData, PatchAccountGroupErrors, PatchAccountGroupResponses, PatchAccountResponses, PatchBlockingData, PatchBlockingErrors, PatchBlockingResponses, PatchClientsData, PatchClientsErrors, PatchClientsResponses, PatchData, PatchErrors, PatchNodeData, PatchNodeErrors, PatchNodeResponses, PatchResponses, PatchServerData, PatchServerErrors, PatchServerResponses, QueriesData, QueriesErrors, QueriesResponses, ReadAccountGroupsData, ReadAccountGroupsErrors, ReadAccountGroupsResponses, ReadAccountRightsData, ReadAccountRightsErrors, ReadAccountRightsResponses, ReadAccountsData, ReadAccountsErrors, ReadAccountsResponses, ReadBlockingData, ReadBlockingErrors, ReadBlockingResponses, ReadCatalogData, ReadCatalogErrors, ReadCatalogResponses, ReadData, ReadErrors, ReadForwarderCatalogData, ReadForwarderCatalogErrors, ReadForwarderCatalogResponses, ReadListFileData, ReadListFileErrors, ReadListFileResponses, ReadNodeData, ReadNodeErrors, ReadNodeResponses, ReadNodeSecretsData, ReadNodeSecretsErrors, ReadNodeSecretsResponses, ReadResponses, ReadServerData, ReadServerErrors, ReadServerResponses, ReadSessionData, ReadSessionErrors, ReadSessionResponses, ReadTransferIdentityData, ReadTransferIdentityErrors, ReadTransferIdentityResponses, ReadTsigKeysData, ReadTsigKeysErrors, ReadTsigKeysResponses, RecordsData, RecordsErrors, RecordsResponses, RedactData, RedactErrors, RedactResponses, RefreshAllData, RefreshAllErrors, RefreshAllResponses, RefreshBlocklistSourceData, RefreshBlocklistSourceErrors, RefreshBlocklistSourceResponses, RefreshData, RefreshErrors, RefreshResponses, ReleaseData, ReleaseErrors, ReleaseResponses, RemoveGroupMemberData, RemoveGroupMemberErrors, RemoveGroupMemberResponses, RemoveTsigKeyData, RemoveTsigKeyErrors, RemoveTsigKeyResponses, ReplaceBlockingData, ReplaceBlockingErrors, ReplaceBlockingResponses, ReplaceClientsData, ReplaceClientsErrors, ReplaceClientsResponses, ReplaceNodeData, ReplaceNodeErrors, ReplaceNodeResponses, ReplaceServerData, ReplaceServerErrors, ReplaceServerResponses, ResumeData, ResumeErrors, ResumeResponses, RevisionsData, RevisionsErrors, RevisionsResponses, RevokeTokenData, RevokeTokenErrors, RevokeTokenResponses, RollbackData, RollbackErrors, RollbackResponses, SearchData, SearchErrors, SearchResponses, SetAccountRightsData, SetAccountRightsErrors, SetAccountRightsResponses, SetBlockingStateData, SetBlockingStateErrors, SetBlockingStateResponses, SetGroupRightsData, SetGroupRightsErrors, SetGroupRightsResponses, SetPasswordData, SetPasswordErrors, SetPasswordResponses, SetupData, SetupErrors, SetupResponses, SetupStateData, SetupStateErrors, SetupStateResponses, ThawData, ThawErrors, ThawResponses, TopBlockedData, TopBlockedErrors, TopBlockedResponses, TopData, TopErrors, TopResponses, UploadData, UploadErrors, UploadResponses, UpstreamsData, UpstreamsErrors, UpstreamsResponses, WriteNodeSecretData, WriteNodeSecretErrors, WriteNodeSecretResponses } from './types.gen.ts';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -17,6 +17,124 @@ export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends 
      */
     meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta;
 };
+
+/**
+ * The groups of accounts, with their members and their rights.
+ *
+ * Role: `admin`.
+ */
+export const readAccountGroups = <ThrowOnError extends boolean = false>(options?: Options<ReadAccountGroupsData, ThrowOnError>): RequestResult<ReadAccountGroupsResponses, ReadAccountGroupsErrors, ThrowOnError> => (options?.client ?? client).get<ReadAccountGroupsResponses, ReadAccountGroupsErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/account-groups',
+    ...options
+});
+
+/**
+ * Make a group of accounts, with no member and no right.
+ *
+ * Role: `admin`.
+ */
+export const createAccountGroup = <ThrowOnError extends boolean = false>(options: Options<CreateAccountGroupData, ThrowOnError>): RequestResult<CreateAccountGroupResponses, CreateAccountGroupErrors, ThrowOnError> => (options.client ?? client).post<CreateAccountGroupResponses, CreateAccountGroupErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/account-groups',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Delete a group of accounts, with its rights. The accounts in it stay, without what it gave them.
+ *
+ * Role: `admin`.
+ */
+export const deleteAccountGroup = <ThrowOnError extends boolean = false>(options: Options<DeleteAccountGroupData, ThrowOnError>): RequestResult<DeleteAccountGroupResponses, DeleteAccountGroupErrors, ThrowOnError> => (options.client ?? client).delete<DeleteAccountGroupResponses, DeleteAccountGroupErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/account-groups/{group}',
+    ...options
+});
+
+/**
+ * Give a group of accounts another name or another role.
+ *
+ * Role: `admin`.
+ */
+export const patchAccountGroup = <ThrowOnError extends boolean = false>(options: Options<PatchAccountGroupData, ThrowOnError>): RequestResult<PatchAccountGroupResponses, PatchAccountGroupErrors, ThrowOnError> => (options.client ?? client).patch<PatchAccountGroupResponses, PatchAccountGroupErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/account-groups/{group}',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * Take an account out of a group.
+ *
+ * Role: `admin`.
+ */
+export const removeGroupMember = <ThrowOnError extends boolean = false>(options: Options<RemoveGroupMemberData, ThrowOnError>): RequestResult<RemoveGroupMemberResponses, RemoveGroupMemberErrors, ThrowOnError> => (options.client ?? client).delete<RemoveGroupMemberResponses, RemoveGroupMemberErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/account-groups/{group}/members/{account}',
+    ...options
+});
+
+/**
+ * Put an account into a group. The same request again changes nothing and gets the same answer.
+ *
+ * Role: `admin`.
+ */
+export const addGroupMember = <ThrowOnError extends boolean = false>(options: Options<AddGroupMemberData, ThrowOnError>): RequestResult<AddGroupMemberResponses, AddGroupMemberErrors, ThrowOnError> => (options.client ?? client).put<AddGroupMemberResponses, AddGroupMemberErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/account-groups/{group}/members/{account}',
+    ...options
+});
+
+/**
+ * Set all rights of a group. The body is the whole set, so two people who save at once cannot mix two
+ * halves.
+ *
+ * Role: `admin`.
+ */
+export const setGroupRights = <ThrowOnError extends boolean = false>(options: Options<SetGroupRightsData, ThrowOnError>): RequestResult<SetGroupRightsResponses, SetGroupRightsErrors, ThrowOnError> => (options.client ?? client).put<SetGroupRightsResponses, SetGroupRightsErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/account-groups/{group}/rights',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
 
 /**
  * Who has an account, and what each of them is allowed to do.
@@ -122,6 +240,40 @@ export const setPassword = <ThrowOnError extends boolean = false>(options: Optio
             type: 'apiKey'
         }],
     url: '/api/accounts/{account}/password',
+    ...options,
+    headers: {
+        'Content-Type': 'application/json',
+        ...options.headers
+    }
+});
+
+/**
+ * What an account can do, and which role, right and group gives it.
+ *
+ * Role: any role for the own account, and `admin` for each other one.
+ */
+export const readAccountRights = <ThrowOnError extends boolean = false>(options: Options<ReadAccountRightsData, ThrowOnError>): RequestResult<ReadAccountRightsResponses, ReadAccountRightsErrors, ThrowOnError> => (options.client ?? client).get<ReadAccountRightsResponses, ReadAccountRightsErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/accounts/{account}/rights',
+    ...options
+});
+
+/**
+ * Set all own rights of an account. What its role and its groups give stays.
+ *
+ * Role: `admin`.
+ */
+export const setAccountRights = <ThrowOnError extends boolean = false>(options: Options<SetAccountRightsData, ThrowOnError>): RequestResult<SetAccountRightsResponses, SetAccountRightsErrors, ThrowOnError> => (options.client ?? client).put<SetAccountRightsResponses, SetAccountRightsErrors, ThrowOnError>({
+    security: [{ scheme: 'bearer', type: 'http' }, {
+            in: 'cookie',
+            name: '__Host-tadoru_session',
+            type: 'apiKey'
+        }],
+    url: '/api/accounts/{account}/rights',
     ...options,
     headers: {
         'Content-Type': 'application/json',

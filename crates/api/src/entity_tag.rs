@@ -179,6 +179,54 @@ fn said_of(listed: &Listed) -> String {
     }
 }
 
+/// What the `If-Match` of a change asks for, where the tag is of a thing with no revision.
+pub(crate) struct Wanted(IfMatch);
+
+impl Wanted {
+    /// Whether the change goes on where `tag`, a strong tag with its quotes, is the one of now. The
+    /// comparison is strong, so a weak tag and a list of no tag match nothing.
+    pub(crate) fn takes(&self, tag: &str) -> bool {
+        match &self.0 {
+            IfMatch::Any => true,
+            IfMatch::Tags(listed) => listed.iter().any(|listed| match listed {
+                Listed::Strong(opaque) => {
+                    tag.as_bytes()
+                        .strip_prefix(b"\"")
+                        .and_then(|rest| rest.strip_suffix(b"\""))
+                        == Some(opaque.as_slice())
+                }
+                Listed::Weak(_) => false,
+            }),
+        }
+    }
+}
+
+/// The `If-Match` of `headers` for a tag that names no revision. A field that is not a list of entity
+/// tags is a 400, as for each other route.
+pub(crate) fn wanted(headers: &HeaderMap) -> Result<Wanted, Problem> {
+    asked_of(headers).map(Wanted)
+}
+
+/// The `If-Match` of `headers`, or the 400 of a field that does not parse.
+fn asked_of(headers: &HeaderMap) -> Result<IfMatch, Problem> {
+    let lines: Vec<&[u8]> = headers
+        .get_all(header::IF_MATCH)
+        .iter()
+        .map(axum::http::HeaderValue::as_bytes)
+        .collect();
+    read(&lines).ok_or_else(|| {
+        let sent: Vec<String> = lines
+            .iter()
+            .map(|line| String::from_utf8_lossy(line).into_owned())
+            .collect();
+        Problem::bad_request(format!(
+            "If-Match has to be `*` or a list of entity tags, such as the ETag of a read. {:?} \
+             is neither",
+            sent.join(", ")
+        ))
+    })
+}
+
 /// What the `If-Match` of `headers` asks for: `None` for whatever is current, or the tags that name
 /// a revision and its record, with the words of what was sent. The bytes of every field line are
 /// read, so a tab and obs-text are read as RFC 9110 allows them. A field that is not a list of
@@ -186,22 +234,7 @@ fn said_of(listed: &Listed) -> String {
 /// nothing. A list of no tag matches nothing too. So every route answers it as a stale tag. The
 /// route of the records of a zone does the same.
 pub(crate) fn against(headers: &HeaderMap) -> Result<Option<Against>, Problem> {
-    let lines: Vec<&[u8]> = headers
-        .get_all(header::IF_MATCH)
-        .iter()
-        .map(axum::http::HeaderValue::as_bytes)
-        .collect();
-    let Some(asked) = read(&lines) else {
-        let sent: Vec<String> = lines
-            .iter()
-            .map(|line| String::from_utf8_lossy(line).into_owned())
-            .collect();
-        return Err(Problem::bad_request(format!(
-            "If-Match has to be `*` or a list of entity tags, such as the ETag of a read. {:?} \
-             is neither",
-            sent.join(", ")
-        )));
-    };
+    let asked = asked_of(headers)?;
     let IfMatch::Tags(listed) = asked else {
         return Ok(None);
     };

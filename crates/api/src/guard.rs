@@ -324,6 +324,10 @@ const LISTS_BODY: usize = settings::MAX_FILE_BYTES as usize;
 /// The most body of a small change, such as a login or a refresh.
 pub(crate) const SMALL_BODY: usize = 16 * 1024;
 
+/// The bound of a set of rights: 1,000 zones, each a name of up to 900 bytes with its escapes doubled by
+/// JSON, and the words around them.
+pub(crate) const RIGHTS_BODY: usize = 2 * 1024 * 1024;
+
 /// The most body of the import of a zone: one master file.
 const IMPORT_BODY: usize = crate::IMPORT_BODY;
 
@@ -486,6 +490,8 @@ pub const ROUTES: &[Route] = &[
     read("/api/tokens", Needs::Own, false),
     read("/api/accounts", Needs::Admin, false),
     read("/api/accounts/history", Needs::Admin, false),
+    read("/api/accounts/{account}/rights", Needs::Own, false),
+    read("/api/account-groups", Needs::Admin, false),
     // The changes.
     change(
         Method::PATCH,
@@ -833,6 +839,55 @@ pub const ROUTES: &[Route] = &[
         Needs::Admin,
         false,
         SMALL_BODY,
+    ),
+    change(
+        Method::POST,
+        "/api/account-groups",
+        Needs::Admin,
+        false,
+        SMALL_BODY,
+    ),
+    change(
+        Method::PATCH,
+        "/api/account-groups/{group}",
+        Needs::Admin,
+        false,
+        SMALL_BODY,
+    ),
+    change(
+        Method::DELETE,
+        "/api/account-groups/{group}",
+        Needs::Admin,
+        false,
+        SMALL_BODY,
+    ),
+    change(
+        Method::PUT,
+        "/api/account-groups/{group}/members/{account}",
+        Needs::Admin,
+        false,
+        SMALL_BODY,
+    ),
+    change(
+        Method::DELETE,
+        "/api/account-groups/{group}/members/{account}",
+        Needs::Admin,
+        false,
+        SMALL_BODY,
+    ),
+    change(
+        Method::PUT,
+        "/api/account-groups/{group}/rights",
+        Needs::Admin,
+        false,
+        RIGHTS_BODY,
+    ),
+    change(
+        Method::PUT,
+        "/api/accounts/{account}/rights",
+        Needs::Admin,
+        false,
+        RIGHTS_BODY,
     ),
     change(
         Method::PUT,
@@ -1762,3 +1817,8 @@ mod history_tests;
 #[path = "guard/refusal_tests.rs"]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod refusal_tests;
+
+#[cfg(test)]
+#[path = "guard/groups_tests.rs"]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod groups_tests;

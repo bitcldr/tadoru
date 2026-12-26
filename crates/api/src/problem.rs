@@ -673,10 +673,17 @@ fn place_of(error: &serde_path_to_error::Error<serde_json::Error>) -> Option<Str
         let _ = match segment {
             Segment::Seq { index } => write!(place, "[{index}]"),
             Segment::Map { key } if place.is_empty() => write!(place, "{key}"),
-            // `servers` alone holds objects whose keys the type knows. A key inside any other field
-            // is inside a value kept as JSON, so it is text of the sender. A fault of the data can
-            // lie there too: `serde_json` refuses a wrong value of its reserved key as one.
-            Segment::Map { key } if place.starts_with("servers[") => write!(place, ".{key}"),
+            // These alone hold objects whose keys the type knows: the servers of a stub, and the two
+            // lists of a set of rights. A key inside any other field is inside a value kept as JSON,
+            // so it is text of the sender. A fault of the data can lie there too: `serde_json` refuses
+            // a wrong value of its reserved key as one.
+            Segment::Map { key }
+                if ["servers[", "sections[", "zones["]
+                    .iter()
+                    .any(|list| place.starts_with(list)) =>
+            {
+                write!(place, ".{key}")
+            }
             // The word of a choice is a part of the value and not of its place.
             Segment::Map { .. } | Segment::Enum { .. } | Segment::Unknown => break,
         };

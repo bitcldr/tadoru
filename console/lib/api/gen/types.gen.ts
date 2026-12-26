@@ -21,20 +21,22 @@ export type Accepting = {
 /**
  * What one change of the account history did.
  */
-export type AccountChangeAction = 'create' | 'rename' | 'role' | 'display' | 'password' | 'delete' | 'token' | 'revoke-token' | 'unknown';
+export type AccountChangeAction = 'create' | 'rename' | 'role' | 'display' | 'password' | 'delete' | 'token' | 'revoke-token' | 'group-create' | 'group-rename' | 'group-role' | 'group-delete' | 'member-add' | 'member-remove' | 'right' | 'group-right' | 'unknown';
 
 /**
  * One account change, as a read answers it.
  */
 export type AccountChangeRow = {
     /**
-     * Which account it was done to, by identifier.
+     * Which account it was done to, by identifier, or which group for an action of a group.
      */
     account: string;
     /**
      * What was done: `create`, `rename`, `role`, `display`, `password`, `delete`,
-     * `token` or `revoke-token`. `unknown` for a change that this build cannot name, which a
-     * newer build wrote.
+     * `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:
+     * `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and
+     * `member-remove` for an account that came into a group or went. `unknown` for a change that this
+     * build cannot name, which a newer build wrote.
      */
     action: AccountChangeAction;
     /**
@@ -57,7 +59,7 @@ export type AccountChangeRow = {
      */
     detail?: string | null;
     /**
-     * The name that account had at the time.
+     * The name that the account or the group had at the time.
      */
     name: string;
     /**
@@ -65,6 +67,51 @@ export type AccountChangeRow = {
      * not move. The next page takes the smallest `seq` of a page as `before`.
      */
     seq: number;
+};
+
+/**
+ * A group of accounts. Each member has its role and its rights, beside what the member has already.
+ */
+export type AccountGroup = {
+    created_at: number;
+    /**
+     * The identifier of the group, which a rename does not move.
+     */
+    id: string;
+    /**
+     * By name.
+     */
+    members: Array<GroupMember>;
+    name: string;
+    rights: RightsList;
+    role: AccountRole;
+    /**
+     * The entity tag of `rights`. Send it back in `If-Match` with the `PUT` of the rights.
+     */
+    tag: string;
+    updated_at: number;
+};
+
+/**
+ * What an account can do, and where each right comes from.
+ */
+export type AccountRights = {
+    /**
+     * The sum, which decides each request.
+     */
+    effective: EffectiveRights;
+    /**
+     * Each group that it is in, by name.
+     */
+    groups: Array<GivingGroup>;
+    /**
+     * The rights of the account itself, with their tag.
+     */
+    own: TaggedRights;
+    /**
+     * The role of the account itself.
+     */
+    role: AccountRole;
 };
 
 /**
@@ -1228,6 +1275,14 @@ export type ChangeAccount = {
      * A new role: `admin`, `operator`, `viewer` or `limited`.
      */
     role?: string | null;
+};
+
+/**
+ * The body of `PATCH /api/account-groups/{group}`. A field that is left out stays.
+ */
+export type ChangeAccountGroup = {
+    name?: string;
+    role?: AccountRole;
 };
 
 /**
@@ -2724,6 +2779,25 @@ export type EffectivePlace = {
 };
 
 /**
+ * Everything that an account can do: its role, its own rights and those of its groups, added up.
+ */
+export type EffectiveRights = {
+    /**
+     * Whether it is an admin, by its own role or by a group. An admin has each level of each section, and
+     * what an admin alone can do.
+     */
+    admin: boolean;
+    /**
+     * The highest level for each section with one.
+     */
+    sections: Array<SectionRight>;
+    /**
+     * Each zone with a right of its own. A right on the section `zones` holds for each zone beside them.
+     */
+    zones: Array<ZoneRight>;
+};
+
+/**
  * Why a store in memory started empty. The set is closed.
  * A client that meets a word that it does not know, from a later build, shows it as other.
  */
@@ -3199,6 +3273,16 @@ export type GateLimits = {
 export type GateWord = 'wrong' | 'unconfirmed';
 
 /**
+ * One group that gives an account rights.
+ */
+export type GivingGroup = {
+    id: string;
+    name: string;
+    rights: RightsList;
+    role: AccountRole;
+};
+
+/**
  * What a change gives that an admin alone gives, for one source.
  *
  * The set is closed: a client that meets another word reads it as a grant it does not know.
@@ -3217,6 +3301,14 @@ export type GrantedSource = {
      * The id of the source, as `blocking.toml` names it.
      */
     id: string;
+};
+
+/**
+ * An account in a group.
+ */
+export type GroupMember = {
+    id: string;
+    name: string;
 };
 
 /**
@@ -3645,6 +3737,11 @@ export type Identity = {
      * names.
      */
     id: string;
+    /**
+     * Everything that the account can do, so a page hides what it cannot. The server judges each request
+     * by itself. Absent where no session started.
+     */
+    rights?: EffectiveRights;
     /**
      * `admin`, `operator`, `viewer` or `limited`.
      */
@@ -4711,6 +4808,21 @@ export type NewAccount = {
      * `admin`, `operator`, `viewer` or `limited`. Required: there is no safe one to assume.
      */
     role: string;
+};
+
+/**
+ * The body of `POST /api/account-groups`.
+ */
+export type NewAccountGroup = {
+    /**
+     * By the rule of the names of accounts: lower case letters, digits, and `-` `_` `.`, at most 64
+     * characters.
+     */
+    name: string;
+    /**
+     * The role that each member has beside its own. `limited` gives nothing by itself.
+     */
+    role: AccountRole;
 };
 
 /**
@@ -7181,6 +7293,30 @@ export type RevisionWarning = {
 };
 
 /**
+ * How far a right goes. Each one holds the ones before it.
+ */
+export type RightLevel = 'view' | 'modify' | 'delete';
+
+/**
+ * The part of the server that a right is about.
+ */
+export type RightSection = 'zones' | 'blocking' | 'clients' | 'resolver' | 'node' | 'cache' | 'queries' | 'logs' | 'dns_client' | 'history';
+
+/**
+ * A set of rights: at most one level for each section and for each zone.
+ */
+export type RightsList = {
+    /**
+     * Always there, so an empty body takes no right away.
+     */
+    sections: Array<SectionRight>;
+    /**
+     * Always there, for the same reason. At most 1,000.
+     */
+    zones: Array<ZoneRight>;
+};
+
+/**
  * What the blocking test does with the name for this client.
  *
  * The search tests the rules alone. It does not resolve the name, so a block that a CNAME target
@@ -7463,6 +7599,18 @@ export type SecretValue = {
      * The secret, as a string: 1 to 1024 bytes of UTF-8, with no NUL and no line break.
      */
     value: string;
+};
+
+/**
+ * A right on one section.
+ */
+export type SectionRight = {
+    /**
+     * Every section takes `view` and `modify`, but for these: `zones` takes `delete` too, `queries` takes
+     * `view` and `delete`, `logs` takes `view` alone, and `dns_client` takes `modify` alone.
+     */
+    level: RightLevel;
+    section: RightSection;
 };
 
 /**
@@ -9045,6 +9193,17 @@ export type StubTimersRow = {
 };
 
 /**
+ * A set of rights with its tag.
+ */
+export type TaggedRights = {
+    rights: RightsList;
+    /**
+     * The entity tag of `rights`, for the `If-Match` of the next `PUT`.
+     */
+    tag: string;
+};
+
+/**
  * One answer stored for one client network.
  */
 export type TailoredEntry = {
@@ -10343,6 +10502,18 @@ export type ZoneHealthState = 'off' | 'stopped' | 'at_files' | 'unsettled' | 'un
 export type ZoneKind = 'primary' | 'stub' | 'catalog' | 'secondary' | 'local_root' | 'secondary_catalog';
 
 /**
+ * A right on one zone, and on no zone below it.
+ */
+export type ZoneRight = {
+    level: RightLevel;
+    /**
+     * The name of the zone, in lower case and with its final dot. A request can leave the dot out. The
+     * zone does not have to exist: the right stays where the zone goes and comes again.
+     */
+    zone: string;
+};
+
+/**
  * One zone of an operator, as the server runs it.
  */
 export type ZoneRow = {
@@ -10891,6 +11062,502 @@ export type Pkcs12ChangeWritable = {
     password: string;
 };
 
+export type ReadAccountGroupsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/account-groups';
+};
+
+export type ReadAccountGroupsErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    403: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading the store failed, or one group does not read in this build. Such a group can still be deleted by its identifier, which the answer names
+     */
+    500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`)
+     */
+    503: Problem;
+};
+
+export type ReadAccountGroupsError = ReadAccountGroupsErrors[keyof ReadAccountGroupsErrors];
+
+export type ReadAccountGroupsResponses = {
+    /**
+     * The groups, by name
+     */
+    200: Array<AccountGroup>;
+};
+
+export type ReadAccountGroupsResponse = ReadAccountGroupsResponses[keyof ReadAccountGroupsResponses];
+
+export type CreateAccountGroupData = {
+    body: NewAccountGroup;
+    headers?: {
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path?: never;
+    query?: never;
+    url: '/api/account-groups';
+};
+
+export type CreateAccountGroupErrors = {
+    /**
+     * The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * Another group has the name (`name-taken`), or there are 256 groups already (`too-many-groups`)
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The content type is not `application/json` (`wrong-content-type`)
+     */
+    415: Problem;
+    /**
+     * A name or a role that the server cannot use (`invalid-group`), or a body that does not read
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading or writing the store failed
+     */
+    500: Problem;
+    /**
+     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type CreateAccountGroupError = CreateAccountGroupErrors[keyof CreateAccountGroupErrors];
+
+export type CreateAccountGroupResponses = {
+    /**
+     * The group now exists
+     */
+    201: AccountGroup;
+};
+
+export type CreateAccountGroupResponse = CreateAccountGroupResponses[keyof CreateAccountGroupResponses];
+
+export type DeleteAccountGroupData = {
+    body?: never;
+    headers?: {
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The identifier of the group
+         */
+        group: string;
+    };
+    query?: never;
+    url: '/api/account-groups/{group}';
+};
+
+export type DeleteAccountGroupErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * No group with that identifier
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading or writing the store failed
+     */
+    500: Problem;
+    /**
+     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type DeleteAccountGroupError = DeleteAccountGroupErrors[keyof DeleteAccountGroupErrors];
+
+export type DeleteAccountGroupResponses = {
+    /**
+     * The group is gone
+     */
+    204: void;
+};
+
+export type DeleteAccountGroupResponse = DeleteAccountGroupResponses[keyof DeleteAccountGroupResponses];
+
+export type PatchAccountGroupData = {
+    body: ChangeAccountGroup;
+    headers?: {
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The identifier of the group, which a rename does not move
+         */
+        group: string;
+    };
+    query?: never;
+    url: '/api/account-groups/{group}';
+};
+
+export type PatchAccountGroupErrors = {
+    /**
+     * The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * No group with that identifier
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * Another group has the name (`name-taken`)
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The content type is not `application/json` (`wrong-content-type`)
+     */
+    415: Problem;
+    /**
+     * A name or a role that the server cannot use (`invalid-group`), or a body that does not read
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading or writing the store failed, or the group does not read in this build
+     */
+    500: Problem;
+    /**
+     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type PatchAccountGroupError = PatchAccountGroupErrors[keyof PatchAccountGroupErrors];
+
+export type PatchAccountGroupResponses = {
+    /**
+     * The group as it is now
+     */
+    200: AccountGroup;
+};
+
+export type PatchAccountGroupResponse = PatchAccountGroupResponses[keyof PatchAccountGroupResponses];
+
+export type RemoveGroupMemberData = {
+    body?: never;
+    headers?: {
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The identifier of the group
+         */
+        group: string;
+        /**
+         * The identifier of the account
+         */
+        account: string;
+    };
+    query?: never;
+    url: '/api/account-groups/{group}/members/{account}';
+};
+
+export type RemoveGroupMemberErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * The account is not in the group
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading or writing the store failed
+     */
+    500: Problem;
+    /**
+     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type RemoveGroupMemberError = RemoveGroupMemberErrors[keyof RemoveGroupMemberErrors];
+
+export type RemoveGroupMemberResponses = {
+    /**
+     * The account is not in the group any more
+     */
+    204: void;
+};
+
+export type RemoveGroupMemberResponse = RemoveGroupMemberResponses[keyof RemoveGroupMemberResponses];
+
+export type AddGroupMemberData = {
+    body?: never;
+    headers?: {
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The identifier of the group
+         */
+        group: string;
+        /**
+         * The identifier of the account
+         */
+        account: string;
+    };
+    query?: never;
+    url: '/api/account-groups/{group}/members/{account}';
+};
+
+export type AddGroupMemberErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * No group or no account with that identifier
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The account is in 64 groups already (`too-many-groups`), or the role or the rights of the group do not read in this build (`group-unread`), so a member of it could do nothing
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 16 KiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading or writing the store failed
+     */
+    500: Problem;
+    /**
+     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type AddGroupMemberError = AddGroupMemberErrors[keyof AddGroupMemberErrors];
+
+export type AddGroupMemberResponses = {
+    /**
+     * The account is in the group
+     */
+    204: void;
+};
+
+export type AddGroupMemberResponse = AddGroupMemberResponses[keyof AddGroupMemberResponses];
+
+export type SetGroupRightsData = {
+    body: RightsList;
+    headers?: {
+        /**
+         * The `tag` of the rights that this change was written against. Where they changed since, the answer is 409. Leave it out, or send `*`, to replace whatever this request finds. A change at the same moment is a 409 then too
+         */
+        'if-match'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The identifier of the group
+         */
+        group: string;
+    };
+    query?: never;
+    url: '/api/account-groups/{group}/rights';
+};
+
+export type SetGroupRightsErrors = {
+    /**
+     * The body is not JSON, or not an object, or `If-Match` is no list of entity tags. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * No group with that identifier
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The rights changed since the read of the tag, or while this request ran, also with no tag (`stale-rights`), or the server would hold more than 10,000 rights on zones (`too-many-rights`)
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 2 MiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The content type is not `application/json` (`wrong-content-type`)
+     */
+    415: Problem;
+    /**
+     * A level that the section does not have, a section or a zone twice, a name that is no name of a zone, or more than 1,000 zones (`invalid-rights`, with the place in `setting`), or a body that does not read
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading or writing the store failed, or the rights that are there do not read in this build
+     */
+    500: Problem;
+    /**
+     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type SetGroupRightsError = SetGroupRightsErrors[keyof SetGroupRightsErrors];
+
+export type SetGroupRightsResponses = {
+    /**
+     * The rights as they are now, with their new tag
+     */
+    200: TaggedRights;
+};
+
+export type SetGroupRightsResponse = SetGroupRightsResponses[keyof SetGroupRightsResponses];
+
 export type ReadAccountsData = {
     body?: never;
     path?: never;
@@ -11281,6 +11948,144 @@ export type SetPasswordResponses = {
 };
 
 export type SetPasswordResponse = SetPasswordResponses[keyof SetPasswordResponses];
+
+export type ReadAccountRightsData = {
+    body?: never;
+    path: {
+        /**
+         * The identifier of the account
+         */
+        account: string;
+    };
+    query?: never;
+    url: '/api/accounts/{account}/rights';
+};
+
+export type ReadAccountRightsErrors = {
+    /**
+     * On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * Another account than the own one, for a caller who is no admin, whether that account is there or not
+     */
+    403: Problem;
+    /**
+     * No account with that identifier, for an admin
+     */
+    404: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading the store failed, or a role or a right of the account or of one of its groups does not read in this build
+     */
+    500: Problem;
+    /**
+     * A read of the accounts did not end within 3 seconds (`accounts-busy`)
+     */
+    503: Problem;
+};
+
+export type ReadAccountRightsError = ReadAccountRightsErrors[keyof ReadAccountRightsErrors];
+
+export type ReadAccountRightsResponses = {
+    /**
+     * The sum that decides each request, and each giver
+     */
+    200: AccountRights;
+};
+
+export type ReadAccountRightsResponse = ReadAccountRightsResponses[keyof ReadAccountRightsResponses];
+
+export type SetAccountRightsData = {
+    body: RightsList;
+    headers?: {
+        /**
+         * The `tag` of the own rights that this change was written against. Where they changed since, the answer is 409. Leave it out, or send `*`, to replace whatever this request finds. A change at the same moment is a 409 then too
+         */
+        'if-match'?: string | null;
+        /**
+         * The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token
+         */
+        'x-csrf-token'?: string | null;
+    };
+    path: {
+        /**
+         * The identifier of the account
+         */
+        account: string;
+    };
+    query?: never;
+    url: '/api/accounts/{account}/rights';
+};
+
+export type SetAccountRightsErrors = {
+    /**
+     * The body is not JSON, or not an object, or `If-Match` is no list of entity tags. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer.
+     */
+    400: Problem;
+    /**
+     * No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    401: Problem;
+    /**
+     * An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     */
+    403: Problem;
+    /**
+     * No account with that identifier
+     */
+    404: Problem;
+    /**
+     * The body was not whole 10 seconds after the head (`body-too-slow`).
+     */
+    408: Problem;
+    /**
+     * The rights changed since the read of the tag, or while this request ran, also with no tag (`stale-rights`), or the server would hold more than 10,000 rights on zones (`too-many-rights`)
+     */
+    409: Problem;
+    /**
+     * The body passes the limit of this route, 2 MiB (`body-too-large`).
+     */
+    413: Problem;
+    /**
+     * The content type is not `application/json` (`wrong-content-type`)
+     */
+    415: Problem;
+    /**
+     * A level that the section does not have, a section or a zone twice, a name that is no name of a zone, or more than 1,000 zones (`invalid-rights`, with the place in `setting`), or a body that does not read
+     */
+    422: Problem;
+    /**
+     * Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body.
+     */
+    429: Problem;
+    /**
+     * Reading or writing the store failed, or the rights that are there do not read in this build
+     */
+    500: Problem;
+    /**
+     * The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`).
+     */
+    503: Problem;
+};
+
+export type SetAccountRightsError = SetAccountRightsErrors[keyof SetAccountRightsErrors];
+
+export type SetAccountRightsResponses = {
+    /**
+     * The own rights as they are now, with their new tag
+     */
+    200: TaggedRights;
+};
+
+export type SetAccountRightsResponse = SetAccountRightsResponses[keyof SetAccountRightsResponses];
 
 export type ReadBlockingData = {
     body?: never;

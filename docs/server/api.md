@@ -459,6 +459,52 @@ curl -s --unix-socket $S -H "cookie: $JAR" \
   "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
   "expires_at": 1789166216,
   "id": "b470dfe3a6d01b92",
+  "rights": {
+    "admin": true,
+    "sections": [
+      {
+        "level": "delete",
+        "section": "zones"
+      },
+      {
+        "level": "modify",
+        "section": "blocking"
+      },
+      {
+        "level": "modify",
+        "section": "clients"
+      },
+      {
+        "level": "modify",
+        "section": "resolver"
+      },
+      {
+        "level": "modify",
+        "section": "node"
+      },
+      {
+        "level": "modify",
+        "section": "cache"
+      },
+      {
+        "level": "delete",
+        "section": "queries"
+      },
+      {
+        "level": "view",
+        "section": "logs"
+      },
+      {
+        "level": "modify",
+        "section": "dns_client"
+      },
+      {
+        "level": "modify",
+        "section": "history"
+      }
+    ],
+    "zones": []
+  },
   "role": "admin",
   "user": "alice"
 }
@@ -499,6 +545,52 @@ curl -s -X POST --unix-socket $S \
   "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309",
   "expires_at": 1789166216,
   "id": "b470dfe3a6d01b92",
+  "rights": {
+    "admin": true,
+    "sections": [
+      {
+        "level": "delete",
+        "section": "zones"
+      },
+      {
+        "level": "modify",
+        "section": "blocking"
+      },
+      {
+        "level": "modify",
+        "section": "clients"
+      },
+      {
+        "level": "modify",
+        "section": "resolver"
+      },
+      {
+        "level": "modify",
+        "section": "node"
+      },
+      {
+        "level": "modify",
+        "section": "cache"
+      },
+      {
+        "level": "delete",
+        "section": "queries"
+      },
+      {
+        "level": "view",
+        "section": "logs"
+      },
+      {
+        "level": "modify",
+        "section": "dns_client"
+      },
+      {
+        "level": "modify",
+        "section": "history"
+      }
+    ],
+    "zones": []
+  },
   "role": "admin",
   "user": "alice"
 }
@@ -3487,6 +3579,260 @@ curl -s -X POST --unix-socket $S -H "$A" \
 
 ## Accounts
 
+### GET /api/account-groups
+
+The groups of accounts, with their members and their rights.
+
+Role: `admin`.
+
+This takes no parameters and no body.
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | array of [`AccountGroup`](#schema-accountgroup) as `application/json` | The groups, by name |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the store failed, or one group does not read in this build. Such a group can still be deleted by its identifier, which the answer names |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`) |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/account-groups
+```
+
+```json
+[
+  {
+    "created_at": 1789137404,
+    "id": "7de6046c6554b95c",
+    "members": [
+      {
+        "id": "b470dfe3a6d01b92",
+        "name": "alice"
+      }
+    ],
+    "name": "dns-team",
+    "rights": {
+      "sections": [
+        {
+          "level": "modify",
+          "section": "blocking"
+        }
+      ],
+      "zones": [
+        {
+          "level": "modify",
+          "zone": "home.lan."
+        }
+      ]
+    },
+    "role": "limited",
+    "tag": "\"3f0c9a7b5d2e4f618091a2b3c4d5e6f7\"",
+    "updated_at": 1789137404
+  }
+]
+```
+
+### POST /api/account-groups
+
+Make a group of accounts, with no member and no right.
+
+Role: `admin`.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `name` | string | yes | By the rule of the names of accounts: lower case letters, digits, and `-` `_` `.`, at most 64 characters. |
+| body | `role` | [`AccountRole`](#schema-accountrole) | yes | The role that each member has beside its own. `limited` gives nothing by itself. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 201 | [`AccountGroup`](#schema-accountgroup) as `application/json` | The group now exists |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | Another group has the name (`name-taken`), or there are 256 groups already (`too-many-groups`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` (`wrong-content-type`) |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name or a role that the server cannot use (`invalid-group`), or a body that does not read |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X POST --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"name":"dns-team","role":"limited"}' \
+  http://localhost/api/account-groups
+```
+
+### DELETE /api/account-groups/{group}
+
+Delete a group of accounts, with its rights. The accounts in it stay, without what it gave them.
+
+Role: `admin`.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `group` | string | yes | The identifier of the group |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 204 | none | The group is gone |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | No group with that identifier |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X DELETE --unix-socket $S -H "$A" \
+  http://localhost/api/account-groups/7de6046c6554b95c
+```
+
+### PATCH /api/account-groups/{group}
+
+Give a group of accounts another name or another role.
+
+Role: `admin`.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `group` | string | yes | The identifier of the group, which a rename does not move |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `name` | string | no |  |
+| body | `role` | [`AccountRole`](#schema-accountrole) | no |  |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`AccountGroup`](#schema-accountgroup) as `application/json` | The group as it is now |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON, or not an object. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | No group with that identifier |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | Another group has the name (`name-taken`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` (`wrong-content-type`) |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A name or a role that the server cannot use (`invalid-group`), or a body that does not read |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed, or the group does not read in this build |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X PATCH --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"role":"viewer"}' \
+  http://localhost/api/account-groups/7de6046c6554b95c
+```
+
+### DELETE /api/account-groups/{group}/members/{account}
+
+Take an account out of a group.
+
+Role: `admin`.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `group` | string | yes | The identifier of the group |
+| path | `account` | string | yes | The identifier of the account |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 204 | none | The account is not in the group any more |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | The account is not in the group |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X DELETE --unix-socket $S -H "$A" \
+  http://localhost/api/account-groups/7de6046c6554b95c/members/b470dfe3a6d01b92
+```
+
+### PUT /api/account-groups/{group}/members/{account}
+
+Put an account into a group. The same request again changes nothing and gets the same answer.
+
+Role: `admin`.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `group` | string | yes | The identifier of the group |
+| path | `account` | string | yes | The identifier of the account |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 204 | none | The account is in the group |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | No group or no account with that identifier |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The account is in 64 groups already (`too-many-groups`), or the role or the rights of the group do not read in this build (`group-unread`), so a member of it could do nothing |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X PUT --unix-socket $S -H "$A" \
+  http://localhost/api/account-groups/7de6046c6554b95c/members/b470dfe3a6d01b92
+```
+
+### PUT /api/account-groups/{group}/rights
+
+Set all rights of a group. The body is the whole set, so two people who save at once cannot mix two
+halves.
+
+Role: `admin`.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `group` | string | yes | The identifier of the group |
+| header | `if-match` | string | no | The `tag` of the rights that this change was written against. Where they changed since, the answer is 409. Leave it out, or send `*`, to replace whatever this request finds. A change at the same moment is a 409 then too |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `sections` | array of [`SectionRight`](#schema-sectionright) | yes | Always there, so an empty body takes no right away. |
+| body | `zones` | array of [`ZoneRight`](#schema-zoneright) | yes | Always there, for the same reason. At most 1,000. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`TaggedRights`](#schema-taggedrights) as `application/json` | The rights as they are now, with their new tag |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON, or not an object, or `If-Match` is no list of entity tags. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | No group with that identifier |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The rights changed since the read of the tag, or while this request ran, also with no tag (`stale-rights`), or the server would hold more than 10,000 rights on zones (`too-many-rights`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 2 MiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` (`wrong-content-type`) |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A level that the section does not have, a section or a zone twice, a name that is no name of a zone, or more than 1,000 zones (`invalid-rights`, with the place in `setting`), or a body that does not read |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed, or the rights that are there do not read in this build |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X PUT --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"sections":[{"level":"modify","section":"blocking"}],"zones":[{"level":"modify","zone":"home.lan"}]}' \
+  http://localhost/api/account-groups/7de6046c6554b95c/rights
+```
+
 ### GET /api/accounts
 
 Who has an account, and what each of them is allowed to do.
@@ -3754,6 +4100,118 @@ curl -s -X PUT --unix-socket $S -H "$A" \
 {
   "tokens_ended": 2
 }
+```
+
+### GET /api/accounts/{account}/rights
+
+What an account can do, and which role, right and group gives it.
+
+Role: any role for the own account, and `admin` for each other one.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `account` | string | yes | The identifier of the account |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`AccountRights`](#schema-accountrights) as `application/json` | The sum that decides each request, and each giver |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | Another account than the own one, for a caller who is no admin, whether that account is there or not |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | No account with that identifier, for an admin |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading the store failed, or a role or a right of the account or of one of its groups does not read in this build |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | A read of the accounts did not end within 3 seconds (`accounts-busy`) |
+
+```bash
+curl -s --unix-socket $S -H "$A" \
+  http://localhost/api/accounts/b470dfe3a6d01b92/rights
+```
+
+```json
+{
+  "effective": {
+    "admin": false,
+    "sections": [
+      {
+        "level": "modify",
+        "section": "blocking"
+      }
+    ],
+    "zones": [
+      {
+        "level": "modify",
+        "zone": "home.lan."
+      }
+    ]
+  },
+  "groups": [
+    {
+      "id": "7de6046c6554b95c",
+      "name": "dns-team",
+      "rights": {
+        "sections": [
+          {
+            "level": "modify",
+            "section": "blocking"
+          }
+        ],
+        "zones": []
+      },
+      "role": "limited"
+    }
+  ],
+  "own": {
+    "rights": {
+      "sections": [],
+      "zones": [
+        {
+          "level": "modify",
+          "zone": "home.lan."
+        }
+      ]
+    },
+    "tag": "\"3f0c9a7b5d2e4f618091a2b3c4d5e6f7\""
+  },
+  "role": "limited"
+}
+```
+
+### PUT /api/accounts/{account}/rights
+
+Set all own rights of an account. What its role and its groups give stays.
+
+Role: `admin`.
+
+| In | Name | Type | Required | Description |
+| --- | --- | --- | --- | --- |
+| path | `account` | string | yes | The identifier of the account |
+| header | `if-match` | string | no | The `tag` of the own rights that this change was written against. Where they changed since, the answer is 409. Leave it out, or send `*`, to replace whatever this request finds. A change at the same moment is a 409 then too |
+| header | `x-csrf-token` | string | no | The forgery token from the session, required for a cookie-authenticated change and ignored for a bearer token |
+| body | `sections` | array of [`SectionRight`](#schema-sectionright) | yes | Always there, so an empty body takes no right away. |
+| body | `zones` | array of [`ZoneRight`](#schema-zoneright) | yes | Always there, for the same reason. At most 1,000. |
+
+| Answer | Body | Means |
+| --- | --- | --- |
+| 200 | [`TaggedRights`](#schema-taggedrights) as `application/json` | The own rights as they are now, with their new tag |
+| 400 | [`Problem`](#schema-problem) as `application/problem+json` | The body is not JSON, or not an object, or `If-Match` is no list of entity tags. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 403 | [`Problem`](#schema-problem) as `application/problem+json` | An account that is not allowed to change who can do what, or a session cookie without its forgery token. An account that is not allowed to make this change, or a session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 404 | [`Problem`](#schema-problem) as `application/problem+json` | No account with that identifier |
+| 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
+| 409 | [`Problem`](#schema-problem) as `application/problem+json` | The rights changed since the read of the tag, or while this request ran, also with no tag (`stale-rights`), or the server would hold more than 10,000 rights on zones (`too-many-rights`) |
+| 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 2 MiB (`body-too-large`). |
+| 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not `application/json` (`wrong-content-type`) |
+| 422 | [`Problem`](#schema-problem) as `application/problem+json` | A level that the section does not have, a section or a zone twice, a name that is no name of a zone, or more than 1,000 zones (`invalid-rights`, with the place in `setting`), or a body that does not read |
+| 429 | [`Problem`](#schema-problem) as `application/problem+json` | Too many failed attempts with this credential. It is a fixed window per credential, and the answer says how long to wait: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
+| 500 | [`Problem`](#schema-problem) as `application/problem+json` | Reading or writing the store failed, or the rights that are there do not read in this build |
+| 503 | [`Problem`](#schema-problem) as `application/problem+json` | The bodies in flight filled their budget for 5 seconds (`busy`). Or: A read of the accounts did not end within 3 seconds (`accounts-busy`). |
+
+```bash
+curl -s -X PUT --unix-socket $S -H "$A" \
+  -H 'content-type: application/json' \
+  -d '{"sections":[],"zones":[{"level":"modify","zone":"home.lan"}]}' \
+  http://localhost/api/accounts/b470dfe3a6d01b92/rights
 ```
 
 ## Tokens
@@ -5176,7 +5634,7 @@ The body an operator accepted, named by its checksum.
 
 What one change of the account history did.
 
-One of `create`, `rename`, `role`, `display`, `password`, `delete`, `token`, `revoke-token`, `unknown`.
+One of `create`, `rename`, `role`, `display`, `password`, `delete`, `token`, `revoke-token`, `group-create`, `group-rename`, `group-role`, `group-delete`, `member-add`, `member-remove`, `right`, `group-right`, `unknown`.
 
 <a id="schema-accountchangerow"></a>
 
@@ -5186,14 +5644,44 @@ One account change, as a read answers it.
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `account` | string | yes | Which account it was done to, by identifier. |
-| `action` | [`AccountChangeAction`](#schema-accountchangeaction) | yes | What was done: `create`, `rename`, `role`, `display`, `password`, `delete`, `token` or `revoke-token`. `unknown` for a change that this build cannot name, which a newer build wrote. |
+| `account` | string | yes | Which account it was done to, by identifier, or which group for an action of a group. |
+| `action` | [`AccountChangeAction`](#schema-accountchangeaction) | yes | What was done: `create`, `rename`, `role`, `display`, `password`, `delete`, `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts: `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and `member-remove` for an account that came into a group or went. `unknown` for a change that this build cannot name, which a newer build wrote. |
 | `actor` | string | yes | Who did it, by identifier, or `setup` or `cli` for the ones nobody was logged in for. |
 | `actor_name` | string | yes | The name that actor had at the time, so a reader recognises who it was without looking up a row that can be gone. |
 | `at` | integer | yes | When it happened, in seconds since the Unix epoch. |
 | `detail` | string | no | What changed, in a few words: the new role, the new name, or a token's label. Never a secret. |
-| `name` | string | yes | The name that account had at the time. |
+| `name` | string | yes | The name that the account or the group had at the time. |
 | `seq` | integer | yes | The place of the change in the order of the writes: it grows with each change and does not move. The next page takes the smallest `seq` of a page as `before`. |
+
+<a id="schema-accountgroup"></a>
+
+### AccountGroup
+
+A group of accounts. Each member has its role and its rights, beside what the member has already.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `created_at` | integer | yes |  |
+| `id` | string | yes | The identifier of the group, which a rename does not move. |
+| `members` | array of [`GroupMember`](#schema-groupmember) | yes | By name. |
+| `name` | string | yes |  |
+| `rights` | [`RightsList`](#schema-rightslist) | yes |  |
+| `role` | [`AccountRole`](#schema-accountrole) | yes |  |
+| `tag` | string | yes | The entity tag of `rights`. Send it back in `If-Match` with the `PUT` of the rights. |
+| `updated_at` | integer | yes |  |
+
+<a id="schema-accountrights"></a>
+
+### AccountRights
+
+What an account can do, and where each right comes from.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `effective` | [`EffectiveRights`](#schema-effectiverights) | yes | The sum, which decides each request. |
+| `groups` | array of [`GivingGroup`](#schema-givinggroup) | yes | Each group that it is in, by name. |
+| `own` | [`TaggedRights`](#schema-taggedrights) | yes | The rights of the account itself, with their tag. |
+| `role` | [`AccountRole`](#schema-accountrole) | yes | The role of the account itself. |
 
 <a id="schema-accountrole"></a>
 
@@ -5808,6 +6296,17 @@ What to change about an account. Anything left out is left alone.
 | `display` | string | no | The name to show, at most 128 characters and no control characters. An empty string clears it. |
 | `name` | string | no | A new name: lower case letters, digits, and `-` `_` `.`, at most 64 characters. The tokens and the sessions stay, because they hang off the identifier rather than the name. |
 | `role` | string | no | A new role: `admin`, `operator`, `viewer` or `limited`. |
+
+<a id="schema-changeaccountgroup"></a>
+
+### ChangeAccountGroup
+
+The body of `PATCH /api/account-groups/{group}`. A field that is left out stays.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | no |  |
+| `role` | [`AccountRole`](#schema-accountrole) | no |  |
 
 <a id="schema-changeresult"></a>
 
@@ -6663,6 +7162,18 @@ Where the store runs.
 | `memory_mib` | integer | no | The room of a store in memory, which only a restart changes. Absent on the disk. |
 | `storage` | [`TelemetryStorage`](#schema-telemetrystorage) | yes |  |
 
+<a id="schema-effectiverights"></a>
+
+### EffectiveRights
+
+Everything that an account can do: its role, its own rights and those of its groups, added up.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `admin` | boolean | yes | Whether it is an admin, by its own role or by a group. An admin has each level of each section, and what an admin alone can do. |
+| `sections` | array of [`SectionRight`](#schema-sectionright) | yes | The highest level for each section with one. |
+| `zones` | array of [`ZoneRight`](#schema-zoneright) | yes | Each zone with a right of its own. A right on the section `zones` holds for each zone beside them. |
+
 <a id="schema-emptiedreason"></a>
 
 ### EmptiedReason
@@ -6970,6 +7481,19 @@ The verdict of the clock gate.
 
 One of `wrong`, `unconfirmed`.
 
+<a id="schema-givinggroup"></a>
+
+### GivingGroup
+
+One group that gives an account rights.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | yes |  |
+| `name` | string | yes |  |
+| `rights` | [`RightsList`](#schema-rightslist) | yes |  |
+| `role` | [`AccountRole`](#schema-accountrole) | yes |  |
+
 <a id="schema-grant"></a>
 
 ### Grant
@@ -6990,6 +7514,17 @@ One source of a `403 needs-admin`: its id, and what the change gives that an adm
 | --- | --- | --- | --- |
 | `grant` | [`Grant`](#schema-grant) | yes | What the change gives for it. |
 | `id` | string | yes | The id of the source, as `blocking.toml` names it. |
+
+<a id="schema-groupmember"></a>
+
+### GroupMember
+
+An account in a group.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | string | yes |  |
+| `name` | string | yes |  |
 
 <a id="schema-groupsources"></a>
 
@@ -7142,6 +7677,7 @@ Who somebody is, after they proved it.
 | `csrf` | string | no | The value a page echoes in the `x-csrf-token` header, for a session. A bearer token needs none, because a browser does not send one by itself. |
 | `expires_at` | integer | no | When the session ends, in seconds since the Unix epoch: eight hours after the login. A read of the session does not move it. Absent where no session started. |
 | `id` | string | yes | The account's immutable identifier, which is what a change to this account names. |
+| `rights` | [`EffectiveRights`](#schema-effectiverights) | no | Everything that the account can do, so a page hides what it cannot. The server judges each request by itself. Absent where no session started. |
 | `role` | [`AccountRole`](#schema-accountrole) | yes | `admin`, `operator`, `viewer` or `limited`. |
 | `user` | string | yes | The name that account logs in with. |
 
@@ -7728,6 +8264,17 @@ An account to make.
 | `display` | string | no | The name to show a person instead of the login name. At most 128 characters and no control characters. |
 | `name` | string | yes | The name to log in with: lower case letters, digits, and `-` `_` `.`, at most 64 characters. Refused otherwise, so that one person cannot become two accounts. |
 | `role` | string | yes | `admin`, `operator`, `viewer` or `limited`. Required: there is no safe one to assume. |
+
+<a id="schema-newaccountgroup"></a>
+
+### NewAccountGroup
+
+The body of `POST /api/account-groups`.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | string | yes | By the rule of the names of accounts: lower case letters, digits, and `-` `_` `.`, at most 64 characters. |
+| `role` | [`AccountRole`](#schema-accountrole) | yes | The role that each member has beside its own. `limited` gives nothing by itself. |
 
 <a id="schema-newpassword"></a>
 
@@ -8757,6 +9304,33 @@ One warning of a revision.
 | `detail` | string | yes | The words of the warning, which are those of its line in the log. |
 | `file` | string | yes | The file that the warning is about, relative to the config root, such as `server.toml` or `zones/home/zone.toml`. |
 
+<a id="schema-rightlevel"></a>
+
+### RightLevel
+
+How far a right goes. Each one holds the ones before it.
+
+One of `view`, `modify`, `delete`.
+
+<a id="schema-rightsection"></a>
+
+### RightSection
+
+The part of the server that a right is about.
+
+One of `zones`, `blocking`, `clients`, `resolver`, `node`, `cache`, `queries`, `logs`, `dns_client`, `history`.
+
+<a id="schema-rightslist"></a>
+
+### RightsList
+
+A set of rights: at most one level for each section and for each zone.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `sections` | array of [`SectionRight`](#schema-sectionright) | yes | Always there, so an empty body takes no right away. |
+| `zones` | array of [`ZoneRight`](#schema-zoneright) | yes | Always there, for the same reason. At most 1,000. |
+
 <a id="schema-search"></a>
 
 ### Search
@@ -8934,6 +9508,17 @@ The body of a write: one JSON object with the one member `value`, and no other m
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `value` | string | yes | The secret, as a string: 1 to 1024 bytes of UTF-8, with no NUL and no line break. |
+
+<a id="schema-sectionright"></a>
+
+### SectionRight
+
+A right on one section.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `level` | [`RightLevel`](#schema-rightlevel) | yes | Every section takes `view` and `modify`, but for these: `zones` takes `delete` too, `queries` takes `view` and `delete`, `logs` takes `view` alone, and `dns_client` takes `modify` alone. |
+| `section` | [`RightSection`](#schema-rightsection) | yes |  |
 
 <a id="schema-serialold"></a>
 
@@ -9432,6 +10017,17 @@ The timers of the last refresh of a learned stub, in seconds.
 | `expire` | integer | yes | How long the servers stay usable without a refresh that works. |
 | `refresh` | integer | yes | How long the servers are good before the server asks a primary again. |
 | `retry` | integer | yes | How long it waits after a refresh that failed. |
+
+<a id="schema-taggedrights"></a>
+
+### TaggedRights
+
+A set of rights with its tag.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `rights` | [`RightsList`](#schema-rightslist) | yes |  |
+| `tag` | string | yes | The entity tag of `rights`, for the `If-Match` of the next `PUT`. |
 
 <a id="schema-tailoredentry"></a>
 
@@ -10222,6 +10818,17 @@ One of `off`, `stopped`, `at_files`, `unsettled`, `unloaded`, `expired`, `frozen
 What kind of zone it is.
 
 One of `primary`, `stub`, `catalog`, `secondary`, `local_root`, `secondary_catalog`.
+
+<a id="schema-zoneright"></a>
+
+### ZoneRight
+
+A right on one zone, and on no zone below it.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `level` | [`RightLevel`](#schema-rightlevel) | yes |  |
+| `zone` | string | yes | The name of the zone, in lower case and with its final dot. A request can leave the dot out. The zone does not have to exist: the right stays where the zone goes and comes again. |
 
 <a id="schema-zonerow"></a>
 

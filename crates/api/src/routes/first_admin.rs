@@ -55,6 +55,11 @@ pub struct Identity {
     pub user: String,
     /// `admin`, `operator`, `viewer` or `limited`.
     pub role: AccountRole,
+    /// Everything that the account can do, so a page hides what it cannot. The server judges each request
+    /// by itself. Absent where no session started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub rights: Option<super::EffectiveRights>,
     /// The value a page echoes in the `x-csrf-token` header, for a session. A
     /// bearer token needs none, because a browser does not send one by itself.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -241,6 +246,7 @@ pub(super) async fn setup(
                 id: account.id,
                 user: account.name,
                 role: AccountRole::from(account.role),
+                rights: None,
                 csrf: None,
                 expires_at: None,
             })

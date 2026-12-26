@@ -963,7 +963,7 @@ pub(crate) async fn prove(
 /// The answer where the account or what gives it a right does not read. It has no word of the store,
 /// which names a group and the text of its row, because the caller has no right to see them.
 /// Each request of the account comes here, so the log has one line a minute for it.
-fn rights_unread(state: &ApiState, account: &str, error: &state::StoreError) -> Problem {
+pub(crate) fn rights_unread(state: &ApiState, account: &str, error: &state::StoreError) -> Problem {
     if let Some(left_out) = state
         .attempts
         .refusals
