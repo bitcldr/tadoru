@@ -312,6 +312,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 4,
         statements: session_acts::MIGRATION_4,
     },
+    // The role and the display name before a change. The detail of a row has the one after it. A row
+    // from before the column does not say, and an empty text is no display name.
+    Migration {
+        version: 5,
+        statements: "ALTER TABLE account_changes ADD COLUMN was TEXT;",
+    },
 ];
 
 /// The version of the part that this build writes.
@@ -637,6 +643,10 @@ pub struct AccountChange {
     /// gone.
     pub name: String,
     pub detail: Option<String>,
+    /// What `detail` was before, for a new role and a new display name, where an empty text is no
+    /// display name. `None` for each other action, whose detail or name says it, and for a row from
+    /// before the column.
+    pub was: Option<String>,
     /// How the actor came to the server. `None` for a row from before the column, and for a word that
     /// this build does not know.
     pub how: Option<WayIn>,
@@ -1000,7 +1010,7 @@ impl AuthStore {
         let mut statement = connection
             .prepare(
                 "SELECT rowid, at, actor, actor_name, action, account, name, detail, how,
-                        credential, client
+                        credential, client, was
                  FROM account_changes WHERE rowid < ?1 ORDER BY rowid DESC LIMIT ?2",
             )
             .map_err(|error| StoreError::failed("reading the account history", &error))?;
@@ -1023,6 +1033,7 @@ impl AuthStore {
                         client: row
                             .get::<_, Option<String>>(10)?
                             .and_then(|text| text.parse().ok()),
+                        was: row.get(11)?,
                     },
                 ))
             })
@@ -1858,7 +1869,12 @@ fn changed(
                 params![id, role.label(), now.value()],
             )
             .map_err(|error| StoreError::failed("changing a role", &error))?;
-        audit.push((AccountAction::Role, Some(role.label().to_string())));
+        let was = account.role.label().to_string();
+        audit.push((
+            AccountAction::Role,
+            Some(role.label().to_string()),
+            Some(was),
+        ));
     }
     if let Some(display) = &asked.display {
         transaction
@@ -1867,20 +1883,21 @@ fn changed(
                 params![id, display, now.value()],
             )
             .map_err(|error| StoreError::failed("changing a display name", &error))?;
-        audit.push((AccountAction::Display, display.clone()));
+        let was = account.display.clone().unwrap_or_default();
+        audit.push((AccountAction::Display, display.clone(), Some(was)));
     }
     if let Some(name) = renamed {
-        audit.push((AccountAction::Rename, Some(name)));
+        audit.push((AccountAction::Rename, Some(name), None));
     }
 
-    for (action, detail) in &audit {
-        write_change(
+    for (action, detail, was) in &audit {
+        write_row_with(
             transaction,
             now,
             by,
-            *action,
+            action.label(),
             (&account.id, &account.name),
-            detail.as_deref(),
+            (detail.as_deref(), was.as_deref()),
         )?;
     }
 
@@ -2002,6 +2019,18 @@ fn write_row(
     subject: (&str, &str),
     detail: Option<&str>,
 ) -> Result<(), StoreError> {
+    write_row_with(transaction, at, by, action, subject, (detail, None))
+}
+
+/// [`write_row`], with what the detail was before.
+fn write_row_with(
+    transaction: &rusqlite::Transaction<'_>,
+    at: UnixSeconds,
+    by: &Acting,
+    action: &str,
+    subject: (&str, &str),
+    (detail, was): (Option<&str>, Option<&str>),
+) -> Result<(), StoreError> {
     let (id, name) = subject;
     short_enough("actor", by.id())?;
     short_enough("actor_name", by.name())?;
@@ -2012,11 +2041,15 @@ fn write_row(
     if let Some(detail) = detail {
         short_enough("detail", detail)?;
     }
+    if let Some(was) = was {
+        short_enough("was", was)?;
+    }
     transaction
         .execute(
             "INSERT INTO account_changes
-                 (at, actor, actor_name, action, account, name, detail, how, credential, client)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 (at, actor, actor_name, action, account, name, detail, how, credential, client,
+                  was)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 at.value(),
                 by.id(),
@@ -2028,6 +2061,7 @@ fn write_row(
                 by.how().label(),
                 by.credential(),
                 by.client().map(|client| client.to_string()),
+                was,
             ],
         )
         .map_err(|error| StoreError::failed("recording an account change", &error))?;

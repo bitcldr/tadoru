@@ -534,6 +534,7 @@ mod record_expiry;
 pub mod record_times;
 mod rollback;
 mod row_changes;
+mod row_values;
 mod seams;
 mod secondaries;
 mod serving;
@@ -2536,20 +2537,18 @@ impl crate::command::Locked<'_> {
                 return Err(error);
             }
         };
-        let changes = match gate.moves.is_empty() {
+        let moved: Vec<PathBuf> = gate
+            .moves
+            .iter()
+            .map(|moved| {
+                Path::new(crate::ZONES_DIR)
+                    .join(&moved.zone)
+                    .join(settings::zones::RECORDS)
+            })
+            .collect();
+        let changes = match moved.is_empty() {
             true => requested,
-            false => {
-                let moved: Vec<PathBuf> = gate
-                    .moves
-                    .iter()
-                    .map(|moved| {
-                        Path::new(crate::ZONES_DIR)
-                            .join(&moved.zone)
-                            .join(settings::zones::RECORDS)
-                    })
-                    .collect();
-                self.changes_for(command, current, &next.files, &moved)
-            }
+            false => self.changes_for(command, current, &next.files, &moved),
         };
         // The lists of a convert go into its row before the stage, and the answer of a repeat reads
         // them there, so a failure to write them fails the convert.
@@ -2583,6 +2582,10 @@ impl crate::command::Locked<'_> {
             return Err(self.hook_refusal(&problem));
         }
         self.left_copy_removed(&command.payload)?;
+        // Before anything is staged: a start can finish what is staged, and the change then has its
+        // values. A refusal from here on takes them away with the write of its state.
+        self.store_values(command, current, &files, moved);
+        hooks::crash_before_in_tests(hooks::CrashBefore::Stage);
         let staged = self
             .generations
             .stage_with_marks(revision, current, &files, deletions, marks)?;
@@ -6579,6 +6582,7 @@ mod hooks {
         Record,
         Changes,
         Judge,
+        Stage,
         Mark,
         Rows,
         Flip,

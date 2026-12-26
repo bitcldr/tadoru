@@ -1359,6 +1359,7 @@ pub(super) mod tests {
         };
         let expected = [
             "acme_removal_settles",
+            "command_values_of_a_failure",
             "ledger_stamp_goes_with_a_state",
             "ledger_stamp_starts_null",
             "record_audit_on_delete",

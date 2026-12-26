@@ -53,6 +53,7 @@ const TABLES: [(Part, &[&str]); 5] = [
             "signing_cleared",
             "signing_overrides",
             "acts",
+            "command_values",
         ],
     ),
     (

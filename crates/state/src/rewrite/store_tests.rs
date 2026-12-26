@@ -40,7 +40,7 @@ fn marked(store: Store) -> (&'static str, &'static str) {
 /// kind, two acts of a session, two commands and two acts of the ledger and two rows of the serial
 /// witness. Each is written by its own statement here, so the test of the rewrite counts them
 /// by what it wrote, and not by what a dump finds.
-const MOVED_PARTS: [(&str, &str, i64); 10] = [
+const MOVED_PARTS: [(&str, &str, i64); 11] = [
     (
         "account_changes",
         "INSERT INTO account_changes (at, actor, actor_name, action, account, name, detail,
@@ -83,6 +83,11 @@ const MOVED_PARTS: [(&str, &str, i64); 10] = [
                                actor_id, how, credential, client, actor_name)
          VALUES ('kept-command-' || ?1, ?1, 'api', 'kept-command', 'failed', 1,
                  'a-1', 'session', 's-1', '192.0.2.7', 'alice')",
+        2,
+    ),
+    (
+        "command_values",
+        "INSERT INTO command_values (command, content) VALUES ('kept-command-' || ?1, 'kept-1')",
         2,
     ),
     (
@@ -303,6 +308,7 @@ fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
                     ("section_rights", 2),
                     ("zone_rights", 2),
                     ("commands", 2),
+                    ("command_values", 2),
                     ("session_acts", 2),
                     ("acts", 2),
                     ("witness", 2)

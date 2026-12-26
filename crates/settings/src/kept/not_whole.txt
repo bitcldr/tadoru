@@ -1,0 +1,57 @@
+# node.toml
+tls_certificate_file
+tls_private_key_file
+tls_pkcs12_file
+acme_directory (a part)
+acme_contact
+http_path
+http_client_header
+api_client_header
+outbound_proxy (a part)
+outbound_proxy_user
+clock_synchronized_file
+# server.toml
+forwarders (a part)
+forward.to (a part)
+forward.note
+negative_trust_anchor.note
+zones.responsible
+zones.notify_key
+zones.transfer
+# blocking.toml
+source.url (a part)
+source.path
+block.note
+allow.note
+regex.pattern
+regex.note
+# clients.toml
+
+# zones/lab/zone.toml
+primaries (a part)
+update.allow.key
+update.forward.key
+notify_key
+primary_key
+primary_pins
+primary_client_certificate
+catalog_groups
+transfer
+member.name
+member.primaries (a part)
+member.notify_key
+member.primary_key
+member.primary_pins
+member.primary_client_certificate
+member.update
+member.transfer
+group.name
+group.primaries (a part)
+group.notify_key
+group.primary_key
+group.primary_pins
+group.primary_client_certificate
+group.update
+group.transfer
+member_label
+member_groups

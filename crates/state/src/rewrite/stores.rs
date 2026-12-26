@@ -101,6 +101,7 @@ impl Store {
                     "signing_cleared",
                     "signing_overrides",
                     "acts",
+                    "command_values",
                     "query_log_store",
                     "query_log_ids",
                     "query_log_redactions",

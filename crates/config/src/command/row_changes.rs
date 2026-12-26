@@ -221,7 +221,7 @@ pub(super) fn fail_next_converted() {
 /// the running revision, which keep every other path as its record names it: the paths that the
 /// payload names, and the `records.zone` of a checkpoint. `None` for a rollback, whose set is
 /// another revision's.
-fn rewritten_paths(payload: &Payload) -> Option<BTreeSet<PathBuf>> {
+pub(super) fn rewritten_paths(payload: &Payload) -> Option<BTreeSet<PathBuf>> {
     match payload {
         Payload::Rollback { .. } => None,
         Payload::Checkpoint { zone, .. } => Some(BTreeSet::from([Path::new(crate::ZONES_DIR)

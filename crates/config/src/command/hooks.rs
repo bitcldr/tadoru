@@ -205,6 +205,8 @@ pub(crate) enum CrashBefore {
     Changes,
     /// Past that read, before the checks of the set and the write of what it changes.
     Judge,
+    /// After the values of the change, before its generation is staged.
+    Stage,
     /// Past the stage of the directory, before the row says `staged`.
     Mark,
     /// Past the stage, before the rows of the serial witness.

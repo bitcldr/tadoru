@@ -21,6 +21,7 @@ pub mod edit;
 pub mod error;
 pub mod file_set;
 pub mod grants;
+pub mod kept;
 pub mod list_import;
 pub mod live;
 pub mod local_root_state;

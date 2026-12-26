@@ -457,7 +457,7 @@ fn json_of(value: &Value) -> serde_json::Value {
 }
 
 /// Equality of two values, where a NaN is the same as a NaN: `x = nan` on both sides is no change.
-fn same(a: &Value, b: &Value) -> bool {
+pub(crate) fn same(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Float(a), Value::Float(b)) => a == b || (a.is_nan() && b.is_nan()),
         (Value::Array(a), Value::Array(b)) => {

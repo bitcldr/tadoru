@@ -177,6 +177,7 @@ crates/config/src/command/rollback.rs	%zone	4
 crates/config/src/command/rollback.rs	?served	1
 crates/config/src/command/row_changes.rs	%command	1
 crates/config/src/command/row_changes.rs	%error	2
+crates/config/src/command/row_values.rs	%error	1
 crates/config/src/command/serving.rs	%error	1
 crates/config/src/command/serving.rs	%zone	1
 crates/config/src/command/signing/generation.rs	.to_string()error	2

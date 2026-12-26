@@ -512,7 +512,8 @@ fn the_end_of_a_void_change_keeps_a_revision_of_another_history() {
     let cases = [
         (
             "of another command",
-            "UPDATE commands SET id = 'other', state = 'activated' WHERE id = 'signs'",
+            "DELETE FROM command_values;
+             UPDATE commands SET id = 'other', state = 'activated' WHERE id = 'signs'",
             true,
         ),
         (

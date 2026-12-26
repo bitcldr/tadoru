@@ -23,6 +23,8 @@ use crate::part_lock::{PartLock, Taken};
 
 mod acts;
 pub use acts::{Act, ActAction, ActId, ActOutcome, NewAct};
+mod values;
+pub use values::MAX_VALUES_BYTES;
 mod catalog_rows;
 pub use catalog_rows::CatalogMarks;
 pub(crate) mod check;
@@ -512,6 +514,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
     Migration {
         version: 28,
         statements: acts::MIGRATION_28,
+    },
+    // The values before and after a change, which stay when its generation goes.
+    Migration {
+        version: 29,
+        statements: values::MIGRATION_29,
     },
 ];
 

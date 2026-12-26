@@ -1641,6 +1641,7 @@ fn a_change_with_an_unknown_action_is_still_listed() {
             account: String::from("account-7"),
             name: String::from("carol"),
             detail: Some(String::from("a reason")),
+            was: None,
             how: None,
             credential: None,
             client: None,
@@ -1732,6 +1733,37 @@ fn a_change_records_itself_with_who_made_it() {
         .map(|row| row.action.unwrap().label())
         .collect();
     assert_eq!(actions, ["display", "rename", "role"].into_iter().collect());
+
+    // The role and the display name have the value before, where an empty text is none. The name of
+    // the row is the one before a rename.
+    let was = |history: &[AccountChange], action: AccountAction| {
+        let row = history.iter().find(|row| row.action == Some(action));
+        let row = row.unwrap();
+        (row.was.clone(), row.detail.clone())
+    };
+    let text = |text: &str| Some(String::from(text));
+    assert_eq!(
+        was(&history, AccountAction::Role),
+        (text("admin"), text("operator"))
+    );
+    assert_eq!(
+        was(&history, AccountAction::Display),
+        (text(""), text("Alice"))
+    );
+    assert_eq!(
+        was(&history, AccountAction::Rename),
+        (None, text("alice.cooper"))
+    );
+    let cleared = Change {
+        name: None,
+        role: None,
+        display: Some(None),
+    };
+    store
+        .change_account(&alice.id, &cleared, &by, UnixSeconds::new(300))
+        .unwrap();
+    let newest = store.account_changes(1).unwrap();
+    assert_eq!(was(&newest, AccountAction::Display), (text("Alice"), None));
 }
 
 /// A password is written only while the verifier is the one the caller checked.

@@ -164,7 +164,8 @@ fn a_row_of_the_version_before_has_no_facts() {
     run(
         dir.path(),
         &format!(
-            "{drops} DROP TABLE acts; UPDATE schema_parts SET version = 26 WHERE part = 'control';"
+            "{drops} DROP TABLE acts; DROP TRIGGER command_values_of_a_failure; \
+             DROP TABLE command_values; UPDATE schema_parts SET version = 26 WHERE part = 'control';"
         ),
     );
     let store = crate::state_file::testing::control(dir.path()).unwrap();

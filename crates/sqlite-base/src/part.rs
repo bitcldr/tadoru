@@ -126,6 +126,7 @@ impl Part {
                 "signing_cleared",
                 "signing_overrides",
                 "acts",
+                "command_values",
             ],
             Self::Serials => &[
                 "store",

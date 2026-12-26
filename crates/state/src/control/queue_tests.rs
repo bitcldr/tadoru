@@ -246,6 +246,10 @@ fn writes(witness: &crate::SerialWitness) -> Vec<(&'static str, Write)> {
                 store.end_act(crate::control::acts::tests::act_id(1), Ok(None), now)
             }) as Write,
         ),
+        (
+            "set_values",
+            Box::new(move |store: &ControlStore| store.set_values(&id("a"), "{}")) as Write,
+        ),
         ("record", {
             let api = api.clone();
             Box::new(move |store: &ControlStore| {
@@ -573,7 +577,7 @@ fn every_write_of_the_ledger_behind_a_writer_in_the_queue_fails_at_its_deadline(
             (name, write, dir, store, before)
         })
         .collect();
-    assert_eq!(cases.len(), 33, "the table holds every write of the ledger");
+    assert_eq!(cases.len(), 34, "the table holds every write of the ledger");
     let (release, holder) = held_queue();
     // Each write on a thread of its own, so the short ones wait together. The long ones take the
     // long slot one after another.
