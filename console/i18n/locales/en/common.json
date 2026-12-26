@@ -4658,6 +4658,7 @@
         "below-dname": "It is at or below a DNAME record of another zone.",
         "id-taken": "Another zone has the id that the member would get.",
         "witness-budget": "It waits, because the server takes a limited number of new names, 200 a day at most.",
+        "withheld": "It meets a zone or a rule of this server that your account cannot view.",
         "other": "{{reason}}"
       }
     },

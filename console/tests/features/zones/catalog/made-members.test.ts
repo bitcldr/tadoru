@@ -168,7 +168,7 @@ test("each code of the document has its words: why a change waits, a refusal and
     assert.equal(typeof english(why?.key ?? ""), "string", reason)
   }
   const refusals = codesOf("RefusedRow", "reason")
-  assert.equal(refusals.length, 11)
+  assert.equal(refusals.length, 12)
   for (const reason of [...refusals, "newer"]) {
     const [refused] = madeMembers(consumer({ refused: [{ name: "a.example.", label: "a", reason }] })).refused
     assert.equal(refused?.why.key, `zones.made.refusedWhy.${reason === "newer" ? "other" : reason}`)

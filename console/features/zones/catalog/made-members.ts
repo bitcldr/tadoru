@@ -81,6 +81,7 @@ const REFUSALS = new Set([
   "below-dname",
   "id-taken",
   "witness-budget",
+  "withheld",
 ])
 
 // A code that the console knows has its words. A code of a newer server shows as it comes.
