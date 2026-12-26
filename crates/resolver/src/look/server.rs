@@ -4,13 +4,13 @@
 //! Each server is asked on its own, with no cache. The keys of the zone are given, so no chain of
 //! trust takes part. An answer that none of them signed says nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 use std::time::SystemTime;
 
 use dns_proto::{Class, Dnskey, Message, Name, RData, Rcode, Record, RecordType, Serial, Ttl};
 use tadoru_core::RecordSet;
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 use tokio::task::JoinSet;
 
 use super::{AT_ONCE, Delivery, LookBudget, NoReply, NoValidator, Wire};
@@ -24,6 +24,14 @@ use crate::wall::Wall;
 /// nothing: a list that is cut can lack the signature of the key that has to go.
 const MOST_SIGNATURES: usize = 8;
 const MOST_KEYS: usize = 16;
+
+/// The most replies that go out for one server: after each of the first three answers, after the
+/// second reading of the first SOA, and the last one.
+const MOST_REPLIES: usize = 5;
+
+/// The judgments that run at once, of each look. A place goes into the job, because a job that runs
+/// outlives the look that began it.
+static JUDGING: Semaphore = Semaphore::const_new(AT_ONCE);
 
 /// The denial set at the apex of a signed zone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,6 +56,24 @@ pub struct ServerQuestion {
     pub denial: ApexDenial,
     /// The keys that the zone has by this server. No other key makes an answer valid.
     pub keys: Vec<Dnskey<'static>>,
+}
+
+/// The servers that one look asks, each once, and the way to the reader of the replies. It has room
+/// for each reply that the look can make, so a slow reader loses nothing and holds nothing up.
+#[derive(Debug)]
+pub struct ServersToAsk {
+    servers: BTreeSet<SocketAddr>,
+    replies: mpsc::Sender<ServerReply>,
+}
+
+impl ServersToAsk {
+    pub fn new(
+        servers: impl IntoIterator<Item = SocketAddr>,
+    ) -> (Self, mpsc::Receiver<ServerReply>) {
+        let servers: BTreeSet<SocketAddr> = servers.into_iter().collect();
+        let (replies, reader) = mpsc::channel((servers.len() * MOST_REPLIES).max(1));
+        (Self { servers, replies }, reader)
+    }
 }
 
 /// How far a server answered: the first of these that one of its questions gave.
@@ -92,7 +118,8 @@ pub enum KeysReply {
 pub struct ServerReply {
     pub server: SocketAddr,
     pub heard: Heard,
-    /// Whether the clock was confirmed at each judgment. If not, no signature counts.
+    /// Whether the clock was confirmed before the first question and at each judgment. If not, no
+    /// signature counts, and the reply confirms nothing.
     pub clock: bool,
     /// Whether no later reply of this server comes. A reader joins all replies of a server, because
     /// the last one can lack what an earlier one had where the look failed in between.
@@ -118,22 +145,21 @@ impl ServerReply {
 }
 
 impl Iteration {
-    /// What each of `servers` says about the zone of `question`. The reply of a server goes to
-    /// `replies` again after each answer that was judged, before the next question to that server,
+    /// What each server of `asked` says about the zone of `question`. The reply of a server goes to
+    /// the reader again after each answer that was judged, before the next question to that server,
     /// so an old thing is with the reader at once. The last one of each server says so, also where
     /// the server was never asked. No question goes out after `deadline`, and every send counts in
-    /// `budget`. The result says whether each last reply went out.
+    /// `budget`. The result says whether the reader was there for each last reply.
     ///
     /// # Errors
     ///
     /// [`NoValidator`] where the walk has none, so no clock says whether a signature counts.
     pub async fn server_answers(
         &self,
-        servers: Vec<SocketAddr>,
+        asked: ServersToAsk,
         question: &ServerQuestion,
         budget: &LookBudget,
         deadline: std::time::Instant,
-        replies: mpsc::Sender<ServerReply>,
     ) -> Result<Delivery, NoValidator> {
         if self.validator.is_none() {
             return Err(NoValidator);
@@ -145,14 +171,13 @@ impl Iteration {
                 deadline: deadline.into(),
             },
             question: question.clone(),
-            replies,
+            replies: asked.replies,
         };
         // The servers with no last reply yet.
-        let mut open: BTreeMap<SocketAddr, ServerReply> = servers
-            .iter()
+        let mut open: BTreeMap<SocketAddr, ServerReply> = (asked.servers.iter())
             .map(|&server| (server, ServerReply::new(server)))
             .collect();
-        let mut left = open.keys().copied().collect::<Vec<_>>().into_iter();
+        let mut left = asked.servers.into_iter();
         let mut asking = JoinSet::new();
         let mut delivery = Delivery::Whole;
         loop {
@@ -178,8 +203,9 @@ impl Iteration {
             }
         }
         for mut reply in open.into_values() {
+            reply.clock = look.time().is_some();
             reply.last = true;
-            if !look.deliver(reply).await {
+            if !look.deliver(reply) {
                 delivery = Delivery::Part;
             }
         }
@@ -196,15 +222,17 @@ struct Look {
 }
 
 impl Look {
-    /// Ask `server` each question, and give whether its last reply went out.
+    /// Ask `server` each question, and give whether the reader was there for its last reply.
     async fn server(self, server: SocketAddr) -> (SocketAddr, bool) {
         let mut reply = ServerReply::new(server);
+        // Asked here too, because a server can give nothing to judge.
+        reply.clock = self.time().is_some();
         let mut worst = Heard::NoReply;
 
         let first = self.asked(server, RecordType::SOA, &mut worst).await;
         let first = first.and_then(|message| self.set(&message, RecordType::SOA));
         reply.soa[0] = self.soa(first.clone(), &[], &mut reply.clock).await;
-        if !self.deliver(reply.clone()).await {
+        if !self.deliver(reply.clone()) {
             return (server, false);
         }
 
@@ -216,18 +244,27 @@ impl Look {
             } else if let Some(set) = self.set(&message, RecordType::DNSKEY)
                 && set.count() <= MOST_KEYS
             {
-                held = dnskeys(&set);
-                let signed = self.signed(set, &held, &mut reply.clock).await;
+                let of_set = dnskeys(&set);
+                let signed = self.signed(set, &of_set, &mut reply.clock).await;
                 if let Some(signed) = signed {
-                    reply.keys = KeysReply::Set(signed.with(held.clone()));
+                    held.clone_from(&of_set);
+                    // A key that only this server has can sign the first SOA too.
+                    if let Some(soa) = &mut reply.soa[0] {
+                        soa.ended = false;
+                    }
+                    reply.keys = KeysReply::Set(signed.with(of_set));
                 }
-                // A key that only this server has can sign the SOA too.
-                let again = self.soa(first, &held, &mut reply.clock).await;
-                reply.soa[0] = joined(reply.soa[0].take(), again);
             }
         }
-        if !self.deliver(reply.clone()).await {
+        if !self.deliver(reply.clone()) {
             return (server, false);
+        }
+        if !held.is_empty() {
+            let again = self.soa(first, &held, &mut reply.clock).await;
+            reply.soa[0] = joined(reply.soa[0].take(), again);
+            if !self.deliver(reply.clone()) {
+                return (server, false);
+            }
         }
 
         let denial = self.question.denial.rtype();
@@ -235,7 +272,7 @@ impl Look {
         if let Some(set) = message.and_then(|message| self.set(&message, denial)) {
             reply.denial = self.signed(set, &held, &mut reply.clock).await;
         }
-        if !self.deliver(reply.clone()).await {
+        if !self.deliver(reply.clone()) {
             return (server, false);
         }
 
@@ -244,13 +281,22 @@ impl Look {
         reply.soa[1] = self.soa(second, &held, &mut reply.clock).await;
         reply.heard = worst;
         reply.last = true;
-        (server, self.deliver(reply).await)
+        (server, self.deliver(reply))
     }
 
-    /// Whether `reply` went out before the deadline.
-    async fn deliver(&self, reply: ServerReply) -> bool {
-        let sent = tokio::time::timeout_at(self.wire.deadline, self.replies.send(reply)).await;
-        matches!(sent, Ok(Ok(())))
+    /// Whether the reader was there for `reply`. There is room for it.
+    fn deliver(&self, reply: ServerReply) -> bool {
+        self.replies.try_send(reply).is_ok()
+    }
+
+    /// The time by a clock that is confirmed.
+    fn time(&self) -> Option<SerialTime> {
+        let validator = self.wire.walk.validator.as_ref()?;
+        let now = std::time::Instant::now();
+        match validator.wall(&self.question.apex, SystemTime::now(), now) {
+            Wall::Checked(time) => Some(time),
+            _ => None,
+        }
     }
 
     /// The reply of `server` to `qtype` for the apex where it has AA. What came joins `worst`.
@@ -322,33 +368,17 @@ impl Look {
         if set.signatures().len() > MOST_SIGNATURES {
             return None;
         }
-        let validator = self.wire.walk.validator.as_ref()?;
-        let now = std::time::Instant::now();
-        let wall = validator.wall(&self.question.apex, SystemTime::now(), now);
-        let Wall::Checked(time) = wall else {
+        let Some(time) = self.time() else {
             *clock = false;
             return None;
         };
         let mut keys = self.question.keys.clone();
         keys.extend_from_slice(held);
-        let support = validator.support;
-        let deadline = self.wire.deadline;
-        let mut job = tokio::task::spawn_blocking(move || {
-            // The job can wait in the queue of a full pool.
-            match tokio::time::Instant::now() >= deadline {
-                true => None,
-                false => signers(&set, keys, support, time),
-            }
-        });
-        let found = match tokio::time::timeout_at(deadline, &mut job).await {
-            Ok(Ok(found)) => found,
-            _ => {
-                job.abort();
-                None
-            }
-        };
+        let support = self.wire.walk.validator.as_ref()?.support;
+        let work = move || signers(&set, keys, support, time);
+        let found = in_place(&JUDGING, self.wire.deadline, work).await;
         // Nobody knows who signed a set that was not tried.
-        let found = found.unwrap_or(Signers {
+        let found = found.flatten().unwrap_or(Signers {
             keys: Vec::new(),
             ended: false,
         });
@@ -370,6 +400,29 @@ impl SignedBy<()> {
             what,
             keys: self.keys,
             ended: self.ended,
+        }
+    }
+}
+
+/// What `work` gives on the blocking pool, and `None` where that does not come before `deadline`. The
+/// place that it takes from `places` goes free when the work ends, not when the caller stops waiting.
+pub(super) async fn in_place<T: Send + 'static>(
+    places: &'static Semaphore,
+    deadline: tokio::time::Instant,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let place = tokio::time::timeout_at(deadline, places.acquire()).await;
+    let place = place.ok()?.ok()?;
+    let mut job = tokio::task::spawn_blocking(move || {
+        let _place = place;
+        // The job can wait in the queue of a full pool.
+        (tokio::time::Instant::now() < deadline).then(work)
+    });
+    match tokio::time::timeout_at(deadline, &mut job).await {
+        Ok(Ok(done)) => done,
+        _ => {
+            job.abort();
+            None
         }
     }
 }

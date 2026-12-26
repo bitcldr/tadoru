@@ -35,7 +35,9 @@ mod server;
 
 pub use addresses::{NamedServer, ZoneAddresses};
 pub use parent::{Delegated, Delivery, DsAnswer, LargestTtl, NoValidator, ParentReply};
-pub use server::{ApexDenial, Heard, KeysReply, ServerQuestion, ServerReply, SignedBy};
+pub use server::{
+    ApexDenial, Heard, KeysReply, ServerQuestion, ServerReply, ServersToAsk, SignedBy,
+};
 
 /// The most sends of one look, each datagram and each connection counted.
 pub const LOOK_SENDS: u32 = 640;

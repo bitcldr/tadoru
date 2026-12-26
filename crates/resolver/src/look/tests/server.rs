@@ -3,11 +3,12 @@ use std::sync::Arc;
 
 use dns_proto::{Nsec, Serial, TypeBitmap};
 use tadoru_core::ClockGate;
-use tokio::sync::mpsc;
+use tokio::sync::Semaphore;
 
 use super::*;
 use crate::chase::Validator;
 use crate::chase::testing::Signed;
+use crate::look::server::in_place;
 
 const APEX: &str = "child.parent.test";
 
@@ -143,16 +144,11 @@ async fn ask_with(
         denial: ApexDenial::Nsec,
         keys: own.iter().map(|key| key.dnskey.clone()).collect(),
     };
-    let (sent, mut received) = mpsc::channel(256);
+    let (asked, mut received) = ServersToAsk::new(servers.iter().copied());
     let budget = LookBudget::new(sends);
+    // The reader reads nothing until the look ends.
     let delivery = walk
-        .server_answers(
-            servers.to_vec(),
-            &question,
-            &budget,
-            Instant::now() + time,
-            sent,
-        )
+        .server_answers(asked, &question, &budget, Instant::now() + time)
         .await
         .expect("a validator");
     let mut replies: HashMap<SocketAddr, Vec<ServerReply>> = HashMap::new();
@@ -289,6 +285,60 @@ async fn a_set_above_a_bound_is_missing() {
         assert_eq!(matches!(reply.keys, KeysReply::Set(_)), is_there, "{count}");
         assert!(by(reply.soa[0].as_ref(), &[&own]), "{count}");
     }
+}
+
+/// The key set of a server is with the reader before the first SOA is judged again with its keys.
+/// Until then the scan of that SOA did not end.
+/// Breaks: both go out together. The scan with the keys of the question alone counts as ended.
+#[tokio::test]
+async fn the_key_set_goes_out_before_the_first_soa_is_judged_again() {
+    let (own, other) = (key(), key());
+    let server = plain(zone(&[&own, &other], &[&own, &other])).await;
+    let asked = ask_with(&[server.at], &[&own], (true, LOOK_SENDS, LONG)).await;
+    let replies = &asked.replies[&server.at];
+    assert_eq!(replies.len(), 5);
+    assert!(matches!(replies[1].keys, KeysReply::Set(_)));
+    let soa = replies[1].soa[0].as_ref().expect("an answer");
+    assert_eq!((soa.keys.len(), soa.ended), (1, false));
+    assert!(
+        by(replies[2].soa[0].as_ref(), &[&own, &other]),
+        "{replies:?}"
+    );
+}
+
+/// The DNSKEY set of a server that no key of the question signed is missing, and its keys are no
+/// signers of the other sets.
+/// Break: the keys of the answer count before the set is judged.
+#[tokio::test]
+async fn the_keys_of_a_missing_set_sign_nothing() {
+    let (own, other) = (key(), key());
+    let records = [
+        signed(vec![soa(APEX)], &[&own, &other]),
+        signed(key_records(&[&own, &other]), &[&other]),
+        signed(nsec(), &[&own, &other]),
+    ];
+    let server = plain(Server::default().holds(APEX, records.concat())).await;
+    let reply = ask(&server, &[&own]).await;
+    assert_eq!(reply.keys, KeysReply::Missing);
+    for soa in &reply.soa {
+        assert!(by(soa.as_ref(), &[&own]), "{soa:?}");
+    }
+    assert!(by(reply.denial.as_ref(), &[&own]), "{reply:?}");
+}
+
+/// Work that outlives its caller holds its place until it ends.
+/// Break: the place goes free when the caller stops waiting.
+#[tokio::test]
+async fn a_job_holds_its_place_until_it_ends() {
+    static PLACES: Semaphore = Semaphore::const_new(1);
+    let within = |millis| tokio::time::Instant::now() + Duration::from_millis(millis);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let work = move || held.recv().is_ok();
+    assert_eq!(in_place(&PLACES, within(200), work).await, None);
+    assert_eq!(PLACES.available_permits(), 0);
+    assert_eq!(in_place(&PLACES, within(50), || true).await, None);
+    release.send(()).expect("the job runs");
+    assert_eq!(in_place(&PLACES, within(10_000), || true).await, Some(true));
 }
 
 /// Two keys with one tag.
@@ -446,7 +496,8 @@ async fn the_reply_says_how_far_the_server_answered() {
     assert!(reply.soa[0].is_some() && reply.soa[1].is_none());
 }
 
-/// Break: judge a signature under a clock that nobody confirmed, or drop "no DNSKEY set" with it.
+/// Breaks: judge a signature under a clock that nobody confirmed, or drop "no DNSKEY set" with it. A
+/// server that gives nothing to judge, or that no question went to, hides the clock.
 #[tokio::test]
 async fn under_an_unconfirmed_clock_no_signature_counts() {
     let own = key();
@@ -461,6 +512,20 @@ async fn under_an_unconfirmed_clock_no_signature_counts() {
     let unsigned = plain(zone(&[], &[])).await;
     let asked = ask_with(&[unsigned.at], &[&own], blind).await;
     assert_eq!(asked.last(&unsigned).keys, KeysReply::NoSet);
+
+    let refuses = |_, query: &Message<'_>| {
+        let mut reply = Message::response_to(query, 1232).into_owned();
+        reply.set_rcode(Rcode::REFUSED);
+        Some(reply)
+    };
+    let refuses = scripted(Box::new(refuses)).await;
+    let asked = ask_with(&[refuses.at], &[&own], blind).await;
+    let reply = asked.last(&refuses);
+    assert_eq!((reply.heard, reply.clock), (Heard::Refused, false));
+    let late = (false, LOOK_SENDS, Duration::ZERO);
+    let asked = ask_with(&[refuses.at], &[&own], late).await;
+    let reply = asked.last(&refuses);
+    assert_eq!((reply.heard, reply.clock), (Heard::NotAsked, false));
 }
 
 /// More servers than places, and a budget for fewer: each gets a last reply, and no send is above
