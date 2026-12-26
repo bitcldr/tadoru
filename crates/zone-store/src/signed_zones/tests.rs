@@ -14,8 +14,11 @@ use zone::signed_file::{Base, Change, Denial, Policy};
 
 use super::*;
 use crate::place::hooks::{
-    BENEATH, BODIES, EXCLUSIVE, FAIL, FAIL_SYNC_OF, Fail, LOOK, OPENED, SYNCED,
+    BENEATH, BODIES, EXCLUSIVE, FAIL, FAIL_SYNC_OF, Fail, LOOK, NO_EXCLUSIVE, NoExclusive, OPENED,
+    SYNCED,
 };
+
+mod probe;
 
 fn id() -> ZoneId {
     ZoneId::new("corp").unwrap()

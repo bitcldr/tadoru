@@ -48,6 +48,10 @@ pub const DAMAGED: &str = "signed.zone.damaged";
 /// The name of a `signed.next` of another build or another zone, kept for a person.
 pub const FOREIGN: &str = "signed.next.foreign";
 
+/// The two files of [`can_sign_here`]. No [`prepare`] takes such a name, so a probe deletes only
+/// its own files, also while a version of the zone is written.
+const PROBE: [&str; 2] = [".signing.probe.1.tmp", ".signing.probe.2.tmp"];
+
 /// How many `.aside` names are tried for what stands in the way of a move.
 const ASIDE_NAMES: u32 = 64;
 
@@ -153,8 +157,7 @@ fn settle_error(error: PlaceError) -> SettleError {
 }
 
 /// Whether this system can write these files under `state_root`: the open that crosses no mount
-/// works. A server that turns signing on asks first. Whether the file system has a rename that
-/// keeps a taken name shows only at the first [`prepare`].
+/// works. [`can_sign_here`] asks the file system of a zone too.
 ///
 /// # Errors
 ///
@@ -162,6 +165,40 @@ fn settle_error(error: PlaceError) -> SettleError {
 /// open.
 pub fn can_replace(state_root: &Path) -> Result<(), PlaceError> {
     place::can_open_beneath(state_root)
+}
+
+/// Prove that [`prepare`] can write a signed version of the zone `id`, before a key is made for
+/// it: with two empty files in the directory of the zone, it asks the file system for the rename
+/// that keeps a taken name. The first rename goes to a free name, because a system can say "taken"
+/// before it asks the file system. The second one goes to a taken name, which a file system that
+/// ignores the flag writes over.
+///
+/// It proves this moment and not a later one. The directory of the zone is made where it is
+/// missing, and stays. Both files go, also after an error. [`remove_probes`] deletes those that a
+/// cut left. It writes, so a dry run does not call it. The caller holds the lock of the applier, so
+/// no other probe runs.
+///
+/// # Errors
+///
+/// [`PlaceError::NoBeneath`] and [`PlaceError::NoExclusiveRename`] where the system or the file
+/// system cannot do it, and the other errors of [`PlaceError`] where a step failed.
+pub fn can_sign_here(state_root: &Path, id: &ZoneId) -> Result<(), PlaceError> {
+    can_replace(state_root)?;
+    let directory = &place::chain_made(state_root, id)?.zone;
+    let [from, to] = PROBE;
+    let moved = || {
+        directory.write_temporary_by(from, |_| Ok(()))?;
+        directory.rename_new(from, to)
+    };
+    no_probe(directory)?;
+    let proved = moved().and_then(|free| Ok(free && !moved()?));
+    let cleaned = no_probe(directory);
+    let proved = proved?;
+    cleaned?;
+    match proved {
+        true => Ok(()),
+        false => Err(PlaceError::NoExclusiveRename(directory.path_of(to))),
+    }
 }
 
 /// Write `encoded` as `signed.next` of the zone `id`, synced with each name on the way to it, and
@@ -503,6 +540,47 @@ pub fn remove(state_root: &Path, id: &ZoneId) -> Result<bool, PlaceError> {
     let committed = directory.remove(COMMITTED)?;
     directory.sync()?;
     Ok(next || committed)
+}
+
+/// Delete the files that a cut [`can_sign_here`] left in the directory of each zone, signed or not.
+/// Only a start calls it, before any write of its run. A directory is synced where a file went. The
+/// answer has each zone whose files could not go, with why, and such a zone stops no other one.
+///
+/// # Errors
+///
+/// `zones` itself, where it does not read.
+pub fn remove_probes(state_root: &Path) -> Result<Vec<(ZoneId, PlaceError)>, PlaceError> {
+    let mut failed = Vec::new();
+    let Some(zones) = place::zones(state_root)? else {
+        return Ok(failed);
+    };
+    for name in zones.names()? {
+        let Ok(id) = ZoneId::new(&name) else {
+            continue;
+        };
+        let removed = place::zone_to_change(&zones, id.as_str(), |name| PROBE.contains(&name))
+            .and_then(|directory| directory.map_or(Ok(false), |directory| no_probe(&directory)));
+        match removed {
+            Ok(_) | Err(PlaceError::DirectoryLink(_) | PlaceError::NotDirectory(_)) => {}
+            Err(error) => failed.push((id, error)),
+        }
+    }
+    Ok(failed)
+}
+
+/// Delete both files of a probe from `directory`, and sync where one went, also where the other one
+/// stays. Whether one went. The first error of a deletion comes before that of the sync.
+fn no_probe(directory: &Directory) -> Result<bool, PlaceError> {
+    let gone = PROBE.map(|name| directory.remove(name));
+    let any = gone.iter().any(|gone| matches!(gone, Ok(true)));
+    let synced = match any {
+        true => directory.sync(),
+        false => Ok(()),
+    };
+    for gone in gone {
+        gone?;
+    }
+    synced.map(|()| any)
 }
 
 /// Delete each temporary file that a cut [`prepare`] left in the directory of the zone `id`, and

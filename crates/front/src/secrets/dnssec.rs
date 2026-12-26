@@ -37,9 +37,15 @@ const WRONG_MODE: KeyFileFault = KeyFileFault::Refused(SecretFault::DirectoryWro
 const MOST_NAMES: usize = KeyFileFault::MOST_NAMES;
 
 /// The codes of a file system that has no rename with [`RenameFlags::NOREPLACE`], as NFS, some FUSE
-/// file systems and older ZFS.
-const NO_EXCLUSIVE_RENAME: [Errno; 4] =
-    [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP];
+/// file systems and older ZFS, and of a filter of system calls that refuses it. A plain rename that
+/// is not permitted either gives its own error.
+const NO_EXCLUSIVE_RENAME: [Errno; 5] = [
+    Errno::INVAL,
+    Errno::NOSYS,
+    Errno::NOTSUP,
+    Errno::OPNOTSUPP,
+    Errno::PERM,
+];
 
 /// The key files of the state root that this process locked. It holds the lock, so no other process
 /// takes the state root while this can write.

@@ -18,6 +18,15 @@ use crate::secrets::hold::tests::Task;
 const FILE: [Step; 2] = [Step::LookKeys, Step::Read];
 /// What makes a change of a name durable.
 const SYNCED: [Step; 2] = [Step::SyncKeys, Step::SyncZone];
+/// What a system or a file system with no rename that keeps a taken name can say. The tests name each
+/// one, so a code that the module leaves out fails here.
+const NO_RENAME: [Errno; 5] = [
+    Errno::INVAL,
+    Errno::NOSYS,
+    Errno::NOTSUP,
+    Errno::OPNOTSUPP,
+    Errno::PERM,
+];
 const PREPARE: [Step; 7] = [
     Step::Create,
     Step::Write,
@@ -404,10 +413,10 @@ fn a_commit_that_fails_tells_the_truth() {
 }
 
 /// A file system with no rename that replaces nothing: a first key and a retirement end, and a name
-/// that is taken stays as it is. Break: leave out the second way, or its look.
+/// that is taken stays as it is. Break: leave out the second way, its look, or one of the codes.
 #[test]
 fn a_missing_exclusive_rename_has_a_second_way() {
-    for code in NO_EXCLUSIVE_RENAME.map(|code| code.raw_os_error()) {
+    for code in NO_RENAME.map(|code| code.raw_os_error()) {
         let refuse = |case: &Case| {
             for step in [Step::CommitKeys, Step::RetireKeys] {
                 case.files.files.faults.fail_with(step, When::Before, code);
@@ -453,7 +462,7 @@ fn a_missing_exclusive_rename_has_a_second_way() {
 /// syncs. Break: take what is at the name as another file before the compare.
 #[test]
 fn an_exclusive_rename_whose_error_lies_took() {
-    for code in NO_EXCLUSIVE_RENAME.map(|code| code.raw_os_error()) {
+    for code in NO_RENAME.map(|code| code.raw_os_error()) {
         let case = Case::new();
         let to = case.prepare(None, 1).unwrap();
         let lie = |step| {

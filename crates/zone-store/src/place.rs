@@ -748,16 +748,8 @@ impl Directory {
             path: path.clone(),
             source,
         })?;
-        let renamed = match hooks::exclusive() {
-            Some(errno) => Err(errno),
-            None => rustix::fs::renameat_with(
-                &self.held,
-                from,
-                &self.held,
-                to,
-                rustix::fs::RenameFlags::NOREPLACE,
-            ),
-        };
+        let renamed = hooks::exclusive(|| self.kind(to).is_some())
+            .and_then(|flags| rustix::fs::renameat_with(&self.held, from, &self.held, to, flags));
         match renamed {
             Ok(()) => Ok(true),
             Err(Errno::EXIST) => Ok(false),
@@ -962,8 +954,10 @@ mod hooks {
     }
 
     #[inline(always)]
-    pub(super) fn exclusive() -> Option<rustix::io::Errno> {
-        None
+    pub(super) fn exclusive(
+        _: impl FnOnce() -> bool,
+    ) -> Result<rustix::fs::RenameFlags, rustix::io::Errno> {
+        Ok(rustix::fs::RenameFlags::NOREPLACE)
     }
 
     #[inline(always)]
@@ -1012,6 +1006,9 @@ pub(super) mod hooks {
         /// The errno that the next rename of this thread that keeps a taken name gives.
         pub(in super::super) static EXCLUSIVE: std::cell::RefCell<Option<rustix::io::Errno>> =
             const { std::cell::RefCell::new(None) };
+        /// The file system of each rename of this thread that keeps a taken name.
+        pub(in super::super) static NO_EXCLUSIVE: std::cell::Cell<Option<NoExclusive>> =
+            const { std::cell::Cell::new(None) };
         /// How many bodies of a file of this thread were decoded.
         pub(in super::super) static BODIES: std::cell::Cell<usize> =
             const { std::cell::Cell::new(0) };
@@ -1048,8 +1045,30 @@ pub(super) mod hooks {
         })
     }
 
-    pub(super) fn exclusive() -> Option<rustix::io::Errno> {
-        EXCLUSIVE.with(|next| next.borrow_mut().take())
+    /// A file system with no rename that keeps a taken name.
+    #[derive(Debug, Clone, Copy)]
+    pub(in super::super) enum NoExclusive {
+        /// The system finds a taken name itself, and the file system gives this errno for a free
+        /// one.
+        Refuses(rustix::io::Errno),
+        /// The file system ignores the flag, and writes over a taken name.
+        Ignores,
+    }
+
+    /// The flags of a rename that keeps a taken name, where `taken` says whether its name is, or
+    /// the errno that a test gives it.
+    pub(super) fn exclusive(
+        taken: impl FnOnce() -> bool,
+    ) -> Result<rustix::fs::RenameFlags, rustix::io::Errno> {
+        if let Some(errno) = EXCLUSIVE.with(|next| next.borrow_mut().take()) {
+            return Err(errno);
+        }
+        match NO_EXCLUSIVE.with(std::cell::Cell::get) {
+            None => Ok(rustix::fs::RenameFlags::NOREPLACE),
+            Some(NoExclusive::Refuses(_)) if taken() => Err(rustix::io::Errno::EXIST),
+            Some(NoExclusive::Refuses(errno)) => Err(errno),
+            Some(NoExclusive::Ignores) => Ok(rustix::fs::RenameFlags::empty()),
+        }
     }
 
     pub(crate) fn body() {
