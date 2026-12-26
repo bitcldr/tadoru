@@ -12,6 +12,7 @@ use crate::command::DryRun;
 use crate::command::journal::updates::UpdateFailed;
 use crate::command::journal::updates::tests::command_in;
 use crate::command::signing::guard::tests::{META, adopted, at as answers, hold, id, word};
+use crate::command::signing::key_look::tests::disk_fault;
 use crate::command::signing::start::tests::state_of;
 use crate::command::tests::{command, replace, roots_of};
 use crate::command::witness::lists::DifferenceLists;
@@ -33,6 +34,7 @@ mod property;
 mod room;
 mod rounds;
 mod starts;
+mod tables;
 mod thaws;
 mod turns;
 
@@ -60,6 +62,10 @@ thread_local! {
     /// The manager of a start that runs on this thread, for a hook that acts in the middle of it.
     static STARTING: std::cell::RefCell<std::sync::Weak<ConfigManager>> =
         const { std::cell::RefCell::new(std::sync::Weak::new()) };
+    /// At which of the next opens of the key files `example.test` gets another key file. 0 is none.
+    static SWAP_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Whether each open of the key files fails.
+    static NOT_OPENED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Run `call` on the store of `manager`.
@@ -150,7 +156,21 @@ impl Disk {
     ) -> Server {
         let live = Arc::new(Live::starting());
         let manager = ConfigManager::open(&roots_of(&self.dir)).unwrap();
-        let manager = crate::command::with_key_files(manager, move || Ok(Box::new(files.clone())));
+        let own = self.keys.clone();
+        let manager = crate::command::with_key_files(manager, move || {
+            let is_next = SWAP_AT.with(|at| {
+                let left = at.get();
+                at.set(left.saturating_sub(1));
+                left == 1
+            });
+            if is_next {
+                own.put(&id(), &key(APEX).0);
+            }
+            match NOT_OPENED.get() {
+                true => Err(disk_fault()),
+                false => Ok(Box::new(files.clone())),
+            }
+        });
         let hands = Arc::new(Hands {
             wall: AtomicU64::new(wall),
             steps: AtomicU64::new(0),
@@ -527,21 +547,6 @@ fn a_dry_run_makes_no_signature() {
         "{refused}"
     );
     assert_eq!(server.looks(), 0);
-}
-
-/// Only a decision changes a signed zone, and a held name takes none.
-/// Break: a held zone is signed with the key that nothing says to be the one of its parent.
-#[test]
-fn a_held_zone_takes_no_change() {
-    let (disk, _) = Disk::signed();
-    hold(&disk.dir, APEX);
-    let server = disk.start(T0);
-    let row = disk.row(APEX);
-    assert!(server.serves().is_err());
-    let refused = server.edit("edit", 2, 9).unwrap_err();
-    assert!(matches!(refused, CommandError::Invalid(_)), "{refused:?}");
-    assert_eq!(server.looks(), 0);
-    assert_eq!(disk.row(APEX), row);
 }
 
 /// A server with no signed zone writes no decision and asks no clock.

@@ -2081,9 +2081,8 @@ impl ConfigManager {
             (Run::Dry, turn),
         )?;
         self.check_judged(&judged)?;
-        applying
-            .locked()
-            .refuse_kind(&command.payload, &judged.changing)?;
+        let changing = (&judged.changing, &*judged.snapshot.zones, &judged.gate);
+        applying.locked().refuse_kind(&command.payload, changing)?;
         let signs =
             applying
                 .locked()
@@ -2686,10 +2685,11 @@ impl crate::command::Locked<'_> {
         } = next;
 
         // The versions of the signed zones that the set changes, made before anything is written.
-        self.refuse_kind(asked, &changing)?;
-        let plan = match changing.is_empty() {
-            true => None,
-            false => {
+        let decides = self.decides(&changing, &gate);
+        self.refuse_kind(asked, (&changing, &snapshot.zones, &gate))?;
+        let plan = match decides {
+            false => None,
+            true => {
                 let set = (&mut snapshot, &gate);
                 let plan = self.plan_versions(&command.id, &changing, set, current, turn)?;
                 Some(plan.with_thaws(&marks))
@@ -2824,7 +2824,8 @@ impl crate::command::Locked<'_> {
             Err(CommandError::Busy) if turn.asks() => return Err(CommandError::Busy),
             Err(_) => {}
             Ok(judged) => {
-                if self.refuse_kind(&command.payload, &judged.changing).is_ok() {
+                let set = (&judged.changing, &*judged.snapshot.zones, &judged.gate);
+                if self.refuse_kind(&command.payload, set).is_ok() {
                     let (changing, snapshot) = (&judged.changing, &judged.snapshot);
                     let looked =
                         self.look_for_versions(&attempt.id, changing, snapshot, current, turn);
@@ -6457,7 +6458,7 @@ impl crate::command::Locked<'_> {
         let named = generation.parent_revision.is_some();
         let before = signing::guard::Parent::of(named, parent.as_ref());
         match self.guard_signing(before, &checked.zones, &files, &generation.thaws) {
-            Ok(found) if found.changed.is_empty() => {}
+            Ok(found) if found.is_untouched() => {}
             Ok(_) => {
                 tracing::warn!(
                     command = command.id.as_str(),

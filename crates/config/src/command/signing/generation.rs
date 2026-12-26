@@ -21,15 +21,19 @@ use state::{
 use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 use zone::sign::{KeyShape, SignedForm};
 use zone::signed_file::{self, Change, Denial};
-use zone::{Compared, ContentDigest, Origin, SerialScheme, Zone, ZoneError, ZoneId, Zones};
+use zone::{
+    Compared, ContentDigest, Origin, SerialScheme, SigningPolicy, Zone, ZoneError, ZoneId, Zones,
+};
 use zone_store::zone_clock::{SharedClock, SigningTime};
 
 use super::admission::{NoPass, Room};
 
-use super::guard::{Candidate, Changed, meta_of};
+use super::guard::{Candidate, Cause, Changed, Kind, Policied, kind_of, meta_of};
+use super::key_read::KeyRead;
+use super::pairs::Quiet;
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
 use super::run::{MadeRun, RunInput, Same, SizeKey, Sizes, SourceKey};
-use super::transition::{self, Side, Transition};
+use super::transition::{self, Pair, Side, Transition};
 use super::turn::{Turn, source_key};
 use super::unsettled::Open;
 use super::version::{NamedFile, NewVersion, NotMade, Sources};
@@ -44,26 +48,23 @@ use crate::command::{
 };
 use crate::generation::{ConfigGeneration, FileSet, Marks};
 
-/// The zones with a policy that a generation signs again, or whose policy it changes.
+/// The zones with a policy that a generation signs again, or whose policy it changes. Then each
+/// signed or protected name that it changes in another way.
 #[derive(Debug, Default)]
-pub(in crate::command) struct Changing(Vec<ChangingZone>);
+pub(in crate::command) struct Changing(Vec<ChangingZone>, Vec<Quiet>);
 
-/// One of them.
+/// One of the first ones.
 #[derive(Debug)]
 struct ChangingZone {
     id: ZoneId,
     transition: Transition,
     /// What its new source was made from, the same in each turn.
     source: SourceKey,
-    /// The digest of that source, where the judgment has it.
-    digest: Option<ContentDigest>,
+    /// The digest of that source.
+    digest: ContentDigest,
 }
 
 impl Changing {
-    pub(in crate::command) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
     pub(in crate::command) fn has(&self, id: &ZoneId) -> bool {
         self.0.iter().any(|one| one.id == *id)
     }
@@ -134,7 +135,8 @@ impl Plan {
     pub(in crate::command) fn with_thaws(mut self, marks: &Marks) -> Self {
         for target in &mut self.targets {
             let is_own = |zone: &String| *zone == target.zone_id;
-            if !marks.thaws.iter().any(|thaw| is_own(&thaw.zone)) {
+            // A name that the zone left has a target of its own, and it says no source.
+            if target.source.is_none() || !marks.thaws.iter().any(|thaw| is_own(&thaw.zone)) {
                 continue;
             }
             // The marks of a zone that thaws are the frame of its thaw.
@@ -339,11 +341,68 @@ impl ConfigManager {
     }
 }
 
-/// The digest of the source `zone` under the lock, where no turn has it: the zone has no key file that
-/// reads.
-fn digest_here(zone: &Zone) -> ContentDigest {
-    super::turn::hooks::digested();
-    zone.source_digest()
+/// The zone `id` of the set served now, where it answers at the name of `zone`.
+fn served_by<'s>(live: Option<&'s Snapshot>, id: &ZoneId, zone: &Zone) -> Option<&'s Arc<Zone>> {
+    let served = shared(live?, id)?;
+    (served.explicit_stop().is_none() && served.apex() == zone.apex()).then_some(served)
+}
+
+/// A zone of a change, with what its records said.
+struct Looked<'z> {
+    one: Changed,
+    zone: &'z Arc<Zone>,
+    served: Option<&'z Arc<Zone>>,
+    source: SourceKey,
+    said: Said,
+}
+
+/// The digests of the source of a zone.
+#[derive(Clone, Copy)]
+struct Said {
+    /// Of the version that is served, where the change compares the two.
+    before: Option<ContentDigest>,
+    after: ContentDigest,
+}
+
+/// The keys of a zone that has none to read. The records and the digest of a source do not depend on
+/// its keys, and a version asks for its size with the keys that sign.
+const NO_KEYS: KeyShape = KeyShape {
+    keys: 1,
+    sign_keys: 1,
+    sign_rest: 1,
+    signature: 64,
+    public_key: 64,
+};
+
+/// The name of `one` before and after the change, where `zone` is there after it. `served` is the zone
+/// of the set served now.
+fn pair_of<'z>(
+    one: &'z Changed,
+    zone: &'z Zone,
+    served: Option<&Arc<Zone>>,
+    said: Said,
+) -> Pair<'z> {
+    let before = one.before.as_ref().map(|before| Side {
+        id: &before.id,
+        kind: Kind::Primary,
+        policy: before.policy.as_ref(),
+        enabled: before.enabled,
+        source: said.before.map(|digest| digest.octets()),
+        served_denial: served.and_then(|served| served.signed()?.denial()),
+    });
+    let after = Side {
+        id: &one.id,
+        kind: kind_of(zone),
+        policy: zone.overrides().signing(),
+        enabled: zone.enabled(),
+        source: Some(said.after.octets()),
+        served_denial: None,
+    };
+    Pair {
+        before,
+        after: Some(after),
+        cause: one.cause,
+    }
 }
 
 impl Locked<'_> {
@@ -354,93 +413,59 @@ impl Locked<'_> {
     /// # Errors
     ///
     /// The first change of a signed zone that this build does not make, and each refusal of a set.
-    /// [`CommandError::Busy`] where the turn asks for the digest of a large source.
+    /// [`CommandError::Busy`] where the turn asks for a look at a large source.
     pub(in crate::command) fn transitions(
         &self,
         snapshot: &mut Snapshot,
-        changed: Vec<Changed>,
+        Policied { changed, quiet, .. }: Policied,
         (files, replay): (&FileSet, &GenerationReplay),
         turn: &Turn<'_>,
     ) -> Result<Changing, CommandError> {
+        let mut changing = Changing(Vec::new(), quiet);
         if changed.is_empty() {
-            return Ok(Changing::default());
+            return Ok(changing);
         }
         let live = self.live.as_ref().map(|live| live.snapshot());
-        let mut changing = Changing::default();
-        let mut kept = Vec::new();
-        for Changed {
-            id,
-            before,
-            cause,
-            thaws,
-        } in changed
-        {
-            let Some(zone) = shared(snapshot, &id) else {
+        // What the records refuse comes before the first read of a key file, because no key file mends
+        // it. The key file of one zone then hides the records of no other one.
+        let mut looked = Vec::new();
+        for one in changed {
+            let Some(zone) = snapshot.zones.operator_zone(&one.id) else {
                 continue;
             };
-            let served = live
-                .as_ref()
-                .and_then(|live| shared(live, &id))
-                .filter(|served| served.explicit_stop().is_none() && served.apex() == zone.apex());
+            let served = served_by(live.as_deref(), &one.id, zone);
             let source = source_key(files, replay, zone);
-            // A first signature compares no source.
-            let was_signed = before
-                .as_ref()
-                .is_some_and(|(policy, is_on)| policy.is_some() && *is_on);
-            let compares = was_signed && zone.enabled() && served.is_some();
-            let shape = match compares || thaws {
-                true => self.key_shape(zone),
-                false => None,
+            let Some(said) = self.look_at(&one, (zone, &source), served, turn)? else {
+                continue;
             };
-            let digest = |zone: &Arc<Zone>, source: SourceKey| {
-                let Some((shape, denial)) = shape else {
-                    return Some(digest_here(zone));
-                };
-                let key = SizeKey {
-                    source,
-                    shape,
-                    denial,
-                };
-                turn.sizes(key, zone).map(|sizes| sizes.digest)
-            };
-            let digests = match served.filter(|_| compares) {
-                // A held zone serves nothing to compare, and the decision of its thaw names its
-                // source all the same.
-                None if shape.is_some() => {
-                    let Some(after) = digest(zone, source.clone()) else {
-                        continue;
-                    };
-                    (None, Some(after))
-                }
-                None => (None, None),
-                Some(served) => {
-                    let before = digest(served, SourceKey::Served(Same::of(served)));
-                    let (Some(before), Some(after)) = (before, digest(zone, source.clone())) else {
-                        continue;
-                    };
-                    (Some(before.octets()), Some(after))
-                }
-            };
-            let was = before.as_ref().map(|(policy, is_on)| Side {
-                id: &id,
-                policy: policy.as_ref(),
-                enabled: *is_on,
-                source: digests.0,
+            looked.push(Looked {
+                one,
+                zone,
+                served,
+                source,
+                said,
             });
-            let now = Side {
-                id: &id,
-                policy: zone.overrides().signing(),
-                enabled: zone.enabled(),
-                source: digests.1.map(|digest| digest.octets()),
-            };
-            let transition = match transition::judge(was, Some(now), cause, thaws) {
-                None => continue,
-                Some(Ok(transition)) => transition,
-                Some(Err(refusal)) => {
-                    return Err(refusal.error(&self.roots.config.path, &id, zone.apex()));
-                }
-            };
-            if transition == Transition::Off {
+        }
+        if turn.asks() {
+            return Err(CommandError::Busy);
+        }
+        let mut kept = Vec::new();
+        for Looked {
+            one,
+            zone,
+            served,
+            source,
+            said,
+        } in looked
+        {
+            let pair = pair_of(&one, zone, served, said);
+            let key = || self.key_read(&one.id, zone.apex());
+            let transition = transition::judge(&pair, one.thaws, one.served_key, key)
+                .map_err(|refusal| refusal.error(&self.roots.config.path, &one.id, zone.apex()))?;
+            let id = one.id;
+            if matches!(transition, Transition::Off | Transition::InHold) {
+                let apex = zone.apex().clone();
+                changing.1.push(Quiet { apex, id });
                 continue;
             }
             if transition != Transition::Signs
@@ -453,12 +478,9 @@ impl Locked<'_> {
                     id,
                     transition,
                     source,
-                    digest: digests.1,
+                    digest: said.after,
                 });
             }
-        }
-        if turn.asks() {
-            return Err(CommandError::Busy);
         }
         if !kept.is_empty() {
             let zones = snapshot.zones.with_shared_zones(kept);
@@ -467,16 +489,85 @@ impl Locked<'_> {
         Ok(changing)
     }
 
-    /// The shape of the keys that sign `zone`, with the denial that it asks for, or `None` where it has
-    /// no key file that reads. The step that signs says why.
-    fn key_shape(&self, zone: &Zone) -> Option<(KeyShape, Denial)> {
-        let policy = zone.overrides().signing()?;
-        let files = self.key_files.as_ref()?().ok()?;
-        let keys = files.read(zone.id(), zone.apex()).ok()??;
-        Some((keys.shape(), policy.denial()))
+    /// Refuse the records of `zone`, whose policy asks for a signature, where no version of them can be
+    /// signed, and give the digests of its source. It judges no key, so a held zone and one that is
+    /// turned off meet it too. `None` where the turn asks for a look at one of the sources.
+    fn look_at(
+        &self,
+        one: &Changed,
+        (zone, source): (&Arc<Zone>, &SourceKey),
+        served: Option<&Arc<Zone>>,
+        turn: &Turn<'_>,
+    ) -> Result<Option<Said>, CommandError> {
+        // A held zone with no policy can thaw. Its digest depends on no denial and no key.
+        let policy = zone.overrides().signing();
+        let denial = policy.map_or(Denial::Nsec, SigningPolicy::denial);
+        // A held zone and one that is off get no version, so nobody asks for their size.
+        let signs = policy.is_some() && zone.enabled() && one.cause != Some(Cause::Held);
+        let shape = signs.then(|| self.key_shape(zone)).flatten();
+        let sizes = |zone: &Arc<Zone>, source: SourceKey| {
+            let key = SizeKey {
+                source,
+                shape: shape.unwrap_or(NO_KEYS),
+                denial,
+            };
+            turn.sizes(key, zone)
+        };
+        // A first signature compares no source.
+        let was_signed =
+            (one.before.as_ref()).is_some_and(|before| before.policy.is_some() && before.enabled);
+        let served = served.filter(|_| was_signed && policy.is_some() && zone.enabled());
+        let before = served.map(|served| sizes(served, SourceKey::Served(Same::of(served))));
+        // The turn asks for both of them at once.
+        let (after, before) = match (sizes(zone, source.clone()), before) {
+            (Some(after), None) => (after, None),
+            (Some(after), Some(Some(before))) => (after, Some(before.digest)),
+            (None, _) | (_, Some(None)) => return Ok(None),
+        };
+        let said = Said {
+            before,
+            after: after.digest,
+        };
+        let pair = pair_of(one, zone, served, said);
+        // A zone that keeps its version asks for no key.
+        let judged = transition::judge(&pair, one.thaws, one.served_key, || KeyRead::NotOpen);
+        // A zone that is stopped has not all of its records, and a step that signs it refuses it for
+        // its stop.
+        if judged == Ok(Transition::Carried) || zone.explicit_stop().is_some() || policy.is_none() {
+            return Ok(Some(said));
+        }
+        after.takes.map_err(|problem| {
+            CommandError::Invalid(ConfigError::invalid(
+                &self.roots.config.path.join(meta_of(&one.id)),
+                "signing",
+                format!(
+                    "belongs to zone {} at {}, whose records cannot be signed: {problem}",
+                    one.id,
+                    zone.apex()
+                ),
+            ))
+        })?;
+        Ok(Some(said))
     }
 
-    /// Refuse a sync that changes a signed zone, and a thaw that changes a signed zone beside its own.
+    /// The shape of the keys that sign `zone`, or `None` where it has no key file that reads. The step
+    /// that signs says why.
+    fn key_shape(&self, zone: &Zone) -> Option<KeyShape> {
+        let files = self.key_files.as_ref()?().ok()?;
+        let keys = files.read(zone.id(), zone.apex()).ok()??;
+        Some(keys.shape())
+    }
+
+    /// Whether a save of `changing` needs a decision. A start drops a staged change of a signed name
+    /// that has none. So a save that also moves rows of zones with no signature needs one: rows that
+    /// moved before the pointer would stop the zones that go back.
+    pub(in crate::command) fn decides(&self, changing: &Changing, gate: &GenerationGate) -> bool {
+        // With no store of the witness here, nothing writes the rows of the gate.
+        let writes_rows = || !gate.writes.is_empty() && self.witness_lock().is_some();
+        !changing.0.is_empty() || (!changing.1.is_empty() && writes_rows())
+    }
+
+    /// Refuse a decision of a sync, and a thaw that changes a signed zone beside its own.
     /// A sync writes the zones of its members, and no decision here takes one of them.
     ///
     /// # Errors
@@ -485,14 +576,11 @@ impl Locked<'_> {
     pub(in crate::command) fn refuse_kind(
         &self,
         payload: &Payload,
-        changing: &Changing,
+        (changing, zones, gate): (&Changing, &Zones, &GenerationGate),
     ) -> Result<(), CommandError> {
         let words = match payload {
-            _ if changing.is_empty() => return Ok(()),
-            Payload::CatalogSync { .. } => {
-                "belongs to a zone that a sync of a catalog zone changes, and no sync changes a \
-                 signed zone"
-            }
+            _ if !self.decides(changing, gate) => return Ok(()),
+            Payload::CatalogSync { .. } => return Err(self.no_sync(changing, zones, gate)),
             Payload::Thaw { zone, .. } if changing.0.iter().any(|one| one.id != *zone) => {
                 "belongs to another zone than the one that thaws, and a thaw changes no other zone"
             }
@@ -503,6 +591,42 @@ impl Locked<'_> {
             "signing",
             words,
         )))
+    }
+
+    /// The refusal of a sync that needs a decision.
+    fn no_sync(&self, changing: &Changing, zones: &Zones, gate: &GenerationGate) -> CommandError {
+        let refused = |id: &ZoneId, words: String| {
+            let file = self.roots.config.path.join(meta_of(id));
+            CommandError::Invalid(ConfigError::invalid(&file, "signing", words))
+        };
+        if let Some(ChangingZone { id, .. }) = changing.0.first() {
+            let name = zones
+                .operator_zone(id)
+                .map_or_else(String::new, |zone| format!(" at {}", zone.apex()));
+            return refused(
+                id,
+                format!(
+                    "belongs to zone {id}{name}, which a sync of a catalog zone changes, and no sync \
+                     changes a signed zone"
+                ),
+            );
+        }
+        // The members of a sync have no row that the gate judges. A catalog zone of this server has
+        // one, and it moves where a zone that it lists comes or goes.
+        let catalog = gate.writes.iter().find_map(|row| row.zone_id.as_deref());
+        let catalog = catalog.map_or_else(String::new, |id| format!(" {id}"));
+        match changing.1.first() {
+            Some(Quiet { apex, id }) => refused(
+                id,
+                format!(
+                    "belongs to zone {id} at {apex}, which is held or was served signed. The sync \
+                     changes it together with the catalog zone{catalog} of this server, which lists \
+                     another member of the sync. Take the key catalog out of the zone.toml of the \
+                     member that leaves, and the next try passes"
+                ),
+            ),
+            None => self.no_set(String::from("have no change of a signed zone")),
+        }
     }
 
     /// The refusal of a command that has its row and then needs work outside the lock. The turn looked
@@ -884,21 +1008,38 @@ impl Locked<'_> {
         } in &changing.0
         {
             if matches!(transition, Transition::LaterDays | Transition::Thaws)
-                && let Some(zone) = operator(&snapshot.zones, id)
+                && let Some(zone) = snapshot.zones.operator_zone(id)
             {
-                let source = digest.unwrap_or_else(|| digest_here(zone));
                 targets.push(target(
                     zone,
-                    source,
+                    *digest,
                     TargetRow::Stays,
                     SignedFact::Keep,
                     None,
                 ));
             }
         }
+        for Quiet { apex, id } in &changing.1 {
+            let apex = apex_key(apex);
+            targets.push(SigningTarget {
+                base: base(&apex),
+                apex,
+                zone_id: String::from(id.as_str()),
+                row: TargetRow::Stays,
+                fact: SignedFact::Keep,
+                ends_hold: None,
+                // The zone can be gone or have no records, and nothing is made from them.
+                source: None,
+                key_before: None,
+                key_after: None,
+                frames: None,
+                permission: None,
+                retired_name: None,
+            });
+        }
         for row in &gate.writes {
             let id = row.zone_id.as_deref().and_then(|id| ZoneId::new(id).ok());
-            let zone = id.and_then(|id| operator(&snapshot.zones, &id));
+            let zone = id.and_then(|id| snapshot.zones.operator_zone(&id));
             let (Some(zone), Some(digest)) = (zone, row.digest) else {
                 return Err(self.no_set(String::from(
                     "have a row in the serial witness that names no zone of this change",
@@ -1209,7 +1350,7 @@ impl Locked<'_> {
         let mut moved = Vec::new();
         for one in &filled {
             let id = one.source.id();
-            if state_of(&decision.targets, id) == Some(TargetState::Failed) {
+            if state_of(&decision.targets, &one.source) == Some(TargetState::Failed) {
                 let source = Zone::clone(&one.source);
                 back.push(Arc::new(match &one.served {
                     Some(served) => source.with_form_of(served),
@@ -1253,7 +1394,7 @@ impl Locked<'_> {
         let done = decision
             .targets
             .iter()
-            .filter(|stored| stored.state == TargetState::Done)
+            .filter(|stored| stored.state == TargetState::Done && stored.target.source.is_some())
             .filter_map(|stored| ZoneId::new(&stored.target.zone_id).ok())
             .filter(|id| !unproven.iter().any(|(other, _)| other == id));
         self.end_waits(&done.collect::<Vec<_>>());
@@ -1417,15 +1558,14 @@ fn still_open(command: &CommandId, Waits(problem): Waits) -> CommandError {
     }
 }
 
-fn state_of(targets: &[StoredTarget], id: &ZoneId) -> Option<TargetState> {
-    let own = |stored: &&StoredTarget| stored.target.zone_id == id.as_str();
+/// How the target of `zone` ended. A zone that takes another name can have a target at each of the two
+/// names, so the apex counts beside the id.
+fn state_of(targets: &[StoredTarget], zone: &Zone) -> Option<TargetState> {
+    let apex = apex_key(zone.apex());
+    let own = |stored: &&StoredTarget| {
+        stored.target.apex == apex && stored.target.zone_id == zone.id().as_str()
+    };
     targets.iter().find(own).map(|stored| stored.state)
-}
-
-fn operator<'z>(zones: &'z Zones, id: &ZoneId) -> Option<&'z Zone> {
-    zones
-        .iter()
-        .find(|zone| zone.origin() == Origin::Operator && zone.id() == id)
 }
 
 fn base_of(row: &WitnessRow) -> BaseRow {

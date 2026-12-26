@@ -5,7 +5,6 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use super::faults::{held, let_proofs, stop_proofs};
 use super::*;
 use crate::command::applying::owner::State;
-use crate::command::signing::key_look::tests::disk_fault;
 use crate::command::signing::start::STOP_FILES;
 use crate::command::signing::start::hooks::UNREAD;
 use crate::watcher::Reconciler;

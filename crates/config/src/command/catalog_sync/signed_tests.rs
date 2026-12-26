@@ -14,8 +14,8 @@ use super::fixture::{
     CATALOG_META, Server, WEEK, at, catalog_copy, catalog_id, copy_of, member_copy, name,
 };
 use super::tests::{
-    ONE, TWO, adds, ended, id_of, list, meta_path, other_copy, other_id, other_synced, ready,
-    refusal, rows, stop, unloaded,
+    BEFORE_RESET, ONE, TWO, adds, ended, id_of, list, meta_path, other_copy, other_id,
+    other_synced, ready, refusal, rows, stop, unloaded,
 };
 use super::{PlanRead, SyncEnded, Unplanned};
 use crate::command::Payload;
@@ -389,4 +389,48 @@ fn a_coo_of_a_signed_catalog_moves_nothing() {
     assert!(planned.change().is_empty(), "{planned:?}");
     server.load(&other_id(), other_copy(7, true)).unwrap();
     assert_eq!(ready(server.plan()).change().len(), 1);
+}
+
+/// A sync that removes a member at a held name, and a member that a catalog zone of this server
+/// lists, moves the row of that catalog zone beside the held name. No sync takes the decision that
+/// this needs. The refusal names the held zone, its name and the catalog zone, and says the step.
+/// After that step the next sync applies whole.
+/// Break: the refusal names no zone, or it says of a held zone that it is signed.
+#[test]
+fn a_refused_sync_beside_a_held_name_says_the_way_out() {
+    let mut server = Server::new("");
+    let local = ZoneId::new("local").unwrap();
+    server
+        .revise(Payload::CreateFile {
+            path: meta_path(&local),
+            content: String::from("name = \"local.invalid\"\nkind = \"catalog\"\n"),
+        })
+        .unwrap();
+    list(&server, 1, &[ONE, TWO]);
+    server.synced();
+    let member = |text: String| Payload::ReplaceFile {
+        path: meta_path(&id_of(ONE)),
+        content: text,
+    };
+    let plain = server.meta(&id_of(ONE)).unwrap();
+    let listed = format!("catalog = \"local\"\n{plain}");
+    server.revise(member(listed)).unwrap();
+    crate::command::signing::guard::tests::hold(&server.dir, "two.partner.example");
+    server.restart();
+    list(&server, 2, &[BEFORE_RESET]);
+    let refused = server.sync_try(None, 1).unwrap_err().to_string();
+    for words in [
+        format!("zone {} at two.partner.example", id_of(TWO)),
+        String::from("the catalog zone local of this server"),
+        String::from("Take the key catalog out"),
+    ] {
+        assert!(refused.contains(&words), "{refused}");
+    }
+    assert!(!refused.contains("is signed"), "{refused}");
+    assert!(server.meta(&id_of(ONE)).is_some());
+    server.revise(member(plain)).unwrap();
+    server.synced();
+    assert!(server.meta(&id_of(ONE)).is_none());
+    assert!(server.meta(&id_of(TWO)).is_none());
+    assert!(server.meta(&id_of(BEFORE_RESET)).is_some());
 }

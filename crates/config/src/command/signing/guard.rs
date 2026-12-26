@@ -2,13 +2,13 @@
 //!
 //! A validating resolver that holds the DS record of a parent takes no unsigned answer of the
 //! zone. So a name that was served signed never answers from an unsigned zone, whatever a
-//! generation, an old command or a repair does. This build has no step that ends or changes the
-//! signing of a zone, so the guard refuses or stops each path that would. It has three parts:
+//! generation, an old command or a repair does. This build has no step that ends the signing of a
+//! zone, so the guard refuses or stops each path that would. It has three parts:
 //!
 //! 1. The stop. The store of the serial witness says which names it protects ([`Protected`]). A
 //!    zone there with no signing policy is stopped, and so is a name with no zone.
-//! 2. A generation changes or thaws a signed zone only by a decision, and no generation ends its
-//!    signing ([`Locked::guard_signing`]).
+//! 2. A generation gives a signed zone a new version or a thaw only by a decision, and no generation
+//!    ends its signing ([`Locked::guard_signing`]).
 //! 3. No other writer of a journal and no end of an old command runs for a signed zone
 //!    ([`ConfigManager::signing_bar`]). A start asks once for each zone ([`StartBars`]), and each
 //!    of its steps that writes for a zone takes that answer.
@@ -29,10 +29,10 @@ use state::{DecisionHead, WitnessRow};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::{Origin, Zone, ZoneId, Zones};
 
-use super::transition::{self, Side};
+use super::pairs::{Prior, Quiet, named};
 use crate::command::witness::{Held, apex_key, each_meta};
 use crate::command::{CommandError, ConfigManager, Locked};
-use crate::generation::{ConfigGeneration, FileSet, ThawRecord};
+use crate::generation::{ConfigGeneration, FileSet};
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
@@ -42,7 +42,7 @@ pub(in crate::command) mod tests;
 pub(in crate::command) mod hooks;
 /// The body of each hook in a build that is no test.
 #[cfg(not(test))]
-mod hooks {
+pub(super) mod hooks {
     #[inline(always)]
     pub(super) fn parent_read() {}
 
@@ -52,7 +52,7 @@ mod hooks {
     }
 
     #[inline(always)]
-    pub(super) fn passes() -> bool {
+    pub(in crate::command::signing) fn passes() -> bool {
         false
     }
 }
@@ -99,7 +99,7 @@ fn says_of(signed: bool, cause: Option<Cause>) -> Option<&'static str> {
 }
 
 /// What a refusal says after "which" of a zone whose name nothing gives, where some name is protected.
-const UNKNOWN: &str = "can be one that was served signed, because nothing that this server reads \
+pub(super) const UNKNOWN: &str = "can be one that was served signed, because nothing that this server reads \
                        says which name it has";
 
 /// What a refusal says after "which" of a primary while nothing says which names were served signed.
@@ -348,7 +348,7 @@ impl Protected {
     /// Whether the guard can hold any zone. Where it cannot, no name is protected and no
     /// `zone.toml` gives a policy, so no file has to be read, and a file that does not read bars
     /// nothing.
-    fn can_bar(&self) -> bool {
+    pub(super) fn can_bar(&self) -> bool {
         !self.is_empty() || settings::zones::signing_is_open()
     }
 
@@ -361,7 +361,7 @@ impl Protected {
         rows.iter().any(own) || past_bound.iter().any(|apex| self.names.contains_key(*apex))
     }
 
-    fn cause(&self, name: &Name<'_>) -> Option<Cause> {
+    pub(super) fn cause(&self, name: &Name<'_>) -> Option<Cause> {
         match self.is_empty() {
             true => None,
             false => self.names.get(&apex_key(name)).copied(),
@@ -485,75 +485,11 @@ impl From<GuardRefused> for CommandError {
     }
 }
 
-/// What the guard says of a zone after "which", and whether it is known to be one that is served
-/// signed.
-#[derive(Debug, Clone, Copy)]
-struct Says {
-    words: &'static str,
-    served_signed: bool,
-}
-
-impl Says {
-    /// Of a zone of which nothing says the name.
-    const UNKNOWN: Self = Self {
-        words: UNKNOWN,
-        served_signed: false,
-    };
-
-    /// The same, where `read` says whether the file of the generation itself gave the name.
-    fn read(self, read: bool) -> Self {
-        Self {
-            served_signed: self.served_signed && read,
-            ..self
-        }
-    }
-
-    /// Of a zone that has a policy where `signed` says so, at a name that the store protects for
-    /// `cause` ([`says_of`]).
-    fn of(signed: bool, cause: Option<Cause>) -> Option<Self> {
-        Some(Self {
-            words: says_of(signed, cause)?,
-            served_signed: signed || cause == Some(Cause::Served),
-        })
-    }
-
-    fn refuses(self, error: CommandError) -> GuardRefused {
-        match self.served_signed {
-            true => GuardRefused::ServedSigned(error),
-            false => GuardRefused::Other(error),
-        }
-    }
-}
-
 /// The path of the `zone.toml` of the zone `id` in a set of files.
 pub(super) fn meta_of(id: &ZoneId) -> PathBuf {
     Path::new(crate::ZONES_DIR)
         .join(id.as_str())
         .join(settings::zones::META)
-}
-
-/// The refusal of a generation that ends the signing of the zone `id`, which `says` ([`says_of`]). `is_new`
-/// says that the generation before does not hold the zone, so there is nothing to leave as it is.
-fn refused(
-    root: &Path,
-    id: &ZoneId,
-    name: Option<&Name<'_>>,
-    says: &str,
-    is_new: bool,
-) -> CommandError {
-    let at = name.map_or_else(String::new, |name| format!(" at {name}"));
-    let way_out = match is_new {
-        true => "The name cannot be added, so leave the zone out",
-        false => "Leave the files of the zone as they are",
-    };
-    CommandError::Invalid(ConfigError::invalid(
-        &root.join(meta_of(id)),
-        "signing",
-        format!(
-            "belongs to zone {id}{at}, which {says}, and this build cannot end the signing of a \
-             zone yet. {way_out}"
-        ),
-    ))
 }
 
 /// The words of the bar of the zone `id` at `name`, which `says` ([`says_of`]).
@@ -1053,12 +989,7 @@ impl ConfigManager {
             .zones
             .iter()
             .find(|zone| zone.origin() == Origin::Operator && zone.id() == id)?;
-        Some(Named {
-            apex: zone.apex().clone(),
-            policy: zone.overrides().signing().cloned(),
-            enabled: zone.enabled(),
-            kind: kind_of(zone),
-        })
+        Some(named(zone))
     }
 }
 
@@ -1098,30 +1029,40 @@ impl StartBars<'_> {
     }
 }
 
-/// The zones with a signing policy in a new generation.
+/// What a new generation does with the names that this server signs, signed or holds.
 #[derive(Debug, Default)]
 pub(in crate::command) struct Policied {
-    /// Those with the same id, name, files and policy as before. The new set takes each over from
-    /// the set served now ([`Locked::carry_signed`]).
+    /// The zones with a policy and with the same id, name, files and policy as before. The new set
+    /// takes each over from the set served now ([`Locked::carry_signed`]).
     pub(in crate::command) carried: Vec<ZoneId>,
-    /// Those that are new or changed. Only a decision takes them.
+    /// Those with a policy that are new or changed, and each zone at a held name that thaws.
     pub(in crate::command) changed: Vec<Changed>,
+    /// Each such name that it changes in another way, which gives no version.
+    pub(super) quiet: Vec<Quiet>,
 }
 
-/// A zone with a policy that the generation brings or changes.
+impl Policied {
+    /// Whether the generation changes no such name, so a start can activate it with no decision.
+    pub(in crate::command) fn is_untouched(&self) -> bool {
+        self.changed.is_empty() && self.quiet.is_empty()
+    }
+}
+
+/// A zone that a new generation brings or changes at such a name.
 #[derive(Debug)]
 pub(in crate::command) struct Changed {
     pub(super) id: ZoneId,
-    /// The policy of the zone of this id at the same name in the generation before, and whether it
-    /// was turned on, or `None` for no such zone.
-    pub(super) before: Option<(Option<zone::SigningPolicy>, bool)>,
+    /// The zone at the same name in the generation before.
+    pub(super) before: Option<Prior>,
     pub(super) cause: Option<Cause>,
     /// Whether the generation thaws the zone.
     pub(super) thaws: bool,
+    /// The key file with which the name was last served signed.
+    pub(super) served_key: Option<KeyFileId>,
 }
 
 /// What the generation before says of a zone.
-enum Before {
+pub(super) enum Before {
     /// It holds no such zone.
     None,
     /// Its name and its policy, and whether the file of that generation gave them.
@@ -1131,148 +1072,11 @@ enum Before {
 }
 
 impl Locked<'_> {
-    /// Judge the zones of a generation of `zones` from `files` which this server signs or signed,
-    /// against its parent, before the replay of the journals. It gives the zones with a policy: those
-    /// that stay as they are and those that change. The first generation of a server changes nothing,
-    /// and a zone with a policy then waits for its signature.
-    ///
-    /// A generation that ends the signing of a name is refused, and so is a change of a name that has a
-    /// step of its signing that did not end. A held name takes only the thaw of its zone. A zone of
-    /// `thaws` is one that changes, also with the same files, because the frame of a thaw needs a
-    /// decision.
-    ///
-    /// # Errors
-    ///
-    /// [`GuardRefused`] with a [`CommandError::Invalid`], which names the `zone.toml` of the first
-    /// such zone.
-    pub(in crate::command) fn guard_signing(
-        &self,
-        parent: Parent<'_>,
-        zones: &zone::UncheckedZones,
-        files: &FileSet,
-        thaws: &[ThawRecord],
-    ) -> Result<Policied, GuardRefused> {
-        let mut found = Policied::default();
-        if hooks::passes() {
-            return Ok(found);
-        }
-        let parent = match parent {
-            Parent::First => return Ok(found),
-            Parent::Unread => None,
-            Parent::Known(parent) => Some(parent),
-        };
-        let root = &self.roots.config.path;
-        let protected = self.protected();
-        // Nothing says which zones the parent held, so nothing says which of them are gone.
-        if parent.is_none() && protected.can_bar() {
-            return Err(GuardRefused::Other(CommandError::Invalid(
-                ConfigError::invalid(
-                    &root.join(crate::ZONES_DIR),
-                    "signing",
-                    "belongs to a zone that this server can have served signed, and the record of the \
-                 generation before does not read, so nothing says whether this change removes it. \
-                 This build cannot change a signed zone yet",
-                ),
-            )));
-        }
-        for (meta, id) in metas(files.keys()) {
-            let same_file = parent.is_some_and(|parent| same_meta(parent, files, meta));
-            let zone = zones
-                .iter()
-                .find(|zone| zone.origin() == Origin::Operator && *zone.id() == id);
-            let policy = zone.and_then(|zone| zone.overrides().signing());
-            // A stub and a local root are in no set of zones, so their file gives the name.
-            let name = match zone {
-                Some(zone) => Some(zone.apex().clone()),
-                None if same_file => None,
-                None => self.name_in(files, meta),
-            };
-            let cause = name.as_ref().and_then(|name| protected.cause(name));
-            let refused = |says: Says| {
-                let is_new = parent
-                    .is_some_and(|parent| parent.manifest.iter().all(|entry| entry.path != *meta));
-                let error = refused(root, &id, name.as_ref(), says.words, is_new);
-                Err(says.refuses(error))
-            };
-            let Some(says) = Says::of(policy.is_some(), cause) else {
-                // A file that did not change says no policy, and the same name, for the zone before.
-                let before = parent.filter(|_| !same_file);
-                if let Some(says) =
-                    before.and_then(|parent| self.said_before(&id, parent, &protected))
-                {
-                    return refused(says);
-                }
-                continue;
-            };
-            let unchanged = same_file
-                && self.zone_unchanged(parent, files, &id).unwrap_or(false)
-                // Another build can fill in another default for the same file.
-                && self
-                    .served_zone(&id)
-                    .is_none_or(|served| served.policy.as_ref() == policy);
-            let (Some(policy), Some(name)) = (policy, &name) else {
-                match unchanged {
-                    true => continue,
-                    false => return refused(says),
-                }
-            };
-            let thaws = thaws.iter().any(|thaw| thaw.zone == id.as_str());
-            if unchanged && !thaws {
-                found.carried.push(id);
-                continue;
-            }
-            let before = parent.map_or(Before::None, |parent| {
-                self.named_before(&id, parent, &protected)
-            });
-            let before = match before {
-                Before::None => None,
-                Before::Named(old, _) if old.apex == *name => Some((old.policy, old.enabled)),
-                Before::Named(old, read) => {
-                    // The old name has no zone after this.
-                    match Says::of(old.policy.is_some(), protected.cause(&old.apex)) {
-                        Some(says) => return refused(says.read(read)),
-                        None => None,
-                    }
-                }
-                Before::Unknown => return refused(Says::UNKNOWN),
-            };
-            let side = |policy, enabled| Side {
-                id: &id,
-                policy,
-                enabled,
-                source: None,
-            };
-            let was = before
-                .as_ref()
-                .map(|(policy, is_on)| side(policy.as_ref(), *is_on));
-            let now = side(Some(policy), zone.is_none_or(Zone::enabled));
-            if let Some(Err(refusal)) = transition::judge(was, Some(now), cause, thaws) {
-                let error = refusal.error(root, &id, name);
-                return Err(says.refuses(error));
-            }
-            found.changed.push(Changed {
-                id,
-                before,
-                cause,
-                thaws,
-            });
-        }
-        // Each zone that the parent holds and the new set does not.
-        if let Some(parent) = parent {
-            let held = parent.manifest.iter().map(|entry| &entry.path);
-            for (_, id) in metas(held).filter(|(meta, _)| !files.contains_key(*meta)) {
-                if let Some(says) = self.said_before(&id, parent, &protected) {
-                    return Err(says.refuses(refused(root, &id, None, says.words, false)));
-                }
-            }
-        }
-        Ok(found)
-    }
-
-    /// Whether `files` bring, change or thaw a zone with a signing policy, as
-    /// [`Locked::guard_signing`] finds them in the generation of `files` after `current`, where
-    /// `thawed` is the zone that thaws. It reads no records, so a change beside the signed zones is
-    /// judged once. A file that does not read is no such zone, and the judgment refuses it.
+    /// Whether `files` bring or change a zone with a signing policy, as [`Locked::guard_signing`]
+    /// finds them in the generation of `files` after `current`. It reads no records, so a change
+    /// beside the signed zones is judged once. A file that does not read is no such zone, and the
+    /// judgment refuses it. The zone `thawed` changes also with the same files, because its frame
+    /// needs a decision.
     pub(in crate::command) fn touches_a_signed_zone(
         &self,
         files: &FileSet,
@@ -1298,7 +1102,6 @@ impl Locked<'_> {
             else {
                 return false;
             };
-            // The frame of a thaw needs a decision with the same files too.
             let stays = thawed != Some(&id)
                 && parent.is_some_and(|parent| same_meta(parent, files, meta))
                 && self.zone_unchanged(parent, files, &id).unwrap_or(false)
@@ -1309,38 +1112,10 @@ impl Locked<'_> {
         })
     }
 
-    /// The name of the zone whose `zone.toml` is `meta` of `files`, or `None` where it does not
-    /// read, which the check of the set refuses.
-    fn name_in(&self, files: &FileSet, meta: &Path) -> Option<Name<'static>> {
-        let text = std::str::from_utf8(&files.get(meta)?.0).ok()?;
-        let read = settings::zones::signing_in(text, &self.roots.config.path.join(meta));
-        Some(read.ok()?.apex)
-    }
-
-    /// What a refusal says of the zone `id` of `parent`, or `None` where `parent` holds no such zone,
-    /// or where the zone was not signed and its name is not protected. Where the file of `parent`
-    /// does not read, the set served now gives the name and the policy, and with no such set the
-    /// same file of another generation does. A zone of which nothing says the name is refused where some name is
-    /// protected.
-    fn said_before(
-        &self,
-        id: &ZoneId,
-        parent: &ConfigGeneration,
-        protected: &Protected,
-    ) -> Option<Says> {
-        match self.named_before(id, parent, protected) {
-            Before::None => None,
-            Before::Unknown => Some(Says::UNKNOWN),
-            // Another set or generation gave the name, so this one proves nothing.
-            Before::Named(old, read) => {
-                Some(Says::of(old.policy.is_some(), protected.cause(&old.apex))?.read(read))
-            }
-        }
-    }
-
-    /// The name and the policy of the zone `id` of `parent`, as [`Locked::said_before`] reads them.
+    /// The name and the policy of the zone `id` of `parent`. Where the file of `parent` does not read,
+    /// the set served now gives them, and with no such set the same file of another generation does.
     /// A zone whose file does not read is no zone where no name is protected and nothing is signed.
-    fn named_before(
+    pub(super) fn named_before(
         &self,
         id: &ZoneId,
         parent: &ConfigGeneration,
@@ -1412,7 +1187,7 @@ impl Locked<'_> {
 }
 
 /// Whether `meta` in `files` holds the octets that `parent` records for it.
-fn same_meta(parent: &ConfigGeneration, files: &FileSet, meta: &Path) -> bool {
+pub(super) fn same_meta(parent: &ConfigGeneration, files: &FileSet, meta: &Path) -> bool {
     let recorded = parent.manifest.iter().find(|entry| entry.path == meta);
     match (recorded, files.get(meta)) {
         (Some(entry), Some((bytes, _))) => crate::generation::digest_of(bytes) == entry.digest,

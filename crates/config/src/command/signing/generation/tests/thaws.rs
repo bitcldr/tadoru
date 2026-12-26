@@ -383,8 +383,7 @@ fn serial_of(disk: &Disk) -> Option<(u32, state::WitnessState)> {
 }
 
 /// Each refusal leaves the zone in its freeze with no trace of the thaw, and no signature is made.
-/// Breaks: a hold passes each other stop of the witness. A held zone changes its form. A thaw ends the
-/// signing.
+/// Breaks: a hold passes each other stop of the witness. A thaw ends the signing.
 #[test]
 fn a_refused_thaw_of_a_signed_zone_leaves_the_freeze() {
     let other = signed_for(14).replace(
@@ -398,7 +397,6 @@ fn a_refused_thaw_of_a_signed_zone_leaves_the_freeze() {
         (Is::Held, "a lost history"),
         (Is::Held, "no policy"),
         (Is::Edited, "no policy"),
-        (Is::Held, "another algorithm"),
         (Is::Edited, "another algorithm"),
         (Is::Edited, "no key"),
     ];
@@ -433,6 +431,41 @@ fn a_refused_thaw_of_a_signed_zone_leaves_the_freeze() {
             "{is:?}, {case}"
         );
     }
+}
+
+/// A restore can bring a held primary that is frozen and has no table. It thaws with no key, its row
+/// and its hold stay, and then the table can come back.
+/// Breaks: the thaw asks for a policy. The thaw judges the serial of the files by the row.
+#[test]
+fn a_held_zone_with_no_table_thaws() {
+    let disk = Disk::new();
+    let server = disk.start(T0);
+    freeze(&server);
+    drop(server);
+    hold(&disk.dir, APEX);
+    std::fs::remove_dir_all(disk.keys.root.path().join("secrets")).unwrap();
+    let file = disk.dir.path().join("config").join(RECORDS);
+    std::fs::write(&file, records_at(APEX, 2, 9)).unwrap();
+    let row = disk.row(APEX);
+    let server = disk.start(T0);
+    let is_held = |server: &Server, what: &str| {
+        assert_eq!(server.serves(), Err(String::from("signing-held")), "{what}");
+        assert_eq!(disk.row(APEX), row, "{what}");
+        assert_eq!(server.looks(), 0, "{what}");
+        assert!(!disk.is_open(), "{what}");
+    };
+    is_held(&server, "frozen");
+    let table = || replace(META, &signed_for(14));
+    server.save("table", table()).unwrap_err();
+    let made = thaw(&server, "thaw", ThawSerial::AsWritten);
+    assert!(matches!(made, Ok(Thaw::Made(_))), "{made:?}");
+    is_held(&server, "thawed");
+    drop(server);
+    let server = disk.start(T0);
+    is_held(&server, "a restart");
+    // Only a thawed zone takes it.
+    server.save("back", table()).unwrap();
+    is_held(&server, "the table is back");
 }
 
 /// A thaw that brings the first policy of a zone signs it with its frame, also after a stop at the
@@ -722,8 +755,8 @@ fn a_frame_that_fails_at_the_start_goes_on_in_a_pass() {
 }
 
 /// The digest of a source and a version that are too large for the lock are made with no lock, and a
-/// change of another zone lands in that time. The thaw is made as one of a small zone is. With no key
-/// file nobody can name the size of a zone, so its digest is made under the lock.
+/// change of another zone lands in that time. The thaw is made as one of a small zone is, also with no
+/// key file.
 /// Breaks: the thaw has a turn with no limit. The decision makes the digest of the source again. The
 /// digest of a held zone is not asked for.
 #[test]
@@ -732,7 +765,6 @@ fn a_thaw_of_a_large_zone_works_with_no_lock() {
     for (is, has_keys) in cases.chain([(Is::Same, false), (Is::Held, false)]) {
         let frozen = Frozen::with_keys(is, has_keys);
         let server = frozen.start();
-        turns::take_digests();
         turns::set_budget(Some(TurnBudget::of_records(1)));
         let parts = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         let (own, manager) = (std::rc::Rc::clone(&parts), Arc::clone(&server.manager));
@@ -753,14 +785,10 @@ fn a_thaw_of_a_large_zone_works_with_no_lock() {
         turns::clear();
         assert!(matches!(made, Ok(Thaw::Made(_))), "{is:?}: {made:?}");
         let parts = parts.borrow();
-        let digests = turns::take_digests();
-        assert_eq!(digests == 0, has_keys, "{is:?}, {digests}");
-        assert_eq!(parts.contains(&"size"), has_keys, "{is:?}, {parts:?}");
+        assert!(parts.contains(&"size"), "{is:?}, {has_keys}: {parts:?}");
         let signs = parts.iter().any(|part| *part != "size");
         assert_eq!(signs, is == Is::Edited, "{parts:?}");
-        if has_keys {
-            assert_eq!(server.state("note"), CommandState::Activated);
-        }
+        assert_eq!(server.state("note"), CommandState::Activated);
         frozen.is_made_here(&server, "thaw", "large");
     }
 }
@@ -820,5 +848,29 @@ fn a_thaw_that_the_clock_ends_keeps_its_key_free() {
         let made = thaw_keyed(&server, &name);
         assert!(matches!(made, Ok(Thaw::Made(_))), "{is_at_a_run}: {made:?}");
         frozen.is_made_here(&server, "thaw", "the clock is right");
+    }
+}
+
+/// A thaw whose files turn the zone off is refused before its signing is judged, for a zone that was
+/// served signed and for a held one. The freeze stays.
+/// Break: the thaw takes such an edit, and its frame would need a version that nobody makes.
+#[test]
+fn no_thaw_turns_a_signed_zone_off() {
+    for is in [Is::Edited, Is::Held] {
+        let frozen = Frozen::new(is);
+        let file = frozen.disk.dir.path().join("config").join(META);
+        let text = std::fs::read_to_string(&file).unwrap();
+        let off = text.replacen("kind =", "enabled = false\nkind =", 1);
+        std::fs::write(&file, off).unwrap();
+        let server = frozen.disk.start(T0);
+        let journal = std::fs::read(frozen.journal()).unwrap();
+        let refused = thaw(&server, "thaw", ThawSerial::AsWritten).unwrap_err();
+        let refused = refused.to_string();
+        assert!(refused.contains("turns the zone off"), "{is:?}: {refused}");
+        assert!(
+            std::fs::read(frozen.journal()).unwrap() == journal,
+            "{is:?}"
+        );
+        assert!(!frozen.disk.is_open(), "{is:?}");
     }
 }

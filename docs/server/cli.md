@@ -1415,8 +1415,8 @@ revision is made and the thaw cannot be written to the journal, the command says
 zone does not serve. No other change of the configuration is taken until the next start, which
 writes the thaw. For a signed zone, the command says that the change is not settled, and the zone
 keeps the answers that it had. The server then tries the thaw again before each new command, and at
-the next start. With the server stopped, the thaw of a signed zone is refused. While the server
-runs, the command goes to it over the socket, and prints the revision that thaws the zone. A thaw of
+the next start. With the server stopped, the thaw of a signed zone or a held zone is refused. While the
+server runs, the command goes to it over the socket, and prints the revision that thaws the zone. A thaw of
 a zone that is not frozen is refused there, because a thaw whose answer was lost can have landed. A
 held zone answers SERVFAIL after its thaw too. With the server stopped, the command takes the state
 root itself.

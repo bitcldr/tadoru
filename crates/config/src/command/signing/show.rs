@@ -48,11 +48,7 @@ pub struct PublicKey {
 impl PublicKey {
     /// The name of the algorithm, in lower case.
     pub const fn algorithm_word(&self) -> &'static str {
-        match self.algorithm {
-            SigningAlgorithm::RsaSha256 => "rsasha256",
-            SigningAlgorithm::EcdsaP256Sha256 => "ecdsap256sha256",
-            SigningAlgorithm::Ed25519 => "ed25519",
-        }
+        word_of(self.algorithm)
     }
 
     pub const fn role_word(&self) -> &'static str {
@@ -69,6 +65,15 @@ impl PublicKey {
             RolloverState::Active => "active",
             RolloverState::Outgoing => "outgoing",
         }
+    }
+}
+
+/// The word of `algorithm` in a `zone.toml` and in an answer.
+pub(super) const fn word_of(algorithm: SigningAlgorithm) -> &'static str {
+    match algorithm {
+        SigningAlgorithm::RsaSha256 => "rsasha256",
+        SigningAlgorithm::EcdsaP256Sha256 => "ecdsap256sha256",
+        SigningAlgorithm::Ed25519 => "ed25519",
     }
 }
 

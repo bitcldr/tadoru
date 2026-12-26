@@ -9,7 +9,6 @@ use super::*;
 use crate::command::CheckedChange;
 use crate::command::applying::owner::State;
 use crate::command::hooks::{CRASH_BEFORE, CrashBefore};
-use crate::command::signing::key_look::tests::disk_fault;
 use crate::watcher::Reconciler;
 
 pub(super) fn create(path: &str, content: &str) -> Payload {
@@ -412,34 +411,6 @@ fn an_edit_waits_for_a_clock_behind_its_signatures() {
     let pass = Reconciler::new(Arc::clone(&server.manager)).reconcile(at(50));
     assert_eq!(pass.unwrap().applied.len(), 1);
     assert!(server.serves().unwrap() > serial);
-}
-
-/// A save that turns off a signed zone is refused. A zone that was turned off takes its changes with
-/// no signature, and it is signed by the save that turns it on.
-/// Breaks: the state of the zone is no part of the judgment. A zone that answers nothing is signed.
-#[test]
-fn a_signed_zone_is_not_turned_off() {
-    let off = signed_for(14).replacen("kind =", "enabled = false\nkind =", 1);
-    let (disk, serial) = Disk::signed();
-    let server = disk.start(T0);
-    let revision = server.live.revision();
-    let refused = server.save("off", replace(META, &off)).unwrap_err();
-    assert!(refused.to_string().contains("cannot turn off"), "{refused}");
-    assert_eq!(server.live.revision(), revision);
-    assert_eq!(server.serves(), Ok(serial));
-    drop(server);
-
-    let disk = Disk::new();
-    let server = disk.start(T0);
-    let plain = PLAIN.replacen("kind =", "enabled = false\nkind =", 1);
-    server.save("off", replace(META, &plain)).unwrap();
-    server.save("policy", replace(META, &off)).unwrap();
-    server.edit("edit", 2, 9).unwrap();
-    assert_eq!(server.looks(), 0);
-    assert_eq!(disk.files(), (false, false));
-    server.save("on", replace(META, &signed_for(14))).unwrap();
-    assert!(server.serves().is_ok());
-    assert!(server.zone().signed().is_some());
 }
 
 /// The last row of the ledger does not go in: the clients have the new version, and the caller does

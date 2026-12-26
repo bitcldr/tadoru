@@ -45,6 +45,13 @@ const PARENT_SIGNALS: [RecordType; 2] = [RecordType::new(59), RecordType::new(60
 /// The most keys of a zone.
 const MAX_KEYS: usize = 8;
 
+/// The longest lifetime of a record in a signed zone, 4 days. The wait after a change of keys counts on
+/// it, because a cache can hold a record with an old signature for so long.
+pub const LONGEST_TTL: Ttl = match Ttl::new(345_600) {
+    Some(ttl) => ttl,
+    None => Ttl::ZERO,
+};
+
 /// The most keys that sign one set: the old and the new key of a rollover.
 const MAX_SIGNERS: usize = 2;
 
@@ -173,6 +180,15 @@ pub enum DraftError {
     },
     #[error("the source holds a {rtype} set at its apex, which can change the DS of the parent")]
     ParentSignal { rtype: RecordType },
+    #[error(
+        "the {rtype} record at {name} has a TTL of {ttl} seconds, and a signed zone takes at most \
+         {LONGEST_TTL}"
+    )]
+    LongTtl {
+        name: Name<'static>,
+        rtype: RecordType,
+        ttl: Ttl,
+    },
     #[error("the {rtype} records at {name} have different lifetimes")]
     MixedTtl {
         name: Name<'static>,
@@ -1051,6 +1067,13 @@ fn takes_records(source: &Zone) -> Result<(), DraftError> {
         return Err(DraftError::SignerType {
             name: record.name.clone(),
             rtype: record.record_type(),
+        });
+    }
+    if let Some(record) = source.holds().find(|record| record.ttl > LONGEST_TTL) {
+        return Err(DraftError::LongTtl {
+            name: record.name.clone(),
+            rtype: record.record_type(),
+            ttl: record.ttl,
         });
     }
     let apex = source.names.get(&key_of(&source.apex));

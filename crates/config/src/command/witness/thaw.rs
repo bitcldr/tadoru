@@ -82,9 +82,11 @@ impl ConfigManager {
         let row = held.rows.get(&apex);
         // A stop of the witness at the apex, as an edit of the frozen zone to another apex meets
         // it: the thaw would commit and publish the zone stopped.
-        // The hold of a signed zone alone is no such stop: the records change, and the zone stays held.
+        // The hold of a primary alone is no such stop: the records change, and the zone stays held.
         match held.stop_of(candidate) {
-            Some(Stop::Signing(_)) if held.protected().is_held_alone(candidate) => {}
+            Some(Stop::Signing(_)) if held.protected().is_held_alone(candidate) => {
+                return ThawJudged::SourceOnly;
+            }
             Some(Stop::Lasting(reason) | Stop::Spent(reason) | Stop::Signing(reason)) => {
                 return ThawJudged::Held { reason };
             }

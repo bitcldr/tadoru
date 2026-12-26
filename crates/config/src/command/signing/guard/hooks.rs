@@ -25,7 +25,7 @@ pub(in crate::command) fn with_later_build<T>(make: impl FnOnce() -> T) -> T {
 }
 
 /// Whether the guard passes this generation.
-pub(super) fn passes() -> bool {
+pub(in crate::command::signing) fn passes() -> bool {
     PASSES.with(Cell::get)
 }
 

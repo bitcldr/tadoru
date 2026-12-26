@@ -311,6 +311,38 @@ fn a_change_signs_its_set_and_the_records_of_the_chain_that_name_it() {
     assert_eq!(signed(&text(300), &text(60)), 7 + 1, "the minimum");
 }
 
+/// Each record of the source counts for the longest TTL: the SOA, the NS and the DS of a cut, the glue
+/// below it, and any other one.
+/// Break: the rule asks the records with a signature alone.
+#[test]
+fn each_record_of_the_source_keeps_the_longest_ttl() {
+    let source = |ttl: [u32; 5]| {
+        let [soa, ns, ds, glue, plain] = ttl;
+        let digest = "00".repeat(32);
+        zone(
+            "example.test",
+            &format!(
+                "$TTL 300\n@ {soa} IN SOA ns a 5 3600 600 604800 60\n@ IN NS ns\nns IN A 192.0.2.1\n\
+                 sub {ns} IN NS ns.sub\nsub {ds} IN DS 1 13 2 {digest}\n\
+                 ns.sub {glue} IN A 192.0.2.2\nwww {plain} IN A 192.0.2.3\n"
+            ),
+        )
+    };
+    const LONG: u32 = 345_600;
+    for denial in [Denial::Nsec, Denial::Nsec3] {
+        assert_eq!(takes_signature(&source([LONG; 5]), denial), Ok(()));
+        for at in 0..5 {
+            let mut ttl = [300; 5];
+            ttl[at] = LONG + 1;
+            let refused = takes_signature(&source(ttl), denial);
+            assert!(
+                matches!(refused, Err(DraftError::LongTtl { .. })),
+                "{at}: {refused:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn an_empty_wildcard_is_refused_by_name_before_a_signature() {
     let refused = |body: &str| takes_signature(&read(5, body), Denial::Nsec);

@@ -96,7 +96,7 @@ impl Signed {
     }
 
     /// The form of the chain that the proofs come from. A copy can hold another chain beside it.
-    pub(crate) fn denial(&self) -> Option<Denial> {
+    pub fn denial(&self) -> Option<Denial> {
         match &self.chain {
             chain if chain.is_empty() => None,
             Chain::Nsec(_) => Some(Denial::Nsec),

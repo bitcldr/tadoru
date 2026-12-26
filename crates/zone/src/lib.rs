@@ -4260,6 +4260,12 @@ impl Zones {
         self.zones.iter().filter(|zone| zone.enabled)
     }
 
+    /// The zone `id` of an operator, turned on or off, or `None`.
+    pub fn operator_zone(&self, id: &ZoneId) -> Option<&Arc<Zone>> {
+        let mut zones = self.zones.iter();
+        zones.find(|zone| zone.origin == Origin::Operator && zone.id == *id)
+    }
+
     /// The zone of an operator turned off whose apex is `name`, or `None`. An update of its zone
     /// is the update of a name outside every zone, whatever zone of an operator is above it.
     pub fn turned_off_at(&self, name: &Name<'_>) -> Option<&Zone> {

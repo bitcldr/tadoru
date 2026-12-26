@@ -435,7 +435,8 @@ fn a_refusal_beside_a_question_is_a_refusal() {
     );
     assert!(lab.join("zone.toml").exists() && lab.join("records.zone").exists());
     assert_eq!(pass.restored.len(), 2, "{pass:?}");
-    assert_eq!(sizes.get(), 0);
+    // The look at the records of the two new zones, which comes before each look at a key.
+    assert_eq!(sizes.get(), 2);
     assert_eq!(server.serves(), Ok(serial));
 }
 

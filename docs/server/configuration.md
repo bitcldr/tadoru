@@ -4531,12 +4531,20 @@ server then takes no other change. It tries to end the open one before each new 
 30 seconds. After a restart the start ends it. If the start cannot, the log gives the cause. Correct the
 cause, then restart the server.
 
-These changes of a signed zone are refused in this release:
+These changes of a zone that was served signed are refused in this release:
 
-- The end of the signing, and `enabled = false` for a zone that is signed. Leave the zone turned on.
+- The end of the signing: no `[signing]` table, or `enabled = false` in it.
+- Another `kind`, another name, another zone id for the same name, or a delete of the zone.
 - `tadoru zone freeze`.
-- A new key, another `algorithm`, another `split_keys` or another `denial`.
-- A rename of the zone, or a delete of it.
+- A new key, another `algorithm`, another `split_keys` or another `denial`. If a new adoption of the files
+  brought another `algorithm` or another `split_keys` than the key file has, you can put the old value back.
+- A record with a TTL above 345600 seconds, which is 4 days. The first signature of a zone refuses it too.
+- An edit of the records or of `signature_days` while `keys.toml` is not the key file that signed the
+  zone last. The zone serves its last version. Put that key file back.
+
+You can turn off a signed zone with `enabled = false` at the top of its `zone.toml`. Every name of the
+zone then answers SERVFAIL at once, because a resolver that validates takes no unsigned answer. Each edit
+is taken with no signature while the zone is off. When you turn the zone on again, the server signs it.
 
 A signed zone can be frozen after a restore. `tadoru zone thaw` ends that freeze while the server runs. If
 you changed the records, the thaw also signs them, so it needs the key and a good clock. The serial in
@@ -4544,8 +4552,10 @@ you changed the records, the thaw also signs them, so it needs the key and a goo
 thaw with no change of a record signs nothing. You can also add `[signing]` to the files of a frozen zone,
 and its thaw then signs it.
 
-A held zone also takes a thaw, with no key and no clock. Its new records are in place then, but the zone
-stays held and answers SERVFAIL. Every other change of a held zone is refused.
+A held zone also takes edits and a thaw, with no key and no clock. Its new records are in place then, but
+the zone stays held and answers SERVFAIL. It cannot leave the hold by a change: its name keeps its zone
+and its table. If the held zone has a key file, `algorithm` and `split_keys` must fit that file. If a restore
+brought the zone with no `[signing]` table, you can add the table.
 
 **The room for signed zones.** All zones together hold at most 1,000,000 records, and the records that
 the server makes for a signed zone count too. A save that does not fit is refused before the first

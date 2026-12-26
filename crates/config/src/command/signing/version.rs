@@ -334,10 +334,19 @@ impl NewVersion {
 ///
 /// [`NotMade::OtherAlgorithm`] and [`NotMade::OtherMode`].
 pub(super) fn keys_fit(keys: &KeyFile, policy: &SigningPolicy) -> Result<(), NotMade> {
-    if keys.algorithm() != algorithm_of(policy.algorithm()) {
+    fits(keys.algorithm(), keys.mode(), policy)
+}
+
+/// [`keys_fit`] for keys of `algorithm` in `mode`.
+pub(super) fn fits(
+    algorithm: SigningAlgorithm,
+    mode: KeyMode,
+    policy: &SigningPolicy,
+) -> Result<(), NotMade> {
+    if algorithm != algorithm_of(policy.algorithm()) {
         return Err(NotMade::OtherAlgorithm);
     }
-    match (keys.mode() == KeyMode::KskZsk) == policy.split_keys() {
+    match (mode == KeyMode::KskZsk) == policy.split_keys() {
         true => Ok(()),
         false => Err(NotMade::OtherMode),
     }

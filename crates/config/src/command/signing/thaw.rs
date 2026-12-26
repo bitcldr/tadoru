@@ -3,15 +3,15 @@
 use state::JournalPlace;
 use zone::{Zone, ZoneId};
 
-use super::guard::{Candidate, Protected};
+use super::guard::{Candidate, Kind, Named, Protected};
 use crate::command::journal::updates::Head;
 use crate::command::{CommandError, ConfigManager};
 
 impl Protected {
-    /// Whether the hold of its name is all that stops the signed zone `candidate`. Facts that are
-    /// lost can hide another stop, so the answer is no then.
+    /// Whether the hold of its name is all that stops the primary `candidate`, with a policy or with
+    /// none. Facts that are lost can hide another stop, so the answer is no then.
     pub(in crate::command) fn is_held_alone(&self, candidate: &Zone) -> bool {
-        Candidate::Zone(candidate).is_signed()
+        Candidate::Zone(candidate).is_primary()
             && self.is_held(candidate.apex())
             && self.knows_each_name()
     }
@@ -19,15 +19,23 @@ impl Protected {
 
 impl ConfigManager {
     /// Refuse the thaw of `zone` where no decision can take it: with the server stopped, and for a
-    /// name that was served signed and has no signing policy. A running server decides the thaw of a
-    /// zone with a policy, and the guard of its generation judges the edit.
+    /// name that was served signed, is not held and has no signing policy. A running server decides
+    /// the thaw of a zone with a policy and of a held primary, and the guard of its generation judges
+    /// the edit.
     ///
     /// # Errors
     ///
     /// As [`ConfigManager::signing_refusal`].
     pub(in crate::command) fn thaw_refusal(&self, zone: &ZoneId) -> Result<(), CommandError> {
         let served = self.served_zone(zone).filter(|_| self.serves_a_set());
-        match served.is_some_and(|served| served.policy.is_some()) {
+        let takes = |served: Named| {
+            let is_held = || {
+                let protected = self.protected();
+                protected.knows_each_name() && protected.is_held(&served.apex)
+            };
+            served.kind == Kind::Primary && (served.policy.is_some() || is_held())
+        };
+        match served.is_some_and(takes) {
             true => Ok(()),
             false => self.signing_refusal(zone),
         }

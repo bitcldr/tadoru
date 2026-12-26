@@ -370,7 +370,7 @@ impl crate::command::Locked<'_> {
         if let Some(zones) = self.carry_signed(&snapshot.zones, &signed.carried)? {
             snapshot.zones = std::sync::Arc::new(zones);
         }
-        let changing = self.transitions(&mut snapshot, signed.changed, (files, &replay), turn)?;
+        let changing = self.transitions(&mut snapshot, signed, (files, &replay), turn)?;
         // The verdict of the clock gate, for a turn on that judges a time against `now`, as the
         // check of the negative trust anchors above reads it.
         let clock = self.clock.as_ref().map(|gate| {

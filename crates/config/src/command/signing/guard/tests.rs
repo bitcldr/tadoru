@@ -202,6 +202,10 @@ fn changes() -> Vec<(&'static str, Payload)> {
             ]),
         ),
         (
+            "another name",
+            replace(META, &signed_meta().replace("example.test", "renamed.test")),
+        ),
+        (
             "a secondary",
             kind("name = \"example.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.53\"]\n"),
         ),
@@ -218,52 +222,206 @@ const REFUSED: &str = "this build cannot end the signing of a zone yet";
 /// The refusal of a writer of a journal, and of a generation whose parent does not read.
 const BARRED: &str = "this build cannot change a signed zone yet";
 
-/// With no clock and no key no generation changes the records of a zone with a policy, and none
-/// takes its signing away: a command of a running server, or one with the server stopped. The zone
-/// waits and gives no answer from its records, before and after. The same holds for a zone with no
-/// policy at a name that was served signed. Only the lifetime of the signatures changes with no
-/// signature.
+/// Each change of a zone with a policy whose name was served signed, by a command of a running server
+/// and by one with the server stopped. None takes the name out of the signed state. With no clock
+/// and no key none changes its records. The zone waits and gives no answer from its records, before
+/// and after. It can be turned off.
+/// Breaks: the guard is left out of the judgment. A way out reads as a turn off.
 #[cfg(debug_assertions)]
 #[test]
 fn no_generation_changes_a_signed_zone() {
     let _open = settings::open_signing_for_tests();
-    for (case, meta, word_of) in [
-        ("a policy", signed_meta(), Zone::WAITS_FOR_SIGNATURE),
-        ("served signed", format!("{ZONE_META}# x\n"), STOP_UNSIGNED),
-    ] {
-        let dir = adopted(&meta, &[]);
+    for (number, (change, payload)) in changes().into_iter().enumerate() {
+        let dir = adopted(&signed_meta(), &[]);
         serve_signed(&dir, "example.test");
-        for (number, (change, payload)) in changes().into_iter().enumerate() {
-            let what = format!("{case}, {change}");
-            let submit = |manager: &ConfigManager, at: i64| {
-                // A zone that waits for its first signature takes other days in a running server.
-                let passes = case == "a policy" && change == "another policy" && at > NOW + 10;
-                let before = manager.generations.current().unwrap();
-                // Its own id for each, because a command that came before gets its old answer.
-                let name = format!("c-{number}-{at}");
-                let command = crate::command::tests::command(&name, payload.clone());
-                let made = manager.submit(command, UnixSeconds::new(at));
-                if passes {
-                    made.unwrap();
-                    return;
-                }
-                let refused = made.unwrap_err().to_string();
-                let words = [
-                    REFUSED,
-                    "cannot turn off a signed zone",
-                    "gets no new signed version",
-                    "takes dynamic updates",
-                ];
-                let is_right = words.iter().any(|words| refused.contains(words))
-                    || refused.contains("no server runs on this configuration");
-                assert!(is_right, "{what}: {refused}");
-                assert_eq!(manager.generations.current().unwrap(), before, "{what}");
+        let submit = |manager: &ConfigManager, at: i64| {
+            let before = manager.generations.current().unwrap();
+            // Its own id for each, because a command that came before gets its old answer.
+            let name = format!("c-{number}-{at}");
+            let command = crate::command::tests::command(&name, payload.clone());
+            let made = manager.submit(command, UnixSeconds::new(at));
+            // The first one takes it, and the second one finds nothing to change.
+            if change == "a zone turned off" {
+                return;
+            }
+            let refused = made.unwrap_err().to_string();
+            let words = match change {
+                "another policy" if at > NOW + 10 => "cannot read that file",
+                "another policy" => "no server runs on this configuration",
+                "other records" => "takes dynamic updates",
+                _ => REFUSED,
             };
-            offline(&dir, NOW + 5, |manager| submit(manager, NOW + 5));
+            assert!(refused.contains(words), "{change}: {refused}");
+            assert_eq!(manager.generations.current().unwrap(), before, "{change}");
+        };
+        offline(&dir, NOW + 5, |manager| submit(manager, NOW + 5));
+        let (manager, live) = start(&dir);
+        let word_of = match change {
+            "a zone turned off" => STOP_UNSIGNED,
+            _ => Zone::WAITS_FOR_SIGNATURE,
+        };
+        let asked = || at(&live, "www.example.test");
+        assert_eq!(word(&asked()), word_of, "{change}");
+        submit(&manager, NOW + 11);
+        assert_eq!(word(&asked()), word_of, "{change}");
+    }
+}
+
+/// A name that was served signed or is held, and whose zone is not signed: the zone takes each edit,
+/// and it can go or come, because the name serves nothing before and after, over a restart too.
+/// Breaks: such a change is refused, so nobody can bring the table back. The zone that comes at the
+/// name answers.
+#[cfg(debug_assertions)]
+#[test]
+fn a_name_that_left_stays_stopped_through_each_change() {
+    let _open = settings::open_signing_for_tests();
+    type Fact = fn(&tempfile::TempDir, &str);
+    let facts: [(Fact, &str); 2] = [(serve_signed, STOP_UNSIGNED), (hold, STOP_HELD)];
+    for (fact, word_of) in facts {
+        for (change, payload) in changes() {
+            // Its text is that of the zone.
+            if change == "the table is removed" {
+                continue;
+            }
+            let dir = adopted(ZONE_META, &[]);
+            fact(&dir, "example.test");
             let (manager, live) = start(&dir);
-            assert_eq!(word(&at(&live, "www.example.test")), word_of, "{what}");
-            submit(&manager, NOW + 11);
-            assert_eq!(word(&at(&live, "www.example.test")), word_of, "{what}");
+            let command = crate::command::tests::command("change", payload);
+            let made = manager.submit(command, UnixSeconds::new(NOW + 11));
+            // This server has no key files. The one name asks for a signature, and the held one asks
+            // whether the table fits the key.
+            let needs_key = matches!(change, "another policy" | "another id")
+                || (word_of == STOP_HELD && change == "a zone turned off");
+            let updates = matches!(
+                change,
+                "other records" | "another name" | "a secondary" | "a stub"
+            );
+            assert_eq!(
+                made.is_err(),
+                needs_key || updates,
+                "{word_of}, {change}: {made:?}"
+            );
+            let asked = at(&live, "www.example.test");
+            assert_eq!(word(&asked), word_of, "{change}");
+            drop((manager, live));
+            let (_manager, live) = start(&dir);
+            let asked = at(&live, "www.example.test");
+            assert_eq!(word(&asked), word_of, "{change}, a restart");
+        }
+    }
+}
+
+/// A swap of two names, another name and another kind each take the name out of the signed state, also
+/// where the `zone.toml` of the running generation is damaged: then another generation with the same
+/// file says the name, or the set that is served does.
+/// Breaks: the pair is made by the id. A name that nothing reads counts as free.
+#[cfg(debug_assertions)]
+#[test]
+fn a_swap_a_rename_or_another_kind_keeps_the_protected_apex() {
+    let _open = settings::open_signing_for_tests();
+    let plain = "name = \"example.test\"\nkind = \"primary\"\n";
+    let signed = format!("{plain}{SIGNING}");
+    let wide_meta = "zones/wide-test/zone.toml";
+    let wide_records = "zones/wide-test/records.zone";
+    let [(_, wide_text), (_, wide_zone)] = wide();
+    let kind = |text: &str| {
+        Payload::Batch(vec![
+            replace(META, text),
+            Payload::DeleteFile {
+                path: RECORDS.into(),
+            },
+        ])
+    };
+    let of_kind = |kind: &str| format!("name = \"example.test\"\nkind = \"{kind}\"\n");
+    let changes = [
+        (
+            "a swap",
+            Payload::Batch(vec![
+                replace(META, wide_text),
+                replace(RECORDS, wide_zone),
+                replace(wide_meta, &signed),
+                replace(wide_records, ZONE_RECORDS),
+            ]),
+        ),
+        (
+            "a rename",
+            Payload::Batch(vec![
+                replace(META, &signed.replace("example.test", "renamed.test")),
+                replace(
+                    RECORDS,
+                    &ZONE_RECORDS.replace("example.test", "renamed.test"),
+                ),
+            ]),
+        ),
+        (
+            "a secondary",
+            kind(&format!(
+                "{}primaries = [\"192.0.2.53\"]\n",
+                of_kind("secondary")
+            )),
+        ),
+        ("a catalog", kind(&of_kind("catalog"))),
+        (
+            "a stub",
+            kind(&format!(
+                "{}primaries = [\"192.0.2.53\"]\n",
+                of_kind("stub")
+            )),
+        ),
+        (
+            "a local root",
+            kind("name = \".\"\nkind = \"local_root\"\n"),
+        ),
+    ];
+    for (change, payload) in changes {
+        for damaged in ["none", "the running one", "each"] {
+            let what = format!("{change}, {damaged}");
+            let dir = adopted(&signed, &wide());
+            let (manager, live) = start(&dir);
+            let first = manager.generations.current().unwrap().unwrap();
+            let publish = |name: &str, payload: Payload| {
+                crate::command::journal::updates::tests::generation(
+                    &manager,
+                    name,
+                    payload,
+                    NOW + 11,
+                );
+                manager.generations.current().unwrap().unwrap()
+            };
+            // A save needs a parent that reads, and a rollback, the way out of the damage, does not.
+            // So the revision of the change is there before the name is served signed.
+            let (changed, running) = hooks::with_later_build(|| {
+                let changed = publish("changed", payload.clone());
+                (changed, publish("back", Payload::Rollback { to: first }))
+            });
+            serve_signed(&dir, "example.test");
+            manager.witness_lock().as_mut().unwrap().reload().unwrap();
+            for revision in manager.generations.revisions() {
+                let file = manager.generations.directory(revision).join(META);
+                let is_hit = match damaged {
+                    "each" => revision != changed,
+                    "the running one" => revision == running,
+                    _ => false,
+                };
+                if is_hit && file.exists() {
+                    std::fs::remove_file(&file).unwrap();
+                    std::fs::write(&file, "name = \"other.test\"\nkind = \"primary\"\n").unwrap();
+                }
+            }
+            let mut asked = vec![("roll", Payload::Rollback { to: changed })];
+            if damaged == "none" {
+                asked.push(("save", payload.clone()));
+            }
+            for (name, payload) in asked {
+                let command = crate::command::tests::command(name, payload);
+                let made = manager.submit(command, UnixSeconds::new(NOW + 12));
+                let refused = made.expect_err(&what).to_string();
+                assert!(refused.contains(REFUSED), "{what}: {refused}");
+                let runs = manager.generations.current().unwrap();
+                assert_eq!(runs, Some(running), "{what}");
+            }
+            let asked = at(&live, "example.test");
+            assert_eq!(word(&asked), Zone::WAITS_FOR_SIGNATURE, "{what}");
         }
     }
 }
@@ -275,6 +433,7 @@ fn no_generation_changes_a_signed_zone() {
 fn no_edit_by_hand_changes_a_signed_zone() {
     let _open = settings::open_signing_for_tests();
     let dir = adopted(&signed_meta(), &[]);
+    serve_signed(&dir, "example.test");
     let (manager, live) = start(&dir);
     let manager = Arc::new(manager);
     let watcher = crate::watcher::Reconciler::new(Arc::clone(&manager));
@@ -629,7 +788,8 @@ fn an_offline_rollback_removes_no_protected_zone() {
     let edited = vec![replace(META, &comment)];
     let same_file = vec![note()];
     for (last, damaged, protected, passes) in [
-        (&same_file, "the running one", Some("example.test"), false),
+        // It is not signed, so its name serves nothing before and after.
+        (&same_file, "the running one", Some("example.test"), true),
         (&same_file, "the running one", Some("beside.test"), true),
         (&edited, "the running one", Some("beside.test"), false),
         (&named, "the running one", Some("renamed.test"), false),
@@ -794,8 +954,8 @@ fn another_default_for_the_same_file_is_a_change() {
 
 /// Where the `zone.toml` of the running generation does not have the octets of its record, the set
 /// that is served says whether the zone is signed, and which name it has. A rollback, the way out
-/// of such a damage, is refused where it changes or omits a zone with a policy or at a protected name,
-/// and a server that signs nothing takes it.
+/// of such a damage, is refused where it omits a zone with a policy or its table. A zone with no policy
+/// takes it, and at a protected name it stays stopped.
 /// Break: the served policy alone counts.
 #[test]
 fn a_damaged_parent_asks_the_served_set() {
@@ -830,7 +990,11 @@ fn a_damaged_parent_asks_the_served_set() {
         std::fs::remove_file(&file).unwrap();
         std::fs::write(&file, "name = \"other.test\"\nkind = \"primary\"\n").unwrap();
         match case {
-            "a policy" => sign_live(&live, &id()),
+            "a policy" => {
+                sign_live(&live, &id());
+                serve_signed(&dir, "example.test");
+                manager.witness_lock().as_mut().unwrap().reload().unwrap();
+            }
             "a protected name" => {
                 serve_signed(&dir, "example.test");
                 manager.witness_lock().as_mut().unwrap().reload().unwrap();
@@ -848,11 +1012,15 @@ fn a_damaged_parent_asks_the_served_set() {
             assert_eq!(at(&live, "example.test"), "serves", "{what}");
             continue;
         }
+        if case == "a protected name" {
+            // The name left the signed state already, and it gives no answer before and after.
+            rolled.expect(&what);
+            assert_eq!(word(&at(&live, "example.test")), STOP_UNSIGNED, "{what}");
+            continue;
+        }
         let refused = rolled.expect_err(&what).to_string();
         assert!(refused.contains(REFUSED), "{what}: {refused}");
-        if case == "a policy" {
-            assert_eq!(word(&at(&live, "example.test")), Zone::WAITS_FOR_SIGNATURE);
-        }
+        assert_eq!(word(&at(&live, "example.test")), Zone::WAITS_FOR_SIGNATURE);
     }
 }
 
@@ -888,9 +1056,9 @@ fn a_protected_name_takes_only_a_signed_primary() {
     }
 }
 
-/// A signed zone thaws under a hold of its name only where the process knows each name, because lost
-/// facts can hide another stop.
-/// Break: facts that are lost do not count.
+/// A primary thaws under a hold of its name only where the process knows each name, because lost
+/// facts can hide another stop. A restore can leave it with no policy.
+/// Breaks: facts that are lost do not count. A held zone with no policy keeps its freeze.
 #[test]
 fn a_hold_stands_alone_only_where_each_name_is_known() {
     let zone = Zone::read(id(), name("example.test"), ZONE_RECORDS).unwrap();
@@ -902,7 +1070,7 @@ fn a_hold_stands_alone_only_where_each_name_is_known() {
         ..Protected::default()
     };
     assert!(names(Cause::Held).is_held_alone(&signed));
-    assert!(!names(Cause::Held).is_held_alone(&zone));
+    assert!(names(Cause::Held).is_held_alone(&zone));
     assert!(!names(Cause::Served).is_held_alone(&signed));
     let open = Some(Arc::from("the store does not read"));
     assert!(!names(Cause::Held).with_open(open).is_held_alone(&signed));
@@ -938,12 +1106,11 @@ fn a_reason_says_what_the_store_knows() {
     }
 }
 
-/// A person who puts the zone back at a protected name, by its files or by a rollback to the
-/// revision that held it, is told that the name cannot be added. A change of a zone that is there
-/// is told to leave its files.
-/// Break: one text for both.
+/// A person can put an unsigned zone back at a protected name, by its files or by a rollback to the
+/// revision that held it, and can change the zone that is there. The name gives no answer after it.
+/// Break: such a change is refused, or its zone answers.
 #[test]
-fn a_refusal_says_what_the_configuration_can_do() {
+fn an_unsigned_zone_comes_back_to_a_protected_name_and_stays_stopped() {
     let dir = adopted(ZONE_META, &wide());
     let (manager, live) = start(&dir);
     let held = manager.generations.current().unwrap().unwrap();
@@ -962,23 +1129,19 @@ fn a_refusal_says_what_the_configuration_can_do() {
         "zones/wide-test/zone.toml",
         &format!("# y\n{}", wide()[0].1),
     );
-    for (name, payload, says) in [
-        ("back", back, "The name cannot be added"),
-        (
-            "roll",
-            Payload::Rollback { to: held },
-            "The name cannot be added",
-        ),
-        ("edit", changed, "Leave the files of the zone as they are"),
+    for (name, payload) in [
+        ("back", back),
+        ("edit", changed),
+        ("gone", delete()),
+        ("roll", Payload::Rollback { to: held }),
     ] {
-        let command = crate::command::tests::command(name, payload);
-        let refused = manager
+        let command = crate::command::tests::command(&format!("then-{name}"), payload);
+        manager
             .submit(command, UnixSeconds::new(NOW + 13))
-            .unwrap_err()
-            .to_string();
-        assert!(refused.contains(REFUSED), "{name}: {refused}");
-        assert!(refused.contains(says), "{name}: {refused}");
-        assert!(refused.contains("was served signed"), "{name}: {refused}");
+            .expect(name);
+        for apex in ["example.test", "wide.test"] {
+            assert_eq!(word(&at(&live, apex)), STOP_UNSIGNED, "{name}, {apex}");
+        }
     }
 }
 
@@ -1064,9 +1227,8 @@ fn no_command_of_a_stopped_server_changes_the_journal_of_a_signed_zone() {
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
 }
 
-/// The look at the zones before a generation reads the `zone.toml` of the parent only for a zone
-/// whose file changed, so a server that signs nothing pays no read for the others. A start and an
-/// update read none.
+/// The look at the zones before a generation reads no `zone.toml` of the parent on a server that
+/// signs nothing, also for a zone whose file changed.
 #[test]
 fn an_unsigned_server_reads_no_file_for_the_guard() {
     let dir = adopted(ZONE_META, &wide());
@@ -1081,7 +1243,7 @@ fn an_unsigned_server_reads_no_file_for_the_guard() {
     let changed = format!("# y\n{}", wide()[0].1);
     let payload = replace("zones/wide-test/zone.toml", &changed);
     crate::command::journal::updates::tests::generation(&manager, "wide", payload, NOW + 13);
-    assert_eq!(hooks::PARENT_READS.with(std::cell::Cell::get), 1);
+    assert_eq!(hooks::PARENT_READS.with(std::cell::Cell::get), 0);
 }
 
 /// Each file that calls an append, the count of its calls, and the guard that stands before them.
