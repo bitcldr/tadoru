@@ -55,7 +55,7 @@ impl Published {
 impl Locked<'_> {
     /// End each command that waits and whose every frame is in a version of `published`. A change
     /// of records is none of them, because its answer goes with its own row. Where the ledger does
-    /// not read or does not take it, the command stays, and the next start ends it.
+    /// not read or does not take it, the command stays, and the next try of the open work ends it.
     pub(in crate::command) fn end_commands(&self, published: &Published, now: UnixSeconds) {
         if published.0.is_empty() {
             return;
@@ -63,8 +63,9 @@ impl Locked<'_> {
         if let Err(error) = self.end_each(published, now) {
             tracing::error!(
                 error = error.to_string(),
-                "a command of a signed zone waits for the next start, because the ledger failed"
+                "a command of a signed zone waits for a later try, because the ledger failed"
             );
+            self.unsettled().ends_again(true);
         }
     }
 

@@ -3,7 +3,7 @@
 
 use state::PlacedRecordChange;
 
-use super::after::{Recovering, Waits};
+use super::after::{Recovering, RecoveringRows, Waits};
 use super::decide::{Decision, NO_FRAME, decide, not_in_journal, unknown};
 use super::reading::{Reading, stop_reason};
 use super::rows::RecordsRecovered;
@@ -202,7 +202,7 @@ impl crate::command::Locked<'_> {
 
 impl ConfigManager {
     /// Hold the zone of `row` as owing it: it waits for the replay of the start. A zone that owes a
-    /// result already keeps it, and a row that waits there keeps the command of this one beside it.
+    /// result already keeps it, and a row that waits there keeps this one beside it.
     pub(super) fn wait_for_the_replay(&self, row: Recovering, recovered: &mut RecordsRecovered) {
         use std::collections::btree_map::Entry;
 
@@ -213,11 +213,11 @@ impl ConfigManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         match owed.entry(Some(row.zone().clone())) {
             Entry::Vacant(vacant) => {
-                vacant.insert(Owed::Recovering(Box::new(row)));
+                vacant.insert(Owed::Recovering(Box::new(RecoveringRows::of(row))));
             }
             Entry::Occupied(mut occupied) => {
                 if let Owed::Recovering(held) = occupied.get_mut() {
-                    held.hold_too(row.command().clone());
+                    held.add(row);
                 }
             }
         }

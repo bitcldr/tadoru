@@ -4,6 +4,7 @@
 //! the same files and rows again.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use crate::command::journal::updates::Replayed;
@@ -17,8 +18,8 @@ pub(super) const MOST_ROWS: usize = 8;
 /// What a zone still owes.
 #[derive(Debug, Clone)]
 pub(super) enum Open {
-    /// The write that moves the row to a version failed with no known end. The zone serves what it
-    /// served before.
+    /// The row can name a version that is not published: its write has no known end, or the
+    /// publication did not end. The zone serves what it served before.
     Row(Arc<RowWork>),
     /// The version serves, and its file still has the name `signed.next`.
     Rename(Arc<Header>),
@@ -51,6 +52,8 @@ pub(in crate::command) struct Unsettled {
     /// What the replay of the start proved of the journal of each zone with a signing policy. No
     /// writer of this build changes such a journal, so it stands until the process ends.
     start: Mutex<Option<Arc<Replayed>>>,
+    /// A published version has the change of a command whose end the ledger did not take.
+    ends: AtomicBool,
 }
 
 impl Unsettled {
@@ -95,6 +98,16 @@ impl Unsettled {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+
+    /// Say whether a command that a published version ends still waits for the ledger.
+    pub(in crate::command) fn ends_again(&self, is: bool) {
+        self.ends.store(is, Ordering::Relaxed);
+    }
+
+    /// What [`Self::ends_again`] said last.
+    pub(super) fn has_ends(&self) -> bool {
+        self.ends.load(Ordering::Relaxed)
     }
 
     /// Whether one more zone can wait for its row.

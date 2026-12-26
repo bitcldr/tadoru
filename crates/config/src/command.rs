@@ -5073,10 +5073,11 @@ pub(in crate::command) enum Owed {
     /// A result of a change of records of this process, which only the steps of the change make
     /// ([`record_submit::OwedResult`]).
     Result(Box<crate::command::journal::record_submit::OwedResult>),
-    /// A pending row that the recovery of this start left for its replay: a whole frame of the
-    /// change at its place, or a torn frame there ([`crate::command::journal::record_recovery::Recovering`]). The replay of
-    /// the start settles it, or makes it [`Owed::Started`].
-    Recovering(Box<crate::command::journal::record_recovery::Recovering>),
+    /// The rows that the recovery of this start left for what the zone serves
+    /// ([`crate::command::journal::record_recovery::RecoveringRows`]). The replay of the start
+    /// settles each one, or makes it [`Owed::Started`]. In a signed zone that waits for its
+    /// signature, a row stays until the server serves the signed version that has its change.
+    Recovering(Box<crate::command::journal::record_recovery::RecoveringRows>),
     /// A row of `record_changes`, named `row` as the store names it, that a lookup under the lock
     /// found and could not read, such as a row whose command has no zone or two: nothing says which
     /// journal it can change, so it holds every zone until a start reads the ledger.
@@ -5106,7 +5107,7 @@ impl Owed {
         match self {
             Owed::Started { command, .. } | Owed::Undecided { command } => Some(command),
             Owed::Result(result) => Some(result.command()),
-            Owed::Recovering(row) => Some(row.command()),
+            Owed::Recovering(rows) => rows.command(),
             Owed::Unread { .. } => None,
         }
     }
@@ -5154,8 +5155,9 @@ impl ConfigManager {
                  then"
             ),
             Owed::Recovering(_) => format!(
-                "zone {id} owes the result of the change of records {command_text}, which the start \
-                 settles after its replay, so the zone takes no change of its journal until then"
+                "zone {id} owes the result of the change of records {command_text}, which \
+                 ends when the zone serves the change, for a signed zone with its next signed \
+                 version, so the zone takes no change of its journal until then"
             ),
             Owed::Undecided { .. } => format!(
                 "zone {id} waits for command {command_text}, which the start could not tell from a \

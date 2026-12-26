@@ -14,6 +14,8 @@ use crate::command::ConfigManager;
 use crate::command::journal::record_change::RecordSubmission;
 #[cfg(debug_assertions)]
 use crate::command::journal::record_submit::tests::DamageLedger as _;
+#[cfg(debug_assertions)]
+use crate::command::journal::record_submit::tests::{adds, submission_of};
 use crate::command::journal::record_submit::tests::{landed, submission};
 use crate::command::journal::record_submit::{
     CRASH_AFTER, LandStep, RecordChangeAnswer, RecordChangeOutcome,
@@ -343,10 +345,13 @@ pub(in crate::command) fn crashed_after_its_frame(
     (sent.key(), row.command().clone())
 }
 
-/// The command of a change of records of example-test under `key` that is applied.
+/// The command of a change of records of example-test under `key` that is applied. Its records are
+/// not the ones of [`submission`], so a change of those after it is still a change.
 #[cfg(debug_assertions)]
 pub(in crate::command) fn applied_change(manager: &ConfigManager, key: &str) -> CommandId {
-    let sent = submission("example-test", key, None, "op");
+    let mut lists = adds(2);
+    lists.add.remove(0);
+    let sent = submission_of("example-test", key, None, "op", lists);
     answer(manager, &sent, 200);
     let row = manager.control.record_change_of(&sent.key()).unwrap();
     let command = row.unwrap().command().clone();

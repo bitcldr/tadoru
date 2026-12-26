@@ -17,6 +17,8 @@ use crate::command::witness::tests::NOW;
 use crate::command::witness::tests::sweeps::{clock_that, clock_with};
 use crate::generation::pointer_sync::fail_pointer_sync_for_tests;
 
+mod open;
+
 const APEX: &str = "example.test";
 const DAY: u64 = 24 * 60 * 60;
 const T0: u64 = NOW as u64 + 60;
@@ -64,6 +66,11 @@ impl Run {
     fn renew_by(&self, wall: u64, gate: Clock) -> Renewed {
         let (_dir, clock) = clock_with(wall, gate);
         self.manager.zones().renew_signatures(&id(), &clock)
+    }
+
+    /// Try what an earlier renewal left open, and give the zones that lost a file.
+    fn settle(&self) -> Vec<ZoneId> {
+        self.manager.zones().settle_signed_versions()
     }
 
     /// The serial of the version that serves, or the first word of a stop.
@@ -301,7 +308,7 @@ fn a_row_with_no_known_end_is_proven_first() {
                     run
                 }
                 "settle" => {
-                    run.manager.zones().settle_signed_versions();
+                    assert!(run.settle().is_empty());
                     run
                 }
                 _ => {
@@ -430,7 +437,7 @@ fn a_version_serves_while_its_name_waits() {
         .with_zone(zone.with_overrides(overrides));
     run.live.publish_zones(Arc::new(set.unwrap()), |_| {});
 
-    run.manager.zones().settle_signed_versions();
+    assert!(run.settle().is_empty());
     assert_eq!(run.serves(), Ok(fixture.serial()));
     assert_eq!(run.zone().overrides().transfer(), rules.as_ref());
     assert_eq!(fixture.files(), (true, true));
@@ -551,7 +558,11 @@ fn a_renewal_ends_what_waited_for_its_version() {
     let run = Run::of(&fixture, Some(&keys));
     let states = |run: &Run| [&command, &change].map(|id| state_of(&run.manager, id));
     assert_eq!(states(&run), [CommandState::Received; 2]);
-    assert!(run.manager.owed_barrier(&id()).is_some());
+    let (_, why) = run.manager.owed_barrier(&id()).unwrap();
+    assert!(
+        why.contains("for a signed zone with its next signed version"),
+        "{why}"
+    );
     moved(&run.renew(T0));
     assert_eq!(states(&run), [CommandState::Activated; 2]);
     assert!(run.manager.owed_barrier(&id()).is_none());
@@ -639,7 +650,7 @@ fn a_version_that_waits_for_its_row_keeps_its_room() {
     };
     let refused = edit("edit").unwrap_err().to_string();
     assert!(refused.contains("waits for the write"), "{refused}");
-    run.manager.zones().settle_signed_versions();
+    assert!(run.settle().is_empty());
     assert_eq!(run.serves(), Ok(fixture.serial()));
     assert_eq!(run.zone().served_count(), before + pending);
     assert_eq!(reserve.pending(), 0);
@@ -673,7 +684,7 @@ fn a_serial_after_a_version_that_went_is_past_the_row() {
         for _ in 0..2 {
             run.store(state::SerialWitness::fail_next_write);
             assert!(matches!(run.renew(wall), Renewed::Waits(_)));
-            run.manager.zones().settle_signed_versions();
+            assert!(run.settle().is_empty());
             assert_eq!(fixture.serial(), before);
             assert!(!fixture.files().1);
         }
@@ -732,7 +743,7 @@ fn no_order_of_faults_takes_a_serial_back() {
                     fail_pointer_sync_for_tests(true);
                     faults[2] += usize::from(matches!(run.renew(wall), Renewed::Waits(_)));
                     fail_pointer_sync_for_tests(false);
-                    run.manager.zones().settle_signed_versions();
+                    assert!(run.settle().is_empty());
                 }
                 _ => {
                     drop(run);

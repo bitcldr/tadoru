@@ -16,8 +16,7 @@ use zone_store::journal::chain::{Behind, Chain};
 
 /// A pending row that the recovery of this start decided as far as it can before the replay: its
 /// key, its command, its zone, the revision of its request, its own place, and what the journal
-/// holds there. `also` keeps the other commands of the zone that the start holds, such as a settled
-/// row whose repair failed, so the zone stays held for them when this row settles.
+/// holds there.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::command) struct Recovering {
     key: state::RecordKey,
@@ -26,7 +25,45 @@ pub(in crate::command) struct Recovering {
     revision: u64,
     place: JournalPlace,
     waits: Waits,
+}
+
+/// The rows of one zone that wait for what the zone serves, each whole, so each one settles. `also`
+/// keeps the other commands of the zone that the start holds, such as a settled row whose repair
+/// failed, so the zone stays held for them when the rows settle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::command) struct RecoveringRows {
+    rows: Vec<Recovering>,
     also: Vec<CommandId>,
+}
+
+impl RecoveringRows {
+    pub(in crate::command) fn of(row: Recovering) -> Self {
+        Self {
+            rows: vec![row],
+            also: Vec::new(),
+        }
+    }
+
+    /// Keep `row` beside the others.
+    pub(super) fn add(&mut self, row: Recovering) {
+        if self.rows.iter().all(|held| held.command != row.command) {
+            self.rows.push(row);
+        }
+    }
+
+    /// Keep `command` beside the rows: it holds the zone too.
+    pub(in crate::command) fn hold_too(&mut self, command: CommandId) {
+        let held = self.rows.iter().any(|row| row.command == command);
+        if !held && !self.also.contains(&command) {
+            self.also.push(command);
+        }
+    }
+
+    /// The first command that holds the zone.
+    pub(in crate::command) fn command(&self) -> Option<&CommandId> {
+        let first = self.rows.first().map(|row| &row.command);
+        first.or(self.also.first())
+    }
 }
 
 /// What the journal holds at the place of a row that waits for the replay.
@@ -66,14 +103,6 @@ impl Recovering {
             revision,
             place,
             waits,
-            also: Vec::new(),
-        }
-    }
-
-    /// Keep `command` beside the row: it holds the zone too.
-    pub(in crate::command) fn hold_too(&mut self, command: CommandId) {
-        if command != self.command && !self.also.contains(&command) {
-            self.also.push(command);
         }
     }
 
@@ -115,9 +144,10 @@ impl crate::command::Locked<'_> {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .values()
             .filter_map(|owed| match owed {
-                Owed::Recovering(row) => Some((**row).clone()),
+                Owed::Recovering(held) => Some(held.rows.clone()),
                 _ => None,
             })
+            .flatten()
             .collect();
         let mut stopped = Vec::new();
         if rows.is_empty() {
@@ -129,6 +159,7 @@ impl crate::command::Locked<'_> {
             Ok(None) | Err(_) => None,
         };
         for row in rows {
+            let is_signed = matches!(replayed.source_of(&row.zone), Source::Accepted { .. });
             let is_proven = || match row.waits {
                 Waits::Candidate { current, .. } => {
                     let place = JournalPlace {
@@ -146,9 +177,7 @@ impl crate::command::Locked<'_> {
                 && !is_proven()
             {
                 // The zone waits for a signature, and the version that has it ends this row.
-                if matches!(replayed.source_of(&row.zone), Source::Accepted { .. })
-                    && !replayed.stopped.iter().any(|(id, _)| *id == row.zone)
-                {
+                if is_signed && !replayed.stopped.iter().any(|(id, _)| *id == row.zone) {
                     tracing::warn!(
                         command = row.command.as_str(),
                         zone = row.zone.as_str(),
@@ -169,7 +198,16 @@ impl crate::command::Locked<'_> {
                     .control
                     .repair_record_change(&row.key, &row.command, UnixSeconds::new(now))
                     .map(|()| StartSettled::Done)
-                    .map_err(|error| error.to_string()),
+                    .or_else(|error| {
+                        let error = error.to_string();
+                        let command = row.command.as_str();
+                        tracing::error!(
+                            command,
+                            error,
+                            "the command of a settled change of records cannot be moved on"
+                        );
+                        Ok(StartSettled::Owed)
+                    }),
                 (Waits::Candidate { .. }, None) => Err(format!(
                     "the record of revision {revision}, which the start published, does not read"
                 )),
@@ -183,8 +221,10 @@ impl crate::command::Locked<'_> {
                     if served && let Some(head) = replayed.head_of(&row.zone) {
                         self.set_head(&row.zone, head);
                     }
-                    self.forget_recovering(&row);
+                    self.leave_recovering(&row, false);
                 }
+                // The running server tries it again: see `Unsettled::ends_again`.
+                Ok(StartSettled::Owed) if is_signed => self.unsettled().ends_again(true),
                 Ok(StartSettled::Owed) => {
                     self.wait_again(&row, "the ledger did not take its settlement");
                 }
@@ -311,21 +351,30 @@ impl ConfigManager {
         Ok(self.settle_at_start(&row.key, &row.command, &settlement, now))
     }
 
-    /// The entry of `row` goes, where it is still the entry of its zone. Where the start holds
-    /// another command of the zone beside it, that command holds the zone until the next start.
-    fn forget_recovering(&self, row: &Recovering) {
+    /// Take `row` out of the entry of its zone. Where no other row waits there, a command that the
+    /// start holds beside it holds the zone until the next start, and else the entry goes. With
+    /// `holds`, the command of `row` is the first of them.
+    fn leave_recovering(&self, row: &Recovering, holds: bool) {
         let mut owed = self
             .owed
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let key = Some(row.zone.clone());
-        let next = match owed.get(&key) {
-            Some(Owed::Recovering(held)) if held.command == row.command => {
-                held.also.first().cloned()
-            }
-            _ => return,
+        let Some(Owed::Recovering(held)) = owed.get_mut(&key) else {
+            return;
         };
-        match next {
+        let before = held.rows.len();
+        held.rows.retain(|other| other.command != row.command);
+        if held.rows.len() == before {
+            return;
+        }
+        if holds {
+            held.also.insert(0, row.command.clone());
+        }
+        if !held.rows.is_empty() {
+            return;
+        }
+        match held.also.first().cloned() {
             Some(command) => {
                 owed.insert(key, Owed::started(command, Until::NextStart));
             }
@@ -335,18 +384,11 @@ impl ConfigManager {
         }
     }
 
-    /// The entry of `row` becomes a row that a start left, which the next start decides once the
-    /// cause that `why` names is gone. Its head stays held.
+    /// `row` becomes a row that a start left, which the next start decides once the cause that `why`
+    /// names is gone. Its head stays held.
     fn wait_again(&self, row: &Recovering, why: &str) {
         tracing::warn!(command = %row.command, zone = %row.zone, %why, "a change of records waits for the next start, and its zone takes no change of its journal until then");
-        let mut owed = self
-            .owed
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = Some(row.zone.clone());
-        if matches!(owed.get(&key), Some(Owed::Recovering(held)) if held.command == row.command) {
-            owed.insert(key, Owed::started(row.command.clone(), Until::NextStart));
-        }
+        self.leave_recovering(row, true);
     }
 }
 
