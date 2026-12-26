@@ -544,11 +544,21 @@ pub enum AccountAction {
     Delete,
     Token,
     RevokeToken,
+    GroupCreate,
+    GroupRename,
+    GroupRole,
+    GroupDelete,
+    /// The account of the row came into a group.
+    MemberAdd,
+    MemberRemove,
+    /// A right of the account of the row came, went or changed its level.
+    Right,
+    GroupRight,
 }
 
 impl AccountAction {
     /// Every action.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 16] = [
         Self::Create,
         Self::Rename,
         Self::Role,
@@ -557,6 +567,14 @@ impl AccountAction {
         Self::Delete,
         Self::Token,
         Self::RevokeToken,
+        Self::GroupCreate,
+        Self::GroupRename,
+        Self::GroupRole,
+        Self::GroupDelete,
+        Self::MemberAdd,
+        Self::MemberRemove,
+        Self::Right,
+        Self::GroupRight,
     ];
 
     /// The word that the store holds for this action.
@@ -570,6 +588,14 @@ impl AccountAction {
             Self::Delete => "delete",
             Self::Token => "token",
             Self::RevokeToken => "revoke-token",
+            Self::GroupCreate => "group-create",
+            Self::GroupRename => "group-rename",
+            Self::GroupRole => "group-role",
+            Self::GroupDelete => "group-delete",
+            Self::MemberAdd => "member-add",
+            Self::MemberRemove => "member-remove",
+            Self::Right => "right",
+            Self::GroupRight => "group-right",
         }
     }
 

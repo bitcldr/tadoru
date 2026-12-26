@@ -631,3 +631,113 @@ fn a_text_with_a_quote_is_a_value() {
         assert!(matches!(made, Err(StoreError::Refused { .. })), "{name:?}");
     }
 }
+
+/// The rights on zones of the whole server have one bound. A set that does not grow passes it, so a server
+/// that another hand took past it comes back. Break: count the holder alone, or refuse a set that shrinks.
+#[test]
+fn the_rights_on_zones_have_one_bound_for_the_server() {
+    let (dir, store) = store();
+    let ada = made(&store, "ada", Role::Limited, None);
+    let zones = |from: usize, many: usize| {
+        let names = (from..from + many).map(|n| (apex(&format!("z{n}.lan")), Level::View));
+        Grants::new([], names).unwrap()
+    };
+    let full = MAX_ZONE_RIGHTS / MAX_ZONES_OF_HOLDER;
+    for n in 0..full {
+        let id = group(&store, &format!("g{n}"), Role::Limited).id;
+        let most = zones(0, MAX_ZONES_OF_HOLDER);
+        assert_eq!(give(&store, Holder::Group(&id), &most), MAX_ZONES_OF_HOLDER);
+    }
+    let own_of = Holder::Account(&ada.id);
+    let set = |new: &Grants| {
+        let old = own(&store, own_of);
+        store.set_own_rights(own_of, new, &old, &by(), NOW).unwrap()
+    };
+    let known = history(dir.path()).len();
+    assert_eq!(set(&zones(0, 1)), RightsSet::TooMany);
+    assert_eq!(history(dir.path()).len(), known);
+    let section = grants(&[(Section::Cache, Level::View)], &[]);
+    assert_eq!(set(&section), RightsSet::Applied { changed: 1 });
+    // The list of the groups stays small enough to read at the bound.
+    let every = store.account_groups().unwrap();
+    assert_eq!(
+        every
+            .iter()
+            .map(|one| one.grants.zones().count())
+            .sum::<usize>(),
+        MAX_ZONE_RIGHTS
+    );
+
+    let two = format!(
+        "INSERT INTO zone_rights (account, apex, level) VALUES ('{0}', 'a.lan.', 'view'), ('{0}', 'b.lan.', 'view')",
+        ada.id
+    );
+    plant(dir.path(), &two);
+    assert_eq!(set(&zones(0, 3)), RightsSet::TooMany);
+    // One more than the bound is left, and it is one less than before.
+    assert_eq!(set(&zones(0, 1)), RightsSet::Applied { changed: 4 });
+}
+
+/// A group whose role or rights do not read takes no member, because each request of the member would be
+/// refused. A member can go, the group can go, and the rights of another group can change. Break: add the
+/// member by the names alone, or read every group for the rights of one.
+#[test]
+fn a_group_that_does_not_read_takes_no_member() {
+    for damage in [
+        "UPDATE account_groups SET role = 'warden' WHERE id = '{id}'",
+        "INSERT INTO section_rights (account_group, section, level) VALUES ('{id}', 'cellar', 'view')",
+    ] {
+        let (dir, store) = store();
+        let ada = made(&store, "ada", Role::Viewer, None);
+        let bob = made(&store, "bob", Role::Viewer, None);
+        let id = group(&store, "odd", Role::Limited).id;
+        let good = group(&store, "good", Role::Limited).id;
+        join(&store, &id, &ada.id);
+        plant(dir.path(), &damage.replace("{id}", &id));
+        assert_eq!(
+            store.add_group_member(&id, &bob.id, &by(), NOW).unwrap(),
+            MemberAdded::Unread,
+            "{damage}"
+        );
+        assert!(store.account_rights(&bob.id).is_ok());
+        let none = store.own_rights(Holder::Group(&good)).unwrap().unwrap();
+        let some = grants(&[(Section::Cache, Level::View)], &[]);
+        let set = store.set_own_rights(Holder::Group(&good), &some, &none, &by(), NOW);
+        assert_eq!(set.unwrap(), RightsSet::Applied { changed: 1 });
+        assert_eq!(store.own_rights(Holder::Group(&good)).unwrap(), Some(some));
+        assert!(store.remove_group_member(&id, &ada.id, &by(), NOW).unwrap());
+        assert!(store.account_rights(&ada.id).is_ok());
+        assert!(store.remove_account_group(&id, &by(), NOW).unwrap());
+    }
+    let (_dir, store) = store();
+    assert_eq!(store.own_rights(Holder::Group("nobody")).unwrap(), None);
+}
+
+/// A change of a group answers the group whole: the new name, its members by name and its rights, also where
+/// nothing changed. Break: answer the group with no members, or in the order of the identifiers.
+#[test]
+fn a_change_of_a_group_gives_the_whole_group() {
+    let (_dir, store) = store();
+    let id = group(&store, "dns", Role::Limited).id;
+    for name in ["zoe", "ada"] {
+        join(&store, &id, &made(&store, name, Role::Viewer, None).id);
+    }
+    let some = grants(
+        &[(Section::Cache, Level::View)],
+        &[("home.lan", Level::View)],
+    );
+    give(&store, Holder::Group(&id), &some);
+    for name in ["names", "names"] {
+        let changed = store
+            .change_account_group(&id, Some(name), None, &by(), NOW)
+            .unwrap();
+        let GroupChanged::Applied(whole) = changed else {
+            panic!("{changed:?}");
+        };
+        assert_eq!(whole.group.name, "names");
+        let members: Vec<&str> = whole.members.iter().map(|one| one.name.as_str()).collect();
+        assert_eq!(members, ["ada", "zoe"]);
+        assert_eq!(whole.grants, some);
+        assert_eq!(store.account_groups().unwrap(), [*whole]);
+    }
+}

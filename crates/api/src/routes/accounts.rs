@@ -605,12 +605,14 @@ pub struct AccountChangeRow {
     // version of this answer dropped this one. Found by review.
     pub actor_name: String,
     /// What was done: `create`, `rename`, `role`, `display`, `password`, `delete`,
-    /// `token` or `revoke-token`. `unknown` for a change that this build cannot name, which a
-    /// newer build wrote.
+    /// `token` or `revoke-token`, and `right` for one right of the account. For a group of accounts:
+    /// `group-create`, `group-rename`, `group-role`, `group-delete`, `group-right`, and `member-add` and
+    /// `member-remove` for an account that came into a group or went. `unknown` for a change that this
+    /// build cannot name, which a newer build wrote.
     pub action: AccountChangeAction,
-    /// Which account it was done to, by identifier.
+    /// Which account it was done to, by identifier, or which group for an action of a group.
     pub account: String,
-    /// The name that account had at the time.
+    /// The name that the account or the group had at the time.
     pub name: String,
     /// What changed, in a few words: the new role, the new name, or a token's label.
     /// Never a secret.

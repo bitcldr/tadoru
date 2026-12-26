@@ -273,6 +273,23 @@ impl Rights {
         }
     }
 
+    /// Whether these are the rights of an admin.
+    pub fn is_admin(&self) -> bool {
+        self.admin
+    }
+
+    /// The level of each section that has one, in the order of the sections.
+    pub fn sections(&self) -> impl Iterator<Item = (Section, Level)> + '_ {
+        let every = Section::ALL.iter().copied();
+        every.filter_map(|section| Some((section, self.held(section)?)))
+    }
+
+    /// Each zone with a right of its own, in the order of the names. A right on the section `zones` holds
+    /// for each zone beside these.
+    pub fn zones(&self) -> impl Iterator<Item = (&Name<'static>, Level)> + '_ {
+        self.zones.iter().map(|(apex, level)| (&apex.0, *level))
+    }
+
     /// Whether one zone at least has a right of its own here that covers `level`. A right on the
     /// section is no such right.
     pub fn on_a_zone(&self, level: Level) -> bool {

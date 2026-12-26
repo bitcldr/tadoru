@@ -18,8 +18,8 @@ use tadoru_core::rights::{Level, Rights, Section};
 use tadoru_core::{Role, UnixSeconds};
 
 use super::{
-    ACCOUNT_ID_BYTES, Account, Actor, AuthStore, IDENTIFIER_TRIES, allowed_name, read_account,
-    write_row,
+    ACCOUNT_ID_BYTES, Account, AccountAction, Actor, AuthStore, IDENTIFIER_TRIES, allowed_name,
+    read_account, write_row,
 };
 use crate::error::StoreError;
 
@@ -32,22 +32,14 @@ pub const MAX_GROUPS_OF_ACCOUNT: usize = 64;
 /// The most zones that one account or one group holds a right on.
 pub const MAX_ZONES_OF_HOLDER: usize = 1000;
 
+/// The most rights on zones of the whole server, for accounts and groups together. The list of the groups
+/// and each request of an account read them under the one connection of the accounts, and the other bounds
+/// alone let that read grow to a quarter of a million rows.
+pub const MAX_ZONE_RIGHTS: usize = 10_000;
+
 /// The longest text of an apex that a right names, in bytes. A name of plain letters is far below
 /// it. Only a name made of escaped octets passes it, and its row of the history has no room.
 const MAX_APEX_TEXT: usize = 900;
-
-/// The words of the history for a change of a group or a right. No reader of this build has a type
-/// for them, so the history shows such a row with an action that it does not know.
-mod word {
-    pub(super) const GROUP_CREATE: &str = "group-create";
-    pub(super) const GROUP_RENAME: &str = "group-rename";
-    pub(super) const GROUP_ROLE: &str = "group-role";
-    pub(super) const GROUP_DELETE: &str = "group-delete";
-    pub(super) const MEMBER_ADD: &str = "member-add";
-    pub(super) const MEMBER_REMOVE: &str = "member-remove";
-    pub(super) const RIGHT: &str = "right";
-    pub(super) const GROUP_RIGHT: &str = "group-right";
-}
 
 /// Why a set of rights is not one that this store keeps.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +124,12 @@ impl Grants {
         }
     }
 
+    /// Each zone by the text that the store has for it: in lower case and with the root dot.
+    pub fn named_zones(&self) -> impl Iterator<Item = (&str, Level)> + '_ {
+        let zones = self.zones.iter();
+        zones.map(|(text, (_, level))| (text.as_str(), *level))
+    }
+
     /// The rights on sections.
     pub fn sections(&self) -> impl Iterator<Item = (Section, Level)> + '_ {
         self.sections
@@ -175,12 +173,20 @@ pub struct AccountGroup {
     pub updated_at: UnixSeconds,
 }
 
-/// A group with its rights and the identifiers of its members, from one read.
+/// An account in a group.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupMember {
+    pub id: String,
+    pub name: String,
+}
+
+/// A group with its rights and its members, from one read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WholeGroup {
     pub group: AccountGroup,
     pub grants: Grants,
-    pub members: Vec<String>,
+    /// By name.
+    pub members: Vec<GroupMember>,
 }
 
 /// An account with everything that gives it a right, from one read.
@@ -248,7 +254,8 @@ pub enum GroupMade {
 /// What `change_account_group` did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GroupChanged {
-    Applied(AccountGroup),
+    /// The group as it is now, read inside the write.
+    Applied(Box<WholeGroup>),
     Missing,
     NameTaken,
 }
@@ -263,6 +270,9 @@ pub enum MemberAdded {
     MissingAccount,
     /// The account is in [`MAX_GROUPS_OF_ACCOUNT`] groups already.
     TooMany,
+    /// The role or the rights of the group do not read in this build. Each request of a member would be
+    /// refused for that, so nobody comes in. A member can still go.
+    Unread,
 }
 
 /// What `set_own_rights` did.
@@ -275,6 +285,8 @@ pub enum RightsSet {
     Missing,
     /// The set is not the one that the caller judged, so somebody else changed it first.
     Moved,
+    /// The server would hold more than [`MAX_ZONE_RIGHTS`] rights on zones.
+    TooMany,
 }
 
 impl AuthStore {
@@ -337,7 +349,7 @@ impl AuthStore {
                     transaction,
                     now,
                     by,
-                    word::GROUP_CREATE,
+                    AccountAction::GroupCreate.label(),
                     subject,
                     Some(role.label()),
                 )?;
@@ -411,7 +423,7 @@ impl AuthStore {
                     transaction,
                     now,
                     by,
-                    word::GROUP_DELETE,
+                    AccountAction::GroupDelete.label(),
                     (id, &name),
                     Some(&detail),
                 )?;
@@ -473,7 +485,7 @@ impl AuthStore {
                     transaction,
                     now,
                     by,
-                    word::MEMBER_REMOVE,
+                    AccountAction::MemberRemove.label(),
                     (account, &account_name),
                     Some(&format!("{group} {group_name}")),
                 )?;
@@ -501,6 +513,21 @@ impl AuthStore {
             |transaction| rights_set(transaction, holder, new, expected, by, now),
             |_| false,
         )
+    }
+
+    /// The own rights of `holder` alone, so a group that does not read stops no change of another one.
+    /// `None` is a holder that is not there.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::Unreadable`] where the rights of this holder do not read.
+    pub fn own_rights(&self, holder: Holder<'_>) -> Result<Option<Grants>, StoreError> {
+        let connection = self.locked();
+        let snapshot = snapshot(&connection)?;
+        match name_of(&snapshot, holder)? {
+            Some(_) => grants_of(&snapshot, holder).map(Some),
+            None => Ok(None),
+        }
     }
 
     /// An account with everything that gives it a right, in one read. `None` is an account that is not
@@ -589,26 +616,35 @@ impl AuthStore {
         }
         groups
             .into_iter()
-            .map(|group| {
-                let failed = |error| StoreError::failed("reading the members of a group", &error);
-                let members = snapshot
-                    .prepare(
-                        "SELECT account FROM group_members WHERE account_group = ?1
-                         ORDER BY account",
-                    )
-                    .map_err(failed)?
-                    .query_map(params![group.id], |row| row.get(0))
-                    .map_err(failed)?
-                    .collect::<Result<_, _>>()
-                    .map_err(failed)?;
-                Ok(WholeGroup {
-                    grants: grants_of(&snapshot, Holder::Group(&group.id))?,
-                    members,
-                    group,
-                })
-            })
+            .map(|group| whole(&snapshot, group))
             .collect()
     }
+}
+
+/// `group` with its rights and its members.
+fn whole(connection: &Connection, group: AccountGroup) -> Result<WholeGroup, StoreError> {
+    let failed = |error| StoreError::failed("reading the members of a group", &error);
+    let members = connection
+        .prepare(
+            "SELECT accounts.id, accounts.name FROM group_members
+             JOIN accounts ON accounts.id = group_members.account
+             WHERE group_members.account_group = ?1 ORDER BY accounts.name",
+        )
+        .map_err(failed)?
+        .query_map(params![group.id], |row| {
+            Ok(GroupMember {
+                id: row.get(0)?,
+                name: row.get(1)?,
+            })
+        })
+        .map_err(failed)?
+        .collect::<Result<_, _>>()
+        .map_err(failed)?;
+    Ok(WholeGroup {
+        grants: grants_of(connection, Holder::Group(&group.id))?,
+        members,
+        group,
+    })
 }
 
 /// One read of the store: everything that it answers is from one moment. It ends with a rollback,
@@ -830,7 +866,7 @@ fn group_changed(
         group.role = role;
     }
     if group == was {
-        return Ok(GroupChanged::Applied(group));
+        return Ok(GroupChanged::Applied(Box::new(whole(transaction, group)?)));
     }
     group.updated_at = now;
     transaction
@@ -847,7 +883,7 @@ fn group_changed(
             transaction,
             now,
             by,
-            word::GROUP_ROLE,
+            AccountAction::GroupRole.label(),
             subject,
             Some(&detail),
         )?;
@@ -857,12 +893,12 @@ fn group_changed(
             transaction,
             now,
             by,
-            word::GROUP_RENAME,
+            AccountAction::GroupRename.label(),
             subject,
             Some(&group.name),
         )?;
     }
-    Ok(GroupChanged::Applied(group))
+    Ok(GroupChanged::Applied(Box::new(whole(transaction, group)?)))
 }
 
 /// The change of [`AuthStore::add_group_member`], inside its write.
@@ -898,6 +934,14 @@ fn member_added(
     if groups >= MAX_GROUPS_OF_ACCOUNT {
         return Ok(MemberAdded::TooMany);
     }
+    // The account reads its rights with each request, and a group that does not read refuses them all.
+    let read = groups_where(transaction, "WHERE id = ?1", Some(group))
+        .and_then(|_| grants_of(transaction, Holder::Group(group)));
+    match read {
+        Ok(_) => {}
+        Err(StoreError::Unreadable { .. }) => return Ok(MemberAdded::Unread),
+        Err(error) => return Err(error),
+    }
     transaction
         .execute(
             "INSERT INTO group_members (account_group, account) VALUES (?1, ?2)",
@@ -908,7 +952,7 @@ fn member_added(
         transaction,
         now,
         by,
-        word::MEMBER_ADD,
+        AccountAction::MemberAdd.label(),
         (account, &account_name),
         Some(&format!("{group} {group_name}")),
     )?;
@@ -929,12 +973,19 @@ fn rights_set(
     };
     // An account and a group can have one name, so the word of the row says which of them it is.
     let action = match holder {
-        Holder::Account(_) => word::RIGHT,
-        Holder::Group(_) => word::GROUP_RIGHT,
+        Holder::Account(_) => AccountAction::Right.label(),
+        Holder::Group(_) => AccountAction::GroupRight.label(),
     };
     let old = grants_of(transaction, holder)?;
     if old != *expected {
         return Ok(RightsSet::Moved);
+    }
+    // Only a set that grows is refused, so a server past the bound can come back below it.
+    if new.zones.len() > old.zones.len() {
+        let all = count(transaction, "SELECT count(*) FROM zone_rights", None)?;
+        if all.saturating_sub(old.zones.len()) + new.zones.len() > MAX_ZONE_RIGHTS {
+            return Ok(RightsSet::TooMany);
+        }
     }
     let sections = |grants: &Grants| -> BTreeMap<String, Level> {
         grants
@@ -1055,6 +1106,11 @@ pub(crate) fn not_of_this_store(
                 "SELECT coalesce(max(held), 0) FROM (SELECT count(*) AS held
                  FROM \"{schema}\".zone_rights GROUP BY account, account_group)"
             ),
+        ),
+        (
+            "rights on zones",
+            MAX_ZONE_RIGHTS,
+            format!("SELECT count(*) FROM \"{schema}\".zone_rights"),
         ),
     ] {
         let held: usize = connection.query_row(&query, [], |row| row.get(0))?;

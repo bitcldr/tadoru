@@ -11,8 +11,8 @@ use tadoru_core::{Role, UnixSeconds};
 use super::*;
 use crate::state_file::testing::{break_table, command_store, state_file};
 use crate::{
-    Actor, Grants, GroupMade, Holder, MAX_GROUPS, MAX_GROUPS_OF_ACCOUNT, MAX_ZONES_OF_HOLDER,
-    MemberAdded, RightsSet, WholeGroup,
+    Actor, Grants, GroupMade, Holder, MAX_GROUPS, MAX_GROUPS_OF_ACCOUNT, MAX_ZONE_RIGHTS,
+    MAX_ZONES_OF_HOLDER, MemberAdded, RightsSet, WholeGroup,
 };
 
 const NOW: UnixSeconds = UnixSeconds::new(100);
@@ -110,7 +110,7 @@ fn assert_the_group(root: &Path) {
     assert_eq!(groups[0].members.len(), 1);
     let store = command_store(root).unwrap();
     let whole = store
-        .account_rights(&groups[0].members[0])
+        .account_rights(&groups[0].members[0].id)
         .unwrap()
         .unwrap();
     assert_eq!(whole.account.name, "alice");
@@ -261,6 +261,18 @@ fn an_archive_with_a_missing_table_or_past_a_bound_is_refused() {
              SELECT (SELECT id FROM accounts), NULL, 'z' || i || '.', 'view' FROM n",
         )
     };
+    // Over a hundred new groups, so no holder is past its own bound.
+    let spread = |rows| {
+        let more = "DELETE FROM zone_rights;".to_owned()
+            + &many(
+                100,
+                "INSERT INTO account_groups SELECT 's' || i, 's' || i, 'limited', 1, 1 FROM n",
+            );
+        more + &many(
+            rows,
+            "INSERT INTO zone_rights SELECT NULL, 's' || (1 + i % 100), 'z' || i || '.', 'view' FROM n",
+        )
+    };
     for (sql, wanted) in [
         ("DROP TABLE zone_rights".to_string(), Some("zone_rights")),
         (groups(MAX_GROUPS - 1), None),
@@ -275,6 +287,8 @@ fn an_archive_with_a_missing_table_or_past_a_bound_is_refused() {
         ),
         (zones(MAX_ZONES_OF_HOLDER), None),
         (zones(MAX_ZONES_OF_HOLDER + 1), Some("1001 zones")),
+        (spread(MAX_ZONE_RIGHTS), None),
+        (spread(MAX_ZONE_RIGHTS + 1), Some("10001 rights on zones")),
         (
             format!("UPDATE account_groups SET name = '{}'", "n".repeat(64)),
             None,

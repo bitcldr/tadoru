@@ -270,6 +270,14 @@ pub enum AccountChangeAction {
     Delete,
     Token,
     RevokeToken,
+    GroupCreate,
+    GroupRename,
+    GroupRole,
+    GroupDelete,
+    MemberAdd,
+    MemberRemove,
+    Right,
+    GroupRight,
     /// A word of a newer build, which this one does not know.
     Unknown,
 }
@@ -286,6 +294,14 @@ impl From<Option<state::AccountAction>> for AccountChangeAction {
             Some(Action::Delete) => Self::Delete,
             Some(Action::Token) => Self::Token,
             Some(Action::RevokeToken) => Self::RevokeToken,
+            Some(Action::GroupCreate) => Self::GroupCreate,
+            Some(Action::GroupRename) => Self::GroupRename,
+            Some(Action::GroupRole) => Self::GroupRole,
+            Some(Action::GroupDelete) => Self::GroupDelete,
+            Some(Action::MemberAdd) => Self::MemberAdd,
+            Some(Action::MemberRemove) => Self::MemberRemove,
+            Some(Action::Right) => Self::Right,
+            Some(Action::GroupRight) => Self::GroupRight,
             None => Self::Unknown,
         }
     }
@@ -868,6 +884,14 @@ mod tests {
             (AccountAction::Delete, "delete"),
             (AccountAction::Token, "token"),
             (AccountAction::RevokeToken, "revoke-token"),
+            (AccountAction::GroupCreate, "group-create"),
+            (AccountAction::GroupRename, "group-rename"),
+            (AccountAction::GroupRole, "group-role"),
+            (AccountAction::GroupDelete, "group-delete"),
+            (AccountAction::MemberAdd, "member-add"),
+            (AccountAction::MemberRemove, "member-remove"),
+            (AccountAction::Right, "right"),
+            (AccountAction::GroupRight, "group-right"),
         ];
         assert_eq!(actions.map(|(action, _)| action), AccountAction::ALL);
         for (action, literal) in actions {
