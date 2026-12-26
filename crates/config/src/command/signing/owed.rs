@@ -4,11 +4,19 @@
 //! The order is the order of what a cut can leave. The result is proven before the ledger names it,
 //! the files go before the record that says whose they are, and each step can run twice.
 
-use state::{DecisionHead, DecisionKind, DecisionResult, SigningDecision, StoreError, TargetState};
+use std::sync::Arc;
+
+use signer::KeyFileId;
+use state::{
+    DecisionHead, DecisionKind, DecisionResult, SigningDecision, StoreError, StoredTarget,
+    TargetState,
+};
 use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 use zone::ZoneId;
 
 use super::end::{self, Prepared};
+use super::guard::Protected;
+use super::next_keys::{self, NextFile};
 use super::walk::Waits;
 use crate::command::applying::Purpose;
 use crate::command::applying::owner::State;
@@ -45,7 +53,7 @@ impl Locked<'_> {
         &self,
         now: UnixSeconds,
     ) -> Result<(), CommandError> {
-        let Some(protected) = self.witness_lock().as_ref().map(|held| held.protected()) else {
+        let Some(protected) = self.protected_names() else {
             return Ok(());
         };
         let mut decisions: Vec<&DecisionHead> = protected.decisions().iter().collect();
@@ -85,7 +93,51 @@ impl Locked<'_> {
             self.owner().put(command, Some(State::Publishing));
             self.signing_ended(command, now);
         }
-        self.reads_what_it_wrote()
+        self.reads_what_it_wrote()?;
+        if let (Some(facts), Some(open)) = (self.protected_names(), &self.key_files) {
+            next_keys::sweep(open, &facts);
+        }
+        Ok(())
+    }
+
+    /// Delete the prepared key file of each zone of the ended change `decision` that has another key
+    /// file after it. Where the change was made, the rename took that file, so none is there. A file
+    /// that stays keeps the keys of its own zone from a change and stops nothing else, so a step that
+    /// failed is a line of the log, and the next start looks again.
+    pub(super) fn drop_next_keys(&self, decision: &SigningDecision) {
+        let changes = |target: &&StoredTarget| target.target.key_before != target.target.key_after;
+        let mut changed = decision.targets.iter().filter(changes).peekable();
+        if changed.peek().is_none() {
+            return;
+        }
+        let (Some(facts), Some(open)) = (self.protected_names(), &self.key_files) else {
+            return;
+        };
+        let files = match open() {
+            Ok(files) => files,
+            Err(fault) => {
+                tracing::warn!(%fault, "the prepared key files of an ended change were not looked at");
+                return;
+            }
+        };
+        for StoredTarget { target, .. } in changed {
+            let Ok(id) = ZoneId::new(&target.zone_id) else {
+                continue;
+            };
+            let expected: Vec<KeyFileId> = [target.key_before, target.key_after]
+                .into_iter()
+                .flatten()
+                .map(KeyFileId::from_octets)
+                .collect();
+            let end = next_keys::drop_next(&*files, &facts, &id, Some(&expected));
+            if end != Ok(NextFile::Gone) {
+                next_keys::say(&id, end);
+            }
+        }
+    }
+
+    fn protected_names(&self) -> Option<Arc<Protected>> {
+        self.witness_lock().as_ref().map(|held| held.protected())
     }
 
     /// Read the store once more where no read worked after the last write of a change.
@@ -160,6 +212,7 @@ impl Locked<'_> {
                 tracing::warn!(zone = %id, why, "a prepared signed version stays");
             }
         }
+        self.drop_next_keys(&decision);
         self.on_store(current, |store, basis| {
             store.forget_decision(command, basis)
         })?;

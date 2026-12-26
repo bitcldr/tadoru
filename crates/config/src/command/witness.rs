@@ -39,7 +39,7 @@ pub(super) mod lists;
 pub(super) mod owed_lists;
 mod restore;
 mod restore_frozen;
-mod restore_keys;
+pub(in crate::command) mod restore_keys;
 mod serial_move;
 mod thaw;
 mod way_out;

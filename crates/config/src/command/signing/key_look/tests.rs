@@ -21,7 +21,15 @@ const DISK: KeyFileFault = KeyFileFault::Step {
 thread_local! {
     /// How often a commit of [`Answers`] was asked for in this thread.
     pub(in crate::command::signing) static COMMITS: Cell<u32> = const { Cell::new(0) };
+    /// The answer of each [`KeyFiles::discard`] of [`Answers`] in this thread, and how many worked.
+    pub(in crate::command::signing) static DISCARD: Cell<Result<u32, KeyFileFault>> =
+        const { Cell::new(Ok(0)) };
+    /// Whether a prepared file of `free.test`, a name that nobody served, stands beside no
+    /// `keys.toml` in the directory [`FREE`].
+    pub(in crate::command::signing) static IS_FREE_THERE: Cell<bool> = const { Cell::new(false) };
 }
+
+pub(in crate::command::signing) const FREE: &str = "free-test";
 
 /// Key files that give the answers of a test, and take no write.
 pub(in crate::command::signing) struct Answers {
@@ -65,26 +73,34 @@ fn apex() -> Name<'static> {
     Name::from_text("corp.test").unwrap()
 }
 
+fn new_file(apex: &Name<'_>) -> KeyFile {
+    let key = StoredKey::generate(
+        NewKeyAlgorithm::Ed25519,
+        KeyRole::Csk,
+        RolloverState::Active,
+    );
+    let keys = vec![key.unwrap()];
+    KeyFile::new(
+        1,
+        apex,
+        SigningAlgorithm::Ed25519,
+        signer::KeyMode::Csk,
+        keys,
+    )
+    .unwrap()
+}
+
 impl KeyFiles for Answers {
-    fn read(&self, _: &ZoneId, apex: &Name<'_>) -> Look<KeyFile> {
+    fn read(&self, zone: &ZoneId, apex: &Name<'_>) -> Look<KeyFile> {
+        if zone.as_str() == FREE {
+            return Ok(None);
+        }
         let reads = self.reads.lock().unwrap();
         reads.set(reads.get() + 1);
         if let Some(fault) = self.read {
             return Err(fault);
         }
-        let key = StoredKey::generate(
-            NewKeyAlgorithm::Ed25519,
-            KeyRole::Csk,
-            RolloverState::Active,
-        );
-        let file = KeyFile::new(
-            1,
-            apex,
-            SigningAlgorithm::Ed25519,
-            signer::KeyMode::Csk,
-            vec![key.unwrap()],
-        );
-        Ok(Some(file.unwrap()))
+        Ok(Some(new_file(apex)))
     }
     fn current(&self, _: &ZoneId) -> Look<KeyFileId> {
         self.current
@@ -94,6 +110,10 @@ impl KeyFiles for Answers {
     }
     fn next(&self, _: &ZoneId) -> Look<KeyFileId> {
         self.next
+    }
+    fn read_next(&self, zone: &ZoneId) -> Look<KeyFile> {
+        let is_free = zone.as_str() == FREE && IS_FREE_THERE.get();
+        Ok(is_free.then(|| new_file(&Name::from_text("free.test").unwrap())))
     }
     fn confirm(
         &self,
@@ -130,11 +150,17 @@ impl KeyFiles for Answers {
     fn retire(&self, _: &ZoneId, _: KeyFileId, _: &RetiredName) -> KeyRetirement {
         panic!("a look retires nothing")
     }
-    fn discard(&self, _: &ZoneId) -> Result<bool, KeyFileFault> {
-        panic!("a look deletes nothing")
+    fn discard(&self, zone: &ZoneId) -> Result<bool, KeyFileFault> {
+        if zone.as_str() == FREE {
+            return Ok(IS_FREE_THERE.replace(false));
+        }
+        let worked = DISCARD.get()?;
+        DISCARD.set(Ok(worked + 1));
+        Ok(false)
     }
     fn zones(&self) -> Result<Vec<ZoneId>, KeyFileFault> {
-        panic!("a look asks for one zone")
+        let free = IS_FREE_THERE.get().then(|| ZoneId::new(FREE).unwrap());
+        Ok(free.into_iter().collect())
     }
 }
 

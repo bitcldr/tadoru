@@ -34,6 +34,11 @@ pub trait KeyFiles: Send + Sync {
     /// each zone of [`KeyFiles::zones`].
     fn next(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault>;
 
+    /// The keys of `keys.toml.next`, or `None` where no file is there. The file says its own apex,
+    /// because it can be of another one than the zone that has the id now. An empty file holds no
+    /// key, so it is damaged and not refused, whatever its mode is.
+    fn read_next(&self, zone: &ZoneId) -> Result<Option<KeyFile>, KeyFileFault>;
+
     /// Write `new` as `keys.toml.next`, and sync it and each directory above it. It decides
     /// nothing yet. It refuses a `new` of another zone than `apex` before it makes anything. It
     /// refuses where `keys.toml` is not `from`, and where a `keys.toml.next` is there, because that

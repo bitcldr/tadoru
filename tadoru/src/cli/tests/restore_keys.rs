@@ -244,6 +244,75 @@ fn a_key_file_with_a_wrong_mode_refuses_before_the_mark() {
     }
 }
 
+/// An older archive does not take the place of a newer key that stands prepared beside an empty slot:
+/// the preview and the run refuse before the mark, and the file stays. Once a person moved it, the
+/// restore works. The move goes to a name that no file has, because an older copy can be at the
+/// first one. Or the file gets the name of the key file in place, and the restore keeps it. Breaks:
+/// delete the prepared file for each key that comes; a name that is taken.
+#[test]
+fn a_newer_prepared_key_refuses_before_the_mark() {
+    let (node, key) = Node::signed();
+    let archive = node.archive("a.tar.gz");
+    let path = node.roots.state.path.join(KEYS);
+    let next = path.with_extension("toml.next");
+    let (newer, _) = new_key();
+    put_key(&node.roots, &newer);
+    std::fs::rename(&path, &next).unwrap();
+    let taken = next.with_extension("next.aside");
+    std::fs::write(&taken, "an older copy").unwrap();
+    let kept = next.with_extension("next.aside-2");
+    let steps = format!(
+        "stop the server, run `mv -n -- {0} {1}`, and restore again. If the parent of the zone \
+         names this key, run `mv -n -- {0} {2}` instead, and the restore keeps it",
+        next.display(),
+        kept.display(),
+        path.display()
+    );
+    for yes in [false, true] {
+        let refused = node.restore(&archive, false, yes).unwrap_err();
+        assert!(refused.contains(&steps), "{refused}");
+        assert!(!state::backup::unfinished(&node.roots.state.path));
+        assert_eq!(std::fs::read(&next).unwrap(), newer);
+        assert_eq!(key_at(&node.roots), None);
+    }
+    std::fs::rename(&next, &kept).unwrap();
+    node.restore(&archive, false, true).unwrap();
+    assert_eq!(key_at(&node.roots), Some(key));
+    assert_eq!(std::fs::read(&kept).unwrap(), newer);
+    assert_eq!(std::fs::read(&taken).unwrap(), b"an older copy");
+
+    let (node, _) = Node::signed();
+    let archive = node.archive("a.tar.gz");
+    let path = node.roots.state.path.join(KEYS);
+    put_key(&node.roots, &newer);
+    std::fs::rename(&path, path.with_extension("toml.next")).unwrap();
+    node.restore(&archive, false, true).unwrap_err();
+    std::fs::rename(path.with_extension("toml.next"), &path).unwrap();
+    node.restore(&archive, false, true).unwrap();
+    assert_eq!(key_at(&node.roots), Some(newer));
+}
+
+/// A stop between the create of the prepared file and the change of its mode leaves an empty file,
+/// with the mode of the umask. The same archive goes on over it. One octet in it, and the restore
+/// refuses. Break: the mode of an empty file refuses the archive that made it.
+#[test]
+fn a_stop_right_after_the_create_of_a_key_file_does_not_block_its_archive() {
+    let (source, key) = Node::signed();
+    let archive = source.archive("a.tar.gz");
+    for (octets, mode, goes) in [("", 0o400, true), ("", 0o000, true), ("v", 0o400, false)] {
+        let mut node = Node::new();
+        node.passphrase.clone_from(&source.passphrase);
+        node.stopped_at(&archive, "before a key file is placed");
+        let next = node.roots.state.path.join(KEYS).with_extension("toml.next");
+        std::fs::write(&next, octets).unwrap();
+        std::fs::set_permissions(&next, std::fs::Permissions::from_mode(mode)).unwrap();
+        let run = node.restore(&archive, false, true);
+        assert_eq!(run.is_ok(), goes, "{octets:?} {mode:o}: {run:?}");
+        assert_eq!(key_at(&node.roots), goes.then(|| key.clone()));
+        assert_eq!(next.exists(), !goes, "{octets:?} {mode:o}");
+    }
+}
+
 const STEPS: [&str; 4] = [
     "before a key file is prepared",
     "before a key file is placed",

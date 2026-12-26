@@ -1,5 +1,5 @@
 use std::os::unix::fs::OpenOptionsExt as _;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use dns_proto::Serial;
 use state::{RestoreId, ServedSigned, SigningHold, WitnessRow, WitnessState};
@@ -8,20 +8,21 @@ use tadoru_core::UnixSeconds;
 use super::*;
 use crate::command::{KeyRetirement, RetiredName};
 
-/// Key files in a directory of a test, with the calls that a plan makes.
-struct Files {
-    root: tempfile::TempDir,
+/// Key files in a directory of a test, with the calls that a plan makes. A clone is the same directory.
+#[derive(Clone)]
+pub(in crate::command) struct Files {
+    pub(in crate::command) root: Arc<tempfile::TempDir>,
     /// The fault that the next call of this name gives.
-    fault: Mutex<Option<(&'static str, KeyFileFault)>>,
-    calls: Mutex<Vec<String>>,
+    pub(in crate::command) fault: Arc<Mutex<Option<(&'static str, KeyFileFault)>>>,
+    calls: Arc<Mutex<Vec<String>>>,
 }
 
 impl Files {
-    fn new() -> Self {
+    pub(in crate::command) fn new() -> Self {
         Self {
-            root: tempfile::tempdir().unwrap(),
-            fault: Mutex::new(None),
-            calls: Mutex::new(Vec::new()),
+            root: Arc::new(tempfile::tempdir().unwrap()),
+            fault: Arc::default(),
+            calls: Arc::default(),
         }
     }
 
@@ -34,13 +35,13 @@ impl Files {
         }
     }
 
-    fn put(&self, zone: &ZoneId, octets: &[u8]) {
+    pub(in crate::command) fn put(&self, zone: &ZoneId, octets: &[u8]) {
         let path = slot_of(self.root.path(), zone);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, octets).unwrap();
     }
 
-    fn octets(&self, zone: &ZoneId) -> Option<Vec<u8>> {
+    pub(in crate::command) fn octets(&self, zone: &ZoneId) -> Option<Vec<u8>> {
         std::fs::read(slot_of(self.root.path(), zone)).ok()
     }
 
@@ -51,7 +52,7 @@ impl Files {
         }
     }
 
-    fn next_of(&self, zone: &ZoneId) -> PathBuf {
+    pub(in crate::command) fn next_of(&self, zone: &ZoneId) -> PathBuf {
         slot_of(self.root.path(), zone).with_extension("toml.next")
     }
 
@@ -89,6 +90,15 @@ impl KeyFiles for Files {
 
     fn next(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
         self.identity(&self.next_of(zone))
+    }
+
+    fn read_next(&self, zone: &ZoneId) -> Result<Option<KeyFile>, KeyFileFault> {
+        self.call("read_next", zone)?;
+        let Ok(octets) = std::fs::read(self.next_of(zone)) else {
+            return Ok(None);
+        };
+        let apex = KeyFile::apex_of(&mut octets.as_slice())?;
+        Ok(Some(KeyFile::read_from(&apex, &mut octets.as_slice())?))
     }
 
     fn prepare(
@@ -166,16 +176,16 @@ impl KeyFiles for Files {
     }
 }
 
-fn name(text: &str) -> Name<'static> {
+pub(in crate::command) fn name(text: &str) -> Name<'static> {
     Name::from_text(text).unwrap()
 }
 
-fn id(text: &str) -> ZoneId {
+pub(in crate::command) fn id(text: &str) -> ZoneId {
     ZoneId::new(text).unwrap()
 }
 
 /// The octets of a new key file of `apex`, and its identity.
-fn key(apex: &str) -> (Vec<u8>, KeyFileId) {
+pub(in crate::command) fn key(apex: &str) -> (Vec<u8>, KeyFileId) {
     let (octets, identity) = key_file_for_tests(&name(apex));
     (octets, KeyFileId::from_octets(identity))
 }
@@ -516,10 +526,13 @@ fn a_cut_at_each_step_ends_at_the_next_run() {
         assert_eq!(files.octets(&id("z1")), Some(octets.clone()));
         assert!(!files.next_of(&id("z1")).exists());
     }
+    // A fault of `prepare` is a stop after the damaged file went.
     for call in ["discard", "prepare", "commit", "confirm"] {
         let files = Files::new();
         let staged = files.root.path().join("staged");
         std::fs::write(&staged, &octets).unwrap();
+        std::fs::create_dir_all(files.next_of(&id("z1")).parent().unwrap()).unwrap();
+        std::fs::write(files.next_of(&id("z1")), b"damaged").unwrap();
         let archive = vec![(id("z1"), StagedKey::At(staged.clone()))];
         let plan = files.plan(&zones, archive.clone(), false).unwrap();
         let fault = KeyFileFault::Step {
@@ -530,12 +543,67 @@ fn a_cut_at_each_step_ends_at_the_next_run() {
         let failed = plan.place(&files, &mut no_step).unwrap_err();
         assert!(failed.contains("(os error 28)"), "{failed}");
         assert!(failed.contains("its mark stays"), "{failed}");
+        let is_left = files.next_of(&id("z1")).exists();
+        assert_eq!(is_left, ["discard", "commit"].contains(&call), "{call}");
         let again = files.plan(&zones, archive, true).unwrap();
         again.place(&files, &mut no_step).unwrap();
         assert_eq!(
             files.identity(&slot_of(files.root.path(), &id("z1"))),
             Ok(Some(identity))
         );
+    }
+}
+
+/// A prepared key file beside an empty slot can be the only copy of a newer key, also of another apex
+/// that had the id before. So the plan refuses, names the file, and deletes nothing, also over an
+/// unfinished restore. The control is a slot that gets no key: there the file is not in the way.
+/// Breaks: no look at the file; one that cannot be judged goes; the apex of the slot alone counts.
+#[test]
+fn a_prepared_key_that_the_archive_has_not_refuses() {
+    let (octets, _) = key("example.com");
+    let zones = [(id("z1"), name("example.com"))];
+    let (newer, _) = key("example.com");
+    let (reused, _) = key("example.net");
+    let later = of_later_build(&newer);
+    let step = KeyFileFault::Step {
+        step: "reading a key file failed",
+        code: Some(5),
+    };
+    for (prepared, fault, why) in [
+        (&newer, None, "holds a key of example.com"),
+        (&reused, None, "holds a key of example.net"),
+        (&later, None, "cannot be judged"),
+        (&octets, Some(step), "(os error 5)"),
+        (
+            &octets,
+            Some(KeyFileFault::Refused(tadoru_core::SecretFault::WrongMode)),
+            "cannot be judged",
+        ),
+    ] {
+        for unfinished in [false, true] {
+            let files = Files::new();
+            let staged = files.root.path().join("staged");
+            std::fs::write(&staged, &octets).unwrap();
+            let next = files.next_of(&id("z1"));
+            std::fs::create_dir_all(next.parent().unwrap()).unwrap();
+            std::fs::write(&next, prepared).unwrap();
+            *files.fault.lock().unwrap() = fault.map(|fault| ("read_next", fault));
+            let archive = vec![(id("z1"), StagedKey::At(staged))];
+            let refused = files.plan(&zones, archive, unfinished).err().unwrap();
+            for word in [
+                why,
+                "secrets/dnssec/z1/keys.toml.next",
+                "Nothing was replaced",
+            ] {
+                assert!(refused.contains(word), "{refused}");
+            }
+            // Only a key of this zone can be the one that its parent names.
+            let serves = refused.contains("If the parent of the zone names this key");
+            assert_eq!(serves, why.ends_with("example.com"), "{refused}");
+            assert_eq!(std::fs::read(&next).unwrap(), *prepared);
+            *files.fault.lock().unwrap() = None;
+            assert!(files.plan(&zones, Vec::new(), unfinished).is_ok());
+        }
     }
 }
 
@@ -611,7 +679,7 @@ fn a_printed_move_replaces_nothing() {
     let (other, _) = key("example.com");
     let zones = [(id("z1"), name("example.com"))];
     let files = Files {
-        root: tempfile::Builder::new().prefix("a b'c").tempdir().unwrap(),
+        root: Arc::new(tempfile::Builder::new().prefix("a b'c").tempdir().unwrap()),
         ..Files::new()
     };
     let root = files.root.path();

@@ -210,6 +210,16 @@ impl DnssecFiles {
     /// Open the file `name`. Its kind and the count of its names are known before the open, because
     /// the open of a device can wait or act. The descriptor must be the file that was looked at, and is judged too.
     fn open(&self, zone: &File, name: &str) -> Result<Option<File>, KeyFileFault> {
+        self.open_with(zone, name, KeyFileFault::Refused(SecretFault::WrongMode))
+    }
+
+    /// [`DnssecFiles::open`], where an empty file with a wrong mode is the fault `empty`.
+    fn open_with(
+        &self,
+        zone: &File,
+        name: &str,
+        empty: KeyFileFault,
+    ) -> Result<Option<File>, KeyFileFault> {
         let Some(looked) = self.look(zone, name)? else {
             return Ok(None);
         };
@@ -221,15 +231,22 @@ impl DnssecFiles {
         }
         let failed = |error| Failed::io(Step::Read, &error);
         self.files.before(Step::Read)?;
-        let file = rustix::fs::openat(zone, name, READ_FLAGS, Mode::empty())
-            .map(File::from)
-            .map_err(|errno| failed(errno.into()))?;
+        let file = match rustix::fs::openat(zone, name, READ_FLAGS, Mode::empty()) {
+            Ok(file) => File::from(file),
+            // A mode that keeps its own owner out leaves the look alone to say that it is empty.
+            Err(Errno::ACCESS) if looked.st_size == 0 && looked.st_uid == service() => {
+                return Err(empty);
+            }
+            Err(errno) => return Err(failed(errno.into()).into()),
+        };
         let found = file.metadata().map_err(failed)?;
         if identity(&looked) != (found.dev(), found.ino()) {
             return Err(failed(io::ErrorKind::NotFound.into()).into());
         }
-        judge_kept(found.is_file(), found.uid(), found.mode(), service())
-            .map_err(KeyFileFault::Refused)?;
+        match judge_kept(found.is_file(), found.uid(), found.mode(), service()) {
+            Err(SecretFault::WrongMode) if found.len() == 0 => return Err(empty),
+            judged => judged.map_err(KeyFileFault::Refused)?,
+        }
         match found.nlink() {
             1 => Ok(Some(file)),
             _ => Err(KeyFileFault::Linked),
@@ -468,6 +485,23 @@ impl KeyFiles for DnssecFiles {
 
     fn next(&self, zone: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
         self.identity(zone, NEXT)
+    }
+
+    fn read_next(&self, zone: &ZoneId) -> Result<Option<KeyFile>, KeyFileFault> {
+        let walk = self.walk_to_keys(Some(zone))?;
+        // A stop between the create and the change of the mode leaves an empty file, which can have
+        // the mode that the umask gave. No key was in it, whatever its mode is.
+        let empty = KeyFileError::NotTheForm.into();
+        let file = match walk.zone() {
+            Some(directory) => self.open_with(directory, NEXT, empty)?,
+            None => None,
+        };
+        let Some(mut file) = file else {
+            return Ok(None);
+        };
+        let apex = KeyFile::apex_of(&mut file)?;
+        self.step(Step::Read, || file.rewind())?;
+        Ok(Some(KeyFile::read_from(&apex, &mut file)?))
     }
 
     fn prepare(

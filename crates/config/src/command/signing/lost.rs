@@ -2,7 +2,8 @@
 //!
 //! Nothing says then which apexes this server served signed, and an unsigned answer of such a zone
 //! fails at each resolver that validates. So the start holds each apex that can be one before it
-//! publishes anything: each zone with a signing policy, and each apex that a key file names. The
+//! publishes anything: each zone with a signing policy, and each apex that a key file names, also a
+//! prepared one. The
 //! mark of the loss goes in the transaction of the holds.
 //!
 //! Where one key file does not say its apex, any primary can be the zone of it. Then the mark stays,
@@ -12,17 +13,18 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use dns_proto::Name;
-use signer::KeyFileError;
+use signer::{KeyFileError, KeyFileVerdict};
 use state::{HoldCause, HoldWord, NewHold, SerialWitness, SigningBasis, SigningRows};
 use tadoru_core::UnixSeconds;
 use zone::ZoneId;
 
 use super::guard::metas;
+use super::next_keys::NEXT;
 use crate::command::witness::apex_key;
 use crate::command::{ConfigManager, KeyFileFault, WitnessStartError};
 
 /// The directory of the key files of the signed zones, below the state root.
-const KEYS_DIR: &str = "secrets/dnssec";
+pub(super) const KEYS_DIR: &str = "secrets/dnssec";
 
 /// Whose start opens the witness, for the rule of the lost facts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -55,9 +57,9 @@ impl Evidence {
         self.apexes.insert(apex_key(apex), HoldWord::Archive);
     }
 
-    /// The list of the directories, or the key file of `zone`, did not say an apex.
-    fn fault(&mut self, zone: Option<&ZoneId>, fault: KeyFileFault) {
-        self.open.push(said(zone, fault));
+    /// The list of the directories, or the key file `at` of a zone, did not say an apex.
+    fn fault(&mut self, at: Option<(&ZoneId, &str)>, fault: KeyFileFault) {
+        self.open.push(said(at, fault));
     }
 
     /// The running generation did not say which zones ask for a signature.
@@ -87,21 +89,23 @@ const LAST_STEP: &str = "If no good copy is left, you can give the file another 
      record at the parent and wait until its TTL is over. Or leave the zone turned off, and let no \
      other zone and no forward answer for its names";
 
-/// Where the list of the key files, or the key file of `zone`, gave `fault`, and the way out. A good
+/// Where the list of the key files, or the key file `at` of a zone, gave `fault`, and the way out. A good
 /// copy of a file comes first, and a move of a file last.
-fn said(zone: Option<&ZoneId>, fault: KeyFileFault) -> String {
+fn said(at: Option<(&ZoneId, &str)>, fault: KeyFileFault) -> String {
     use tadoru_core::SecretFault::{
         DirectoryLink, DirectoryNotADirectory, DirectoryUnread, DirectoryWrongMode,
         DirectoryWrongOwner, Link,
     };
     // The walk goes through each directory above, and a fault does not say which one it is of.
+    let zone = at.map(|(zone, _)| zone);
     let directories = zone.map_or_else(
         || format!("secrets/ or {KEYS_DIR}/"),
         |zone| format!("secrets/, {KEYS_DIR}/ or {KEYS_DIR}/{zone}/"),
     );
-    let place = zone.map_or_else(
+    let file = at.map_or("keys.toml", |(_, file)| file);
+    let place = at.map_or_else(
         || format!("{KEYS_DIR}/"),
-        |zone| format!("{KEYS_DIR}/{zone}/keys.toml"),
+        |(zone, file)| format!("{KEYS_DIR}/{zone}/{file}"),
     );
     let again = |step: &str| format!("{step}, and start again");
     let (at, way_out, last) = match fault {
@@ -134,7 +138,11 @@ fn said(zone: Option<&ZoneId>, fault: KeyFileFault) -> String {
             again("make it a regular file of the mode 0600 that the user of the server owns"),
             false,
         ),
-        KeyFileFault::Linked => (place, again("keep keys.toml as its only name"), false),
+        KeyFileFault::Linked => (
+            place,
+            again(&format!("keep {file} as its only name")),
+            false,
+        ),
         KeyFileFault::Spelling => (
             zone.map_or(place, |zone| format!("{KEYS_DIR}/{zone}/")),
             again("give the directory its name in lower case"),
@@ -312,7 +320,15 @@ impl ConfigManager {
             match files.apex(&zone) {
                 Ok(Some(apex)) => evidence.key_file(&apex),
                 Ok(None) => {}
-                Err(fault) => evidence.fault(Some(&zone), fault),
+                Err(fault) => evidence.fault(Some((&zone, "keys.toml")), fault),
+            }
+            // It can be the only file left of an apex, and the sweep deletes it once nothing holds
+            // that name. One that is damaged is no key, and nothing deletes it.
+            match files.read_next(&zone) {
+                Ok(Some(next)) => evidence.key_file(next.apex()),
+                Ok(None) => {}
+                Err(fault) if fault.verdict() == KeyFileVerdict::Damaged => {}
+                Err(fault) => evidence.fault(Some((&zone, NEXT)), fault),
             }
         }
     }

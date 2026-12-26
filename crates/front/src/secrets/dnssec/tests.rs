@@ -586,6 +586,57 @@ fn a_next_file_of_another_change_stays() {
     assert_eq!(case.current(), Some(first));
 }
 
+/// The next file gives its keys by its own apex, and one that is cut, of a wrong mode or behind a
+/// link gives none. A file that is not there is no error. Breaks: read `keys.toml`; read on from the
+/// end of the apex; take the apex of the caller.
+#[test]
+fn the_next_file_is_read_by_its_own_apex() {
+    let (case, first) = Case::with(1);
+    assert!(case.files.read_next(&case.zone).unwrap().is_none());
+    let to = case.prepare(Some(first), 2).unwrap();
+    let next = case.files.read_next(&case.zone).unwrap().unwrap();
+    assert_eq!((next.identity(), next.apex()), (to, &apex()));
+    case.fail(Step::Read, When::Before);
+    let failed = case.files.read_next(&case.zone).map(drop);
+    assert!(matches!(failed, Err(KeyFileFault::Step { .. })));
+    case.clear();
+    set_mode(&case.at(NEXT), 0o644);
+    let refused = case.files.read_next(&case.zone).map(drop);
+    let wrong_mode = KeyFileFault::Refused(SecretFault::WrongMode);
+    assert_eq!(refused, Err(wrong_mode));
+    set_mode(&case.at(NEXT), 0o600);
+    let mut text = std::fs::read(case.at(NEXT)).unwrap();
+    text.pop();
+    case.place(NEXT, &text);
+    let cut = case.files.read_next(&case.zone).map(drop);
+    assert_eq!(cut, Err(KeyFileError::NotTheForm.into()));
+}
+
+/// An empty next file holds no key, so it is damaged whatever its mode is: a stop right after its
+/// create leaves it with the mode of the umask. One octet can be of a key, and so can an empty
+/// `keys.toml` be of a disk that lost its data: a wrong mode refuses both. Breaks: judge the mode
+/// first; take a file with content for empty; the same for `keys.toml`.
+#[test]
+fn an_empty_next_file_is_damaged_whatever_its_mode() {
+    let (case, _) = Case::with(1);
+    let wrong_mode = KeyFileFault::Refused(SecretFault::WrongMode);
+    for mode in [0o600, 0o400, 0o200, 0o000, 0o644] {
+        case.place(NEXT, b"");
+        set_mode(&case.at(NEXT), mode);
+        let read = case.files.read_next(&case.zone).map(drop);
+        assert_eq!(read, Err(KeyFileError::NotTheForm.into()), "{mode:o}");
+        assert_eq!(case.files.discard(&case.zone), Ok(true), "{mode:o}");
+    }
+    case.place(NEXT, b"v");
+    set_mode(&case.at(NEXT), 0o400);
+    let read = case.files.read_next(&case.zone).map(drop);
+    assert_eq!(read, Err(wrong_mode));
+    case.place(KEYS, b"");
+    set_mode(&case.at(KEYS), 0o400);
+    let read = case.files.read(&case.zone, &apex()).map(drop);
+    assert_eq!(read, Err(wrong_mode));
+}
+
 /// A first key never goes over a file that came between the look and the rename, and neither does a
 /// retired file. Break: a rename that replaces.
 #[test]
@@ -1070,7 +1121,8 @@ fn the_apex_comes_from_the_head() {
 /// What can be no key file stops nothing: a regular file at the name of a directory, and a `secrets/`
 /// of a wrong mode with nothing below it named `dnssec`. A link, a FIFO, and a wrong mode with that
 /// name in it are faults, and so is a look that fails.
-/// Breaks: a fault for each. No key file for each wrong mode, or for a link.
+/// Breaks: a fault for each, also only for the prepared file. No key file for each wrong mode, or for
+/// a link.
 #[test]
 fn what_can_be_no_key_file_stops_nothing() {
     use SecretFault::{DirectoryLink, DirectoryNotADirectory, DirectoryWrongMode};
@@ -1096,10 +1148,19 @@ fn what_can_be_no_key_file_stops_nothing() {
                         .success()
                 ),
             }
-            let (zones, apex) = in_time(move || (case.files.zones(), case.files.apex(&case.zone)));
+            let (zones, apex, next) = in_time(move || {
+                let next = case.files.read_next(&case.zone);
+                let next = next.map(|next| next.is_some());
+                (case.files.zones(), case.files.apex(&case.zone), next)
+            });
             assert_eq!(
                 apex,
                 fault.map_or(Ok(None), |fault| Err(refused(fault))),
+                "{at}: {kind}"
+            );
+            assert_eq!(
+                next,
+                fault.map_or(Ok(false), |fault| Err(refused(fault))),
                 "{at}: {kind}"
             );
             if at.ends_with("home") {

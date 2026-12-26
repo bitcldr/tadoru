@@ -21,6 +21,7 @@ use zone_store::journal::FrozenJournal;
 use super::way_out::{HeldRow, PrintedCommand, needs_max_expire};
 use super::{WitnessPreflight, apex_key, apex_shown, thaw, witnessed_of};
 use crate::command::signing::guard::Candidate;
+use crate::command::signing::next_keys::NEXT;
 use crate::command::{KeyCommit, KeyFileFault, KeyFiles, KeyStand};
 
 /// What stands at the slot of a zone on this node.
@@ -111,7 +112,8 @@ impl RestoreKeys {
     /// The words of the refusal, before anything changed: a key file here that does not read now or
     /// that a later build wrote, or a staged file that does not open or whose key does not load,
     /// where no key that reads has its slot. The restore cannot tell what such a file is, so it does
-    /// not go on beside it.
+    /// not go on beside it. The same holds for a prepared key file in the way of a key of the
+    /// archive, where it can be the only copy of another key.
     pub fn plan(
         (files, state_root): (&dyn KeyFiles, &Path),
         zones: &[(ZoneId, Name<'static>)],
@@ -174,6 +176,9 @@ impl RestoreKeys {
                 zone: zone.clone(),
                 apex: apex.clone(),
             };
+            if let Some(file) = slot.placed() {
+                may_go(files, (zone, &slot.apex), &slot.path(state_root), file)?;
+            }
             known |= slot.here != Here::Empty;
             slots.push(slot);
         }
@@ -276,7 +281,7 @@ impl RestoreKeys {
             let zone = &slot.zone;
             if let Some(file) = slot.placed() {
                 step("before a key file is prepared")?;
-                // The next file belongs to a decision that this restore ends.
+                // The plan let it go: it is damaged, or a run of this restore that stopped left it.
                 files.discard(zone).map_err(failed)?;
                 let identity = files
                     .prepare(zone, &slot.apex, None, file)
@@ -351,6 +356,46 @@ impl RestoreKeys {
         };
         hold_steps(&apex_shown(apex), &zone, &at, row)
     }
+}
+
+/// Refuse where the prepared key file of `zone`, beside the empty slot at `path`, can be the only copy
+/// of a key that is not `placed`, the one of the archive for the zone at `apex`. The placement deletes
+/// the prepared file.
+fn may_go(
+    files: &dyn KeyFiles,
+    (zone, apex): (&ZoneId, &Name<'_>),
+    path: &Path,
+    placed: &KeyFile,
+) -> Result<(), String> {
+    let mut serves = String::new();
+    let next = path.with_file_name(NEXT);
+    let why = match files.read_next(zone) {
+        Ok(None) => return Ok(()),
+        Ok(Some(file)) if file.identity() == placed.identity() => return Ok(()),
+        Ok(Some(file)) => {
+            // The slot is empty, so the file can take it, and a restore keeps what is there.
+            if file.apex() == apex {
+                serves = format!(
+                    ". If the parent of the zone names this key, {} instead, and the restore keeps \
+                     it",
+                    moved(
+                        (&next, path),
+                        KEYS_DIR,
+                        "the name keys.toml, which no file there has"
+                    )
+                );
+            }
+            format!("holds a key of {} that is not in this archive", file.apex())
+        }
+        Err(fault) if fault.verdict() == KeyFileVerdict::Damaged => return Ok(()),
+        Err(fault) => format!("cannot be judged ({fault})"),
+    };
+    Err(format!(
+        "the prepared key file {} {why}, and it can be the only copy. Nothing was replaced. To keep \
+         it, {}{serves}",
+        next.display(),
+        moved_first(&next)
+    ))
 }
 
 /// The refusal for a key of the archive that does not load, and that can be a good one. A restore
@@ -500,7 +545,7 @@ fn repair(zone: &HeldZone) -> Option<String> {
     Some(format!(
         "with the server stopped, move the damaged journal of the zone out of the way: {}. Then run \
          `{}`, which makes an empty journal for the files of the archive",
-        moved((journal, aside), crate::ZONES_DIR),
+        moved((journal, aside), crate::ZONES_DIR, FREE),
         PrintedCommand::Remake { zone }
     ))
 }
@@ -536,7 +581,7 @@ pub fn hold_steps(
         } => {
             steps.push(format!(
                 "stop the server, and move the key file that does not fit out of the way: {}",
-                moved((path, aside), KEYS_DIR)
+                moved((path, aside), KEYS_DIR, FREE)
             ));
             *archived
         }
@@ -607,21 +652,34 @@ fn free_name(path: &Path) -> PathBuf {
 }
 
 /// How a person moves the file `path` of a zone, in its directory below `within` of the state root,
-/// to `aside`: by a command, or in words where no line can show the path as it is.
-fn moved((path, aside): (&Path, &Path), within: &str) -> String {
+/// to `to`: by a command that replaces nothing, or in words where no line can show the path as it is.
+/// `named` says the new name in the words.
+fn moved((path, to): (&Path, &Path), within: &str, named: &str) -> String {
     let shown = |path: &'_ Path| {
         let text = path.to_str()?;
         (!text.chars().any(char::is_control)).then(|| String::from(text))
     };
-    if let (Some(from), Some(to)) = (shown(path), shown(aside)) {
+    if let (Some(from), Some(to)) = (shown(path), shown(to)) {
         let (from, to) = (from.as_str(), to.as_str());
         return format!("run `{}`", PrintedCommand::Move { from, to });
     }
     let zone = path.parent().and_then(Path::file_name).unwrap_or_default();
     format!(
-        "in the directory {within}/{} of the state root, give {} another name that no file there has",
+        "in the directory {within}/{} of the state root, give {} {named}",
         zone.display(),
         path.file_name().unwrap_or_default().display()
+    )
+}
+
+/// The new name of a move to a name that no file has, in words.
+const FREE: &str = "another name that no file there has";
+
+/// The steps before a restore that the key file at `path` is in the way of. The move goes to a name
+/// that no file has and replaces nothing, because an older copy of a key can be there.
+fn moved_first(path: &Path) -> String {
+    format!(
+        "stop the server, {}, and restore again",
+        moved((path, &free_name(path)), KEYS_DIR, FREE)
     )
 }
 
@@ -671,9 +729,8 @@ fn slot_lines(slot: &Slot, state_root: &Path) -> Vec<String> {
         }
         (FromArchive::Reads(file), Here::Reads(here)) if file.identity() == here => {}
         (FromArchive::Reads(_), _) => lines.push(left_out(&format!(
-            "a restore puts no key over another file. To take the keys of the archive, stop the \
-             server, {}, and restore again",
-            moved((&at, &free_name(&at)), KEYS_DIR)
+            "a restore puts no key over another file. To take the keys of the archive, {}",
+            moved_first(&at)
         ))),
     }
     lines
@@ -723,4 +780,4 @@ pub fn key_file_for_tests(apex: &Name<'_>) -> (Vec<u8>, [u8; 32]) {
 #[cfg(all(test, debug_assertions))]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 #[path = "restore_keys_tests.rs"]
-mod tests;
+pub(in crate::command) mod tests;

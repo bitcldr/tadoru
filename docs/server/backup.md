@@ -786,8 +786,9 @@ anything. A server with no `secrets/dnssec/` has no key to lose, so its backup e
 as before.
 
 A restore puts a key of the archive in place only where this node has no key file of that zone. It
-moves, replaces and deletes no key file of this node, because the key of an archive can be older
-than the last change of the keys:
+moves and replaces no key file of this node, because the key of an archive can be older than the
+last change of the keys. It deletes one thing alone: a prepared key file, `keys.toml.next`, that is
+in the way of a key of the archive and has nothing to lose:
 
 | This node has, for the zone      | What the restore does                                                         |
 | -------------------------------- | ----------------------------------------------------------------------------- |
@@ -795,6 +796,8 @@ than the last change of the keys:
 | A key file that reads            | It keeps it, and leaves the key of the archive out                            |
 | A damaged file                   | It keeps it, and leaves the key of the archive out. Nothing uses the file     |
 | Keys of another zone             | The same                                                                      |
+| No key file, and a prepared one that is empty or damaged, or that has the key of the archive | It deletes the prepared file, and puts the key of the archive in place |
+| No key file, and a prepared one with another key, or one that it cannot judge | It refuses before it replaces anything, because that file can be the only copy of its key |
 | A file that it cannot read now   | It refuses before it replaces anything. So it does for a file of a later version, and where `secrets/dnssec/` does not read |
 
 With no passphrase, the keys of the archive stay out too. So do the keys of a zone that the restored
@@ -807,6 +810,12 @@ and why.
 To take the key of the archive in place of a file here, stop the server, move that file to another
 name beside it, and restore again. The restore prints the command, with a name that no file has.
 Where the path of the state root is not plain text, it says in words which file to move. Do that only where you know that the archive has the newer key.
+
+Where a prepared key file refuses the restore, stop the server, and move that file to another name
+beside it, as the refusal says. Then restore again. Where the file has a key of the same zone, look at
+the DS records at the parent of the zone. If they name that key, give the file the name `keys.toml`
+instead, where no file has that name. The restore then keeps it, and leaves the key of the archive
+out. The refusal prints both commands, and neither replaces a file.
 
 A zone that was served signed is held after a restore, and answers SERVFAIL. The preview and the run
 print the steps that end each hold, in order. They depend on the key file at its place:

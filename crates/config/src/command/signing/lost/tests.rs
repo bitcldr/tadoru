@@ -19,6 +19,8 @@ use crate::command::{KeyCommit, KeyFiles, KeyRetirement, KeyStand, RetiredName};
 #[derive(Debug, Clone, Default)]
 pub(in crate::command) struct Keys {
     heads: BTreeMap<ZoneId, Result<Option<Name<'static>>, KeyFileFault>>,
+    /// The octets of each prepared file, or why it does not read.
+    prepared: BTreeMap<ZoneId, Result<Vec<u8>, KeyFileFault>>,
     list: Option<KeyFileFault>,
     /// How often a start opened the files.
     opened: Arc<AtomicUsize>,
@@ -40,6 +42,13 @@ impl Keys {
     /// A `keys.toml` of `apex` in the directory `zone`.
     fn of(self, zone: &str, apex: &str) -> Self {
         self.head(zone, Ok(Some(apex)))
+    }
+
+    /// A prepared key file in the directory `zone`, beside no `keys.toml`.
+    #[cfg(debug_assertions)]
+    fn prepared(mut self, zone: &str, file: Result<Vec<u8>, KeyFileFault>) -> Self {
+        self.prepared.insert(ZoneId::new(zone).unwrap(), file);
+        self.head(zone, Ok(None))
     }
 
     pub(in crate::command) fn damaged(self, zone: &str) -> Self {
@@ -79,6 +88,13 @@ impl KeyFiles for Keys {
     }
     fn next(&self, _: &ZoneId) -> Result<Option<KeyFileId>, KeyFileFault> {
         panic!("the rule of the lost facts asks no next file")
+    }
+    fn read_next(&self, zone: &ZoneId) -> Result<Option<KeyFile>, KeyFileFault> {
+        let Some(octets) = self.prepared.get(zone).cloned().transpose()? else {
+            return Ok(None);
+        };
+        let apex = KeyFile::apex_of(&mut octets.as_slice())?;
+        Ok(Some(KeyFile::read_from(&apex, &mut octets.as_slice())?))
     }
     fn prepare(
         &self,
@@ -207,6 +223,40 @@ fn each_apex_of_a_key_file_is_held_and_the_mark_goes() {
     }
 }
 
+/// A prepared key file can be the only file left of an apex that was served signed, also below the id
+/// that a later zone has. So its apex is held too. A damaged one is no key, and holds nothing up. One
+/// that does not say its apex keeps the mark, and the reason names that file. Breaks: only `keys.toml`
+/// counts; a damaged one keeps the mark; one of a later build is left out.
+#[cfg(debug_assertions)]
+#[test]
+fn the_apex_of_a_prepared_key_file_is_held() {
+    let (octets, _) = crate::command::witness::restore_keys::tests::key("old.test");
+    let later = KeyFileFault::Content(KeyFileError::Version);
+    for (case, file, held, is_lost) in [
+        ("whole", Ok(octets), true, false),
+        ("damaged", Err(DAMAGED), false, false),
+        ("later", Err(later), false, true),
+        ("disk", Err(FAILED), false, true),
+    ] {
+        let dir = adopted(ZONE_META, &wide());
+        lose(&dir);
+        let keys = Keys::default().prepared("wide-test", file);
+        let (manager, live) = start_with(&dir, NOW + 10, keys);
+        let expected = held.then(|| (wire("old.test"), ARCHIVE));
+        assert_eq!(word(&at(&live, "a.old.test")) == STOP_HELD, held, "{case}");
+        drop(manager);
+        assert_eq!(
+            holds(&dir),
+            (expected.into_iter().collect(), is_lost),
+            "{case}"
+        );
+    }
+    let zone = ZoneId::new("wide-test").unwrap();
+    let said = said(Some((&zone, NEXT)), KeyFileFault::Linked);
+    assert!(said.starts_with("secrets/dnssec/wide-test/keys.toml.next does not say"));
+    assert!(said.contains("keep keys.toml.next as its only name"));
+}
+
 /// A zone with a signing policy is held with no key file too, and where its key file reads, the hold
 /// says so. A hold that stood before the loss stays as it is.
 /// Break: the zones with a policy are left out.
@@ -284,7 +334,7 @@ fn each_fault_has_its_place_and_its_way_out() {
     const HEAD: &str = "secrets/dnssec/bad/keys.toml does not say";
     let zone = ZoneId::new("bad").unwrap();
     let at = |zone: Option<&ZoneId>, fault, place: &str, way_out: &str, moves: bool| {
-        let said = said(zone, fault);
+        let said = said(zone.map(|zone| (zone, "keys.toml")), fault);
         assert!(said.starts_with(place), "{said}");
         assert!(
             said.contains(&format!("({fault}). The way out: {way_out}")),
@@ -403,7 +453,7 @@ fn a_reason_names_the_first_place_and_the_count() {
         (2, Some("names 2 more places")),
     ] {
         let zone = ZoneId::new(&format!("bad-{n}")).unwrap();
-        evidence.fault(Some(&zone), DAMAGED);
+        evidence.fault(Some((&zone, "keys.toml")), DAMAGED);
         let reason = evidence.reason().unwrap();
         assert!(
             reason.contains("dnssec/bad-0/") && !reason.contains("dnssec/bad-1/"),

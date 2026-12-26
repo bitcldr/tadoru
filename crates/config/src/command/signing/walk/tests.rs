@@ -16,13 +16,18 @@ use tadoru_core::CommandState;
 use super::*;
 use crate::command::applying::owner::State;
 use crate::command::signing::end::tests::prepare_version;
-use crate::command::signing::key_look::tests::{Answers, another, answers, disk_fault};
+use crate::command::signing::key_look::tests::{
+    Answers, DISCARD, IS_FREE_THERE, another, answers, disk_fault,
+};
 use crate::command::tests::roots_of;
 use crate::command::witness::tests::generation::{crashed_at, records_at, replaced, running};
 use crate::command::witness::tests::{NOW, state_root, wire};
-use crate::command::{ConfigManager, CrashBefore};
+use crate::command::{ConfigManager, CrashBefore, KeyFiles};
 
 mod faults;
+// The keys come from `key_file_for_tests`, which a release build has not.
+#[cfg(debug_assertions)]
+mod real_files;
 
 const FROM: [u8; 32] = [6; 32];
 const TO: [u8; 32] = [7; 32];
@@ -121,6 +126,11 @@ impl Left {
 
     /// Prepare the signed version of `example.test` and write the decision with both zones.
     fn decide(&self) {
+        self.decide_with(FROM, TO);
+    }
+
+    /// The same, with the key files `from` and `to` of `example.test`.
+    fn decide_with(&self, from: [u8; 32], to: [u8; 32]) {
         let base = |apex: &str| {
             let row = self.row(apex);
             Some(BaseRow {
@@ -136,7 +146,7 @@ impl Left {
             command: String::from(COMMAND),
         };
         let root = state_root(&self.dir);
-        let version = prepare_version(&root, &example, served, TO, change);
+        let version = prepare_version(&root, &example, served, to, change);
         let stays = |apex: &str, id: &str| SigningTarget {
             apex: wire(apex),
             zone_id: String::from(id),
@@ -167,8 +177,8 @@ impl Left {
             row: TargetRow::Signed(row(Serial::new(served), digest, &example)),
             fact: SignedFact::Set,
             source: Some(example.digest().octets()),
-            key_before: Some(FROM),
-            key_after: Some(TO),
+            key_before: Some(from),
+            key_after: Some(to),
             ..stays("example.test", "example-test")
         };
         let new = NewDecision {
@@ -204,10 +214,18 @@ impl Left {
     }
 
     fn try_start(&self, keys: Keys, opened: impl FnOnce()) -> Result<ConfigManager, CommandError> {
+        self.start_over(move || Box::new(keys()), opened)
+    }
+
+    fn start_over(
+        &self,
+        keys: impl Fn() -> Box<dyn KeyFiles> + Send + Sync + 'static,
+        opened: impl FnOnce(),
+    ) -> Result<ConfigManager, CommandError> {
         let manager = ConfigManager::open(&roots_of(&self.dir))
             .unwrap()
             .with_live(Arc::new(Live::starting()));
-        let manager = crate::command::with_key_files(manager, move || Ok(Box::new(keys())));
+        let manager = crate::command::with_key_files(manager, move || Ok(keys()));
         manager.witness().open_witness(at(20)).unwrap();
         opened();
         manager.recover(at(20))?;
@@ -377,6 +395,46 @@ fn a_wrong_input_before_the_pointer_ends_the_change() {
         assert_eq!(!rows.holds.is_empty(), holds, "{case}");
         assert_eq!(rows.served_signed.len(), 0, "{case}");
     }
+}
+
+/// A change that failed asks for the prepared key file of the zone whose key file it changed, also
+/// where that is gone and only its sync is owed. A step that fails stops no later change: the change
+/// is over, with one line of the log. A change with the same key file before and after asks for none.
+/// Breaks: ask for no file; ask for each signed zone; let a step that failed keep the change open.
+#[test]
+fn a_change_that_failed_asks_for_its_prepared_key_file() {
+    let ends = |left: &Left| {
+        std::fs::remove_file(left.next()).unwrap();
+        left.start(there)
+    };
+    let left = Left::decided();
+    DISCARD.set(Ok(0));
+    left.is_failed(&ends(&left), "a sync that worked");
+    assert_eq!(DISCARD.get(), Ok(1));
+
+    let left = Left::decided();
+    DISCARD.set(Err(disk_fault()));
+    let mut manager = None;
+    let logs = crate::testing::logged(|| manager = Some(ends(&left)));
+    left.is_failed(manager.as_ref().unwrap(), "a step that failed");
+    assert!(logs.contains("was not settled"), "{logs}");
+
+    let left = Left::decided();
+    left.sql("UPDATE signing_targets SET key_before = key_after WHERE row = 'signed'");
+    DISCARD.set(Ok(0));
+    left.is_failed(&ends(&left), "the same key file");
+    assert_eq!(DISCARD.get(), Ok(0));
+}
+
+/// The start looks at each prepared key file after it tried the changes of the last run, by the facts
+/// that they left: here the change is the one that makes the first name served signed. Breaks: no look
+/// at a start; the look before the changes; the look by the facts from before them.
+#[test]
+fn a_start_sweeps_after_the_changes_it_ends() {
+    let left = Left::decided();
+    IS_FREE_THERE.set(true);
+    left.is_made(&left.start(there), "beside another prepared file");
+    assert!(!IS_FREE_THERE.get());
 }
 
 /// After the pointer a signed zone that is proven wrong fails alone: the other one is done, and the

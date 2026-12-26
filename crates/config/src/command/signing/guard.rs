@@ -22,6 +22,7 @@ use std::sync::Arc;
 use dns_proto::Name;
 use settings::Snapshot;
 use settings::error::ConfigError;
+use signer::KeyFileId;
 use state::{DecisionHead, WitnessRow};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::{Origin, Zone, ZoneId, Zones};
@@ -158,6 +159,8 @@ pub(in crate::command) struct Protected {
     stands: (Option<state::RestoreId>, Option<UnixSeconds>),
     /// Those whose row in the witness belongs to an open change, whatever their cause.
     changing: BTreeSet<Vec<u8>>,
+    /// The key file with which each name was last served signed, where the store knows it.
+    keys: BTreeMap<Vec<u8>, KeyFileId>,
 }
 
 /// What stands at a name that the guard judges.
@@ -209,6 +212,11 @@ impl Protected {
             decisions: rows.decisions.clone(),
             stands: (rows.last_restore, rows.lost),
             changing: rows.open.iter().cloned().collect(),
+            keys: rows
+                .served_signed
+                .iter()
+                .filter_map(|row| Some((row.apex.clone(), KeyFileId::from_octets(row.key?))))
+                .collect(),
         }
     }
 
@@ -235,6 +243,31 @@ impl Protected {
     /// Whether a change of the signing of `name` did not end.
     pub(in crate::command) fn is_changing(&self, name: &Name<'_>) -> bool {
         !self.changing.is_empty() && self.changing.contains(&apex_key(name))
+    }
+
+    /// Whether the store names each apex that was served signed or is held, so that no other one is.
+    pub(super) fn knows_each_name(&self) -> bool {
+        self.open.is_none() && self.stands.1.is_none()
+    }
+
+    /// Whether some name is served signed, and nothing says that its parent can name another key.
+    pub(super) fn serves_signed(&self) -> bool {
+        self.names.values().any(|cause| *cause == Cause::Served)
+    }
+
+    /// Whether `name` is served signed, is held, or has a change of its signing that did not end.
+    pub(super) fn protects(&self, name: &Name<'_>) -> bool {
+        self.cause(name).is_some()
+    }
+
+    /// Whether `name` is not held and has no change of its signing that did not end.
+    pub(super) fn is_settled(&self, name: &Name<'_>) -> bool {
+        !self.is_changing(name) && !matches!(self.cause(name), Some(Cause::Held | Cause::Owed))
+    }
+
+    /// The key file with which `name` was last served signed.
+    pub(super) fn served_key(&self, name: &Name<'_>) -> Option<KeyFileId> {
+        self.keys.get(&apex_key(name)).copied()
     }
 
     /// Whether `name` is the apex of a signed zone where `candidate` stands: the candidate has a

@@ -176,8 +176,10 @@ crates/config/src/command/rollback.rs	%zone	4
 crates/config/src/command/rollback.rs	?served	1
 crates/config/src/command/row_changes.rs	%command	1
 crates/config/src/command/row_changes.rs	%error	2
+crates/config/src/command/signing/next_keys.rs	%fault	2
 crates/config/src/command/signing/owed.rs	%command	6
 crates/config/src/command/signing/owed.rs	%error	1
+crates/config/src/command/signing/owed.rs	%fault	1
 crates/config/src/command/signing/owed.rs	%zone	1
 crates/config/src/command/signing/published.rs	.to_string()error	1
 crates/config/src/command/signing/start.rs	.to_string()error	2
