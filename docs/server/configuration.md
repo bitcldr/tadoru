@@ -4543,6 +4543,13 @@ before. Until a restart, each other update of the zone gets no answer, and the s
 Make sure that the disk is healthy, then restart the server. The start reads the journal of the zone, and
 the zone then has the update whole or not at all.
 
+If `updates.jnl` of a signed zone is gone, the zone stops as any other zone does, because nothing says
+whether it was frozen. State that with the server stopped, as
+[The freeze state of a zone is not certain](troubleshooting.md#the-freeze-state-of-a-zone-is-not-certain)
+says, then start the server. It signs the files of the zone, and the next update makes the journal again.
+This needs a ledger that knows no change that the files do not have, and no update that waits for its
+result. In each other case the zone stays stopped, and `tadoru health` gives the reason.
+
 These changes of a zone that was served signed are refused in this release:
 
 - The end of the signing: no `[signing]` table, or `enabled = false` in it.

@@ -13,7 +13,7 @@ use zone::signed_file::Change;
 use zone::{ContentDigest, ZoneId};
 use zone_store::journal::{Journal, JournalFileError, Tail};
 
-use super::{OneReplay, Replayed, Scan, Stop};
+use super::{AtFilesReason, OneReplay, Replayed, Scan, Stop};
 use crate::command::ConfigManager;
 use crate::command::signing::guard::StartBars;
 
@@ -80,7 +80,8 @@ pub(in crate::command) enum Source {
         end: End,
         source: ContentDigest,
     },
-    /// The zone has no journal, and neither the ledger nor the generation knows one.
+    /// The zone has no journal: neither the ledger nor the generation knows one, or it is gone and
+    /// nothing knows a transaction that the files lack.
     NoJournal { source: ContentDigest },
     /// Nothing is proven: the zone is stopped, or it serves its files beside a journal.
     Unknown,
@@ -116,6 +117,13 @@ impl OneReplay {
     /// [`Stop::Failed`] where the disk does not take it. Only another start reads the journal again,
     /// so the zone stops.
     pub(super) fn proven(&mut self, manager: &ConfigManager, zone: &ZoneId) -> Result<Proof, Stop> {
+        // The files of the zone have each transaction that something knows, so they are the source.
+        // The next update makes the journal again.
+        if matches!(self.at_files, Some(AtFilesReason::JournalMissing))
+            && !manager.waiting_names(zone)
+        {
+            return Ok(Proof::NoJournal);
+        }
         // A reading that leaves the zone at its files places nothing against the journal.
         if self.at_files.is_some() || self.gone || self.repair.is_some() {
             return Ok(Proof::Unknown);

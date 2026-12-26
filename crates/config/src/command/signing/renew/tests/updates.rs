@@ -499,3 +499,64 @@ fn a_start_with_an_update_that_waits_is_in_doubt() {
     assert!(!server.shares.is_in_doubt());
     assert!(server.has("b"));
 }
+
+/// The journal of the zone is gone. Where the files have each transaction that the ledger knows, they
+/// are the source: the next version signs them, past the row, and the next update makes the journal
+/// again. A freeze could stand in the journal, so an operator states first that none did, as for each
+/// zone. A transaction that the files lack, or a command that waits, stops the zone.
+/// Breaks: the start asks for the journal in each case. It asks for the lost transaction alone. The
+/// serial of the version starts again.
+#[test]
+fn a_signed_zone_goes_on_from_its_files_where_its_journal_is_gone() {
+    for case in ["nothing", "transaction", "command", "ledger"] {
+        let (fixture, ()) = Fixture::left_by(|manager| {
+            if case != "transaction" {
+                let by = (
+                    crate::command::tests::by_hand(),
+                    tadoru_core::rights::Authority::Socket,
+                );
+                let at = UnixSeconds::new(NOW + 1);
+                manager.zones().checkpoint(&id(), by, at).unwrap();
+            }
+        });
+        let keys = key_octets(1);
+        let serial = moved(&Run::of(&fixture, Some(&keys)).renew(T0));
+        let source = fixture.zone.source_digest();
+        std::fs::remove_file(fixture.root().join("zones/example-test/updates.jnl")).unwrap();
+        if case == "command" {
+            fixture.leave_received(&CommandId::new("u1").unwrap());
+        }
+        if case == "nothing" {
+            let server = Updated::of(&fixture, &keys);
+            assert_eq!(server.run.serves(), Err(String::from("freeze-uncertain")));
+            drop(server);
+            fixture.states_not_frozen();
+        }
+        let server = Updated::with(&fixture, &keys, |manager| {
+            if case == "ledger" {
+                let ledger = manager.control.lock_for_tests();
+                let hides = "CREATE TEMP TABLE journal_links (unread)";
+                ledger.execute_batch(hides).unwrap();
+            }
+        });
+        if case != "nothing" {
+            assert!(server.run.serves().is_err(), "{case}");
+            let done = server.send("b", 9);
+            assert!(done.is_err(), "{case}: {done:?}");
+            assert_eq!(fixture.serial(), serial, "{case}");
+            continue;
+        }
+        server.run.renew(T0);
+        assert_eq!(server.run.serves(), Ok(fixture.serial()));
+        assert!(fixture.serial() >= serial);
+        assert_eq!(server.run.zone().source_digest(), source);
+        let before = fixture.serial();
+        let done = server.send("b", 9);
+        assert!(matches!(done, Ok(UpdateDone::Applied)), "{done:?}");
+        assert_eq!(server.run.serves(), Ok(before + 1));
+        drop(server);
+        let server = Updated::of(&fixture, &keys);
+        assert_eq!(server.run.serves(), Ok(before + 1));
+        assert!(server.has("b"));
+    }
+}

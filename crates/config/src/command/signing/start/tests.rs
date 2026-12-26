@@ -143,6 +143,25 @@ impl Fixture {
         left_received(&ConfigManager::open(&roots).unwrap(), command);
     }
 
+    /// State with the server stopped that the zone was not frozen.
+    pub(in crate::command::signing) fn states_not_frozen(&self) {
+        let roots = crate::command::tests::roots_of(&self.dir);
+        let manager = ConfigManager::open(&roots).unwrap();
+        let (stopped, at) = (manager.stopped(), UnixSeconds::new(NOW + 8));
+        let decided = stopped.decide_statement(&id(), state::Stated::NotFrozen, at);
+        let Ok(crate::command::StatementDecision::Statement(statement)) = decided else {
+            panic!("{decided:?}");
+        };
+        let command = CommandId::new("states").unwrap();
+        let made = (manager.stopped()).make_statement(
+            statement,
+            &command,
+            ("uid:1000", &tadoru_core::Acting::socket("uid:1000")),
+            at,
+        );
+        assert!(made.is_ok(), "{made:?}");
+    }
+
     pub(in crate::command::signing) fn root(&self) -> PathBuf {
         state_root(&self.dir)
     }

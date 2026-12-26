@@ -187,11 +187,11 @@ fn a_command_waits_for_the_journal_of_each_zone_that_it_can_change() {
 }
 
 /// A zone that the replay leaves at its files does not serve its journal, so nothing is proven of
-/// what the journal holds beside them. A journal that is gone and that the ledger knows is no
-/// proof that the zone has none.
-/// Break: such a zone counts as read.
+/// what the journal holds beside them. A journal that is gone, with no transaction that the files
+/// lack, leaves the files as the source.
+/// Breaks: such a zone counts as read. The gone journal proves nothing.
 #[test]
-fn a_zone_at_its_files_proves_nothing() {
+fn a_zone_at_its_files_proves_only_that_its_journal_is_gone() {
     for gone in [false, true] {
         let (dir, manager, _live) = serving();
         if gone {
@@ -211,6 +211,10 @@ fn a_zone_at_its_files_proves_nothing() {
         });
         assert_eq!(replayed.at_files.len(), 1, "{:?}", replayed.stopped);
         assert_eq!(stop_of(&live, &id()), None, "{gone}");
-        assert_eq!(*replayed.source_of(&id()), Source::Unknown, "{gone}");
+        let source = replayed.source_of(&id());
+        match gone {
+            true => assert!(matches!(source, Source::NoJournal { .. }), "{source:?}"),
+            false => assert_eq!(*source, Source::Unknown),
+        }
     }
 }
