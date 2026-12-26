@@ -1,0 +1,412 @@
+//! The end of an override that a cut left at each of its steps. The steps are seeded, because no
+//! path of this build makes them.
+
+use state::{
+    AuditState, Cleanup, ControlStore, DecisionEnd, DecisionHead, DecisionResult, NewOverride,
+    SerialWitness, ServedKey, SignedFact, SigningBasis, SigningRelease, SigningTarget,
+};
+use tadoru_core::Revision;
+use zone::signed_file::Change;
+
+use super::*;
+use crate::command::ConfigManager;
+use crate::command::signing::guard::tests::{at as answers, hold, id, word};
+use crate::command::signing::start::serve_of;
+use crate::command::signing::start::tests::Fixture;
+use crate::command::tests::roots_of;
+use crate::command::witness::tests::{NOW, RESTORE, started, wire};
+
+const APEX: &str = "example.test";
+const AUDIT: [u8; 16] = [9; 16];
+const COMMAND: &str = "serve-it";
+
+fn command() -> CommandId {
+    CommandId::new(COMMAND).unwrap()
+}
+
+fn at(offset: i64) -> UnixSeconds {
+    UnixSeconds::new(NOW + offset)
+}
+
+fn asked(apex: &[u8], way: OverrideWay) -> OverrideRow {
+    OverrideRow {
+        audit: AUDIT,
+        command: command(),
+        apex: apex.to_vec(),
+        asked: way,
+        actor: String::from("admin"),
+        shown: String::from("held"),
+        said: String::from("serve it"),
+        state: AuditState::Received,
+        result: None,
+        received_at: at(3),
+        settled_at: None,
+    }
+}
+
+/// A held zone that a person ended the hold of, and then a cut.
+struct Cut {
+    fixture: Fixture,
+    before: u32,
+}
+
+impl Cut {
+    /// A cut right after the audit row.
+    fn after_the_row() -> Self {
+        let fixture = Fixture::new();
+        hold(&fixture.dir, APEX);
+        let row = asked(&wire(APEX), OverrideWay::Serve);
+        let new: NewOverride<'_> = row.recorded();
+        let ledger = ControlStore::open(&fixture.root()).unwrap();
+        ledger.record_override(&new, at(3)).unwrap();
+        let before = fixture.serial();
+        Self { fixture, before }
+    }
+
+    /// A cut right after the write that ended the hold, whose receipt names `audit`.
+    fn after_the_release(audit: [u8; 16]) -> Self {
+        let cut = Self::after_the_row();
+        let header = cut.fixture.prepare(3, Change::Release { audit });
+        let row = cut.fixture.row();
+        let active = cut.running().value();
+        let serve = serve_of(
+            (&id(), &wire(APEX)),
+            Some(&row),
+            &cut.fixture.zone,
+            &header,
+            active,
+        );
+        let store = cut.store();
+        let release = SigningRelease {
+            serve,
+            source: cut.fixture.zone.source_digest().octets(),
+            hold: store.read_all().unwrap().signing.holds.first().cloned(),
+            served_key: ServedKey::NotServed,
+            command: &command(),
+            audit,
+        };
+        let basis = SigningBasis {
+            active: Some(active),
+            ..SigningBasis::default()
+        };
+        store.release(&release, &basis, at(4)).unwrap();
+        cut
+    }
+
+    fn running(&self) -> Revision {
+        let manager = ConfigManager::open(&roots_of(&self.fixture.dir)).unwrap();
+        manager.generations.current().unwrap().unwrap()
+    }
+
+    fn store(&self) -> SerialWitness {
+        state::testing::witness(&self.fixture.root()).unwrap()
+    }
+
+    fn row(&self) -> OverrideRow {
+        let ledger = ControlStore::open(&self.fixture.root()).unwrap();
+        ledger.signing_override(&command()).unwrap().unwrap()
+    }
+
+    fn is_held(&self) -> bool {
+        !self.store().read_all().unwrap().signing.holds.is_empty()
+    }
+
+    fn has_receipt(&self) -> bool {
+        self.store().decision(&command()).unwrap().is_some()
+    }
+
+    fn run(&self, file: &str, sql: &str) {
+        let file = self.fixture.root().join(file);
+        let connection = rusqlite::Connection::open(file).unwrap();
+        connection.execute_batch(sql).unwrap();
+    }
+
+    /// Start, and give the first word of the answer of the zone.
+    fn start(&self) -> String {
+        let (_manager, live) = self.fixture.start().unwrap();
+        word(&answers(&live, APEX)).to_owned()
+    }
+}
+
+/// A cut after the audit row and before the write of the witness: the hold stands, the row says that
+/// nothing was carried out, and each later start says the same.
+/// Breaks: a row with no receipt stays at `received`. It counts as applied.
+#[test]
+fn an_override_that_was_not_carried_out_fails() {
+    let cut = Cut::after_the_row();
+    let mut ended = None;
+    for start in [1, 2] {
+        assert_ne!(cut.start(), "serves", "{start}");
+        assert!(cut.is_held(), "{start}");
+        assert_eq!(cut.fixture.serial(), cut.before, "{start}");
+        let row = cut.row();
+        assert_eq!(row.state, AuditState::Failed, "{start}");
+        assert_eq!(
+            row.result.as_deref(),
+            Some(&*not_carried_out(&row)),
+            "{start}"
+        );
+        assert_eq!(ended.get_or_insert(row.clone()), &row, "{start}");
+    }
+}
+
+/// A cut after the write of the witness and before the publication: the start serves the version,
+/// gives it its name, ends the row as applied and lets the receipt go. The hold does not come back.
+/// Breaks: the receipt is not looked at. The receipt goes before the row has its end. It stays.
+#[test]
+fn an_override_that_was_carried_out_is_applied() {
+    let cut = Cut::after_the_release(AUDIT);
+    assert_eq!(cut.fixture.files(), (false, true));
+    for start in [1, 2] {
+        assert_eq!(cut.start(), "serves", "{start}");
+        assert!(!cut.is_held(), "{start}");
+        assert_eq!(cut.fixture.files(), (true, false), "{start}");
+        assert_eq!(cut.fixture.serial(), cut.before + 3, "{start}");
+        let row = cut.row();
+        assert_eq!(row.state, AuditState::Applied, "{start}");
+        let answer = row.result.unwrap();
+        let serial = (cut.before + 3).to_string();
+        assert!(answer.ends_with(&serial), "{answer}");
+        assert!(!cut.has_receipt(), "{start}");
+    }
+}
+
+/// A row that has its end keeps it, and the receipt that a cut left goes.
+/// Break: only the rows with no end are looked at.
+#[test]
+fn a_receipt_goes_where_its_row_has_its_end() {
+    let cut = Cut::after_the_release(AUDIT);
+    let ledger = ControlStore::open(&cut.fixture.root()).unwrap();
+    let row = cut.row();
+    let end = OverrideEnd::Applied("as it was said");
+    ledger.end_override(&row.recorded(), end, at(5)).unwrap();
+    drop(ledger);
+    assert_eq!(cut.start(), "serves");
+    assert_eq!(cut.row().result.as_deref(), Some("as it was said"));
+    assert!(!cut.has_receipt());
+}
+
+/// The receipt of another override says nothing of the row, and it stays with a line in the log.
+/// Break: the id of the audit row is not compared.
+#[test]
+fn a_receipt_of_another_override_says_nothing() {
+    let cut = Cut::after_the_release([8; 16]);
+    for start in [1, 2] {
+        assert_eq!(cut.start(), "serves", "{start}");
+        assert_eq!(cut.row().state, AuditState::Failed, "{start}");
+        assert!(cut.has_receipt(), "{start}");
+    }
+}
+
+/// A restore makes each receipt void and holds the zone again. With the ledger of this node, the row
+/// is applied as before, because its work was done. With another ledger, whose row is of another
+/// override, that row fails and the receipt goes all the same.
+/// Breaks: a void receipt stays where no row fits it. One goes whose row still waits.
+#[test]
+fn no_receipt_from_before_a_restore_stays() {
+    for keeps_ledger in [true, false] {
+        let audit = if keeps_ledger { AUDIT } else { [7; 16] };
+        let cut = Cut::after_the_release(audit);
+        let restore = state::RestoreSigning {
+            keeps_ledger,
+            ..RESTORE
+        };
+        cut.store().restore_signing(&restore, at(5)).unwrap();
+        assert!(cut.has_receipt());
+        for _ in 0..2 {
+            cut.start();
+            let expected = match keeps_ledger {
+                true => AuditState::Applied,
+                false => AuditState::Failed,
+            };
+            assert_eq!(cut.row().state, expected, "{keeps_ledger}");
+            assert!(!cut.has_receipt(), "{keeps_ledger}");
+            assert!(cut.is_held());
+        }
+    }
+}
+
+/// Where the ledger or the witness fails after the publication, the zone serves, and a later pass of
+/// the watcher ends the override. No restart is needed.
+/// Breaks: the failure is forgotten. The receipt goes where the row did not get its end.
+#[test]
+fn an_end_that_fails_is_tried_again() {
+    let of_ledger = "CREATE TRIGGER no_end BEFORE UPDATE ON signing_overrides
+         BEGIN SELECT RAISE(ABORT, 'no end, for a test'); END";
+    let of_witness = "CREATE TRIGGER no_end BEFORE DELETE ON signing_decisions
+         BEGIN SELECT RAISE(ABORT, 'no end, for a test'); END";
+    let stands = |manager: &ConfigManager| {
+        let row = manager.control.signing_override(&command()).unwrap();
+        row.unwrap().state
+    };
+    for (trigger, state) in [
+        (of_ledger, AuditState::Received),
+        (of_witness, AuditState::Applied),
+    ] {
+        let cut = Cut::after_the_release(AUDIT);
+        // The open of the ledger refuses a trigger that is not its own, so it comes after that.
+        let breaks = |_: &ConfigManager| cut.run(state::STATE_FILE, trigger);
+        let (manager, live, _witness, replayed) = started(&cut.fixture.dir, NOW + 10, breaks);
+        replayed.unwrap();
+        assert_eq!(answers(&live, APEX), "serves");
+        assert_eq!(stands(&manager), state);
+        assert!(cut.has_receipt());
+        manager.settle_signing(at(11));
+        assert!(cut.has_receipt());
+        cut.run(state::STATE_FILE, "DROP TRIGGER no_end");
+        manager.settle_signing(at(12));
+        assert_eq!(stands(&manager), AuditState::Applied);
+        assert!(!cut.has_receipt());
+    }
+}
+
+/// While the row of the witness is not proven, the start ends before it publishes anything, and it
+/// names the zone. No row of the ledger gets an end.
+/// Breaks: a failed proof is passed over. Only the rows with no end are proven.
+#[test]
+fn a_start_ends_where_an_override_is_not_proven() {
+    let aborts = "CREATE TRIGGER no_write BEFORE UPDATE ON witness
+         BEGIN SELECT RAISE(ABORT, 'no write, for a test'); END";
+    for has_end in [false, true] {
+        let cut = Cut::after_the_release(AUDIT);
+        if has_end {
+            let ledger = ControlStore::open(&cut.fixture.root()).unwrap();
+            let row = cut.row();
+            let end = OverrideEnd::Applied("as it was said");
+            ledger.end_override(&row.recorded(), end, at(5)).unwrap();
+        }
+        let before = cut.row();
+        cut.run(state::STATE_FILE, aborts);
+        let manager = ConfigManager::open(&roots_of(&cut.fixture.dir)).unwrap();
+        let _witness = manager.witness().open_witness(at(10)).unwrap();
+        let error = manager.recover(at(10)).unwrap_err().to_string();
+        assert!(error.contains("no write, for a test"), "{error}");
+        assert!(error.contains(APEX), "{error}");
+        assert!(error.contains("start the server again"), "{error}");
+        drop(manager);
+        assert_eq!(cut.row(), before);
+        assert!(cut.has_receipt());
+        cut.run(state::STATE_FILE, "DROP TRIGGER no_write");
+        assert_eq!(cut.start(), "serves");
+        assert_eq!(cut.row().state, AuditState::Applied);
+    }
+}
+
+/// A receipt that names `apex`, with the end `end` and its target in `state`.
+fn receipt(
+    kind: DecisionKind,
+    end: Option<(DecisionResult, Option<&str>)>,
+    (state, problem): (TargetState, Option<&str>),
+) -> SigningDecision {
+    SigningDecision {
+        head: DecisionHead {
+            command: command(),
+            kind,
+            restore: None,
+            decided_at: at(4),
+            end: end.map(|(result, problem)| DecisionEnd {
+                result,
+                at: at(4),
+                problem: problem.map(String::from),
+                made: None,
+            }),
+        },
+        targets: vec![StoredTarget {
+            target: SigningTarget {
+                apex: wire(APEX),
+                zone_id: Some(String::from("example-test")),
+                base: None,
+                row: TargetRow::Stays,
+                fact: SignedFact::End,
+                ends_hold: None,
+                source: None,
+                key_before: None,
+                key_after: None,
+                frames: None,
+                end: None,
+                permission: Some(Permission::asked(AUDIT)),
+                retired_name: None,
+                key_note: None,
+            },
+            state,
+            cleanup: Cleanup::None,
+            problem: problem.map(String::from),
+        }],
+    }
+}
+
+/// The rule of the end, for each state of a receipt, and for a receipt that another part says is of
+/// another override.
+/// Breaks: a void receipt with its work done fails, or one that a restore says was made. An open one ends. One of the four parts is not
+/// compared.
+#[test]
+fn the_receipt_alone_says_the_end() {
+    use DecisionResult::{Applied, Failed, Void};
+    let done = (TargetState::Done, None);
+    let failed = |problem: &str| Verdict::Failed(String::from(problem));
+    let ended = || Verdict::Applied(String::from("the signing ended"));
+    let row = asked(&wire(APEX), OverrideWay::Leave);
+    let leave = |end, target| receipt(DecisionKind::Leave, end, target);
+    for (receipt, verdict) in [
+        (leave(None, done), Verdict::Open),
+        (leave(None, (TargetState::Owed, None)), Verdict::Open),
+        (leave(Some((Applied, None)), done), ended()),
+        (leave(Some((Void, None)), done), ended()),
+        (
+            leave(Some((Void, None)), (TargetState::Owed, None)),
+            failed(ENDED),
+        ),
+        (
+            leave(Some((Failed, Some("whole"))), (TargetState::Failed, None)),
+            failed("whole"),
+        ),
+        (
+            leave(
+                Some((Failed, Some("whole"))),
+                (TargetState::Failed, Some("own")),
+            ),
+            failed("own"),
+        ),
+    ] {
+        assert_eq!(judge(&row, Some(&receipt)), verdict, "{receipt:?}");
+    }
+
+    let mut restored = leave(Some((Void, None)), (TargetState::Owed, None));
+    for (made, verdict) in [
+        (Some(true), ended()),
+        (Some(false), failed(ENDED)),
+        (None, failed(ENDED)),
+    ] {
+        restored.head.end.as_mut().unwrap().made = made;
+        assert_eq!(judge(&row, Some(&restored)), verdict, "{made:?}");
+    }
+
+    let whole = leave(Some((Applied, None)), done);
+    let mut others = vec![
+        asked(&wire("other.test"), OverrideWay::Leave),
+        asked(&wire(APEX), OverrideWay::Serve),
+        asked(&wire(APEX), OverrideWay::Delete),
+        row.clone(),
+        row.clone(),
+    ];
+    others[3].audit = [8; 16];
+    others[4].command = CommandId::new("another").unwrap();
+    for other in &others {
+        assert_eq!(
+            judge(other, Some(&whole)),
+            failed(&not_carried_out(other)),
+            "{other:?}"
+        );
+    }
+    assert_eq!(judge(&row, None), failed(&not_carried_out(&row)));
+}
+
+/// A start with no override writes no row of the witness for it.
+/// Break: the proof runs for each zone.
+#[test]
+fn a_start_with_no_override_proves_nothing() {
+    let fixture = Fixture::new();
+    let before = fixture.row();
+    drop(fixture.start().unwrap());
+    assert_eq!(fixture.row(), before);
+}

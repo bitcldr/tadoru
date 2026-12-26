@@ -1,0 +1,727 @@
+//! The end of a hold on a running server, from the answer of a person to what a start finds after it.
+
+use tadoru_core::Clock;
+use zone_store::signed_zones::{SettleError, Which};
+
+use super::*;
+use crate::command::applying::owner::State;
+use crate::command::journal::updates::tests::generation_of_files;
+use crate::command::signing::guard::tests::{at as answers, hold, id, name, word};
+use crate::command::signing::preview::OfferedWay;
+use crate::command::signing::preview::hooks::RECORDS_READ;
+use crate::command::signing::renew::hooks::BEFORE_SETTLE;
+use crate::command::signing::run::TurnBudget;
+use crate::command::signing::start::tests::Fixture;
+use crate::command::signing::turn::hooks;
+use crate::command::tests::{replace, roots_of};
+use crate::command::witness::restore_keys::tests::{Files, key};
+use crate::command::witness::tests::sweeps::clock_with;
+use crate::command::witness::tests::{NOW, offline};
+use crate::generation::pointer_sync::fail_pointer_sync_for_tests;
+
+const APEX: &str = "example.test";
+const DAY: i64 = 24 * 60 * 60;
+
+fn command(name: &str) -> CommandId {
+    CommandId::new(name).unwrap()
+}
+
+/// A server that runs on `fixture`, whose zone is held, with its key file and its clock.
+struct Server {
+    manager: ConfigManager,
+    live: Arc<Live>,
+    _clock: tempfile::TempDir,
+}
+
+impl Server {
+    fn of(fixture: &Fixture, files: &Files, gate: Clock) -> Self {
+        let (manager, live) = fixture.start().unwrap();
+        let files = files.clone();
+        let manager = crate::command::with_key_files(manager, move || Ok(Box::new(files.clone())));
+        let (dir, clock) = clock_with(u64::try_from(NOW).unwrap() + 60, gate);
+        assert!(manager.signing_clock.set(Arc::new(clock)).is_ok());
+        manager.set_wall_clock_for_tests(|| NOW + 60);
+        Self {
+            manager,
+            live,
+            _clock: dir,
+        }
+    }
+
+    /// The id of the way `serve` of a new preview.
+    fn ask(&self) -> AskId {
+        let shown = self
+            .manager
+            .zones()
+            .signing()
+            .preview_override("a", &name(APEX));
+        let shown = shown.unwrap();
+        let ways = shown.ways.iter();
+        let mut serve = ways.filter(|(way, _)| *way == OverrideWay::Serve);
+        match &serve.next().unwrap().1 {
+            OfferedWay::Open { ask, .. } => *ask,
+            OfferedWay::Closed { reason } => panic!("{reason}"),
+        }
+    }
+
+    fn release(&self, by: &str, ask: &AskId) -> Result<String, OverrideError> {
+        self.manager.release_hold(&NewRelease {
+            command: &command(by),
+            actor: "a",
+            apex: &name(APEX),
+            ask,
+        })
+    }
+
+    /// The serial that the zone serves signed, or the first word of its stop.
+    fn serves(&self) -> Result<u32, String> {
+        let says = answers(&self.live, APEX);
+        if says != "serves" {
+            return Err(word(&says).to_owned());
+        }
+        let zones = self.live.snapshot().zones.clone();
+        let zone = zones.iter().find(|zone| *zone.id() == id()).unwrap();
+        assert!(zone.signed().is_some());
+        Ok(zone.served_soa().serial.value())
+    }
+
+    /// The state of the audit row of the command `by`, or `None` for no row.
+    fn state(&self, by: &str) -> Option<AuditState> {
+        let row = self.manager.control.signing_override(&command(by)).unwrap();
+        row.map(|row| row.state)
+    }
+
+    /// Whether the zone is held, and whether the receipt of `by` is there.
+    fn facts(&self, by: &str) -> (bool, bool) {
+        let held = self.manager.witness_lock();
+        let held = held.as_ref().unwrap();
+        let receipt = held.on_signing(None, |store, _| store.decision(&command(by)));
+        let is_held = held.protected().is_held(&name(APEX));
+        (is_held, receipt.unwrap().is_some())
+    }
+
+    fn store(&self, call: impl FnOnce(&state::SerialWitness)) {
+        let held = self.manager.witness_lock();
+        let done = held.as_ref().unwrap().on_signing(None, |store, _| {
+            call(store);
+            Ok(())
+        });
+        done.unwrap();
+    }
+
+    fn owes(&self) -> bool {
+        let applying = self.manager.hold_plain();
+        applying.locked().unsettled().of(&id()).is_some()
+    }
+}
+
+fn reload(manager: &ConfigManager) {
+    manager.witness_lock().as_mut().unwrap().reload().unwrap();
+}
+
+/// A held zone with its key file.
+fn held() -> (Fixture, Files) {
+    let fixture = Fixture::new();
+    hold(&fixture.dir, APEX);
+    let files = Files::new();
+    files.put(&id(), &key(APEX).0);
+    (fixture, files)
+}
+
+/// The end of a hold signs the zone with its key file, moves the row, ends the audit row as applied
+/// and lets the receipt go. A repeat gives the same answer and writes nothing, and the version serves
+/// after a restart, where a renewal has nothing to do.
+/// Breaks: the clients keep the stop. The audit row stays open. A repeat is a new override.
+#[test]
+fn the_end_of_a_hold_serves_a_new_version() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let before = fixture.serial();
+    assert!(server.serves().is_err());
+    let ask = server.ask();
+    let answer = server.release("r1", &ask).unwrap();
+    let serial = server.serves().unwrap();
+    assert!(serial > before);
+    assert!(answer.ends_with(&serial.to_string()), "{answer}");
+    assert_eq!(fixture.serial(), serial);
+    assert_eq!(fixture.files(), (true, false));
+    assert_eq!(server.state("r1"), Some(AuditState::Applied));
+    assert_eq!(server.facts("r1"), (false, false));
+    assert!(!server.owes());
+    assert_eq!(server.live.snapshot().zones.withheld_alone().count(), 0);
+
+    assert_eq!(server.release("r1", &ask), Ok(answer));
+    assert_eq!(fixture.serial(), serial);
+    drop(server);
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    assert_eq!(server.serves(), Ok(serial));
+    let clock = server.manager.signing_clock.get().unwrap();
+    let renewed = server.manager.zones().renew_signatures(&id(), clock);
+    assert!(
+        matches!(renewed, crate::command::Renewed::Same),
+        "{renewed:?}"
+    );
+}
+
+/// Where the row names a version that is whole, of this key file and in its time, the zone serves that
+/// one, with no new serial. After its time it gets a new one.
+/// Breaks: a new version is made each time. The time is not asked.
+#[test]
+fn a_version_that_stands_serves_again() {
+    for is_in_time in [true, false] {
+        let (fixture, files) = held();
+        let server = Server::of(&fixture, &files, Clock::Synchronized);
+        server.release("r1", &server.ask()).unwrap();
+        let serial = server.serves().unwrap();
+        drop(server);
+        hold(&fixture.dir, APEX);
+        let mut server = Server::of(&fixture, &files, Clock::Synchronized);
+        if !is_in_time {
+            let wall = NOW + 100 * DAY;
+            let (dir, clock) = clock_with(u64::try_from(wall).unwrap(), Clock::Synchronized);
+            server.manager.signing_clock = Arc::new(clock).into();
+            server._clock = dir;
+            server.manager.set_wall_clock_for_tests(|| NOW + 100 * DAY);
+        }
+        assert!(server.serves().is_err());
+        server.release("r2", &server.ask()).unwrap();
+        let expected = if is_in_time { serial } else { serial + 1 };
+        assert_eq!(server.serves(), Ok(expected), "{is_in_time}");
+        assert_eq!(fixture.serial(), expected);
+        assert_eq!(fixture.files(), (true, false));
+        assert_eq!(server.facts("r2"), (false, false));
+    }
+}
+
+/// What is refused before the first write leaves no row and no file, keeps the hold, and the log has
+/// the zone and the reason. A second try needs a new preview.
+/// Breaks: the audit row comes before the clock. The check across the files comes after the hold ended.
+#[test]
+fn a_refusal_before_the_first_write_leaves_no_row() {
+    for case in ["clock", "forward"] {
+        let (fixture, files) = held();
+        if case == "forward" {
+            offline(&fixture.dir, NOW + 3, |manager| {
+                let text = "[[forward]]\nsuffix = \"iot.example.test\"\nto = [\"192.0.2.53\"]\n";
+                generation_of_files(manager, "forward", replace("server.toml", text), NOW + 3);
+            });
+        }
+        let gate = match case {
+            "clock" => Clock::Unconfirmed,
+            _ => Clock::Synchronized,
+        };
+        let server = Server::of(&fixture, &files, gate);
+        let before = (fixture.serial(), fixture.files());
+        let ask = server.ask();
+        let mut refused = None;
+        let logs = crate::testing::logged(|| refused = Some(server.release("r1", &ask)));
+        let refused = refused.unwrap();
+        assert!(
+            matches!(refused, Err(OverrideError::Refused(_))),
+            "{case}: {refused:?}"
+        );
+        assert!(logs.contains("was not ended"), "{logs}");
+        assert!(logs.contains(APEX), "{logs}");
+        assert_eq!(server.state("r1"), None, "{case}");
+        assert_eq!(server.facts("r1"), (true, false), "{case}");
+        assert_eq!((fixture.serial(), fixture.files()), before, "{case}");
+        assert!(server.serves().is_err());
+        assert_eq!(server.release("r1", &ask), Err(OverrideError::Changed));
+    }
+}
+
+/// A write of the witness that failed can have ended the hold or not. The clients keep the stop, no
+/// other step of the zone starts, and the next look at the store ends both the same way as a restart:
+/// by the receipt. The write is never done again.
+/// Breaks: the version is published at once. A failed write counts as one that wrote nothing. The try
+/// writes the end of the hold again. The file of the version stays.
+#[test]
+fn an_end_that_is_not_known_is_proven_first() {
+    for landed in [true, false] {
+        for by in ["settle", "restart"] {
+            let (fixture, files) = held();
+            let mut server = Server::of(&fixture, &files, Clock::Synchronized);
+            let before = fixture.serial();
+            let ask = server.ask();
+            server.store(|store| match landed {
+                true => store.fail_next_write_after_commit(),
+                false => store.fail_next_write(),
+            });
+            let says = server.release("r1", &ask);
+            assert!(
+                matches!(says, Err(OverrideError::NotSettled(_))),
+                "{landed}, {by}: {says:?}"
+            );
+            assert!(server.serves().is_err());
+            assert!(server.owes());
+            assert_eq!(server.state("r1"), Some(AuditState::Received));
+            let again = server.manager.zones().signing();
+            let again = again.preview_override("a", &name(APEX));
+            assert!(
+                matches!(again, Err(OverrideError::NotSettled(_))),
+                "{again:?}"
+            );
+
+            match by {
+                "settle" => assert!(server.manager.zones().settle_signed_versions().is_empty()),
+                _ => {
+                    drop(server);
+                    server = Server::of(&fixture, &files, Clock::Synchronized);
+                }
+            }
+            assert!(!server.owes());
+            let state = match landed {
+                true => AuditState::Applied,
+                false => AuditState::Failed,
+            };
+            assert_eq!(server.state("r1"), Some(state), "{landed}, {by}");
+            if let Err(OverrideError::Failed { problem, .. }) = server.release("r1", &ask) {
+                assert!(
+                    problem.contains(APEX) && problem.contains("log"),
+                    "{problem}"
+                );
+            }
+            assert_eq!(server.facts("r1"), (!landed, false), "{landed}, {by}");
+            assert_eq!(server.serves().is_ok(), landed, "{landed}, {by}");
+            assert_eq!(fixture.serial() > before, landed, "{landed}, {by}");
+            assert_eq!(fixture.files(), (landed, false), "{landed}, {by}");
+        }
+    }
+}
+
+/// The hold ended, and the row cannot be proven for the publication. The answer says so, the zone waits
+/// with its stop, and a later try publishes the version and ends the audit row. A restart does the same.
+/// Break: the audit row is applied before the clients have the version.
+#[test]
+fn a_publication_that_fails_is_tried_again() {
+    for by in ["settle", "restart"] {
+        let (fixture, files) = held();
+        let mut server = Server::of(&fixture, &files, Clock::Synchronized);
+        let ask = server.ask();
+        hooks::after_the_hold(|| fail_pointer_sync_for_tests(true));
+        let says = server.release("r1", &ask);
+        assert!(
+            matches!(says, Err(OverrideError::NotSettled(_))),
+            "{by}: {says:?}"
+        );
+        assert!(server.serves().is_err());
+        assert_eq!(server.state("r1"), Some(AuditState::Received));
+        assert_eq!(server.facts("r1"), (false, true));
+        fail_pointer_sync_for_tests(false);
+        match by {
+            "settle" => assert!(server.manager.zones().settle_signed_versions().is_empty()),
+            _ => {
+                drop(server);
+                server = Server::of(&fixture, &files, Clock::Synchronized);
+            }
+        }
+        assert_eq!(server.serves(), Ok(fixture.serial()), "{by}");
+        assert_eq!(server.state("r1"), Some(AuditState::Applied), "{by}");
+        assert_eq!(server.facts("r1"), (false, false), "{by}");
+        assert!(!server.owes());
+    }
+}
+
+/// The version is lost after the hold ended. The zone then waits for its signature and is not held, the
+/// audit row is applied, and a renewal goes past the lost version.
+/// Break: the loss keeps the stop of the hold.
+#[test]
+fn a_version_that_is_lost_asks_for_a_renewal() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let ask = server.ask();
+    let next = fixture.path(Which::Next);
+    hooks::after_the_hold(move || std::fs::remove_file(&next).unwrap());
+    server.release("r1", &ask).unwrap();
+    assert_eq!(
+        server.serves(),
+        Err(String::from(Zone::WAITS_FOR_SIGNATURE))
+    );
+    let lost = fixture.serial();
+    assert_eq!(server.state("r1"), Some(AuditState::Applied));
+    assert_eq!(server.manager.zones().settle_signed_versions(), [id()]);
+    let clock = server.manager.signing_clock.get().unwrap();
+    let _ = server.manager.zones().renew_signatures(&id(), clock);
+    assert_eq!(server.serves(), Ok(lost + 1));
+}
+
+/// A renewal deletes a file of the end of a hold only where nothing names it: an end with no known
+/// result, a decision that is not at its end, and the row each keep it.
+/// Breaks: the file goes before the open work is settled. A renewal starts beside a decision. The row
+/// is not asked.
+#[test]
+fn a_renewal_keeps_the_file_of_an_end_that_something_names() {
+    for named_by in ["nothing", "an end", "a decision", "the row"] {
+        let (fixture, files) = held();
+        let server = Server::of(&fixture, &files, Clock::Synchronized);
+        let ask = server.ask();
+        match named_by {
+            "an end" => {
+                server.store(state::SerialWitness::fail_next_write_after_commit);
+                server.release("r1", &ask).unwrap_err();
+                fail_pointer_sync_for_tests(true);
+            }
+            "the row" => {
+                BEFORE_SETTLE.set(Some(Box::new(|| Some(SettleError::NoSafeReplace))));
+                server.release("r1", &ask).unwrap();
+                let applying = server.manager.hold_plain();
+                applying.locked().owe(&id(), None);
+            }
+            _ => {
+                server.release("r1", &ask).unwrap();
+                fixture.prepare(1, Change::Release { audit: [9; 16] });
+            }
+        }
+        if named_by == "a decision" {
+            let applying = server.manager.hold_plain();
+            let owner = applying.locked().owner();
+            owner.put(&command("k1"), Some(State::Result));
+        }
+        assert!(fixture.files().1, "{named_by}");
+        let octets = fixture.octets();
+        let clock = server.manager.signing_clock.get().unwrap();
+        let renewed = server.manager.zones().renew_signatures(&id(), clock);
+        fail_pointer_sync_for_tests(false);
+        match named_by {
+            "nothing" => assert_eq!(fixture.octets(), [octets[0].clone(), None]),
+            // It took its name.
+            "the row" => assert_eq!(fixture.octets(), [octets[1].clone(), None]),
+            _ => {
+                assert!(
+                    matches!(renewed, crate::command::Renewed::Waits(_)),
+                    "{named_by}: {renewed:?}"
+                );
+                assert_eq!(fixture.octets(), octets, "{named_by}");
+            }
+        }
+    }
+}
+
+/// The act looks at the records again and takes no proof from the preview: another directory in the
+/// place of the zone, a journal that changes, and another hold each end it with no row. The same holds
+/// for a change while the version is signed with no lock.
+/// Breaks: the records are not read again. The marks are not compared. A later turn takes what the
+/// first one saw.
+#[test]
+fn an_act_on_other_records_is_refused() {
+    for in_a_run in [false, true] {
+        for case in ["directory", "journal", "hold"] {
+            let (fixture, files) = held();
+            let server = Server::of(&fixture, &files, Clock::Synchronized);
+            let ask = server.ask();
+            let zone = fixture.root().join("zones/example-test");
+            let dir = fixture.dir.path().to_owned();
+            let change = move || match case {
+                "directory" => {
+                    std::fs::rename(&zone, zone.with_file_name("aside")).unwrap();
+                    std::fs::create_dir(&zone).unwrap();
+                }
+                "journal" => {
+                    let journal = zone.join("updates.jnl");
+                    let octets = std::fs::read(&journal).unwrap();
+                    std::fs::remove_file(&journal).unwrap();
+                    std::fs::write(&journal, octets).unwrap();
+                }
+                _ => {
+                    let file = dir.join("state").join(state::STATE_FILE);
+                    let connection = rusqlite::Connection::open(file).unwrap();
+                    let sql = "UPDATE signing_holds SET since = 2";
+                    connection.execute(sql, []).unwrap();
+                }
+            };
+            match in_a_run {
+                false => change(),
+                true => {
+                    hooks::set_budget(Some(TurnBudget::RENEWAL));
+                    let mut change = Some(change);
+                    hooks::before_each_run(move |manager| {
+                        if let Some(change) = change.take() {
+                            change();
+                            if case == "hold" {
+                                reload(manager);
+                            }
+                        }
+                    });
+                }
+            }
+            if case == "hold" && !in_a_run {
+                reload(&server.manager);
+            }
+            let says = server.release("r1", &ask);
+            hooks::clear();
+            assert_eq!(says, Err(OverrideError::Changed), "{case}, {in_a_run}");
+            assert_eq!(server.state("r1"), None, "{case}, {in_a_run}");
+            assert!(server.serves().is_err());
+        }
+    }
+}
+
+/// Records that change while the act reads them are refused by the marks after the read, and records
+/// that are not the ones that the person saw by their digest, also where no mark says so.
+/// Breaks: the marks after the read are not compared. The digest is not compared.
+#[test]
+fn records_that_the_person_did_not_see_are_refused() {
+    for case in ["during", "digest"] {
+        let (fixture, files) = held();
+        let server = Server::of(&fixture, &files, Clock::Synchronized);
+        let mut ask = server.ask();
+        if case == "during" {
+            let journal = fixture.root().join("zones/example-test/updates.jnl");
+            let hook = move || {
+                let octets = std::fs::read(&journal).unwrap();
+                std::fs::remove_file(&journal).unwrap();
+                std::fs::write(&journal, octets).unwrap();
+                false
+            };
+            RECORDS_READ.set(Some(Box::new(hook)));
+        } else {
+            let applying = server.manager.hold_plain();
+            let asks = applying.locked().override_asks();
+            let now = std::time::Instant::now();
+            let mut kept = asks.take(&ask, now).unwrap();
+            let Found::Read(digest) = &mut kept.found else {
+                panic!("the records were not read");
+            };
+            digest[0] ^= 1;
+            ask = asks.keep(kept, now);
+        }
+        let says = server.release("r1", &ask);
+        RECORDS_READ.set(None);
+        assert_eq!(says, Err(OverrideError::Changed), "{case}");
+        assert_eq!(server.state("r1"), None, "{case}");
+        assert_eq!(server.facts("r1"), (true, false), "{case}");
+    }
+}
+
+/// A version that is signed with no lock serves as one of the turn does. No digest and no difference
+/// of a whole zone is made under the lock.
+/// Breaks: the last turn does not find the run, or the digest. The publication drops the difference of
+/// the run.
+#[test]
+fn a_large_zone_is_signed_with_no_lock() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    // It goes before the run, and that is no change of what the person saw.
+    fixture.prepare(1, Change::Release { audit: [9; 16] });
+    let ask = server.ask();
+    hooks::set_budget(Some(TurnBudget::NOTHING));
+    let runs = std::rc::Rc::new(std::cell::Cell::new(0));
+    let count = std::rc::Rc::clone(&runs);
+    hooks::before_each_run(move |_| count.set(count.get() + 1));
+    let _ = hooks::take_digests();
+    let says = server.release("r1", &ask);
+    hooks::clear();
+    says.unwrap();
+    assert_eq!(runs.get(), 1);
+    assert_eq!(hooks::take_digests(), 0);
+    assert_eq!(server.serves(), Ok(fixture.serial()));
+    assert_eq!(fixture.files(), (true, false));
+}
+
+/// A hold that no row of the store says is in memory alone, and only beside lost facts. So the preview
+/// and the act refuse it, and neither needs a write that ends such a hold.
+/// Break: the preview takes a name while the facts are lost.
+#[test]
+fn a_hold_in_memory_alone_stands_beside_lost_facts() {
+    let fixture = Fixture::new();
+    let (server, live) = fixture.start().unwrap();
+    let zones = live.snapshot().zones.clone();
+    let zone = zones.iter().find(|zone| *zone.id() == id()).unwrap();
+    drop(server);
+    let manager = ConfigManager::open(&roots_of(&fixture.dir)).unwrap();
+    let store = state::testing::witness(&fixture.root()).unwrap();
+    let mut rows = store.read_all().unwrap().signing;
+    assert!(
+        !manager
+            .protected_at_next_start(&rows, zone)
+            .is_held(zone.apex())
+    );
+    rows.lost = Some(UnixSeconds::new(NOW));
+    let names = manager.protected_at_next_start(&rows, zone);
+    assert!(names.is_held(zone.apex()));
+    assert_eq!(names.hold(zone.apex()), None);
+    assert!(!names.knows_each_name());
+
+    let sql = "UPDATE store SET signing_lost = 1";
+    let file = fixture.root().join(state::STATE_FILE);
+    let connection = rusqlite::Connection::open(file).unwrap();
+    assert_eq!(connection.execute(sql, []).unwrap(), 1);
+    let shown = manager.zones().signing();
+    let shown = shown.preview_override("a", &name(APEX));
+    assert_eq!(shown, Err(OverrideError::Lost));
+}
+
+/// A command of another person, of another name or of another kind gets no answer of this one, and it
+/// uses nothing up.
+/// Breaks: the actor is not compared. The rows of the other commands are not asked.
+#[test]
+fn a_command_belongs_to_one_override() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let ask = server.ask();
+    let used = OverrideError::OtherCommand(command("policy"));
+    assert_eq!(server.release("policy", &ask), Err(used));
+    server.release("r1", &ask).unwrap();
+    for (actor, apex) in [("b", APEX), ("a", "other.test")] {
+        let says = server.manager.release_hold(&NewRelease {
+            command: &command("r1"),
+            actor,
+            apex: &name(apex),
+            ask: &ask,
+        });
+        assert_eq!(says, Err(OverrideError::OtherCommand(command("r1"))));
+    }
+}
+
+/// The same request sent again acts once, also where the first answer got lost and the server started
+/// again: the audit has the answer. An answer to a preview that no request used is gone after a start,
+/// so the request is refused and the hold stands.
+/// Breaks: a repeat is a new override. A start takes an answer that it does not know.
+#[test]
+fn a_request_sent_again_after_a_start_does_not_act_again() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let ask = server.ask();
+    drop(server);
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let by = format!("api:override:{ask}");
+    let before = (fixture.serial(), fixture.files());
+    assert_eq!(server.release(&by, &ask), Err(OverrideError::Changed));
+    assert_eq!(server.facts(&by), (true, false));
+    assert_eq!((fixture.serial(), fixture.files()), before);
+    assert_eq!(server.state(&by), None);
+
+    let ask = server.ask();
+    let by = format!("api:override:{ask}");
+    let answer = server.release(&by, &ask).unwrap();
+    let after = (server.serves(), fixture.serial(), fixture.files());
+    assert_eq!(server.release(&by, &ask), Ok(answer.clone()));
+    drop(server);
+    // The name is held again, so an act would end this hold.
+    hold(&fixture.dir, APEX);
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    assert_eq!(server.release(&by, &ask), Ok(answer));
+    assert_eq!(server.facts(&by), (true, false));
+    assert_eq!((fixture.serial(), fixture.files()), (after.1, after.2));
+    assert_eq!(after.0, Ok(after.1));
+}
+
+/// No text of the preview, of the answer, of the audit row and of the log has a piece of the private
+/// key, also where the log keeps each information.
+/// Break: a refusal or the preview writes the key file.
+#[test]
+fn no_text_of_an_override_has_the_private_key() {
+    let (fixture, _) = held();
+    let files = Files::new();
+    let octets = key(APEX).0;
+    files.put(&id(), &octets);
+    let file = String::from_utf8(octets).unwrap();
+    // The private octets of a P-256 key come first in its encoding, and the public ones after them.
+    let is_base64 = |text: char| text.is_ascii_alphanumeric() || "+/=".contains(text);
+    let mut words = file.split(|text: char| !is_base64(text));
+    let private = words.find(|word| word.len() > 120).unwrap()[48..88].to_owned();
+    let pieces: Vec<_> = private.as_bytes().windows(8).collect();
+
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let mut said = String::new();
+    let logs = crate::testing::informed(|| {
+        let shown = server.manager.zones().signing();
+        let shown = shown.preview_override("a", &name(APEX)).unwrap();
+        let unknown = server.release("r0", &AskId::from_text(&"0".repeat(32)).unwrap());
+        let done = server.release("r1", &server.ask());
+        let row = server.manager.control.signing_override(&command("r1"));
+        said = format!("{shown:?} {unknown:?} {done:?} {:?}", row.unwrap().unwrap());
+    });
+    assert!(said.contains("Applied"), "{said}");
+    for text in [&said, &logs] {
+        let octets = text.as_bytes();
+        let has = octets.windows(8).any(|window| pieces.contains(&window));
+        assert!(!has, "a piece of the private key is in a text");
+    }
+}
+
+/// An update of a held zone fails. After the end of the hold the zone takes one, also where the clients
+/// did not have the version yet: the update ends that step first. A start then has the update. A save of
+/// the zone that finds the step still open names the override.
+/// Breaks: the save names no command. An open end is no work that an update settles. The version of the act counts as one whose
+/// journal is not known.
+#[test]
+fn a_zone_takes_updates_after_its_hold() {
+    use crate::command::journal::updates::UpdateDone;
+    use crate::command::journal::updates::tests::{add, command as update};
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let send = |server: &Server, name: &str| {
+        let at = UnixSeconds::new(NOW + 60);
+        let zones = server.manager.zones();
+        zones.submit_update(update(name, add(name, 9)), at)
+    };
+    let refused = send(&server, "b");
+    assert!(refused.is_err(), "{refused:?}");
+    let ask = server.ask();
+    hooks::after_the_hold(|| fail_pointer_sync_for_tests(true));
+    let says = server.release("r1", &ask);
+    assert!(
+        matches!(says, Err(OverrideError::NotSettled(_))),
+        "{says:?}"
+    );
+    let save = replace("zones/example-test/records.zone", "$ORIGIN example.test.\n");
+    let save = crate::command::tests::command("save", save);
+    let saved = server.manager.submit(save, UnixSeconds::new(NOW + 60));
+    assert!(
+        matches!(&saved, Err(CommandError::NotSettled { command: own }) if *own == command("r1")),
+        "{saved:?}"
+    );
+    fail_pointer_sync_for_tests(false);
+    assert!(server.owes());
+    let done = send(&server, "c");
+    assert!(matches!(done, Ok(UpdateDone::Applied)), "{done:?}");
+    assert!(!server.owes());
+    assert_eq!(server.state("r1"), Some(AuditState::Applied));
+    let serial = server.serves().unwrap();
+    drop(server);
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    assert_eq!(server.serves(), Ok(serial));
+    let zones = server.live.snapshot().zones.clone();
+    let zone = zones.iter().find(|zone| *zone.id() == id()).unwrap();
+    let has = |label: &str| {
+        zone.holds()
+            .any(|record| record.name == name(&format!("{label}.{APEX}")))
+    };
+    assert_eq!((has("b"), has("c")), (false, true));
+}
+
+/// A name that this process alone holds, because the start could not write the hold, has no way out
+/// before the next start.
+/// Break: the preview asks the rows alone, and says that nothing is held.
+#[test]
+fn a_hold_that_the_start_could_not_write_asks_for_a_start() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    server.release("r1", &server.ask()).unwrap();
+    let mut held = server.manager.witness_lock();
+    let own = held.as_mut().unwrap();
+    own.hold_for_this_run([crate::command::witness::apex_key(&name(APEX))]);
+    drop(held);
+    let shown = server.manager.zones().signing();
+    let shown = shown.preview_override("a", &name(APEX)).unwrap_err();
+    assert!(
+        matches!(&shown, OverrideError::Refused(why) if why.contains("start the server again")),
+        "{shown:?}"
+    );
+}
+
+/// A text that is longer than the ledger takes is cut at a whole character and says so.
+/// Break: the cut falls into a character.
+#[test]
+fn a_long_text_is_cut_at_a_character() {
+    assert_eq!(bounded("short"), "short");
+    let whole = "x".repeat(MAX_TEXT);
+    assert_eq!(bounded(&whole), whole);
+    for ahead in 0..4 {
+        let long = format!("{}{}", "x".repeat(ahead), "\u{10348}".repeat(MAX_TEXT));
+        let cut = bounded(&long);
+        assert!(cut.len() <= MAX_TEXT && cut.len() > MAX_TEXT - 12);
+        assert!(cut.ends_with(" [cut]"));
+    }
+}

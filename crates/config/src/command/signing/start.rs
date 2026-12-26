@@ -264,7 +264,7 @@ pub(super) fn is_on(row: Option<&WitnessRow>, header: &Header) -> bool {
 }
 
 /// The write that moves `row` to the version of `file`, for the zone `id`.
-fn serve_of(
+pub(super) fn serve_of(
     (id, apex): (&ZoneId, &[u8]),
     row: Option<&WitnessRow>,
     zone: &Zone,

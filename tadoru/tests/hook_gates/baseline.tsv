@@ -1202,6 +1202,7 @@ finding	g	crates/config/src/command/record_times.rs	-	fn times_known under test 
 finding	g	crates/config/src/command/record_times.rs	-	impl ZonesHandle under test outside a module hooks
 finding	g	crates/config/src/command/row_changes.rs	-	fn fail_next_converted under test outside a module hooks
 finding	g	crates/config/src/command/secondaries.rs	-	fn holds_secondary under test outside a module hooks
+finding	g	crates/config/src/command/signing/run.rs	-	const NOTHING under all(test, debug_assertions) outside a module hooks
 finding	g	crates/config/src/command/signing/unsettled.rs	-	fn forget_start under all(test, debug_assertions) outside a module hooks
 finding	g	crates/config/src/command/view.rs	-	fn for_tests under all(not(test), not(debug_assertions), feature = "test-support") outside a module hooks
 finding	g	crates/config/src/command/view.rs	-	fn for_tests under any(test, all(debug_assertions, feature = "test-support")) outside a module hooks
@@ -1360,6 +1361,10 @@ call	crates/config/src/command/signing/guard.rs	signing_refusal	command::signing
 call	crates/config/src/command/signing/keys/serve.rs	publish_keys	command::signing::turn::hooks::digested	not(test)
 call	crates/config/src/command/signing/pairs.rs	guard_signing	command::signing::guard::hooks::passes	not(test)
 call	crates/config/src/command/signing/preview.rs	preview_override	command::signing::preview::hooks::records_read	not(test)
+call	crates/config/src/command/signing/release.rs	carry_out	command::signing::turn::hooks::hold_ended	not(test)
+call	crates/config/src/command/signing/release.rs	judge_release	command::signing::preview::hooks::records_read	not(test)
+call	crates/config/src/command/signing/release.rs	publish_release	command::signing::turn::hooks::digested	not(test)
+call	crates/config/src/command/signing/release.rs	publish_release	command::signing::turn::hooks::digested	not(test)
 call	crates/config/src/command/signing/renew.rs	rename_next	command::signing::renew::hooks::before_settle	not(test)
 call	crates/config/src/command/signing/renew.rs	time	command::signing::turn::hooks::run_begins	not(test)
 call	crates/config/src/command/signing/run.rs	file	command::signing::run::hooks::part	not(test)
@@ -1784,6 +1789,7 @@ gated	crates/config/src/command/record_times.rs	command::record_times::ZonesHand
 gated	crates/config/src/command/record_times.rs	command::record_times::times_known	fn	test
 gated	crates/config/src/command/row_changes.rs	command::row_changes::fail_next_converted	fn	test
 gated	crates/config/src/command/secondaries.rs	command::secondaries::holds_secondary	fn	test
+gated	crates/config/src/command/signing/run.rs	command::signing::run::NOTHING	const	all(test, debug_assertions)
 gated	crates/config/src/command/signing/unsettled.rs	command::signing::unsettled::forget_start	fn	all(test, debug_assertions)
 gated	crates/config/src/command/stopped/hooks.rs	command::stopped::hooks::settle_fails	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
 gated	crates/config/src/command/stopped/hooks.rs	command::stopped::hooks::spend_stop	fn	all(any(test, all(debug_assertions, feature = "test-support")), test)
@@ -2148,6 +2154,7 @@ item	crates/config/src/command/signing/start.rs	command::signing::start::hooks::
 item	crates/config/src/command/signing/start.rs	command::signing::start::hooks::zone_store	use	not(test)
 item	crates/config/src/command/signing/turn.rs	command::signing::turn::hooks::budget	fn	not(test)
 item	crates/config/src/command/signing/turn.rs	command::signing::turn::hooks::digested	fn	not(test)
+item	crates/config/src/command/signing/turn.rs	command::signing::turn::hooks::hold_ended	fn	not(test)
 item	crates/config/src/command/signing/turn.rs	command::signing::turn::hooks::looked	fn	not(test)
 item	crates/config/src/command/signing/turn.rs	command::signing::turn::hooks::run_begins	fn	not(test)
 item	crates/config/src/command/signing/turn.rs	command::signing::turn::hooks::super	use	not(test)

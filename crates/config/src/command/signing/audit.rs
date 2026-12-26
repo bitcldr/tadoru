@@ -1,0 +1,285 @@
+//! The end of the audit row of an override: a person ended the hold of a signed zone, or its signing.
+//!
+//! The override writes the row first, and the write of the witness that carries it out leaves a
+//! receipt. So the receipt alone says what became of the override, also after a cut, and its row
+//! gets its end from it. The receipt goes once that end is durable.
+//!
+//! A start proves the rows of the witness before it publishes anything ([`Locked::prove_overrides`]).
+//! Without that proof a zone could answer after an end of its hold that a power cut takes back.
+
+use std::collections::BTreeSet;
+
+use state::{
+    DecisionHead, DecisionKind, DecisionResult, OverrideEnd, OverrideRow, OverrideWay, Permission,
+    SerialWitness, SigningBasis, SigningDecision, StoreError, StoredTarget, TargetRow, TargetState,
+};
+use tadoru_core::{CommandId, UnixSeconds};
+
+use super::walk::Waits;
+use crate::command::applying::owner::State;
+use crate::command::witness::apex_shown;
+use crate::command::{CommandError, Locked};
+
+/// Why an override with no receipt is `failed`.
+fn not_carried_out(row: &OverrideRow) -> String {
+    format!(
+        "the override of {} was not carried out, and the zone stays as it was. Look for the cause in \
+         the log of the server",
+        apex_shown(&row.apex)
+    )
+}
+
+/// Why an override is `failed` whose receipt says no reason.
+const ENDED: &str = "a restore ended this before it was carried out";
+
+/// What the receipt of an override says of its row.
+#[derive(Debug, PartialEq, Eq)]
+enum Verdict {
+    /// Its work goes on.
+    Open,
+    Applied(String),
+    Failed(String),
+}
+
+/// Whether a decision of `kind` is the receipt of an override, and not a step of a generation.
+fn is_receipt(kind: DecisionKind) -> bool {
+    matches!(kind, DecisionKind::Release | DecisionKind::Leave)
+}
+
+/// The target of `receipt` that carried out `row`: the command, the apex, the way and the id of the
+/// row are the same. A receipt of another override of the same name says nothing.
+fn carried_out<'a>(row: &OverrideRow, receipt: &'a SigningDecision) -> Option<&'a StoredTarget> {
+    let is_way = matches!(
+        (receipt.head.kind, row.asked),
+        (DecisionKind::Release, OverrideWay::Serve) | (DecisionKind::Leave, OverrideWay::Leave)
+    );
+    let mut targets = receipt.targets.iter();
+    let fits = |stored: &&StoredTarget| {
+        let permission = stored.target.permission.as_ref();
+        stored.target.apex == row.apex && permission.and_then(Permission::audit) == Some(row.audit)
+    };
+    (is_way && receipt.head.command == row.command)
+        .then(|| targets.find(fits))
+        .flatten()
+}
+
+/// How `row` ends by `receipt`, the decision of its command. No receipt that fits means that nothing
+/// was carried out, because the write that carries it out leaves one.
+fn judge(row: &OverrideRow, receipt: Option<&SigningDecision>) -> Verdict {
+    let fits = receipt.and_then(|receipt| Some((receipt, carried_out(row, receipt)?)));
+    let Some((receipt, stored)) = fits else {
+        return Verdict::Failed(not_carried_out(row));
+    };
+    let Some(end) = &receipt.head.end else {
+        return Verdict::Open;
+    };
+    // A restore can end a decision as void after its work was done, and `made` then says so.
+    if stored.state == TargetState::Done || end.made == Some(true) {
+        return Verdict::Applied(match stored.target.row {
+            TargetRow::Signed(new) => {
+                format!("the zone is served signed from the serial {}", new.serial)
+            }
+            TargetRow::Unsigned(_) | TargetRow::Stays => String::from("the signing ended"),
+        });
+    }
+    let problem = stored.problem.as_ref().or(end.problem.as_ref());
+    Verdict::Failed(problem.map_or_else(|| String::from(ENDED), Clone::clone))
+}
+
+impl Locked<'_> {
+    /// The command of each receipt of an override that ended, by what the store holds.
+    fn ended_receipts(&self) -> Vec<CommandId> {
+        let Some(protected) = self.protected_names() else {
+            return Vec::new();
+        };
+        let ended = protected.decisions().iter();
+        let ended = ended.filter(|head| is_receipt(head.kind) && head.end.is_some());
+        ended.map(|head| head.command.clone()).collect()
+    }
+
+    /// Each override with no end in the ledger. Where the ledger does not say, none is judged: what
+    /// one of them carried out has its receipt in the witness, and this start proves that.
+    fn received_overrides(&self) -> Vec<OverrideRow> {
+        self.control.received_overrides().unwrap_or_else(|error| {
+            tracing::error!(
+                error = error.to_string(),
+                "the ledger does not give the overrides of signed zones that have no end, so they \
+                 wait for the next start"
+            );
+            Vec::new()
+        })
+    }
+
+    /// Make the row of the witness durable for each apex that an override with no end names, and for
+    /// each one of a receipt. It runs at a start, before anything is published. A start with no
+    /// override writes nothing.
+    ///
+    /// # Errors
+    ///
+    /// The proof that failed. What the store shows can then go with a power cut, so the start must
+    /// publish nothing.
+    pub(super) fn prove_overrides(&self, now: UnixSeconds) -> Result<(), CommandError> {
+        let mut apexes: BTreeSet<Vec<u8>> = BTreeSet::new();
+        let received = self.received_overrides();
+        apexes.extend(received.into_iter().map(|row| row.apex));
+        for command in self.ended_receipts() {
+            let receipt = self.decision_of(&command)?;
+            let targets = receipt.into_iter().flat_map(|receipt| receipt.targets);
+            apexes.extend(targets.map(|stored| stored.target.apex));
+        }
+        if apexes.is_empty() {
+            return Ok(());
+        }
+        let apexes: Vec<Vec<u8>> = apexes.into_iter().collect();
+        let active = self.generations.current().map_err(CommandError::Invalid)?;
+        self.on_store(active, |store, basis| store.prove_rows(&apexes, basis, now))
+            .map_err(|error| {
+                let zones: Vec<String> = apexes.iter().map(|apex| apex_shown(apex)).collect();
+                CommandError::Storage(StoreError::Failed {
+                    operation: "proving the end of an override of a signed zone at the start",
+                    problem: format!(
+                        "{error}. Nothing says yet whether the hold of {} ended, so no zone is \
+                         served. Make sure that the disk is healthy and has room, then start the \
+                         server again",
+                        zones.join(", ")
+                    ),
+                })
+            })?;
+        Ok(())
+    }
+
+    /// Give each override that a cut left its end, after the start published. One that does not get
+    /// it stays with the owner, and a later pass of the watcher tries it again.
+    pub(in crate::command) fn settle_overrides(&self, now: UnixSeconds) {
+        if self.protected_names().is_none() {
+            return;
+        }
+        self.forget_voided();
+        let mut commands: BTreeSet<String> = BTreeSet::new();
+        let received = self.received_overrides().into_iter();
+        let commands = received
+            .map(|row| row.command)
+            .chain(self.ended_receipts())
+            .filter(|command| commands.insert(command.to_string()));
+        for command in commands {
+            self.end_by_receipt(&command, now);
+        }
+    }
+
+    /// Let each receipt go that a restore made void, where the ledger that stands has no row that waits
+    /// for it. The restore put another ledger in place, and each such receipt would keep its place in
+    /// the store for ever. A failure leaves them to the next start.
+    fn forget_voided(&self) {
+        let is_void = |head: &DecisionHead| {
+            let end = head.end.as_ref();
+            is_receipt(head.kind) && end.is_some_and(|end| end.result == DecisionResult::Void)
+        };
+        let names = self.protected_names();
+        if !names.is_some_and(|names| names.decisions().iter().any(is_void)) {
+            return;
+        }
+        let active = self.generations.current().map_err(Waits::from);
+        let gone = active.and_then(|active| {
+            let call = |store: &SerialWitness, basis: &SigningBasis| {
+                store.forget_voided(&self.control, basis)
+            };
+            Ok(self.on_store(active, call)?)
+        });
+        match gone {
+            Ok(0) => {}
+            Ok(gone) => tracing::info!(
+                gone,
+                "the receipts of overrides from before the last restore went, because no row of the \
+                 ledger waits for them"
+            ),
+            Err(Waits(problem)) => tracing::warn!(
+                problem,
+                "the receipts of overrides from before the last restore stay until the next start"
+            ),
+        }
+    }
+
+    /// [`Self::settle_override`], where one that fails stays with the owner.
+    pub(super) fn end_by_receipt(&self, command: &CommandId, now: UnixSeconds) {
+        if let Err(Waits(problem)) = self.settle_override(command, now) {
+            self.owes_an_end(command, &problem);
+        }
+    }
+
+    /// The audit row of `command` did not get its end, for `problem`.
+    pub(super) fn owes_an_end(&self, command: &CommandId, problem: &str) {
+        self.owner().put(command, Some(State::Result));
+        tracing::error!(
+            %command,
+            problem,
+            "an override of a signed zone waits for its end in the ledger, and the server tries it \
+             again"
+        );
+    }
+
+    /// Give the override `command` its end by its receipt, and then let the receipt go. It can run
+    /// twice. The rows of its apex are proven before it runs. `false` where neither store has an
+    /// override of that name.
+    pub(super) fn settle_override(
+        &self,
+        command: &CommandId,
+        now: UnixSeconds,
+    ) -> Result<bool, Waits> {
+        if self.protected_names().is_none() {
+            // With no receipt to read, each override looks as if nothing was carried out.
+            return Err(Waits(String::from("the serial witness is not open")));
+        }
+        let row = self.control.signing_override(command)?;
+        let receipt = self.decision_of(command)?;
+        let receipt = receipt.filter(|receipt| is_receipt(receipt.head.kind));
+        let fits = row.as_ref().zip(receipt.as_ref());
+        let fits = fits.is_some_and(|(row, receipt)| carried_out(row, receipt).is_some());
+        if receipt.is_some() && !fits {
+            // No write of this server leaves a receipt without its audit row.
+            tracing::error!(
+                %command,
+                "the witness has the receipt of an override of a signed zone, and the ledger has \
+                 no row that fits it, so the receipt stays"
+            );
+        }
+        let Some(row) = row else {
+            return Ok(receipt.is_some());
+        };
+        if !matches!(row.asked, OverrideWay::Serve | OverrideWay::Leave) {
+            tracing::error!(
+                %command,
+                asked = row.asked.word(),
+                "this build does not end an override of this kind"
+            );
+            return Ok(true);
+        }
+        let end = match judge(&row, receipt.as_ref()) {
+            Verdict::Open => return Ok(true),
+            Verdict::Applied(answer) => (true, answer),
+            Verdict::Failed(problem) => (false, problem),
+        };
+        let end = match &end {
+            (true, answer) => OverrideEnd::Applied(answer),
+            (false, problem) => OverrideEnd::Failed(problem),
+        };
+        // It writes the row also where the row has its end, so that end is durable before the receipt
+        // goes.
+        let ended = self.control.end_override(&row.recorded(), end, now)?;
+        tracing::info!(
+            %command,
+            zone = apex_shown(&ended.apex),
+            asked = ended.asked.word(),
+            state = ?ended.state,
+            "the ledger has the end of an override of a signed zone"
+        );
+        if fits {
+            let active = self.generations.current()?;
+            self.on_store(active, |store, basis| store.forget_decision(command, basis))?;
+        }
+        Ok(true)
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests;

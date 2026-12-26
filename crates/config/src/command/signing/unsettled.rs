@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use super::keys::{KeyWork, Stage};
+use super::release::ReleaseWork;
 use crate::command::journal::updates::{Frame, JournalEnd, OpenJournal, Replayed};
 use crate::command::seams::DoubtShare;
 use crate::command::zone_files::room::Carried;
@@ -35,6 +36,8 @@ pub(super) enum Open {
     /// An update of the zone wrote its frame or can have written it, and its version is not served.
     /// The frame decides, so the row says nothing before the frame is on the disk.
     Journal(Arc<JournalWork>),
+    /// A person ended its hold, and the clients do not have its version yet.
+    Release(Arc<ReleaseWork>),
 }
 
 /// The version of an update that is not at its end.
@@ -153,6 +156,15 @@ impl Unsettled {
         }
     }
 
+    /// The command of the change that a person asked for and that `id` still waits for.
+    pub(super) fn command_of(&self, id: &ZoneId) -> Option<CommandId> {
+        match self.held().get(id)? {
+            Open::Keys(work) => Some(work.command.clone()),
+            Open::Release(work) => Some(work.command.clone()),
+            Open::Row(_) | Open::Rename(_) | Open::Journal(_) => None,
+        }
+    }
+
     /// Whether the change `command` of keys is open here.
     pub(super) fn has_keys(&self, command: &CommandId) -> bool {
         let held = self.held();
@@ -205,6 +217,7 @@ impl Unsettled {
                 Open::Journal(work) => adds(&work.version, &work.source),
                 Open::Rename(_) => 0,
                 Open::Keys(work) => work.adds(),
+                Open::Release(work) => work.adds(),
             })
             .fold(0, usize::saturating_add)
     }
@@ -289,6 +302,7 @@ impl Unsettled {
         let waits = |open: &&Open| match open {
             Open::Row(_) | Open::Journal(_) => true,
             Open::Rename(_) => false,
+            Open::Release(_) => true,
             Open::Keys(work) => work.has_a_version(),
         };
         self.held().values().filter(waits).count() < MOST_ROWS

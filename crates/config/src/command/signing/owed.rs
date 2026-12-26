@@ -76,7 +76,7 @@ impl Locked<'_> {
                 continue;
             }
             if !matches!(head.kind, DecisionKind::Generation { .. }) && head.end.is_some() {
-                // The result of a change with no generation is in no row that this build writes.
+                // The receipt of an override. Its audit row gets its end after the publication.
                 continue;
             }
             let command = &head.command;
@@ -116,6 +116,7 @@ impl Locked<'_> {
                  at, and the next start looks again"
             );
         }
+        self.prove_overrides(now)?;
         self.reads_what_it_wrote()?;
         if let (Some(facts), Some(open)) = (self.protected_names(), &self.key_files) {
             // First, because a key file that has its place again lets a prepared one go.
@@ -516,7 +517,7 @@ impl Locked<'_> {
         failed.map_or(Ok(()), |problem| Err(Waits(problem)))
     }
 
-    fn protected_names(&self) -> Option<Arc<Protected>> {
+    pub(super) fn protected_names(&self) -> Option<Arc<Protected>> {
         self.witness_lock().as_ref().map(|held| held.protected())
     }
 
@@ -669,6 +670,9 @@ impl Locked<'_> {
     }
 
     fn finish_ended(&self, command: &CommandId, now: UnixSeconds) -> Result<(), Waits> {
+        if self.settle_override(command, now)? {
+            return Ok(());
+        }
         let current = self.generations.current()?;
         let Some(decision) = self.decision_of(command)? else {
             // An earlier try forgot it, as its last step.

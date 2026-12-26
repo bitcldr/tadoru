@@ -2,6 +2,7 @@
 
 mod admission;
 pub(in crate::command) mod ask;
+mod audit;
 mod below;
 mod decided;
 mod end;
@@ -22,6 +23,7 @@ mod owed;
 mod pairs;
 pub(super) mod preview;
 pub(super) mod published;
+pub(in crate::command) mod release;
 pub(super) mod renew;
 pub(super) mod renewals;
 mod retired_keys;

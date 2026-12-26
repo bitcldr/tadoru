@@ -1,0 +1,798 @@
+//! The end of the hold of a signed zone, by a person who saw what stands and what the risk is.
+//!
+//! The zone then serves the version that its row names, where that one is whole and in its time, or a
+//! new one of the key file in place. Each turn judges all from its start and compares it with what the
+//! person saw. The turn that has the version writes the audit row first. Then one write of the serial
+//! witness ends the hold and moves the row, and it leaves a receipt. After that the clients get the
+//! version, and the audit row gets its end by the receipt.
+//!
+//! So a cut or an error can only fall between two of these steps, and the receipt says which. While a
+//! step has no known end, the zone waits with [`Open::Release`], and no other change of it starts.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use dns_proto::Name;
+use settings::live::{Live, Snapshot};
+use signer::KeyFile;
+use state::{
+    AuditState, MAX_TEXT, NewOverride, OverrideEnd, OverrideWay, ServedKey, SigningRelease,
+    StoreError,
+};
+use tadoru_core::{CommandId, Revision, UnixSeconds};
+use zone::sign::SignatureTimes;
+use zone::signed_file::Change;
+use zone::{Compared, SigningPolicy, Zone, ZoneId};
+use zone_store::zone_clock::{SharedClock, SigningTime};
+
+use super::admission::Room;
+use super::ask::{Ask, AskId};
+use super::preview::{OverrideError, Stands, other_stop};
+use super::renew::{
+    End, Filed, NotRenewed, Read, not_made, refused, same_row, shared, waits, wrote_nothing,
+};
+use super::run::{RunInput, SizeKey, Sizes, SourceKey};
+use super::source::Again;
+use super::source_at::{Found, Records};
+use super::start::{names, serve_of};
+use super::turn::{Turn, hooks};
+use super::unsettled::Open;
+use super::version::{NamedFile, NewVersion, NotMade, Reusable, Sources, reusable};
+use crate::command::applying::Purpose;
+use crate::command::handles::SigningHandle;
+use crate::command::journal::updates::Head;
+use crate::command::witness::apex_key;
+use crate::command::witness::lists::PublishedAs;
+use crate::command::{CommandError, ConfigManager, Locked};
+
+/// What a person asks for, with the answer to the preview that they saw.
+#[derive(Debug, Clone, Copy)]
+pub(in crate::command) struct NewRelease<'a> {
+    pub(in crate::command) command: &'a CommandId,
+    pub(in crate::command) actor: &'a str,
+    pub(in crate::command) apex: &'a Name<'a>,
+    pub(in crate::command) ask: &'a AskId,
+}
+
+/// The end of a hold whose version the clients do not have yet.
+#[derive(Debug)]
+pub(super) struct ReleaseWork {
+    pub(super) command: CommandId,
+    /// Whether the write of the witness is proven. Without it the hold can stand.
+    has_ended: bool,
+    version: Arc<Zone>,
+    file: Arc<NamedFile>,
+    /// Whether this change made the file, so that it goes where the hold stands.
+    is_new: bool,
+    /// The zone in the set of the clients.
+    source: Arc<Zone>,
+    /// The share of the version in the memory, which goes back with this work.
+    room: Option<Arc<Room>>,
+}
+
+impl ReleaseWork {
+    /// How many records more than the zone that serves the version has.
+    pub(super) fn adds(&self) -> usize {
+        let served = self.source.served_count();
+        self.version.served_count().saturating_sub(served)
+    }
+
+    /// The same work after the proof that the hold ended.
+    fn ended(&self) -> Arc<Self> {
+        Arc::new(Self {
+            command: self.command.clone(),
+            has_ended: true,
+            version: Arc::clone(&self.version),
+            file: Arc::clone(&self.file),
+            is_new: self.is_new,
+            source: Arc::clone(&self.source),
+            room: self.room.clone(),
+        })
+    }
+}
+
+/// What one release keeps from its first turn to its last.
+struct Kept {
+    taken: Ask,
+    /// Whether an earlier turn found that no version of the row can serve. The time only goes on, so
+    /// no later turn asks again.
+    needs_new: bool,
+    /// The id of the audit row, which the header of a new version names too.
+    audit: [u8; 16],
+}
+
+/// What a turn found, where all that the person saw stands.
+struct Judged {
+    id: ZoneId,
+    published: Arc<Snapshot>,
+    source: Arc<Zone>,
+    key: SourceKey,
+    head: Option<Head>,
+    sizes: Sizes,
+    keys: Arc<KeyFile>,
+    policy: SigningPolicy,
+    stands: Stands,
+}
+
+/// What the turn that ends a hold has for its publication, so that it reads nothing again.
+struct Fresh {
+    again: Again,
+    /// The difference that the run made.
+    compared: Option<Compared>,
+}
+
+/// The version that the zone serves after its hold.
+enum Version {
+    /// The one that the row names.
+    Row(Box<Reusable>),
+    New(Box<NewVersion>),
+}
+
+impl Version {
+    fn zone(&self) -> &Arc<Zone> {
+        match self {
+            Self::Row(row) => &row.zone,
+            Self::New(new) => &new.zone,
+        }
+    }
+
+    fn times(&self) -> &SignatureTimes {
+        match self {
+            Self::Row(row) => &row.times,
+            Self::New(new) => &new.times,
+        }
+    }
+
+    /// The times of the clock that the version was made after.
+    fn since(&self) -> Vec<SigningTime> {
+        match self {
+            Self::Row(..) => Vec::new(),
+            Self::New(new) => vec![new.at],
+        }
+    }
+}
+
+/// `text` as the ledger takes it.
+fn bounded(text: &str) -> String {
+    const MORE: &str = " [cut]";
+    if text.len() <= MAX_TEXT {
+        return text.to_owned();
+    }
+    let end = text.floor_char_boundary(MAX_TEXT - MORE.len());
+    format!("{}{MORE}", &text[..end])
+}
+
+fn not_done(end: End) -> OverrideError {
+    OverrideError::Refused(words(end))
+}
+
+fn words(end: End) -> String {
+    match end {
+        End::Refused(why) => why.to_string(),
+        End::Waits(why) => why,
+    }
+}
+
+impl SigningHandle<'_> {
+    /// End the hold of the zone at `apex` and serve it signed, as command `command` of `actor`, who saw
+    /// the way `ask` of a preview. It gives the answer that the audit keeps, and a repeat of the
+    /// command gets the same one.
+    ///
+    /// # Errors
+    ///
+    /// [`OverrideError`]. A failure before the first write leaves no row in the audit, and the log
+    /// says it.
+    pub fn release_hold(
+        &self,
+        command: &CommandId,
+        actor: &str,
+        apex: &Name<'_>,
+        ask: &AskId,
+    ) -> Result<String, OverrideError> {
+        self.manager.release_hold(&NewRelease {
+            command,
+            actor,
+            apex,
+            ask,
+        })
+    }
+}
+
+impl ConfigManager {
+    /// End the hold of the zone of `ask` and serve it signed, or go on with its key file where it
+    /// waits for another one. It gives the answer that the audit row keeps, and a repeat of the
+    /// command gets the same one. A zone that is too large for one turn is signed with no lock.
+    ///
+    /// # Errors
+    ///
+    /// [`OverrideError`]. One before the first write leaves no row, and the log says it.
+    pub(in crate::command) fn release_hold(
+        &self,
+        ask: &NewRelease<'_>,
+    ) -> Result<String, OverrideError> {
+        let mut kept = None;
+        let done = self.in_turns(|guard, turn| {
+            let applying = self.hold_by(guard, Purpose::Command)?;
+            match applying.locked().release(ask, &mut kept, turn) {
+                Ok(None) => Err(CommandError::Busy),
+                Ok(Some(answer)) => Ok(Ok(answer)),
+                Err(error) => Ok(Err(error)),
+            }
+        });
+        let done = done.unwrap_or_else(|error| match error {
+            CommandError::Stopping => Err(OverrideError::Stopping),
+            error => Err(OverrideError::Refused(error.logged().to_string())),
+        });
+        if let Err(error) = &done {
+            tracing::warn!(
+                command = %ask.command,
+                zone = %ask.apex,
+                reason = %error,
+                "the hold of a signed zone was not ended"
+            );
+        }
+        done
+    }
+}
+
+impl Locked<'_> {
+    /// One turn of [`ConfigManager::release_hold`]. `None` where it asks for work with no lock.
+    fn release(
+        &self,
+        ask: &NewRelease<'_>,
+        kept: &mut Option<Kept>,
+        turn: &Turn<'_>,
+    ) -> Result<Option<String>, OverrideError> {
+        let kept = match kept {
+            Some(kept) => kept,
+            None => {
+                if let Some(answer) = self.answer_to(ask)? {
+                    return Ok(Some(answer));
+                }
+                kept.insert(Kept {
+                    taken: self.take_kept(ask.actor, ask.apex, OverrideWay::Serve, ask.ask)?,
+                    needs_new: false,
+                    audit: rand::random(),
+                })
+            }
+        };
+        let Some(judged) = self.judge_release(ask.apex, &kept.taken, turn)? else {
+            return Ok(None);
+        };
+        let Some(clock) = self.signing_clock.get() else {
+            return Err(not_done(End::Refused(NotRenewed::ClockStopped)));
+        };
+        let Some(version) = self.version_to_serve(&judged, kept, clock, turn)? else {
+            return Ok(None);
+        };
+        // Judged before the first write, so no hold ends for a version that cannot serve.
+        let set = self.set_of(&judged.published, version.zone());
+        set.map_err(|error| not_done(End::Refused(NotRenewed::NotTaken(error))))?;
+        self.carry_out(ask, kept, judged, version, clock).map(Some)
+    }
+
+    /// The answer to the command of `ask` where the ledger knows it, or `None` for a new one.
+    fn answer_to(&self, ask: &NewRelease<'_>) -> Result<Option<String>, OverrideError> {
+        let unknown = |error: StoreError| OverrideError::Unknown(error.to_string());
+        let command = ask.command;
+        let Some(row) = self.control.signing_override(command).map_err(unknown)? else {
+            return match self.control.get(command).map_err(unknown)? {
+                Some(_) => Err(OverrideError::OtherCommand(command.clone())),
+                None => Ok(None),
+            };
+        };
+        if (row.asked, &row.apex, &*row.actor)
+            != (OverrideWay::Serve, &apex_key(ask.apex), ask.actor)
+        {
+            return Err(OverrideError::OtherCommand(command.clone()));
+        }
+        let result = row.result.unwrap_or_default();
+        match row.state {
+            AuditState::Applied => Ok(Some(result)),
+            AuditState::Failed => Err(OverrideError::Failed {
+                command: command.clone(),
+                problem: result,
+            }),
+            AuditState::Received | AuditState::Unknown => {
+                Err(OverrideError::NotSettled(format!("the override {command}")))
+            }
+        }
+    }
+
+    /// Judge all that the person of `taken` saw again, with the records. The records are read here
+    /// and not taken from the preview, and what names their files is compared after that read too.
+    ///
+    /// Each turn reads the files and the journal under the lock, because only that proves what stands.
+    /// That takes about 0.3 seconds for the 100,000 records that the files of a zone hold at most, and
+    /// 0.4 to 0.6 seconds for as many in a journal.
+    /// The digest of the records costs more for a large zone, so the turn asks for it, and `None` says
+    /// that. The answer holds for a later turn that reads the same octets.
+    fn judge_release(
+        &self,
+        apex: &Name<'_>,
+        taken: &Ask,
+        turn: &Turn<'_>,
+    ) -> Result<Option<Judged>, OverrideError> {
+        let apex = apex.clone().into_owned();
+        let Some(live) = &self.live else {
+            return Err(OverrideError::Refused(String::from("no server runs")));
+        };
+        let mut stands = self.stands_again(&apex, taken)?;
+        let revision = stands.noted.revision;
+        let named = self.named_at(&apex, revision);
+        let Some(named) = named.map_err(OverrideError::Unknown)? else {
+            return Err(OverrideError::Changed);
+        };
+        let id = named.0.clone();
+        let records = self.records_of(&named, revision);
+        super::preview::hooks::records_read();
+        if let Records::NotRead(reason) = records {
+            return Err(OverrideError::Unknown(reason));
+        }
+        if stands.noted.files != Some(self.marks_of(&id)) {
+            return Err(OverrideError::Changed);
+        }
+        let Records::Read {
+            zone: source,
+            key,
+            head,
+            ..
+        } = &records
+        else {
+            return Err(OverrideError::Changed);
+        };
+        let (source, key, head) = (Arc::clone(source), key.clone(), *head);
+        stands.records = records;
+        stands.named = Some(named);
+        stands
+            .judge(OverrideWay::Serve)
+            .map_err(OverrideError::Refused)?;
+        let (Some(keys), Some(policy)) = (stands.key.take(), source.overrides().signing()) else {
+            return Err(OverrideError::Changed);
+        };
+        let policy = policy.clone();
+        let size = SizeKey {
+            source: key.clone(),
+            shape: keys.shape(),
+            denial: policy.denial(),
+        };
+        let Some(sizes) = turn.sizes(size, &source) else {
+            return Ok(None);
+        };
+        if taken.found != Found::Read(sizes.digest.octets()) {
+            return Err(OverrideError::Changed);
+        }
+        Ok(Some(Judged {
+            id,
+            published: live.snapshot(),
+            source,
+            key,
+            head,
+            sizes,
+            keys: Arc::new(keys),
+            policy,
+            stands,
+        }))
+    }
+
+    /// The version that the zone of `judged` serves after its hold: the one of its row, where it is
+    /// whole and in its time, or a new one. Each refusal that costs no signature comes first. `None`
+    /// where the turn asks for work with no lock.
+    fn version_to_serve(
+        &self,
+        judged: &Judged,
+        kept: &mut Kept,
+        clock: &SharedClock,
+        turn: &Turn<'_>,
+    ) -> Result<Option<Version>, OverrideError> {
+        let Judged {
+            id,
+            source,
+            sizes,
+            keys,
+            policy,
+            ..
+        } = judged;
+        let row = judged.stands.noted.row.as_ref();
+        if !self.unsettled().takes_a_row() {
+            return Err(OverrideError::NotSettled(String::from(
+                "too many signed zones wait for the write of their row",
+            )));
+        }
+        let at = self.signing_time(clock, None, &[], Ok).map_err(not_done)?;
+        let root = &self.roots.state.path;
+        if !kept.needs_new {
+            // The proof of a file against its records reads both whole. Only the file that the row, the
+            // keys and the policy name gets one, and only in one turn.
+            let found = reusable(root, source, row, (keys, policy), at.wall());
+            match found.map_err(|error| OverrideError::Unknown(error.to_string()))? {
+                Some(found) => return Ok(Some(Version::Row(Box::new(found)))),
+                None => kept.needs_new = true,
+            }
+        }
+
+        let read = Read {
+            published: Arc::clone(&judged.published),
+            zone: Arc::clone(source),
+            policy: policy.clone(),
+            row: row.cloned(),
+            active: Some(judged.stands.noted.revision),
+        };
+        // The proof of the row reads the facts of the signing again.
+        let hold = &judged.stands.noted.hold;
+        let may = |_: &ZoneId| Ok(self.protected().hold(source.apex()) == *hold);
+        self.settle_next_where(&read, may).map_err(not_done)?;
+        self.adopt_settled(id, source.apex(), &mut kept.taken)?;
+        // The run is made on the row as the next turn reads it, so that turn finds the run.
+        let row = kept.taken.noted.row.as_ref();
+
+        let size = sizes.size;
+        // The zone served before its hold, so no count of records refuses its signatures.
+        let takes = Sources::takes(keys, policy, &size, usize::MAX);
+        takes.map_err(|error| not_done(not_made(error)))?;
+        let takes = sizes.takes.clone().map_err(|error| not_made(error.into()));
+        takes.map_err(not_done)?;
+        let room = judged.published.zones.room_for_version(id, size.records);
+        room.map_err(|error| not_done(End::Refused(NotRenewed::NoRoom(error.to_string()))))?;
+
+        let input = RunInput {
+            key: judged.key.clone(),
+            source: Arc::clone(source),
+            served: None,
+            before: shared(&judged.published, id).cloned(),
+            old: None,
+            row: row.cloned(),
+            keys: Arc::clone(keys),
+            policy: policy.clone(),
+            scheme: source
+                .overrides()
+                .serial()
+                .unwrap_or_else(|| judged.published.server.zone_defaults().serial()),
+            is_filed: false,
+            change: Change::Release { audit: kept.audit },
+            size,
+        };
+        let header = input.header();
+        let stops = || self.closing.load(Ordering::SeqCst) || self.admission.is_stopping();
+        let run = match turn.version(input, &at, &stops) {
+            Ok(Some(run)) => run,
+            Ok(None) => return Ok(None),
+            Err(_) => return Err(OverrideError::Stopping),
+        };
+        let (outcome, signed_at, room) = run.into_parts();
+        let new = NewVersion::of(outcome, signed_at, header, room);
+        Ok(Some(Version::New(new.map_err(not_done)?)))
+    }
+
+    /// Take what the end of a prepared file of the zone `id` changed into `taken`, so that the next turn
+    /// does not see it as a change of another one: the two files of its versions, and the time of the
+    /// last write of its row. This turn compared all of them before.
+    fn adopt_settled(
+        &self,
+        id: &ZoneId,
+        apex: &Name<'_>,
+        taken: &mut Ask,
+    ) -> Result<(), OverrideError> {
+        let [.., committed, next] = self.marks_of(id);
+        if let Some([.., own_committed, own_next]) = &mut taken.noted.files {
+            (*own_committed, *own_next) = (committed, next);
+        }
+        let row = self
+            .witness_at(&apex.clone().into_owned(), None)
+            .map_err(OverrideError::Unknown)?
+            .row;
+        if !same_row(row.as_ref(), taken.noted.row.as_ref()) {
+            return Err(OverrideError::Changed);
+        }
+        taken.noted.row = row;
+        Ok(())
+    }
+
+    /// Write the override: its row, the file of a new version, and the end of the hold. Then give the
+    /// clients the version, and the row its end.
+    fn carry_out(
+        &self,
+        ask: &NewRelease<'_>,
+        kept: &Kept,
+        judged: Judged,
+        mut version: Version,
+        clock: &SharedClock,
+    ) -> Result<String, OverrideError> {
+        let Judged {
+            id,
+            published,
+            source,
+            head,
+            sizes,
+            stands,
+            ..
+        } = judged;
+        let noted = stands.noted;
+        let now = UnixSeconds::new(self.wall_now());
+        let key = apex_key(source.apex());
+        let (shown, said) = (bounded(&kept.taken.shown), bounded(&kept.taken.said));
+        let row = NewOverride {
+            audit: kept.audit,
+            command: ask.command,
+            apex: &key,
+            asked: OverrideWay::Serve,
+            actor: ask.actor,
+            shown: &shown,
+            said: &said,
+        };
+        self.record_release(&row, now)?;
+
+        let active = noted.revision;
+        let (file, serve) = match &mut version {
+            Version::Row(own) => {
+                let row = noted.row.as_ref();
+                let serve = serve_of((&id, &key), row, &own.zone, &own.header, active.value());
+                let file = NamedFile {
+                    header: own.header.clone(),
+                    placed: None,
+                };
+                (file, serve)
+            }
+            Version::New(new) => match self.write_next(new) {
+                Ok(file) => (file, new.serve(noted.row.as_ref(), Some(active.value()))),
+                Err(end) => return Err(self.fails(&row, words(end), now)),
+            },
+        };
+        let work = Arc::new(ReleaseWork {
+            command: ask.command.clone(),
+            has_ended: false,
+            version: Arc::clone(version.zone()),
+            file: Arc::new(file),
+            is_new: matches!(version, Version::New(_)),
+            source: shared(&published, &id).map_or_else(|| Arc::clone(&source), Arc::clone),
+            room: match &mut version {
+                Version::Row(..) => None,
+                Version::New(new) => new.room.take().map(Arc::new),
+            },
+        });
+        let release = SigningRelease {
+            source: sizes.digest.octets(),
+            serve,
+            hold: noted.hold,
+            served_key: noted.served.unwrap_or(ServedKey::NotServed),
+            command: ask.command,
+            audit: kept.audit,
+        };
+        // It stands before the write, so no way out of the write loses it.
+        self.owe(&id, Some(Open::Release(Arc::clone(&work))));
+        match self.end_hold(&release, &version, clock, now) {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::error!(
+                    command = %ask.command,
+                    zone = id.as_str(),
+                    %error,
+                    "it is not known whether the hold of a signed zone ended, so the server asks the \
+                     serial witness again"
+                );
+                return Err(OverrideError::NotSettled(format!(
+                    "the override {}",
+                    ask.command
+                )));
+            }
+            Err(end) => {
+                self.owe(&id, None);
+                self.drop_file_of(&id, &work);
+                return Err(self.fails(&row, words(end), now));
+            }
+        }
+        hooks::hold_ended();
+        let work = work.ended();
+        self.owe(&id, Some(Open::Release(Arc::clone(&work))));
+        let fresh = Fresh {
+            again: Again { zone: source, head },
+            compared: match &mut version {
+                Version::Row(..) => None,
+                Version::New(new) => new.compared.take(),
+            },
+        };
+        let published = match &self.live {
+            Some(live) => self.publish_release(live, &id, &work, Some(fresh)),
+            None => Ok(()),
+        };
+        if let Err(end) = published {
+            tracing::error!(
+                command = %ask.command,
+                zone = id.as_str(),
+                why = words(end),
+                "the hold of a signed zone ended, and the clients do not have its version yet"
+            );
+        } else {
+            self.end_by_receipt(ask.command, now);
+        }
+        self.answer_to(ask)?
+            .ok_or_else(|| OverrideError::NotSettled(format!("the override {}", ask.command)))
+    }
+
+    /// Write the audit row. Where the write failed, the row can be there all the same, and it then
+    /// gets its end at once.
+    fn record_release(&self, row: &NewOverride<'_>, now: UnixSeconds) -> Result<(), OverrideError> {
+        let error = match self.control.record_override(row, now) {
+            Ok(()) => return Ok(()),
+            Err(StoreError::OverrideOpen { apex }) => {
+                return Err(OverrideError::NotSettled(format!(
+                    "another override of {apex}"
+                )));
+            }
+            Err(error) => error.to_string(),
+        };
+        match self.control.signing_override(row.command) {
+            Ok(None) => Err(OverrideError::Refused(error)),
+            Ok(Some(_)) | Err(_) => Err(self.fails(row, error, now)),
+        }
+    }
+
+    /// End the audit row of an override that changed nothing, for `problem`. Where the ledger does not
+    /// take that, the command stays with the owner, and a later pass of the watcher tries it.
+    fn fails(&self, row: &NewOverride<'_>, problem: String, now: UnixSeconds) -> OverrideError {
+        let command = row.command.clone();
+        let end = OverrideEnd::Failed(&problem);
+        if let Err(error) = self.control.end_override(row, end, now) {
+            self.owes_an_end(&command, &error.to_string());
+        }
+        OverrideError::Failed { command, problem }
+    }
+
+    /// End the hold and move the row to `version`, inside one more look at the clock. The outer error
+    /// says that nothing was written. The inner one says that this is not known.
+    fn end_hold(
+        &self,
+        release: &SigningRelease<'_>,
+        version: &Version,
+        clock: &SharedClock,
+        now: UnixSeconds,
+    ) -> Result<Result<(), StoreError>, End> {
+        let active = release.serve.judged_in.map(Revision::new);
+        self.signing_time(clock, None, &version.since(), |last| {
+            if !version.times().hold_at(last.wall()) {
+                return refused(NotRenewed::NotMade(NotMade::Times));
+            }
+            match self.on_store(active, |store, basis| store.release(release, basis, now)) {
+                Ok(_) => Ok(Ok(())),
+                Err(error) if wrote_nothing(&error) => refused(NotRenewed::Store(error)),
+                Err(error) => Ok(Err(error)),
+            }
+        })
+    }
+
+    /// Delete the prepared file of `work`, whose hold stands. The one of the row stays.
+    fn drop_file_of(&self, id: &ZoneId, work: &ReleaseWork) {
+        if work.is_new {
+            let header = &work.file.header;
+            self.discard_prepared(id, (header.version(), header.made()));
+        }
+    }
+
+    /// Go on with the end of the hold of the zone `id`. The receipt says whether the hold ended, after
+    /// a proof of the row. The write itself is never done again: the person asked for it once.
+    pub(super) fn settle_release(
+        &self,
+        live: &Live,
+        id: &ZoneId,
+        work: &Arc<ReleaseWork>,
+    ) -> Result<(), End> {
+        let mut work = Arc::clone(work);
+        if !work.has_ended {
+            let active = self.generations.current()?;
+            self.proven_row(work.version.apex(), active)?;
+            if self.decision_of(&work.command)?.is_none() {
+                self.owe(id, None);
+                self.drop_file_of(id, &work);
+                self.end_by_receipt(&work.command, UnixSeconds::new(self.wall_now()));
+                return Ok(());
+            }
+            work = work.ended();
+            self.owe(id, Some(Open::Release(Arc::clone(&work))));
+        }
+        self.publish_release(live, id, &work, None)?;
+        self.end_by_receipt(&work.command, UnixSeconds::new(self.wall_now()));
+        Ok(())
+    }
+
+    /// Give the clients the version of the row of the zone `id`, whose hold ended. Where its file is
+    /// lost, the zone waits for its signature, and a renewal goes on from the row.
+    ///
+    /// The turn that ended the hold has `fresh`, so it publishes the very version of the run with the
+    /// difference that the run made. A later try reads the records again and puts the version on them.
+    fn publish_release(
+        &self,
+        live: &Live,
+        id: &ZoneId,
+        work: &ReleaseWork,
+        fresh: Option<Fresh>,
+    ) -> Result<(), End> {
+        let published = live.snapshot();
+        let Some(zone) = shared(&published, id) else {
+            return self.leaves_it(id, "the zone is gone");
+        };
+        let withheld = {
+            let held = self.witness_lock();
+            let Some(held) = held.as_ref().filter(|held| !held.is_behind()) else {
+                return waits("the facts of the signing were not read after their last write");
+            };
+            let facts = held.protected();
+            if !facts.knows_each_name() || !facts.is_settled(zone.apex()) {
+                return self.leaves_it(id, "the zone is held again");
+            }
+            facts.withheld()
+        };
+        if let Some(stop) = zone.explicit_stop().and_then(other_stop) {
+            return self.leaves_it(id, stop);
+        }
+        let active = self.generations.current()?;
+        let row = self.proven_row(zone.apex(), active)?;
+        let (again, version, compared) = match fresh {
+            Some(Fresh { again, compared }) => (again, Arc::clone(&work.version), compared),
+            None => {
+                let again = self.source_again(id)?;
+                hooks::digested();
+                let version = Zone::clone(&again.zone).with_form_of(&work.version);
+                (again, Arc::new(version), None)
+            }
+        };
+        let is_it = names(row.as_ref(), &work.file.header)
+            && version.served_soa().serial == work.version.served_soa().serial;
+        let filed = match is_it {
+            true => self.rename_next(&version, &work.file)?,
+            false => {
+                self.lose(id, zone.apex())?;
+                Filed::Lost
+            }
+        };
+        let next = match filed {
+            Filed::Lost => Arc::clone(&again.zone),
+            Filed::Named | Filed::Waits => version,
+        };
+        // Its own room is the one that it takes now.
+        self.leave_room_but(Some(id));
+        let set = self.set_of(&published, &next);
+        self.leave_room_but(None);
+        let set = set.map_err(End::Waits)?.with_withheld(&withheld);
+        let own = compared.map(|compared| [(id.clone(), compared)]);
+        let (zones, emptied) = match &own {
+            Some(own) if filed != Filed::Lost => self.listed(set, PublishedAs::Versions(own)),
+            _ => {
+                hooks::digested();
+                self.listed(set, PublishedAs::Generation)
+            }
+        };
+        live.publish_zones(Arc::new(zones), |zones| {
+            if let Some(commit) = &self.zones_commit {
+                commit.commit_zones(zones);
+            }
+        });
+        let open = match filed {
+            Filed::Waits => Some(Open::Rename(Arc::clone(&work.file))),
+            Filed::Named | Filed::Lost => None,
+        };
+        if filed != Filed::Lost {
+            self.renewal_marks.found(id);
+        }
+        self.owe(id, open);
+        self.runs_again(id, &again, self.head(id));
+        emptied.log(*self);
+        self.end_what_serves(live);
+        Ok(())
+    }
+
+    /// The version of the zone `id` cannot go to the clients in this process, for `why`. Its row and its
+    /// file stand, so the next start judges it.
+    fn leaves_it(&self, id: &ZoneId, why: &str) -> Result<(), End> {
+        tracing::warn!(
+            zone = id.as_str(),
+            why,
+            "the hold of a signed zone ended, and its version waits for the next start"
+        );
+        self.owe(id, None);
+        Ok(())
+    }
+}
+
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+mod tests;

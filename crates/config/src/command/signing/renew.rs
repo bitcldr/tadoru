@@ -156,7 +156,7 @@ pub(super) enum Filed {
 
 /// Whether the store refused a serve before it wrote anything. A basis that is stale is found
 /// before the commit, as each refusal is.
-fn wrote_nothing(error: &StoreError) -> bool {
+pub(super) fn wrote_nothing(error: &StoreError) -> bool {
     is_refusal(error) || matches!(error, StoreError::SigningStale { .. })
 }
 
@@ -453,6 +453,16 @@ impl Locked<'_> {
     /// End what stands at `signed.next` before a new version takes the name, and say whether
     /// `signed.zone` is the version of the row.
     pub(super) fn settle_next(&self, read: &Read) -> Result<bool, End> {
+        self.settle_next_where(read, |id| Ok(self.may_act(&read.published, id)?.is_some()))
+    }
+
+    /// [`Self::settle_next`], where `may` says after the proof of the row whether the facts of the
+    /// signing let a file of the zone change.
+    pub(super) fn settle_next_where(
+        &self,
+        read: &Read,
+        may: impl FnOnce(&ZoneId) -> Result<bool, End>,
+    ) -> Result<bool, End> {
         let root = &self.roots.state.path;
         let (id, apex) = (read.zone.id(), read.zone.apex());
         let next = match header_of(root, &read.zone, Which::Next) {
@@ -479,7 +489,7 @@ impl Locked<'_> {
                 return waits("the row of the zone changed while its files were read");
             }
             // The proof read the facts of the signing again.
-            if self.may_act(&read.published, id)?.is_none() {
+            if !may(id)? {
                 return refused(NotRenewed::NotSettled);
             }
             if names(row.as_ref(), &header) {
@@ -492,8 +502,11 @@ impl Locked<'_> {
                     Err(SettleError::NoCandidate) => self.lose(id, apex)?,
                     Err(error) => return waits(error.to_string()),
                 }
-            } else if header.made().change == Change::Renewal {
-                // A renewal commits by its row alone, and nothing waits for this one.
+            } else if matches!(
+                header.made().change,
+                Change::Renewal | Change::Release { .. }
+            ) {
+                // Each of the two commits by its row alone, and nothing waits for this one.
                 discard_next(root, id).map_err(SignedUnread::from)?;
             } else if self.is_covered(id, &header, row.as_ref()) {
                 // The new version has the frame that this one was made for.
@@ -843,7 +856,7 @@ impl Locked<'_> {
             // that no client sees.
             let is_journal = matches!(self.unsettled().of(&id), Some(Open::Journal(_)));
             if is_journal || self.changes_zone(payload, &id) {
-                if let Some(command) = self.unsettled().keys_of(&id) {
+                if let Some(command) = self.unsettled().command_of(&id) {
                     return Err(CommandError::NotSettled { command });
                 }
                 let again = match (is_journal, self.zone_book().is_stopped(&id)) {
@@ -901,6 +914,7 @@ impl Locked<'_> {
             None => return Ok(()),
             Some(Open::Row(work)) => return self.settle_row(live, id, &work),
             Some(Open::Keys(_)) => return self.settle_keys(id),
+            Some(Open::Release(work)) => return self.settle_release(live, id, &work),
             Some(Open::Rename(file)) => file,
             Some(Open::Journal(work)) => return self.settle_journal(live, id, &work),
         };

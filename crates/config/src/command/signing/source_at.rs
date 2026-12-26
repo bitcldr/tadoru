@@ -6,9 +6,12 @@
 //! records.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use dns_proto::Name;
+use settings::file_set::FileSet;
 use settings::zones::{Declared, META};
+use sha2::{Digest as _, Sha256};
 use tadoru_core::Revision;
 use zone::journal::{Damage, End, outline};
 use zone::{Zone, ZoneId};
@@ -19,8 +22,9 @@ use zone_store::signed_zones::Which;
 
 use super::guard::{Kind, metas};
 use super::preview::hooks;
+use super::run::{JournalPlace, SourceKey};
 use crate::command::ConfigManager;
-use crate::command::journal::updates::{AtFilesReason, ReadFor, Stop, ZoneRecord};
+use crate::command::journal::updates::{AtFilesReason, Head, ReadFor, Stop, ZoneRecord};
 use crate::generation::ConfigGeneration;
 
 /// The zone of an apex, by its `zone.toml`.
@@ -37,7 +41,14 @@ pub(super) enum Records {
     /// The zone is no primary, so its records do not come from its files and a journal.
     NotPrimary,
     /// They read, with the journal. `frozen` says whether a freeze stands.
-    Read { zone: Box<Zone>, frozen: bool },
+    Read {
+        zone: Arc<Zone>,
+        frozen: bool,
+        /// What the records were made from. Two reads with an equal one gave the same records.
+        key: SourceKey,
+        /// The place in the journal, where one was replayed.
+        head: Option<Head>,
+    },
     /// They can be whole, but nothing sure says what they are. The text has the step of a person.
     InDoubt(String),
     /// Proven: the journal of this zone is damaged, or it is not in its directory and the ledger knows
@@ -69,6 +80,19 @@ fn mark_of(path: &Path) -> Option<FileMark> {
     Some((at.dev(), at.ino(), at.len(), times))
 }
 
+/// The digest of the files of one zone in `revision`, whose other files never change.
+fn digest_of(revision: Revision, files: &FileSet) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(revision.value().to_be_bytes());
+    for (path, (octets, _)) in files {
+        for part in [path.as_os_str().as_encoded_bytes(), octets] {
+            hasher.update((part.len() as u64).to_be_bytes());
+            hasher.update(part);
+        }
+    }
+    hasher.finalize().into()
+}
+
 impl Records {
     pub(super) fn zone(&self) -> Option<&Zone> {
         match self {
@@ -77,6 +101,7 @@ impl Records {
         }
     }
 
+    /// It reads each record, so a caller under the lock asks its turn for the digest instead.
     pub(super) fn found(&self) -> Found {
         match self {
             Self::Read { zone, .. } => Found::Read(zone.digest().octets()),
@@ -126,19 +151,26 @@ impl ConfigManager {
             return Records::Off;
         }
         match self.zone_at_files(id, revision) {
-            Ok((record, files)) => self.with_journal(&record, files),
+            Ok(read) => self.with_journal(read),
             Err(reason) => Records::NotRead(reason),
         }
     }
 
     /// What stands at each place that a preview of the zone `id` reads: the two directories, the
-    /// journal and the two files of a signed version.
+    /// journal and the two files of a signed version. The directory of the zone counts by its device
+    /// and its inode alone, because this server writes a new version into it while no lock is held. A
+    /// move of it changes the times of the directory above, and each file in it has its own mark.
     pub(super) fn marks_of(&self, id: &ZoneId) -> [Option<FileMark>; 5] {
         let zones = self.roots.state.path.join(crate::ZONES_DIR);
         let zone = zones.join(id.as_str());
         let [committed, next] =
             [Which::Committed, Which::Next].map(|which| zone.join(which.name()));
-        [zones, zone, self.journal_path(id), committed, next].map(|at| mark_of(&at))
+        let mut marks =
+            [zones, zone, self.journal_path(id), committed, next].map(|at| mark_of(&at));
+        if let [_, Some((_, _, length, times)), ..] = &mut marks {
+            (*length, *times) = (0, [0; 4]);
+        }
+        marks
     }
 
     fn record_at(&self, revision: Revision) -> Result<ConfigGeneration, String> {
@@ -147,12 +179,12 @@ impl ConfigManager {
         record.ok_or_else(|| format!("revision {revision} has no record"))
     }
 
-    /// The zone `id` as its files of `revision` give it.
+    /// The zone `id` as its files of `revision` give it, with the digest of those files.
     fn zone_at_files(
         &self,
         id: &ZoneId,
         revision: Revision,
-    ) -> Result<(ConfigGeneration, Zone), String> {
+    ) -> Result<(ConfigGeneration, Zone, [u8; 32]), String> {
         let record = self.record_at(revision)?;
         let files = self.zone_files_in(&record, id);
         let files = files.map_err(|error| error.to_string())?;
@@ -160,11 +192,13 @@ impl ConfigManager {
         let zone = settings::zones::zone_of(&self.generations.directory(revision), &files, id)
             .map_err(|error| error.logged().to_string())?
             .ok_or_else(|| format!("revision {revision} has no file {META} of {id}"))?;
-        Ok((record, zone))
+        Ok((record, zone, digest_of(revision, &files)))
     }
 
-    /// The zone `files` with its journal, as the next start reads it.
-    fn with_journal(&self, record: &ConfigGeneration, files: Zone) -> Records {
+    /// The zone `files` of `record` with its journal, as the next start reads it. `digest` is the one
+    /// of its files.
+    fn with_journal(&self, (record, files, digest): (ConfigGeneration, Zone, [u8; 32])) -> Records {
+        let record = &record;
         let zones = self.roots.state.path.join(crate::ZONES_DIR);
         let id = files.id();
         let recorded = ZoneRecord::in_generation(record, id);
@@ -186,10 +220,39 @@ impl ConfigManager {
         if let Some(doubt) = self.doubt_of_reading(id, gone, journal, ReadFor::Generation) {
             return Records::InDoubt(doubt.reason(id));
         }
-        let frozen = read.frozen().is_some();
+        let frozen = read.frozen();
+        let (zone, head) = match read.into_headed() {
+            Some((zone, head)) => (zone, Some(head)),
+            None => (files, None),
+        };
+        let journal = match head {
+            None => Some(None),
+            Some(Head::At { place, history, .. }) => Some(Some((place, history))),
+            Some(_) => None,
+        };
+        let key = match journal {
+            Some(place) => {
+                let mut hasher = Sha256::new();
+                hasher.update(digest);
+                if let Some((place, _)) = place {
+                    hasher.update(place.journal);
+                }
+                SourceKey::Files {
+                    zone: zone.id().clone(),
+                    files: hasher.finalize().into(),
+                    journal: place.map(|(place, history)| JournalPlace {
+                        sequence: place.sequence,
+                        history,
+                    }),
+                }
+            }
+            None => SourceKey::Content(zone.source_digest().octets()),
+        };
         Records::Read {
-            zone: Box::new(read.into_replayed().unwrap_or(files)),
-            frozen,
+            zone: Arc::new(zone.with_frozen(frozen)),
+            frozen: frozen.is_some(),
+            key,
+            head,
         }
     }
 

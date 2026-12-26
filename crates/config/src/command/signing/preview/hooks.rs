@@ -14,7 +14,7 @@ thread_local! {
 }
 
 /// Run [`RECORDS_READ`].
-pub(super) fn records_read() {
+pub(in crate::command::signing) fn records_read() {
     let hook = RECORDS_READ.with(|hook| hook.borrow_mut().take());
     if let Some(mut hook) = hook
         && hook()

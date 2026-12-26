@@ -527,7 +527,7 @@ impl Locked<'_> {
     fn settle_zone(&self, id: &ZoneId) -> Result<(), CommandError> {
         match self.settle_open(id) {
             Ok(()) | Err(End::Refused(_)) => Ok(()),
-            Err(end) => Err(match self.unsettled().keys_of(id) {
+            Err(end) => Err(match self.unsettled().command_of(id) {
                 Some(command) => CommandError::NotSettled { command },
                 None => self.keys_stay(id, end),
             }),

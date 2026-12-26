@@ -64,6 +64,13 @@ impl TurnBudget {
         ..Self::FULL
     };
 
+    /// For a test of a zone that is too large for each look under the lock.
+    #[cfg(all(test, debug_assertions))]
+    pub(super) const NOTHING: Self = Self {
+        walked: 0,
+        ..Self::RENEWAL
+    };
+
     /// All that one turn of a command takes.
     pub(super) fn full() -> Self {
         super::turn::hooks::budget().unwrap_or(Self::FULL)

@@ -290,7 +290,12 @@ impl Locked<'_> {
     /// Forget the stop of the zone `id`, which serves the records `again` now. `head` is its place in
     /// its journal from before the stop, where this process has it. One that was not settled then
     /// stays so, because it can stand for an append that failed.
-    fn runs_again(&self, id: &ZoneId, again: &Again, head: Option<Head>) {
+    pub(in crate::command::signing) fn runs_again(
+        &self,
+        id: &ZoneId,
+        again: &Again,
+        head: Option<Head>,
+    ) {
         self.zone_book().forget_stops_except(&|zone| zone != id);
         if let Some(head) = head.or(again.head) {
             self.set_head(id, head);
@@ -302,7 +307,7 @@ impl Locked<'_> {
         }
         tracing::info!(
             zone = id.as_str(),
-            "the stop of a zone for its signed files ended"
+            "the stop of a zone for its signing ended"
         );
     }
 

@@ -97,6 +97,18 @@ impl Locked<'_> {
         }
     }
 
+    /// [`Self::end_commands`] with what the replay of the start proved, and the end of each override
+    /// that a cut left with none.
+    pub(in crate::command) fn end_at_start(
+        &self,
+        published: &Published,
+        start: Option<&Replayed>,
+        now: UnixSeconds,
+    ) {
+        self.end_commands(published, start, now);
+        self.settle_overrides(now);
+    }
+
     fn end_each(
         &self,
         published: &Published,

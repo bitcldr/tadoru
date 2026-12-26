@@ -362,7 +362,14 @@ fn made_policy(keys: &KeyFile, policy: &SigningPolicy) -> Policy {
     }
 }
 
-/// The times of the version that `row` names, where one of the two files of the zone holds it, it was
+/// A version that a row names, on its source, and that can serve as it is.
+pub(super) struct Reusable {
+    pub(super) zone: Arc<Zone>,
+    pub(super) header: Header,
+    pub(super) times: SignatureTimes,
+}
+
+/// The version that `row` names, where one of the two files of the zone holds it, it was
 /// made from the records of `source` by `keys` under `policy`, and each signature is in its time at
 /// `now`. `None` where the zone needs a new version, which takes a running server.
 ///
@@ -375,7 +382,7 @@ pub(super) fn reusable(
     row: Option<&WitnessRow>,
     (keys, policy): (&KeyFile, &SigningPolicy),
     now: SystemTime,
-) -> Result<Option<SignatureTimes>, SignedUnread> {
+) -> Result<Option<Reusable>, SignedUnread> {
     let known = |error: SignedUnread| match error.class() {
         FailureClass::Temporary => Err(error),
         FailureClass::Damaged | FailureClass::Foreign => Ok(None),
@@ -388,10 +395,18 @@ pub(super) fn reusable(
                 && header.made().key == *keys.identity().octets()
                 && header.made().policy == made_policy(keys, policy)
         });
-        let zone = file.and_then(|file| file.onto(source.clone()).ok());
-        let times = zone.and_then(|zone| zone.signature_times(now));
+        let Some(file) = file else { continue };
+        let header = file.header().clone();
+        let Ok(zone) = file.onto(source.clone()) else {
+            continue;
+        };
+        let times = zone.signature_times(now);
         if let Some(times) = times.filter(|times| times.hold_at(now)) {
-            return Ok(Some(times));
+            return Ok(Some(Reusable {
+                zone: Arc::new(zone),
+                header,
+                times,
+            }));
         }
     }
     Ok(None)

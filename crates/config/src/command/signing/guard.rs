@@ -423,7 +423,7 @@ impl Protected {
     }
 
     /// Each name with the reason that it has where no zone is there.
-    fn withheld(&self) -> Vec<(Name<'static>, Arc<str>)> {
+    pub(super) fn withheld(&self) -> Vec<(Name<'static>, Arc<str>)> {
         self.names
             .keys()
             .filter_map(|apex| match Name::parse(apex, 0) {

@@ -10,7 +10,7 @@ use state::{
     AuditState, EndsMark, HoldWord, OpenEnds, OverrideRow, OverrideWay, ServedKey, SigningHold,
     WitnessRow,
 };
-use tadoru_core::{Revision, UnixSeconds};
+use tadoru_core::{CommandId, Revision, UnixSeconds};
 use zone::sign::SignatureTimes;
 use zone::{Zone, ZoneId};
 
@@ -85,6 +85,14 @@ pub enum OverrideError {
     /// The id is unknown, too old, used or of another call, or something moved since.
     #[error("this is not what stands now. Ask for the preview again")]
     Changed,
+    /// It was refused before its first write, so no row says it.
+    #[error("nothing was changed: {0}")]
+    Refused(String),
+    /// Its row says that it was not carried out.
+    #[error("the override {command} was not carried out: {problem}")]
+    Failed { command: CommandId, problem: String },
+    #[error("the command {0} is one of another change. Send this with an id of its own")]
+    OtherCommand(CommandId),
 }
 
 /// What the applier can see of one apex without a read of its records. Where it is the same before and
@@ -92,7 +100,7 @@ pub enum OverrideError {
 /// same again.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(super) struct Noted {
-    revision: Revision,
+    pub(super) revision: Revision,
     /// The zone that the configuration has at the apex.
     zone: Option<ZoneId>,
     /// The stops of the zone that serves.
@@ -100,27 +108,27 @@ pub(super) struct Noted {
     head: Option<Head>,
     /// The directories and the files that the reads go to, which a hand can change under the same
     /// head and the same row.
-    files: Option<[Option<FileMark>; 5]>,
-    row: Option<WitnessRow>,
-    hold: Option<SigningHold>,
-    served: Option<ServedKey>,
+    pub(super) files: Option<[Option<FileMark>; 5]>,
+    pub(super) row: Option<WitnessRow>,
+    pub(super) hold: Option<SigningHold>,
+    pub(super) served: Option<ServedKey>,
     key: Option<Result<KeyFileId, KeyFileFault>>,
     ends: Option<EndsMark>,
 }
 
 /// What stands at one apex.
-struct Stands {
+pub(super) struct Stands {
     apex: Name<'static>,
-    noted: Noted,
+    pub(super) noted: Noted,
     /// The stop that the row gives, with its way out.
     row_stop: Option<String>,
-    named: Option<NamedZone>,
+    pub(super) named: Option<NamedZone>,
     /// The directory of the key file: the one of the zone at the apex, else the one that the row
     /// names.
     keys_of: Option<ZoneId>,
-    key: Option<KeyFile>,
+    pub(super) key: Option<KeyFile>,
     ends: Option<OpenEnds>,
-    records: Records,
+    pub(super) records: Records,
     /// The records for the act, which costs a digest.
     found: Found,
     /// Whether the server runs, so that it can make a new version.
@@ -225,7 +233,9 @@ impl ConfigManager {
         };
         let (root, row) = (&self.roots.state.path, stands.noted.row.as_ref());
         let now = system_time(self.wall_now());
-        reusable(root, zone, row, (keys, policy), now).map_err(|error| error.to_string())
+        let found = reusable(root, zone, row, (keys, policy), now);
+        let found = found.map_err(|error| error.to_string())?;
+        Ok(found.map(|found| found.times))
     }
 }
 
@@ -272,6 +282,13 @@ impl Locked<'_> {
             )));
         }
         let (hold, served) = (protected.hold(apex), protected.served(apex));
+        if hold.is_none() && protected.is_held(apex) {
+            // The end of a hold compares its row, and no row stands here.
+            return Err(OverrideError::Refused(format!(
+                "{apex} is held, and the last start could not write that. Correct the cause that its \
+                 log names, then start the server again"
+            )));
+        }
         if hold.is_none() && served == ServedKey::NotServed {
             return Err(OverrideError::NothingToEnd { apex: apex.clone() });
         }
@@ -338,7 +355,7 @@ impl Locked<'_> {
     ///
     /// [`OverrideError::Changed`] for an answer that does not stand, and the others where nothing can
     /// be judged now.
-    // The command of the override calls it, which comes next.
+    // The end of a signing calls it, which comes next.
     #[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
     pub(in crate::command) fn take_ask(
         &self,
@@ -347,23 +364,53 @@ impl Locked<'_> {
         way: OverrideWay,
         ask: &AskId,
     ) -> Result<Asked, OverrideError> {
+        let taken = self.take_kept(actor, apex, way, ask)?;
+        self.stands_again(&apex.clone().into_owned(), &taken)?;
+        Ok(Asked {
+            shown: taken.shown,
+            said: taken.said,
+            found: taken.found,
+        })
+    }
+
+    /// Use the answer `ask` of `actor` up. Nothing says yet that what the person saw still stands.
+    ///
+    /// # Errors
+    ///
+    /// [`OverrideError::Changed`] for an id that is not of this call.
+    pub(super) fn take_kept(
+        &self,
+        actor: &str,
+        apex: &Name<'_>,
+        way: OverrideWay,
+        ask: &AskId,
+    ) -> Result<Ask, OverrideError> {
         let taken = self.override_asks().take(ask, Instant::now());
         let taken = taken.ok_or(OverrideError::Changed)?;
         if taken.actor != actor || taken.apex != apex_key(apex) || taken.way != way {
             return Err(OverrideError::Changed);
         }
-        let apex = apex.clone().into_owned();
-        let noted = self.note(&apex, taken.noted.zone.as_ref(), None);
+        Ok(taken)
+    }
+
+    /// What stands at `apex` now, where it is what the person of `taken` saw. An act that takes more
+    /// than one turn asks it in each one. The records are not read.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::take_ask`].
+    pub(super) fn stands_again(
+        &self,
+        apex: &Name<'static>,
+        taken: &Ask,
+    ) -> Result<Stands, OverrideError> {
+        let noted = self.note(apex, taken.noted.zone.as_ref(), None);
         let now = system_time(self.wall_now());
         if taken.times.is_some_and(|times| !times.hold_at(now)) {
             return Err(OverrideError::Changed);
         }
         match noted {
-            Ok(stands) if stands.noted == taken.noted => Ok(Asked {
-                shown: taken.shown,
-                said: taken.said,
-                found: taken.found,
-            }),
+            Ok(stands) if stands.noted == taken.noted => Ok(stands),
             Ok(_) | Err(OverrideError::NothingToEnd { .. }) => Err(OverrideError::Changed),
             Err(error) => Err(error),
         }
@@ -371,7 +418,7 @@ impl Locked<'_> {
 }
 
 /// The first stop in `stops` that is neither the hold of the zone nor its wait for a signed form.
-fn other_stop(stops: &str) -> Option<&str> {
+pub(super) fn other_stop(stops: &str) -> Option<&str> {
     stops_in(stops).find(|stop| {
         !matches!(
             SigningStop::of(stop),
@@ -414,7 +461,7 @@ impl Stands {
     }
 
     /// The words of the risk of `way`, or why it is closed.
-    fn judge(&self, way: OverrideWay) -> Result<String, String> {
+    pub(super) fn judge(&self, way: OverrideWay) -> Result<String, String> {
         if let Records::InDoubt(reason) = &self.records {
             return Err(format!("nothing sure says what the records are: {reason}"));
         }
@@ -509,7 +556,9 @@ impl Stands {
                 ));
             }
             // A zone that goes on to answer needs both.
-            Records::Read { frozen: true, zone } => {
+            Records::Read {
+                frozen: true, zone, ..
+            } => {
                 return Err(format!(
                     "the zone is frozen. Run `{}` first",
                     PrintedCommand::Thaw {
@@ -781,7 +830,7 @@ pub(super) mod hooks {
     use zone_store::journal::held::Unread;
 
     #[inline(always)]
-    pub(super) fn records_read() {}
+    pub(in crate::command::signing) fn records_read() {}
 
     #[inline(always)]
     pub(in crate::command::signing) fn proof_read(_id: &ZoneId) -> Result<(), Unread> {

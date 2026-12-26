@@ -2948,9 +2948,9 @@ impl crate::command::Locked<'_> {
         // against what this call published, with every head of a zone that owes held already.
         let stopped = self.settle_recovering(&replayed, revision.value(), &published);
         replayed.stopped.extend(stopped);
-        // The commands whose change a signed zone serves now.
+        // The commands and the overrides whose change a signed zone serves now, or that a cut ended.
         let signed = replayed.of_signed();
-        self.end_commands(
+        self.end_at_start(
             &published,
             signed.as_ref(),
             UnixSeconds::new(self.wall_now()),

@@ -436,6 +436,7 @@ pub(in crate::command) mod hooks {
         static BUDGET: Cell<Option<TurnBudget>> = const { Cell::new(None) };
         static RUN: RefCell<Option<Run>> = const { RefCell::new(None) };
         static LOOK: RefCell<Option<Look>> = const { RefCell::new(None) };
+        static ENDED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
         static DIGESTS: Cell<usize> = const { Cell::new(0) };
     }
 
@@ -474,12 +475,25 @@ pub(in crate::command) mod hooks {
         LOOK.set(Some(Box::new(f)));
     }
 
+    /// Call `f` once, right after the write that ends a hold, and before the clients get the version.
+    #[cfg(debug_assertions)]
+    pub(in crate::command::signing) fn after_the_hold(f: impl FnOnce() + 'static) {
+        ENDED.set(Some(Box::new(f)));
+    }
+
     /// Take each hook of this thread away.
     #[cfg(debug_assertions)]
     pub(in crate::command::signing) fn clear() {
         BUDGET.set(None);
         RUN.take();
         LOOK.take();
+        ENDED.take();
+    }
+
+    pub(in crate::command::signing) fn hold_ended() {
+        if let Some(f) = ENDED.take() {
+            f();
+        }
     }
 
     pub(in crate::command::signing) fn run_begins(manager: &ConfigManager) {
@@ -524,6 +538,9 @@ pub(in crate::command) mod hooks {
 
     #[inline(always)]
     pub(in crate::command::signing) fn run_begins(_manager: &ConfigManager) {}
+
+    #[inline(always)]
+    pub(in crate::command::signing) fn hold_ended() {}
 
     #[inline(always)]
     pub(in crate::command) fn looked(_manager: &ConfigManager, _turn: &Turn<'_>) {}
