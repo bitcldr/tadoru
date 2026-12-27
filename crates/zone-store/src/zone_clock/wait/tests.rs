@@ -306,9 +306,7 @@ fn serve(dir: &std::path::Path, host: &Arc<Mutex<Host>>) -> SharedClock {
         },
         move |_| judge.lock().unwrap().gate,
     )
-    .with_boot(BootId::from_bytes([now.boots; 16]), move || {
-        raw.lock().unwrap().raw
-    })
+    .with_boot_for_tests([now.boots; 16], move || raw.lock().unwrap().raw)
 }
 
 /// Generated runs of steps of the wall, gates, suspends, restarts, boots, ticks, resumes and looks,

@@ -454,8 +454,8 @@ mod hooks {
     pub(super) fn before_lock(_: &BeforeLock) {}
 }
 
-/// The hooks of the shared clock: the wait of a test before the lock of a resume, and the probe of
-/// a test of whether a call holds the lock. Only a test build and a debug build with the feature
+/// The hooks of the shared clock: the wait of a test before the lock of a resume, the boot and the raw
+/// clock of a test, and the probe of a test of whether a call holds the lock. Only a test build and a debug build with the feature
 /// `test-support` hold them.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod hooks {
@@ -493,14 +493,14 @@ mod hooks {
     pub(super) fn before_lock(_: &BeforeLock) {}
 
     impl SharedClock {
-        /// The same, in the boot `boot_id` with the raw clock `raw`.
-        #[cfg(test)]
-        pub(in crate::zone_clock) fn with_boot(
+        /// The same, in the boot `boot_id` with the raw clock `raw`, so a wait of days passes in a
+        /// test. It changes neither the wall clock nor the clock of the boot, which the sampler gives.
+        pub fn with_boot_for_tests(
             mut self,
-            boot_id: super::BootId,
+            boot_id: [u8; 16],
             raw: impl Fn() -> std::time::Duration + Send + Sync + 'static,
         ) -> Self {
-            self.boot_id = boot_id;
+            self.boot_id = super::BootId::from_bytes(boot_id);
             self.raw = Box::new(raw);
             self
         }
