@@ -39,14 +39,14 @@ enum Back {
 /// the name of a zone by the generations. A state that is not sure moves nothing and is one
 /// line of the log with the command of a person.
 ///
-/// Where the store protects no name, it opens nothing.
+/// Where the store protects no name, it opens nothing. It says whether a file got that name.
 pub(super) fn settle<'a, F: Deref<Target = dyn KeyFiles + 'a>>(
     open: impl FnOnce() -> Result<F, KeyFileFault>,
     facts: &Protected,
     name_of: impl Fn(&ZoneId) -> Result<Name<'static>, String>,
-) {
+) -> bool {
     if !facts.knows_each_name() || facts.is_empty() {
-        return;
+        return false;
     }
     let listed = open().and_then(|files| Ok((files.zones()?, files)));
     let (zones, files) = match listed {
@@ -56,12 +56,17 @@ pub(super) fn settle<'a, F: Deref<Target = dyn KeyFiles + 'a>>(
                 fault = fault.to_string(),
                 "the retired key files of the signed zones were not looked at"
             );
-            return;
+            return false;
         }
     };
+    let mut is_back = false;
     for id in zones {
-        say(&id, one(&*files, facts, &id, &name_of));
+        let end = one(&*files, facts, &id, &name_of);
+        // After an error the file can have its new name too.
+        is_back |= !matches!(end, Ok(Back::NotAsked));
+        say(&id, end);
     }
+    is_back
 }
 
 fn one(

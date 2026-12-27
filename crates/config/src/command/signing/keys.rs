@@ -1212,6 +1212,7 @@ impl Locked<'_> {
             self.drop_next_keys(&decision)?;
             self.renewal_marks.key_file_changed();
         }
+        self.name_ended_keys(&decision)?;
         self.on_store(active, |store, basis| store.forget_decision(command, basis))?;
         Ok(())
     }

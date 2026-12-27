@@ -356,6 +356,32 @@ impl SerialWitness {
         })
     }
 
+    /// The key file that stays by the record of `apex` in the decision `command` was `key`. A record that
+    /// names a key file already keeps its own.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningStale`] where `basis` is not what stands. It writes nothing then.
+    pub fn name_key(
+        &self,
+        command: &CommandId,
+        apex: &[u8],
+        key: [u8; 32],
+        basis: &SigningBasis,
+    ) -> Result<(), StoreError> {
+        self.signing_write(Length::Short, |transaction| {
+            stands(transaction, basis)?;
+            transaction
+                .execute(
+                    "UPDATE signing_targets SET key_before = ?3
+                     WHERE command = ?1 AND apex = ?2 AND cleanup = 'stays' AND key_before IS NULL",
+                    params![command.as_str(), apex, key],
+                )
+                .map(drop)
+                .map_err(|error| StoreError::failed("naming a key file that stays", &error))
+        })
+    }
+
     /// The journal of the zone at `apex` holds other frames than those of the decision `command`, so
     /// the target that ends its signing comes to `new`. The base, the permission, the hold, the key
     /// file and the cleanup stay. Nothing of the zone moves.

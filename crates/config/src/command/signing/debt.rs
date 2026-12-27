@@ -89,6 +89,9 @@ pub(super) fn entries(rows: &SigningRows) -> Owed {
     owed
 }
 
+/// What the sentence of a zone whose signing ended says after its id.
+pub(super) const ENDED: &str = " ended its signing";
+
 /// The path of the key file of the zone `id`, below the state directory.
 fn key_path(id: &str) -> String {
     format!("{KEYS_DIR}/{id}/keys.toml")
@@ -134,9 +137,9 @@ fn said_of(
             "A restore cancelled the cleanup of the zone. Its key file can be at {path} or have the \
              name {name}"
         ),
-        (Cleanup::None, _) => return Some(format!("zone {zone} ended its signing")),
+        (Cleanup::None, _) => return Some(format!("zone {zone}{ENDED}")),
     };
-    Some(format!("zone {zone} ended its signing. {of_key}"))
+    Some(format!("zone {zone}{ENDED}. {of_key}"))
 }
 
 /// The last sentence of `decision`, which was made, as the row of its command holds it: a zone that
@@ -271,12 +274,12 @@ impl Locked<'_> {
         if let Some(why) = &target.key_note {
             return Ok(DebtEnd::Stays(why.clone()));
         }
-        let (Some(identity), Some(name)) = (target.key_before, &target.retired_name) else {
-            return Ok(DebtEnd::NoFile);
-        };
         let stays = |why: String| Ok(DebtEnd::Stays(why));
-        let Some(name) = RetiredName::new(name) else {
-            return stays(String::from("the record names no retired key file"));
+        let retires = target.key_before.zip(target.retired_name.as_deref());
+        let retires = match retires.map(|(identity, name)| (identity, RetiredName::new(name))) {
+            Some((_, None)) => return stays(String::from("the record names no retired key file")),
+            Some((identity, Some(name))) => Some((identity, name)),
+            None => None,
         };
         let Some(open) = &self.key_files else {
             return Err(Waits(String::from(
@@ -286,7 +289,9 @@ impl Locked<'_> {
         let files = open()?;
         if let Some(facts) = self.protected_names() {
             let ended = Ended {
-                from: Some(KeyFileId::from_octets(identity)),
+                from: retires
+                    .as_ref()
+                    .map(|(own, _)| KeyFileId::from_octets(*own)),
                 to: None,
             };
             match next_keys::drop_next(&*files, &facts, id, Some(ended))? {
@@ -294,6 +299,9 @@ impl Locked<'_> {
                 stays @ NextFile::Stays(_) => next_keys::say(id, Ok(stays)),
             }
         }
+        let Some((identity, name)) = retires else {
+            return Ok(DebtEnd::NoFile);
+        };
         match files.retire(id, KeyFileId::from_octets(identity), &name) {
             KeyRetirement::Done => Ok(DebtEnd::Retired(identity)),
             KeyRetirement::Missing => Ok(DebtEnd::Missing),
@@ -340,6 +348,81 @@ impl Locked<'_> {
         Ok((is_other || is_served()) && files.confirm(&id, None, there)? == KeyStand::To)
     }
 
+    /// Name the key file of each record with no identity at a zone for which `decision` put a new key file
+    /// in place, before that change is forgotten. The record then says that the new one is another one,
+    /// also where no version with its key was ever served. A change that failed after the rename of its
+    /// file counts too.
+    ///
+    /// # Errors
+    ///
+    /// A read, a sync or a write that failed. The records stay, and the caller asks again.
+    pub(super) fn name_ended_keys(&self, decision: &SigningDecision) -> Result<(), Waits> {
+        for StoredTarget { target, .. } in &decision.targets {
+            let is_new = target.key_after != target.key_before && target.fact != SignedFact::End;
+            let (Some(after), true, Some(Ok(id))) = (
+                target.key_after.map(KeyFileId::from_octets),
+                is_new,
+                target.zone_id.as_deref().map(ZoneId::new),
+            ) else {
+                continue;
+            };
+            let unnamed = self.kept_at(&id)?.into_iter();
+            let mut unnamed = unnamed
+                .filter(|(_, kept)| kept.key_before.is_none())
+                .peekable();
+            let (Some(_), Some(open)) = (unnamed.peek(), &self.key_files) else {
+                continue;
+            };
+            match open().and_then(|files| files.confirm(&id, None, after)) {
+                Ok(KeyStand::To) => {}
+                Ok(_) => continue,
+                Err(fault) if next_keys::is_temporary(fault) => {
+                    return Err(Waits(format!("zone {id}: {fault}")));
+                }
+                // It is not known to be the new one, so it counts as the one of the ended signing.
+                Err(fault) => {
+                    tracing::warn!(
+                        zone = id.as_str(),
+                        fault = fault.to_string(),
+                        "the new key file of an ended change is not known to be at its place"
+                    );
+                    continue;
+                }
+            }
+            // The file that the new one replaced. No file has the identity of zeros.
+            let before = target.key_before.unwrap_or_default();
+            let active = self.generations.current()?;
+            for (command, kept) in unnamed {
+                self.on_store(active, |store, basis| {
+                    store.name_key(&command, &kept.apex, before, basis)
+                })?;
+            }
+            self.renewal_marks.key_file_changed();
+        }
+        Ok(())
+    }
+
+    /// Each target of an ended signing whose key file stays at the place of the zone `id`.
+    fn kept_at(&self, id: &ZoneId) -> Result<Vec<(CommandId, SigningTarget)>, Waits> {
+        let Some(facts) = self.protected_names() else {
+            return Err(Waits(String::from(
+                "the rows of the serial witness are not known",
+            )));
+        };
+        let mut kept = Vec::new();
+        let ends = |head: &&DecisionHead| head.kind != DecisionKind::Keys;
+        for head in facts.decisions().iter().filter(ends) {
+            let decision = self.decision_of(&head.command)?;
+            let targets = decision.into_iter().flat_map(|decision| decision.targets);
+            let own = targets.filter(|stored| {
+                stored.cleanup == Cleanup::Stays
+                    && stored.target.zone_id.as_deref() == Some(id.as_str())
+            });
+            kept.extend(own.map(|stored| (head.command.clone(), stored.target)));
+        }
+        Ok(kept)
+    }
+
     /// Refuse the key file `key`, which stands at the place of the zone `id` at `apex`, where it is the
     /// one of an ended signing. Each step that signs with a key of the disk asks here. Nothing says
     /// which key the parent named since, and a person was told that this one is out of use.
@@ -361,30 +444,18 @@ impl Locked<'_> {
         if facts.served_key(apex) == Some(key) {
             return Ok(());
         }
-        let ends = |head: &&DecisionHead| head.kind != DecisionKind::Keys;
-        for head in facts.decisions().iter().filter(ends) {
-            let Some(decision) = self.decision_of(&head.command)? else {
-                continue;
-            };
-            let is_ended = decision.targets.iter().any(
-                |StoredTarget {
-                     target, cleanup, ..
-                 }| {
-                    *cleanup == Cleanup::Stays
-                        && target.zone_id.as_deref() == Some(id.as_str())
-                        && target
-                            .key_before
-                            .is_none_or(|before| before == *key.octets())
-                },
-            );
-            if is_ended {
-                let path = key_path(id.as_str());
-                return refused(NotRenewed::File(format!(
-                    "its key file {path} is the one of a signing that ended, so nothing signs with it \
-                     again. Stop the server, move the file out of the state directory, and keep it. \
-                     Then start the server and give the zone a new key"
-                )));
-            }
+        let kept = self.kept_at(id).or_else(|Waits(why)| waits(why))?;
+        let is_own = |before: [u8; 32]| before == *key.octets();
+        if kept
+            .iter()
+            .any(|(_, kept)| kept.key_before.is_none_or(is_own))
+        {
+            let path = key_path(id.as_str());
+            return refused(NotRenewed::File(format!(
+                "its key file {path} is the one of a signing that ended, so nothing signs with it \
+                 again. Stop the server, move the file out of the state directory, and keep it. \
+                 Then start the server and give the zone a new key"
+            )));
         }
         Ok(())
     }

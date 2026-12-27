@@ -320,6 +320,17 @@ impl NextStart {
     }
 }
 
+/// The result of `made`, or `None` where it is not there before `deadline`. A result that is ready wins
+/// over a timer that ended, so the clock is asked again. After the deadline, `made` does not begin.
+async fn before<T>(deadline: tokio::time::Instant, made: impl Future<Output = T>) -> Option<T> {
+    let is_late = || tokio::time::Instant::now() >= deadline;
+    if is_late() {
+        return None;
+    }
+    let made = tokio::time::timeout_at(deadline, made).await.ok()?;
+    (!is_late()).then_some(made)
+}
+
 /// What the next start does with the thaw of zone `id`, by `read`, which gets the time up to
 /// `deadline`. A thaw that no longer waits needs a start all the same, because the zone does not serve.
 async fn next_start(
@@ -327,14 +338,14 @@ async fn next_start(
     deadline: tokio::time::Instant,
     read: impl FnOnce() -> Result<Option<config::ThawWaits>, config::CommandError> + Send + 'static,
 ) -> NextStart {
-    let read = tokio::task::spawn_blocking(read);
-    let why = match tokio::time::timeout_at(deadline, read).await {
-        Ok(Ok(Ok(None))) => return NextStart::Writes,
-        Ok(Ok(Ok(Some(waits)))) if waits.zone == *id => return NextStart::of(waits),
-        Ok(Ok(Ok(Some(_)))) => String::from("a thaw of another zone waits too"),
-        Ok(Ok(Err(error))) => error.logged().to_string(),
-        Ok(Err(error)) => crate::problem::ended(&error).to_string(),
-        Err(_) => String::from("the read did not end in the time of the request"),
+    let read = async { tokio::task::spawn_blocking(read).await };
+    let why = match before(deadline, read).await {
+        Some(Ok(Ok(None))) => return NextStart::Writes,
+        Some(Ok(Ok(Some(waits)))) if waits.zone == *id => return NextStart::of(waits),
+        Some(Ok(Ok(Some(_)))) => String::from("a thaw of another zone waits too"),
+        Some(Ok(Err(error))) => error.logged().to_string(),
+        Some(Err(error)) => crate::problem::ended(&error).to_string(),
+        None => String::from("the read did not end in the time of the request"),
     };
     tracing::warn!(
         zone = id.as_str(),
@@ -1570,6 +1581,7 @@ mod tests {
     /// fails or ends in a panic, the answer says that this is not known, and it sends nobody to a restart
     /// that helps. A thaw of another zone says nothing of this one.
     /// Breaks: the read has no deadline. A read that failed counts as a thaw that the next start writes.
+    /// A result that is ready after the deadline counts. The read begins after the deadline.
     #[tokio::test(start_paused = true)]
     async fn a_read_that_does_not_say_what_a_start_does_promises_nothing() {
         use super::NextStart;
@@ -1609,6 +1621,26 @@ mod tests {
         );
         assert_eq!(read, NextStart::Unknown);
         drop(ends);
+        // The deadline is over now, so no read begins.
+        let begun = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let begins = std::sync::Arc::clone(&begun);
+        let over = super::next_start(&zone, deadline, move || {
+            begins.store(true, std::sync::atomic::Ordering::SeqCst);
+            Ok(None)
+        });
+        assert_eq!(over.await, NextStart::Unknown);
+        assert!(!begun.load(std::sync::atomic::Ordering::SeqCst));
+        // It is ready at its first look, and the clock moved past the deadline in that look.
+        let step = std::time::Duration::from_secs(2);
+        for (deadline, made) in [(step, None), (2 * step, Some(1))] {
+            let mut moves = Box::pin(tokio::time::advance(step));
+            let ready = std::future::poll_fn(|context| {
+                let _moved = moves.as_mut().poll(context);
+                std::task::Poll::Ready(1)
+            });
+            let deadline = tokio::time::Instant::now() + deadline;
+            assert_eq!(super::before(deadline, ready).await, made);
+        }
 
         let caller = kernel();
         let answer = super::thaw_unfinished(&caller, &zone, 7, ("the disk is full", read));

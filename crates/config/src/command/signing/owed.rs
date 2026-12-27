@@ -9,14 +9,14 @@ use std::sync::Arc;
 
 use signer::KeyFileId;
 use state::{
-    DecisionHead, DecisionKind, DecisionResult, KeysRow, SignedFact, SigningDecision, StoreError,
-    StoredTarget, TargetRow, TargetState,
+    DecisionHead, DecisionKind, DecisionResult, KeysRow, MAX_TEXT, SignedFact, SigningDecision,
+    StoreError, StoredTarget, TargetRow, TargetState,
 };
 use tadoru_core::{CommandId, CommandState, Revision, UnixSeconds};
 use zone::ZoneId;
 use zone::signed_file::{Change, Header};
 
-use super::debt::sentence_of;
+use super::debt::{ENDED, sentence_of};
 use super::end::{self, Prepared};
 use super::guard::{Protected, STOP_OWED, STOP_UNSIGNED, meta_of};
 use super::keys::{KeyWork, Stage};
@@ -127,7 +127,10 @@ impl Locked<'_> {
         self.reads_what_it_wrote()?;
         if let (Some(facts), Some(open)) = (self.protected_names(), &self.key_files) {
             // First, because a key file that has its place again lets a prepared one go.
-            retired_keys::settle(open, &facts, |id| self.said_name(id).map(|said| said.apex));
+            let name_of = |id: &ZoneId| self.said_name(id).map(|said| said.apex);
+            if retired_keys::settle(open, &facts, name_of) {
+                self.renewal_marks.key_file_changed();
+            }
             next_keys::sweep(open, &facts);
         }
         Ok(())
@@ -778,6 +781,7 @@ impl Locked<'_> {
             }
         }
         self.drop_next_keys(decision)?;
+        self.name_ended_keys(decision)?;
         let brings = |StoredTarget { target, .. }: &StoredTarget| {
             target.key_after.is_some() && target.key_before != target.key_after
         };
@@ -998,11 +1002,14 @@ fn made_by(header: &Header) -> Option<CommandId> {
 pub(super) const RESTORED: &str = "a restore ended the rest of the change";
 
 /// Whether the words `problem` of a change that runs, as [`sentence_of`] made them, say that the zone
-/// `id` has what the change gave it.
+/// `id` has what the change gave it. The words of the zones that failed come first, so a text at the
+/// limit that names no ended signing can lack one of them, and says no.
 pub(super) fn is_done_for(problem: Option<&str>, id: &ZoneId) -> bool {
     let own = format!("zone {id}: ");
     problem.is_none_or(|problem| {
-        !problem.starts_with(RESTORED)
+        let is_cut = problem.len() > MAX_TEXT - 4 && !problem.contains(ENDED);
+        !is_cut
+            && !problem.starts_with(RESTORED)
             && !problem.starts_with(&own)
             && !problem.contains(&format!("{BETWEEN}{own}"))
     })

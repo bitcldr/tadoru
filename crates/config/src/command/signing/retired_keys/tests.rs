@@ -42,7 +42,10 @@ fn run(files: &Files, facts: Facts) -> String {
 /// [`run`], where the generations give each zone the name `zone`.
 fn run_in(files: &Files, facts: Facts, zone: Result<&str, &str>) -> String {
     let name_of = |_: &ZoneId| zone.map(name).map_err(String::from);
-    crate::testing::logged(|| settle(|| Ok(files as &dyn KeyFiles), &facts.of(), name_of))
+    let settled = || {
+        settle(|| Ok(files as &dyn KeyFiles), &facts.of(), name_of);
+    };
+    crate::testing::logged(settled)
 }
 
 /// The key file with which the zone was last served signed gets its place again, also beside other
@@ -213,6 +216,6 @@ fn a_step_that_failed_stops_no_other_zone() {
         opened = true;
         Err(STEP)
     };
-    settle(open, &Facts::default().of(), |_| Ok(name(APEX)));
+    assert!(!settle(open, &Facts::default().of(), |_| Ok(name(APEX))));
     assert!(!opened);
 }

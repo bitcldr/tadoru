@@ -46,6 +46,18 @@ impl Zoned {
         self.is_kept(server, "left");
     }
 
+    /// Make each look at the place of the key file fail from the end of the next save on. The first call
+    /// for the prepared file after the pointer is of that end.
+    fn fail_the_looks_after_the_pointer(&self) {
+        let keys = self.keys.clone();
+        BEFORE_POINTER.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move |_| {
+                let own = keys.clone();
+                keys.before("discard", move || own.fail("confirm", STEP, usize::MAX));
+            }));
+        });
+    }
+
     /// Make the record of the change one of `other.test` with the zone `zone`.
     fn moves_its_debt_to(&self, zone: &str) {
         let apex: String = (wire("other.test").iter())
@@ -198,6 +210,171 @@ fn a_record_with_no_identity_counts_for_each_key_at_the_id() {
     assert_eq!(zoned.keys.identity(CURRENT), Some(fresh.key));
     server.manager.settle_signing(at(95));
     assert!(!zoned.disk.is_open(), "the new key is in place");
+}
+
+/// How a new key of the server came to the place of a key file that a record with no identity counts for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Placed {
+    /// By a change of the keys of a held name, so no version was signed with it.
+    Held,
+    /// By a change of the keys that failed after the rename.
+    Failed,
+    /// By a save that brought it, whose target failed after the pointer.
+    Saved,
+    /// Not at all: the change failed before the rename.
+    Never,
+}
+
+/// A record with no identity stops to count for the key file in place once this server put a new one
+/// there, also where no version with the new key was served. Where the new one never came to its place,
+/// the zone signs with none.
+/// Breaks: the end of a change of keys names no key file in the record. A failed change does not. A save
+/// does not. The new key file is not looked for at its place. A look that failed lets the change go.
+#[test]
+fn a_new_key_that_never_served_is_not_the_one_of_the_ended_signing() {
+    use crate::command::signing::guard::hooks::with_later_build;
+    for case in [Placed::Held, Placed::Failed, Placed::Saved, Placed::Never] {
+        let zoned = Zoned::new();
+        let server = zoned.start();
+        let permitted = Permitted::new();
+        zoned.keys.put(CURRENT, key("other.test").0);
+        server.save("leave", replace(META, PLAIN)).unwrap();
+        drop(permitted);
+        zoned.keys.put(CURRENT, key(APEX).0);
+        let there = zoned.keys.identity(CURRENT).unwrap();
+        let asked = ("k", Some(there));
+        let table = || replace(META, &signed_for(14));
+        let next = zoned.disk.path(Which::Next);
+        let mut makes = |base: &KeyBase<'_>| Ok(new_file(APEX, base.revision));
+        let server = if case == Placed::Saved {
+            BEFORE_POINTER.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |_| {
+                    std::fs::remove_file(&next).unwrap();
+                }));
+            });
+            let saved = server.save_keys_as_asked("fresh", table(), asked, &mut makes);
+            BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+            assert!(saved.unwrap().keys.is_none(), "{case:?}");
+            server
+        } else {
+            drop(server);
+            crate::command::witness::tests::offline(&zoned.disk.dir, NOW + 40, |manager| {
+                with_later_build(|| manager.submit(command("offline", table()), at(40))).unwrap();
+            });
+            if case == Placed::Held {
+                super::super::hold(&zoned.disk.dir, APEX);
+            }
+            let server = zoned.start();
+            match case {
+                Placed::Held => {}
+                Placed::Failed => zoned.keys.fail_the_sync(),
+                Placed::Saved | Placed::Never => zoned.keys.fail("commit", STEP, usize::MAX),
+            }
+            let changed = server.change_as_asked("fresh", asked, &mut |_| Ok(()), &mut makes);
+            if case == Placed::Held {
+                assert_eq!(changed.unwrap().serial, None);
+            } else {
+                assert!(is_open(&changed), "{case:?}");
+                std::fs::remove_file(next).unwrap();
+                zoned.keys.heal();
+                server.settle();
+                assert_eq!(server.state("fresh"), CommandState::Failed, "{case:?}");
+            }
+            server
+        };
+        let is_new = zoned.keys.identity(CURRENT) != Some(there);
+        assert_eq!(is_new, case != Placed::Never, "{case:?}");
+        server.manager.settle_signing(at(95));
+        assert_eq!(zoned.disk.is_open(), !is_new, "{case:?}: the record");
+        drop(server);
+        zoned.disk.outside("DELETE FROM signing_holds");
+        let server = zoned.start();
+        let renewed = format!("{:?}", server.renew(T0));
+        assert_eq!(server.serves().is_ok(), is_new, "{case:?}: {renewed}");
+        assert_eq!(
+            renewed.contains("a signing that ended"),
+            !is_new,
+            "{case:?}: {renewed}"
+        );
+    }
+}
+
+/// The look at the new key file does not work at the end of a change of the keys. The change waits, so
+/// its record still says which file is the new one, and a later try ends it.
+/// Break: the change is forgotten after a look that failed.
+#[test]
+fn a_change_of_keys_waits_for_the_look_at_its_new_file() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let permitted = Permitted::new();
+    zoned.keys.put(CURRENT, key("other.test").0);
+    server.save("leave", replace(META, PLAIN)).unwrap();
+    drop(permitted);
+    zoned.keys.put(CURRENT, key(APEX).0);
+    let there = zoned.keys.identity(CURRENT);
+    zoned.fail_the_looks_after_the_pointer();
+    let table = replace(META, &signed_for(14));
+    let mut makes = |base: &KeyBase<'_>| Ok(new_file(APEX, base.revision));
+    server
+        .save_keys_as_asked("fresh", table, ("k", there), &mut makes)
+        .unwrap();
+    BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+    server.manager.settle_signing(at(90));
+    let store = || state::testing::witness(&state_root(&zoned.disk.dir)).unwrap();
+    let fresh = CommandId::new("fresh").unwrap();
+    assert!(store().decision(&fresh).unwrap().is_some());
+    zoned.keys.heal();
+    server.manager.settle_signing(at(95));
+    server.manager.settle_signing(at(96));
+    assert!(!zoned.disk.is_open());
+    assert!(server.serves().is_ok());
+}
+
+/// A zone whose key file is gone ends its signing. The prepared key file beside it goes with the
+/// clean-up, by the same guard as with a key file in place.
+/// Break: the clean-up looks at the prepared file only where a key file is there to retire.
+#[test]
+fn a_prepared_file_goes_also_where_no_key_file_is_in_place() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    zoned.keys.take(CURRENT);
+    zoned.keys.put(NEXT, octets_of(&new_file(APEX, 2)));
+    let permitted = Permitted::new();
+    server.save("leave", replace(META, PLAIN)).unwrap();
+    drop(permitted);
+    let said = "zone example-test ended its signing. It had no key file";
+    assert_eq!(server.row("leave").problem.as_deref(), Some(said));
+    assert!(zoned.keys.names().is_empty(), "{:?}", zoned.keys.names());
+    assert!(!zoned.disk.is_open());
+}
+
+/// A start puts a retired key file back after its look at the record of an ended signing. The next sweep
+/// looks at the record again, because another file is in place now.
+/// Break: the start keeps the word that the record has nothing left to say.
+#[test]
+fn a_record_is_looked_at_after_a_start_put_a_key_back() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    zoned.leave_with_its_key(&server);
+    let mut makes = |base: &KeyBase<'_>| Ok(new_file(APEX, base.revision));
+    let asked = ("k", Some(zoned.from));
+    let table = replace(META, &signed_for(14));
+    zoned.fail_the_looks_after_the_pointer();
+    server
+        .save_keys_as_asked("fresh", table, asked, &mut makes)
+        .unwrap();
+    BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+    let fresh = zoned.keys.identity(CURRENT);
+    drop(server);
+    assert!(zoned.disk.is_open(), "the record stays");
+    let file = zoned.keys.take(CURRENT).unwrap();
+    zoned.keys.put("keys.retired-2.toml", file);
+    let server = zoned.start();
+    assert_eq!(zoned.keys.identity(CURRENT), fresh);
+    assert!(zoned.disk.is_open(), "the record stays");
+    zoned.keys.heal();
+    server.manager.settle_signing(at(95));
+    assert!(!zoned.disk.is_open(), "another file is in place");
 }
 
 /// A zone is served with the key in place, and a record that names no key stays at its id, because no sync
@@ -473,6 +650,31 @@ fn a_sentence_that_the_ledger_cuts_is_told_once() {
         assert_eq!(row.finished_at, Some(UnixSeconds::new(5)), "{start}");
         server.update(start, 7).unwrap();
     }
+}
+
+/// The words of the zones that failed fill the row alone, so the words of the last one are cut off.
+/// Nothing says then that this one, or any other one, has what the change gave it.
+/// Break: the length of the text is not asked.
+#[test]
+fn a_text_that_can_lack_a_failure_says_no_for_each_zone() {
+    let failed = |n: usize| format!("zone many-{n}: {}", "x".repeat(1_000));
+    let last = "zone example-test: it has no file";
+    let mut whole: Vec<String> = (0..5).map(failed).collect();
+    whole.push(String::from(last));
+    let whole = whole.join("; ");
+    for cut in 0..4 {
+        let text = &whole[..state::MAX_TEXT - cut];
+        assert!(!text.contains("example-test"));
+        assert!(!is_done_for(Some(text), &id()), "{cut}");
+    }
+    let short = failed(0);
+    assert!(is_done_for(Some(&short), &id()));
+    assert!(!is_done_for(Some(last), &id()));
+    let ended = format!(
+        "{short}; zone other ended its signing. {}",
+        "x".repeat(4_096)
+    );
+    assert!(is_done_for(Some(&ended[..state::MAX_TEXT]), &id()));
 }
 
 /// A start with a fault cannot end the change, so its set gives the name no answer. The pass that ends
