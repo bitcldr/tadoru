@@ -1827,7 +1827,7 @@ made in between.
 | In | Name | Type | Required | Description |
 | --- | --- | --- | --- | --- |
 | path | `name` | [`SharedSecretName`](#schema-sharedsecretname) | yes | The name of the secret |
-| body | `value` | string | yes | The secret, as a string: 1 to 1024 bytes of UTF-8, with no NUL and no line break. |
+| body | `value` | string | yes | The secret, as a string: 1 to 1024 bytes of printable ASCII, which are the letters, the digits, the punctuation and the space. |
 
 | Answer | Body | Means |
 | --- | --- | --- |
@@ -10684,6 +10684,17 @@ route.
 A secret that all nodes share, by its name. The set is closed.
 
 One of `oidc_client_secret`.
+
+<a id="schema-sharedsecretvalue"></a>
+
+### SharedSecretValue
+
+The body of a write of a secret that all nodes share: one JSON object with the one member
+`value`, and no other member.
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `value` | string | yes | The secret, as a string: 1 to 1024 bytes of printable ASCII, which are the letters, the digits, the punctuation and the space. |
 
 <a id="schema-signingclockhealth"></a>
 

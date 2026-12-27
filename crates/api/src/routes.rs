@@ -1389,6 +1389,7 @@ pub(crate) fn now_seconds() -> i64 {
         crate::secrets::SecretScope,
         crate::secrets::ListedReason,
         crate::secrets::SharedSecretName,
+        crate::secrets::SharedSecretValue,
         crate::node_pkcs12::Pkcs12Change,
         crate::node_pkcs12::Pkcs12Changed,
         crate::node_pkcs12::Pkcs12Reload,

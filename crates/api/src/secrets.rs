@@ -23,8 +23,7 @@ use tadoru_core::{BadValue, ServerSecret, SharedSecret};
 
 use crate::guard::Charge;
 use crate::node_secrets::{
-    SecretChange, SecretChanged, SecretValue, bad_value, body, change, changer, not_json,
-    unreadable,
+    SecretChange, SecretChanged, bad_value, body, change, changer, not_json, unreadable,
 };
 use crate::problem::Problem;
 use crate::{ApiState, auth};
@@ -44,6 +43,15 @@ pub enum SharedSecretName {
     OidcClientSecret,
 }
 
+/// The body of a write of a secret that all nodes share: one JSON object with the one member
+/// `value`, and no other member.
+#[derive(Debug, utoipa::ToSchema)]
+pub struct SharedSecretValue {
+    /// The secret, as a string: 1 to 1024 bytes of printable ASCII, which are the letters, the
+    /// digits, the punctuation and the space.
+    pub value: String,
+}
+
 /// Write a secret that all nodes share. The server stores the value and does not try it, so the
 /// answer says `reload: none`. No route returns the value.
 ///
@@ -59,7 +67,7 @@ pub enum SharedSecretName {
     path = "/api/secrets/{name}",
     tag = "configuration",
     params(("name" = SharedSecretName, Path, description = "The name of the secret")),
-    request_body(content = SecretValue, description = "One member, `value`, and no other: 1 to 1024 bytes of printable ASCII", example = json!({"value": "the secret of the client"})),
+    request_body(content = SharedSecretValue, description = "One member, `value`, and no other: 1 to 1024 bytes of printable ASCII", example = json!({"value": "the secret of the client"})),
     responses(
         (status = 200, body = SecretChanged, description = "The value is in place and durable. Nothing tried it", example = json!({"reload": "none"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "`unreadable-body`: the body is not one object with the one member `value`, a string. The problem holds nothing of the body"),
