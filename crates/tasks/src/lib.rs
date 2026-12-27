@@ -6,8 +6,6 @@ pub mod aname;
 pub mod anchors;
 pub mod audit_clean;
 pub mod auth_log;
-// Its caller is the task of the waits, which comes later.
-#[allow(dead_code)]
 mod evidence;
 pub mod expiry_sweep;
 pub mod learned;
@@ -17,11 +15,10 @@ pub mod record_prune;
 pub mod resign;
 pub mod secondary;
 mod signing;
+pub mod signing_looks;
 pub mod snapshots;
 pub mod updates;
 pub mod zone_clock;
-// Its caller is the task of the waits, which comes later.
-#[allow(dead_code)]
 mod zone_seen;
 
 /// Seconds since the Unix epoch, for the rows the command log stamps.

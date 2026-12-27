@@ -21,7 +21,6 @@ mod exposure;
 #[path = "../tests/common/free_locks.rs"]
 mod free_locks;
 use tasks::expiry_sweep;
-use tasks::resign;
 mod host_name;
 use front::listeners;
 use tasks::learned;
@@ -38,6 +37,7 @@ use tasks::record_prune;
 mod search_route;
 mod secondary_refresh;
 mod secret_tasks;
+mod signing_tasks;
 mod test_holds;
 use front::secrets;
 use tasks::snapshots;
@@ -1932,8 +1932,8 @@ fn serve_and_stop(
                 serving: Arc::clone(&reloading.reload.serving),
                 logs: pipe.logs(),
                 metrics: Arc::clone(&reloading.reload.metrics),
-                updates: path.service.update_queue().unwrap_or_default(),
                 lists_password: reloading.reload.ways.lists().clone(),
+                service: path.service.clone(),
             },
             api_socket,
             stops,
@@ -3697,11 +3697,12 @@ struct Parts<'a> {
     logs: api::logs::Reader,
     /// The endpoint of the metrics, whose counters `GET /api/debug-report` reads.
     metrics: Arc<std::sync::OnceLock<metric_descriptions::Endpoint>>,
-    /// The queue of updates of the query path, which a due expiry sweep gives way to.
-    updates: pipeline::UpdateQueue,
     /// The password of the outbound proxy that the fetches of the lists read, which the secret task
     /// sets.
     lists_password: blocklist_sources::Password,
+    /// The service of the queries. A due expiry sweep gives way to its queue of updates, and the
+    /// looks at the signed zones ask with it.
+    service: DnsService,
 }
 
 async fn run(
@@ -3740,8 +3741,8 @@ async fn run(
         serving,
         logs,
         metrics,
-        updates,
         lists_password,
+        service,
     } = parts;
     held_for_tests("TADORU_TEST_HOLD_IN_RUN");
     // The management API, on a socket in the runtime directory. Not a port: an
@@ -3788,7 +3789,7 @@ async fn run(
     ));
 
     // What the expiry sweep and the renewal of the signatures last knew, for the API to read.
-    let (expiry_report, signing_report) = (Arc::default(), Arc::default());
+    let (expiry_report, signing_report, looks_report) = Default::default();
     // The zone clock of this run, started once on the active generation. It ticks once a minute.
     let zone_clock = zone_clock::start(
         &manager.roots().state.path,
@@ -3873,6 +3874,7 @@ async fn run(
     // The expiry sweep, on the zone clock of this run, after the updates and the timer of the
     // checkpoints began. It stops before the
     // clock does.
+    let updates = service.update_queue().unwrap_or_default();
     let sweeping = expiry_sweep::start(expiry_sweep::Sweeper::new(
         Arc::clone(manager),
         Arc::clone(live),
@@ -3880,9 +3882,9 @@ async fn run(
         Arc::new(move || !updates.is_empty()),
         Arc::clone(&expiry_report),
     ));
-    // The signatures of the zones, on the same clock.
-    let shared = Arc::clone(&zone_clock.shared);
-    let resigning = resign::start(Arc::clone(manager), live, shared, signing_report);
+    // The signatures of the zones and the looks at their servers, on the same clock.
+    let reports = (signing_report, looks_report);
+    let signing = signing_tasks::start(manager, live, &zone_clock.shared, service, reports);
 
     let snapshot = live.snapshot();
     let listen = snapshot
@@ -3972,7 +3974,7 @@ async fn run(
         stops.begin_stop();
         // No wait below lasts as long as the signatures of a large zone.
         manager.zones().signing().stop_runs();
-        resigning.stop().await;
+        signing.stop().await;
         sweeping.stop().await;
         zone_clock.stop().await;
     })

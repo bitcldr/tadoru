@@ -204,14 +204,19 @@ fn a_save_that_changes_the_servers_of_the_zone_refuses_the_look() {
         "{PLAIN}notify = [\"192.0.2.77\"]\n[signing]\nenabled = true\nsignature_days = 14\n"
     );
     let named = |serial| format!("{}@ IN NS ns.example.net.\n", records_at(APEX, serial, 1));
-    for what in ["target", "name", "address"] {
+    // A name that only a parent gives, inside the zone.
+    let glued = |serial| format!("{}ns9 IN A 192.0.2.9\n", records_at(APEX, serial, 1));
+    for what in ["target", "name", "address", "parent"] {
         let (disk, serial) = Disk::signed();
         let server = disk.start(T0);
         let seen = waiting(&server);
+        let only_parent = dns_proto::Name::from_text("ns9.example.test").unwrap();
+        seen.named.set(vec![only_parent]).unwrap();
         let payload = match what {
             "target" => replace(META, &targets),
             "name" => replace(RECORDS, &named(serial + 1)),
-            _ => replace(RECORDS, &records_at(APEX, serial + 1, 9)),
+            "address" => replace(RECORDS, &records_at(APEX, serial + 1, 9)),
+            _ => replace(RECORDS, &glued(serial + 1)),
         };
         server.save(what, payload).unwrap();
         let written = end(&server, &seen);
@@ -398,6 +403,34 @@ fn only_what_takes_time_away_is_written_over_another_list() {
         assert_eq!(rows.servers[0].wait.boot_id, [0; 16], "{what}");
         assert_eq!(rows.parents[0].lost.unwrap().boot_id, [0; 16], "{what}");
     }
+}
+
+/// The read gives the serial of the version that brought the key file, and a look keeps the age of
+/// the active ZSK, which a hold refuses.
+/// Breaks: the read gives no serial. The write keeps nothing, or passes a hold.
+#[test]
+fn a_look_keeps_the_age_of_the_zone_signing_key() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let seen = looked_at(&server);
+    assert_eq!(seen.brought, Some(seen.version.served_soa().serial));
+    let keep = |seen: &SignedZone, zsk: u8, seconds| {
+        let write = LookWrite::KeepZsk {
+            key_file: *seen.file.identity().octets(),
+            zsk: [zsk; 32],
+            now: at(seconds),
+        };
+        server.manager.zones().signing().write_look(seen, write)
+    };
+    let kept = || {
+        let row = rows(&disk).served_signed.into_iter().next().unwrap();
+        row.zsk.map(|zsk| zsk.key)
+    };
+    keep(&seen, 5, 20).unwrap();
+    assert_eq!(kept(), Some([5; 32]));
+    hold(&disk.dir, APEX);
+    assert!(is_changed(&keep(&seen, 6, 30)));
+    assert_eq!(kept(), Some([5; 32]));
 }
 
 /// The key with which the first DS wait of the zone ended, as the store holds it.

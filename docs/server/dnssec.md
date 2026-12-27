@@ -110,6 +110,17 @@ from the upstream.
 
 No build signs a zone yet. This section says how the server answers for a signed zone.
 
+For a signed zone, the server asks the zone above it and each server of the zone what they show. A step that waits for
+them goes on only when each of them showed the new data, and then more time passed. These are the limits of that look:
+
+- If a `[[forward]]` or a stub zone covers the name of a name server of the zone, the server cannot list all servers of
+  the zone, so no step goes on. After you remove that entry, the server waits 7 more days.
+- If a server of the zone above gives no clear answer, the server cannot list the servers, so no step goes on.
+- The server does not see at once that the address of a name server changed, where that name is outside the zone, or
+  where only the zone above holds the address. The next look sees it.
+- A DS record that comes and goes between two looks is not seen. A TTL that you lowered shortly before you signed the
+  zone is not seen either.
+
 The DS record of a zone is data of the zone above it. If that zone is not on this server, the server
 asks for the DS record there, and gives that answer to each client that can use recursion. If the
 zone above does not answer, the client gets SERVFAIL.

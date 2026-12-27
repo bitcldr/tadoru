@@ -74,33 +74,44 @@ impl SerialWitness {
         zsk: [u8; 32],
         now: UnixSeconds,
     ) -> Result<bool, StoreError> {
-        let failed = |error| StoreError::failed("keeping the ZSK of a zone", &error);
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
-            let is_of_file: Option<bool> = transaction
-                .query_row(
-                    "SELECT key IS ?2 FROM served_signed WHERE apex = ?1",
-                    params![apex, key_file],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(failed)?;
-            if is_of_file != Some(true) {
-                return Err(StoreError::SigningStale {
-                    what: "key file of the zone",
-                });
-            }
-            transaction
-                .execute(
-                    "UPDATE served_signed SET zsk = ?2, zsk_since = ?3
-                     WHERE apex = ?1 AND brought IS NOT NULL
-                         AND (zsk IS NOT ?2 OR zsk_since > ?3)",
-                    params![apex, zsk, now.value()],
-                )
-                .map(|written| written != 0)
-                .map_err(failed)
+            zsk_in(transaction, apex, key_file, zsk, now)
         })
     }
+}
+
+/// [`SerialWitness::note_zsk`] in the transaction of the caller, once its basis stands.
+pub(super) fn zsk_in(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+    key_file: [u8; 32],
+    zsk: [u8; 32],
+    now: UnixSeconds,
+) -> Result<bool, StoreError> {
+    let failed = |error| StoreError::failed("keeping the ZSK of a zone", &error);
+    let is_of_file: Option<bool> = transaction
+        .query_row(
+            "SELECT key IS ?2 FROM served_signed WHERE apex = ?1",
+            params![apex, key_file],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(failed)?;
+    if is_of_file != Some(true) {
+        return Err(StoreError::SigningStale {
+            what: "key file of the zone",
+        });
+    }
+    transaction
+        .execute(
+            "UPDATE served_signed SET zsk = ?2, zsk_since = ?3
+             WHERE apex = ?1 AND brought IS NOT NULL
+                 AND (zsk IS NOT ?2 OR zsk_since > ?3)",
+            params![apex, zsk, now.value()],
+        )
+        .map(|written| written != 0)
+        .map_err(failed)
 }
 
 /// Write that `apex` is served signed since `now` by a version with the serial `serial` and the key file

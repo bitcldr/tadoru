@@ -9,9 +9,9 @@
 //! version can be another one.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use dns_proto::{Name, RData, RecordType};
+use dns_proto::{Name, RData, RecordType, Serial};
 use signer::KeyFile;
 use state::{ApexSeen, LookWrite, RunningWait, SigningServer, SigningWait, StoreError};
 use tadoru_core::{Revision, UnixSeconds};
@@ -32,6 +32,8 @@ pub struct SignedZone {
     pub file: KeyFile,
     /// Since when the apex is served signed.
     pub since: UnixSeconds,
+    /// The serial of the version that brought the key file, `None` where nothing says it.
+    pub brought: Option<Serial>,
     /// The largest TTL of a DS set that any parent server showed, `None` where none was seen.
     pub largest_ds_ttl: Option<u32>,
     /// The NOTIFY targets of the zone.
@@ -45,6 +47,10 @@ pub struct SignedZone {
     pub lost: Option<RunningWait>,
     /// The servers that a parent named.
     pub servers: Vec<SigningServer>,
+    /// The names of the servers that the look asks for, from the parent and from the apex. The look
+    /// sets it once. A write that adds time also asks that each has the addresses in the zone that
+    /// it had at the read.
+    pub named: OnceLock<Vec<Name<'static>>>,
 }
 
 impl SignedZone {
@@ -194,6 +200,7 @@ impl SigningHandle<'_> {
                 apex: zone.apex().clone(),
                 file,
                 since: served.since,
+                brought: served.brought.map(|brought| brought.serial),
                 largest_ds_ttl: parent.and_then(|row| row.largest_ds_ttl),
                 targets: settings::notify::targets_of(&zone, defaults)
                     .targets()
@@ -207,6 +214,7 @@ impl SigningHandle<'_> {
                 lost: parent.and_then(|row| row.lost),
                 servers: rows.servers.iter().filter(of_apex).cloned().collect(),
                 version: zone,
+                named: OnceLock::new(),
             });
         }
         Ok(read)
@@ -239,8 +247,8 @@ impl SigningHandle<'_> {
         let adds = !takes_time_away(&write);
         if adds {
             let targets = settings::notify::targets_of(zone, published.server.zone_defaults());
-            let same_list =
-                Arc::ptr_eq(zone, &seen.version) || names_of(zone) == names_of(&seen.version);
+            let same_list = Arc::ptr_eq(zone, &seen.version)
+                || names_of(zone) == names_of(&seen.version) && same_addresses(zone, seen);
             let is_served = zone.stopped().is_none();
             if !is_served || !same_list || !same_set(targets.targets(), &seen.targets) {
                 return Err(LookNotWritten::Changed);
@@ -282,7 +290,8 @@ fn is_of_apex(write: &LookWrite<'_>, apex: &[u8]) -> bool {
         LookWrite::SawParent { .. }
         | LookWrite::KeepServer { .. }
         | LookWrite::KeepLost { .. }
-        | LookWrite::DropReady { .. } => [None, None],
+        | LookWrite::DropReady { .. }
+        | LookWrite::KeepZsk { .. } => [None, None],
     };
     waits.into_iter().flatten().all(|wait| wait.apex == apex)
 }
@@ -299,7 +308,7 @@ fn takes_time_away(write: &LookWrite<'_>) -> bool {
         LookWrite::KeepServer { read, wait, .. } | LookWrite::KeepLost { read, wait } => {
             wait.is_some_and(|wait| is_cut(wait, read))
         }
-        LookWrite::EndWait { .. } => false,
+        LookWrite::EndWait { .. } | LookWrite::KeepZsk { .. } => false,
     }
 }
 
@@ -319,6 +328,20 @@ fn no_more(wait: &SigningWait, old: &SigningWait) -> bool {
 /// [`no_more`] for a wait of the list of the servers.
 fn is_cut(wait: RunningWait, old: RunningWait) -> bool {
     wait.restore == old.restore && wait.proved_ms <= old.proved_ms && wait.boot_id == [0; 16]
+}
+
+/// Whether each name that the look asked for has the same addresses in `zone` as in the version of
+/// the read. A name that only a parent gives can be inside the zone.
+fn same_addresses(zone: &Zone, seen: &SignedZone) -> bool {
+    let held = |zone: &Zone, name: &Name<'_>| {
+        let mut addresses = zone.addresses_at(name);
+        addresses.sort_unstable();
+        addresses
+    };
+    let named = seen.named.get().into_iter().flatten();
+    named
+        .into_iter()
+        .all(|name| held(zone, name) == held(&seen.version, name))
 }
 
 /// Each name server that the apex of `zone` names, with the addresses that the zone holds for a

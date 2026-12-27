@@ -10,6 +10,7 @@ use rusqlite::{OptionalExtension as _, Transaction, params};
 use tadoru_core::UnixSeconds;
 
 use super::decide;
+use super::in_use::zsk_in;
 use super::{MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, RestoreId, SigningBasis, SigningWait, WaitKind};
 use crate::error::StoreError;
 use crate::witness::{Length, SerialWitness, apex_text};
@@ -140,6 +141,12 @@ pub enum LookWrite<'a> {
     },
     DropReady {
         key: [u8; 32],
+    },
+    /// [`SerialWitness::note_zsk`].
+    KeepZsk {
+        key_file: [u8; 32],
+        zsk: [u8; 32],
+        now: UnixSeconds,
     },
 }
 
@@ -380,6 +387,9 @@ impl SerialWitness {
                     withdraw_in(transaction, key, wait, expect)
                 }
                 LookWrite::DropReady { key } => unready(transaction, apex, key).map(|_| None),
+                LookWrite::KeepZsk { key_file, zsk, now } => {
+                    zsk_in(transaction, apex, key_file, zsk, now).map(|_| None)
+                }
             }
         })
     }

@@ -1,0 +1,918 @@
+//! A look and the task of the looks, with a network and a store that the test makes, and a real zone
+//! clock on a host that the test moves.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime};
+
+use config::{LookNotWritten, LookRead, LookUnread, LookWrite, SignedZone};
+use dns_proto::{Dnskey, Name, Serial};
+use pipeline::{NoLook, ParentAsked};
+use resolver::look::{
+    Delegated, Delivery, DsAnswer, Heard, KeysReply, LargestTtl, ListedServer, NamedServer,
+    ParentReply, ParentServers, ServerQuestion, ServerReply, SignedBy, ZoneAddresses,
+};
+use signer::{
+    KeyFile, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState, SigningAlgorithm, StoredKey,
+    first_ds_key,
+};
+use state::{RunningWait, SigningServer, SigningWait, WaitKind};
+use tadoru_core::{
+    MOST_UNCONFIRMED, ServerDoubt, ServerOrigin, SigningLooks, SigningTask, UnixSeconds,
+};
+use tokio::sync::{Notify, mpsc};
+use zone::{Zone, ZoneId};
+use zone_store::zone_clock::{Reading, Reliance, Sample, SharedClock, ZoneClock};
+
+use super::report::unconfirmed;
+use super::rows::HISTORY_WAIT;
+use super::*;
+
+const T: u64 = 1_900_000_000;
+const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+const MINUTE: Duration = Duration::from_secs(60);
+const SERIAL: u32 = 20;
+
+const TEXT: &str = "\
+$TTL 300
+@ SOA ns1 admin 20 3600 600 86400 300
+@ NS ns1
+ns1 A 192.0.2.1
+";
+
+/// A host that a test moves, on both clocks.
+#[derive(Clone)]
+struct Host(Arc<Mutex<Reading>>);
+
+impl Host {
+    fn new() -> Self {
+        let wall = SystemTime::UNIX_EPOCH + Duration::from_secs(T);
+        let reading = Reading::new(wall, Duration::from_secs(1_000));
+        Self(Arc::new(Mutex::new(reading)))
+    }
+
+    fn pass(&self, by: Duration) {
+        let mut reading = self.0.lock().unwrap();
+        *reading = Reading::new(reading.wall() + by, reading.boot() + by);
+    }
+
+    fn clock(&self, dir: &std::path::Path) -> Arc<SharedClock> {
+        let now = *self.0.lock().unwrap();
+        let (clock, _) = ZoneClock::start(dir, now, Reliance::Nothing);
+        let sampler = self.clone();
+        Arc::new(SharedClock::new(
+            clock,
+            move || Sample::Coherent(*sampler.0.lock().unwrap()),
+            |_| tadoru_core::Clock::Synchronized,
+        ))
+    }
+}
+
+fn name(text: &str) -> Name<'static> {
+    Name::from_text(text).unwrap()
+}
+
+fn ip(last: u8) -> IpAddr {
+    IpAddr::from([192, 0, 2, last])
+}
+
+fn at(last: u8) -> SocketAddr {
+    SocketAddr::new(ip(last), 53)
+}
+
+fn key_file(keys: &[(KeyRole, RolloverState)]) -> KeyFile {
+    let algorithm = NewKeyAlgorithm::Ed25519;
+    let key = |(role, state): &(KeyRole, RolloverState)| {
+        StoredKey::generate(algorithm, *role, *state).unwrap()
+    };
+    let mode = match keys.len() {
+        1 => KeyMode::Csk,
+        _ => KeyMode::KskZsk,
+    };
+    let keys = keys.iter().map(key).collect();
+    let apex = name("example.test");
+    KeyFile::new(1, &apex, SigningAlgorithm::Ed25519, mode, keys).unwrap()
+}
+
+fn csk() -> KeyFile {
+    key_file(&[(KeyRole::Csk, RolloverState::Active)])
+}
+
+/// A KSK and two ZSKs, as while a change of the zone signing key runs.
+fn rolling() -> KeyFile {
+    key_file(&[
+        (KeyRole::Ksk, RolloverState::Active),
+        (KeyRole::Zsk, RolloverState::Active),
+        (KeyRole::Zsk, RolloverState::Incoming),
+    ])
+}
+
+/// What the store holds of the one zone.
+struct Held {
+    file: KeyFile,
+    ready: Option<[u8; 32]>,
+    waits: Vec<SigningWait>,
+    lost: Option<RunningWait>,
+    servers: Vec<SigningServer>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Wrote {
+    Parent {
+        ds_ttl: Option<u32>,
+        named: Vec<SocketAddr>,
+        cut: bool,
+    },
+    Server(SocketAddr, Option<RunningWait>),
+    Lost(Option<RunningWait>),
+    Put {
+        wait: SigningWait,
+        replaces: bool,
+        ds_ttl: Option<u32>,
+    },
+    End(Option<[u8; 32]>),
+    Withdraw,
+    Drop,
+}
+
+/// Which writes the store refuses.
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Refuses {
+    #[default]
+    Nothing,
+    /// Each write that adds time, begins a wait or ends one, as where a save changed the servers.
+    Adds,
+    All,
+}
+
+/// Whether `write` takes time away from a wait, or keeps what a parent showed.
+fn takes_away(write: &LookWrite<'_>) -> bool {
+    match *write {
+        LookWrite::PutWait { wait, expect, .. } => expect.is_some_and(|old| {
+            wait.boot_id == [0; 16] && wait.proved_ms <= old.proved_ms && wait.serial == old.serial
+        }),
+        LookWrite::EndWait { .. } => false,
+        LookWrite::KeepServer { wait, .. } | LookWrite::KeepLost { wait, .. } => {
+            wait.is_some_and(|wait| wait.boot_id == [0; 16])
+        }
+        LookWrite::SawParent { .. }
+        | LookWrite::WithdrawReady { .. }
+        | LookWrite::DropReady { .. } => true,
+        LookWrite::KeepZsk { .. } => false,
+    }
+}
+
+/// The key file as a read of it gives it again.
+fn copy(file: &KeyFile) -> KeyFile {
+    let out = tempfile::tempfile().unwrap();
+    // `write_to` takes a file of mode 0600 alone, and the mode of a new file is that of the host.
+    let owner_alone = std::os::unix::fs::PermissionsExt::from_mode(0o600);
+    out.set_permissions(owner_alone).unwrap();
+    file.write_to(&out).unwrap();
+    std::io::Seek::rewind(&mut &out).unwrap();
+    KeyFile::read_from(&name("example.test"), &mut &out).unwrap()
+}
+
+struct Disk {
+    held: Mutex<Option<Held>>,
+    refuses: Mutex<Refuses>,
+    wrote: Mutex<Vec<Wrote>>,
+    written: Notify,
+    /// The read leaves the zone out, as while it is held, stopped or off.
+    away: AtomicBool,
+}
+
+impl Disk {
+    fn new(held: Option<Held>) -> Arc<Self> {
+        Arc::new(Self {
+            held: Mutex::new(held),
+            refuses: Mutex::default(),
+            wrote: Mutex::default(),
+            written: Notify::new(),
+            away: AtomicBool::default(),
+        })
+    }
+
+    fn zone(held: &Held) -> SignedZone {
+        let id = ZoneId::new("own").unwrap();
+        let version = Zone::read(id.clone(), name("example.test"), TEXT).unwrap();
+        SignedZone {
+            zone: id,
+            apex: name("example.test"),
+            version: Arc::new(version),
+            file: copy(&held.file),
+            since: UnixSeconds::new(1),
+            brought: Some(Serial::new(SERIAL)),
+            largest_ds_ttl: None,
+            targets: Vec::new(),
+            restore: None,
+            ready: held.ready,
+            waits: held.waits.clone(),
+            lost: held.lost,
+            servers: held.servers.clone(),
+            named: Default::default(),
+        }
+    }
+
+    fn wrote(&self) -> Vec<Wrote> {
+        self.wrote.lock().unwrap().clone()
+    }
+
+    fn look(&self) -> SignedZone {
+        Self::zone(self.held.lock().unwrap().as_ref().unwrap())
+    }
+
+    /// Write `proved` into each wait, as looks of that long leave it.
+    fn prove(&self, proved: Duration) {
+        for wait in &mut self.held.lock().unwrap().as_mut().unwrap().waits {
+            wait.proved_ms = u64::try_from(proved.as_millis()).unwrap();
+        }
+    }
+
+    /// Move the last look of each wait `by` into the past on the boot clock, which no test can
+    /// move. On a host that runs for less than `by`, the look is at the boot, and counts less.
+    fn age(&self, by: Duration) {
+        let by = u64::try_from(by.as_millis()).unwrap();
+        for wait in &mut self.held.lock().unwrap().as_mut().unwrap().waits {
+            wait.boot_ms = wait.boot_ms.saturating_sub(by);
+        }
+    }
+
+    /// The one wait of the DNSKEY set that the store holds.
+    fn wait(&self) -> Option<SigningWait> {
+        let held = self.held.lock().unwrap();
+        held.as_ref().unwrap().waits.first().cloned()
+    }
+}
+
+impl Store for Disk {
+    fn zones(&self) -> Result<LookRead, LookUnread> {
+        let held = self.held.lock().unwrap();
+        let here = held.as_ref().filter(|_| !self.away.load(Ordering::SeqCst));
+        Ok(LookRead {
+            zones: here.map(Self::zone).into_iter().collect(),
+            faults: Vec::new(),
+        })
+    }
+
+    fn write(&self, _: &SignedZone, write: LookWrite<'_>) -> Result<Option<u64>, LookNotWritten> {
+        let refuses = *self.refuses.lock().unwrap();
+        if refuses == Refuses::All || refuses == Refuses::Adds && !takes_away(&write) {
+            return Err(LookNotWritten::Changed);
+        }
+        let mut held = self.held.lock().unwrap();
+        let held = held.as_mut().unwrap();
+        let mut revision = None;
+        let wrote = match write {
+            LookWrite::SawParent {
+                ds_ttl, named, cut, ..
+            } => Wrote::Parent {
+                ds_ttl,
+                named: named.to_vec(),
+                cut,
+            },
+            LookWrite::KeepServer { server, wait, .. } => Wrote::Server(server, wait),
+            LookWrite::KeepLost { wait, .. } => Wrote::Lost(wait),
+            LookWrite::PutWait {
+                wait,
+                expect,
+                ds_ttl,
+            } => {
+                revision = Some(9);
+                let row = SigningWait {
+                    revision: 9,
+                    ..wait.clone()
+                };
+                held.waits.retain(|one| one.kind != row.kind);
+                held.waits.push(row);
+                Wrote::Put {
+                    wait: wait.clone(),
+                    replaces: expect.is_some(),
+                    ds_ttl,
+                }
+            }
+            LookWrite::EndWait { expect, ready, .. } => {
+                held.waits.retain(|one| one.kind != expect.kind);
+                held.ready = ready;
+                Wrote::End(ready)
+            }
+            LookWrite::WithdrawReady { wait, .. } => {
+                revision = Some(9);
+                held.ready = None;
+                held.waits = vec![wait.clone()];
+                Wrote::Withdraw
+            }
+            LookWrite::KeepZsk { .. } => unreachable!("no look keeps the age of a ZSK yet"),
+            LookWrite::DropReady { .. } => {
+                held.ready = None;
+                Wrote::Drop
+            }
+        };
+        self.wrote.lock().unwrap().push(wrote);
+        self.written.notify_one();
+        Ok(revision)
+    }
+}
+
+/// What a server of the zone shows.
+#[derive(Clone, Copy, PartialEq)]
+enum Shows {
+    /// The keys of the file, each set signed by them.
+    Keys,
+    /// That the zone has no DNSKEY set.
+    NoKeys,
+}
+
+/// The network of one zone: one server of the parent, and one address for each name.
+struct Net {
+    parent: Mutex<Vec<ParentReply>>,
+    parent_delivery: Delivery,
+    /// The servers of the zone by their address, with what each one shows.
+    shows: Mutex<Vec<(SocketAddr, Shows)>>,
+    keys: Vec<Dnskey<'static>>,
+    /// Where set, the second server answers only after the store got a write.
+    store: Mutex<Option<Arc<Disk>>>,
+    written_first: AtomicBool,
+    /// Whether the look of the parent never ends.
+    hangs: AtomicBool,
+    asked: AtomicUsize,
+}
+
+impl Net {
+    fn new(file: &KeyFile, shows: &[(u8, Shows)]) -> Arc<Self> {
+        let keys = file.keys().iter().map(|key| key.key().dnskey().clone());
+        let parent = ParentReply {
+            address: ip(100),
+            ds: DsAnswer::Absent,
+            referred: None,
+            delegated: Delegated::Referral {
+                names: vec![name("ns1.example.test")],
+                glue: Vec::new(),
+            },
+            largest_ttl: LargestTtl::NoSet,
+        };
+        Arc::new(Self {
+            parent: Mutex::new(vec![parent]),
+            parent_delivery: Delivery::Whole,
+            shows: Mutex::new(
+                shows
+                    .iter()
+                    .map(|&(last, shows)| (at(last), shows))
+                    .collect(),
+            ),
+            keys: keys.collect(),
+            store: Mutex::new(None),
+            written_first: AtomicBool::new(false),
+            hangs: AtomicBool::new(false),
+            asked: AtomicUsize::new(0),
+        })
+    }
+
+    fn reply(keys: &[Dnskey<'static>], server: SocketAddr, shows: Shows) -> ServerReply {
+        let by = |serial| SignedBy {
+            what: serial,
+            keys: keys.to_vec(),
+            ended: true,
+        };
+        let soa = Some(by(Serial::new(SERIAL)));
+        let set = match shows {
+            Shows::Keys => KeysReply::Set(SignedBy {
+                what: keys.to_vec(),
+                keys: keys.to_vec(),
+                ended: true,
+            }),
+            Shows::NoKeys => KeysReply::NoSet,
+        };
+        ServerReply {
+            server,
+            heard: Heard::Authority,
+            all_asked: true,
+            clock: true,
+            last: true,
+            soa: [soa.clone(), soa],
+            keys: set,
+            denial: Some(SignedBy {
+                what: (),
+                keys: keys.to_vec(),
+                ended: true,
+            }),
+        }
+    }
+}
+
+impl Network for Net {
+    async fn parent(
+        &self,
+        _: Name<'static>,
+        _: LookBudget,
+        _: std::time::Instant,
+        replies: mpsc::Sender<ParentReply>,
+    ) -> Result<ParentAsked, NoLook> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if self.hangs.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        let sent = self.parent.lock().unwrap().clone();
+        for reply in sent {
+            replies.send(reply).await.unwrap();
+        }
+        Ok(ParentAsked {
+            servers: ParentServers {
+                zone: name("test"),
+                servers: vec![ListedServer {
+                    name: name("a.test"),
+                    delegated: true,
+                    at_apex: true,
+                    addresses: vec![ip(100)],
+                }],
+                missing: Vec::new(),
+            },
+            delivery: self.parent_delivery,
+        })
+    }
+
+    async fn addresses(
+        &self,
+        names: Vec<NamedServer>,
+        _: LookBudget,
+        _: std::time::Instant,
+    ) -> Result<ZoneAddresses, NoLook> {
+        let servers = self.shows.lock().unwrap();
+        let first = servers.iter().map(|(server, _)| server.ip()).collect();
+        let mut found = vec![std::collections::BTreeSet::new(); names.len()];
+        if let Some(one) = found.first_mut() {
+            *one = first;
+        }
+        Ok(ZoneAddresses {
+            servers: found,
+            missing: Vec::new(),
+        })
+    }
+
+    fn servers(
+        &self,
+        servers: Vec<SocketAddr>,
+        _: ServerQuestion,
+        _: LookBudget,
+        _: std::time::Instant,
+    ) -> (
+        mpsc::Receiver<ServerReply>,
+        impl Future<Output = Result<Delivery, NoLook>> + Send,
+    ) {
+        let (sender, replies) = mpsc::channel(64);
+        let shows = self.shows.lock().unwrap().clone();
+        let store = self.store.lock().unwrap().clone();
+        let keys = self.keys.clone();
+        let written_first = &self.written_first;
+        let asking = async move {
+            let asked = shows.iter().filter(|(one, _)| servers.contains(one));
+            for (at, &(server, shows)) in asked.enumerate() {
+                if at == 1
+                    && let Some(store) = &store
+                {
+                    // Far past what a write needs. A look that stores nothing comes here.
+                    let waited = tokio::time::timeout(Duration::from_secs(120), async {
+                        store.written.notified().await;
+                        while !store.wrote().iter().any(
+                            |one| matches!(one, Wrote::Put { wait, .. } if wait.proved_ms == 0),
+                        ) {
+                            store.written.notified().await;
+                        }
+                    });
+                    written_first.store(waited.await.is_ok(), Ordering::SeqCst);
+                }
+                let reply = Net::reply(&keys, server, shows);
+                sender.send(reply).await.unwrap();
+            }
+            Ok(Delivery::Whole)
+        };
+        (replies, asking)
+    }
+}
+
+/// One look with `network` at the zone of `store`, on a host that has run `by` more.
+async fn look_once(
+    network: &Arc<Net>,
+    store: &Arc<Disk>,
+    host: &Host,
+    clock: &Arc<SharedClock>,
+    by: Duration,
+) -> look::Looked {
+    host.pass(by);
+    let zone = store.look();
+    let (network, store, clock) = (Arc::clone(network), Arc::clone(store), Arc::clone(clock));
+    look::look(network, store, clock, zone, false).await
+}
+
+fn held(file: KeyFile) -> Held {
+    Held {
+        file,
+        ready: None,
+        waits: Vec::new(),
+        lost: None,
+        servers: Vec::new(),
+    }
+}
+
+/// The wait that a look of `file` writes, with `proved` behind it and no boot of a last look.
+fn first_wait(file: &KeyFile, proved: Duration) -> SigningWait {
+    SigningWait {
+        apex: b"\x07example\x04test\x00".to_vec(),
+        kind: WaitKind::Dnskey,
+        restore: None,
+        key_identity: Some(*file.identity().octets()),
+        serial: Some(SERIAL),
+        needed_ms: u64::try_from(WEEK.as_millis()).unwrap(),
+        proved_ms: u64::try_from(proved.as_millis()).unwrap(),
+        boot_id: [0; 16],
+        boot_ms: 0,
+        goal: 0,
+        revision: 3,
+    }
+}
+
+fn running(proved: Duration) -> RunningWait {
+    RunningWait {
+        restore: None,
+        proved_ms: u64::try_from(proved.as_millis()).unwrap(),
+        boot_id: [0; 16],
+        boot_ms: 0,
+    }
+}
+
+/// A look that confirms begins the first wait with no time, and the wait ends at the first look
+/// that confirms once the whole time is proved. The zone clock counts that time, by the boot clock of
+/// the host, so the test writes it into the row.
+/// Breaks: a wait begins with time behind it, or ends while time is left.
+#[tokio::test]
+async fn the_looks_run_the_wait_of_the_first_ds() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let key = first_ds_key(&file).unwrap();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let store = Disk::new(Some(held(file)));
+
+    let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert!(found.report.whole && found.report.unconfirmed.is_empty());
+    assert!(found.waits_run);
+    let wait = store.wait().unwrap();
+    assert_eq!((wait.proved_ms, wait.serial), (0, Some(SERIAL)));
+
+    let hour = Duration::from_secs(60 * 60);
+    store.prove(WEEK - hour);
+    look_once(&network, &store, &host, &clock, hour).await;
+    assert!(!store.wrote().contains(&Wrote::End(Some(key))));
+    store.prove(WEEK);
+    let found = look_once(&network, &store, &host, &clock, hour).await;
+    assert!(store.wrote().contains(&Wrote::End(Some(key))));
+    assert!(!found.waits_run && store.wait().is_none());
+}
+
+/// A server that shows the zone with no DNSKEY set starts the wait again, and the write is stored
+/// before the look reads the next server.
+/// Break: store the old thing only after the whole look.
+#[tokio::test]
+async fn an_old_reply_is_stored_before_the_look_reads_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::NoKeys), (2, Shows::Keys)]);
+    let mut begun = held(file);
+    begun.waits = vec![first_wait(&begun.file, Duration::from_secs(3_600))];
+    let store = Disk::new(Some(begun));
+    *network.store.lock().unwrap() = Some(Arc::clone(&store));
+
+    let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert!(network.written_first.load(Ordering::SeqCst));
+    assert_eq!(store.wait().unwrap().proved_ms, 0);
+    let [one] = found.report.unconfirmed.as_slice() else {
+        panic!("{:?}", found.report.unconfirmed);
+    };
+    assert_eq!(
+        (one.server, one.doubt, one.origin),
+        (at(1), ServerDoubt::OtherKeys, ServerOrigin::Delegation)
+    );
+}
+
+/// The wait is almost over, one server shows the old thing, and a save refuses each write that adds.
+/// The next look confirms and ends nothing, also where the store refused each write of that look.
+/// Breaks: a refused write stops the start again that comes after it. The next look counts over a
+/// look whose writes did not end.
+#[tokio::test]
+async fn a_wait_does_not_count_over_an_old_thing_that_a_save_met() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let hour = Duration::from_secs(60 * 60);
+    for refuses in [Refuses::Adds, Refuses::All] {
+        let file = csk();
+        let key = first_ds_key(&file).unwrap();
+        let network = Net::new(&file, &[(1, Shows::Keys)]);
+        let mut almost = held(file);
+        almost.waits = vec![first_wait(&almost.file, WEEK - 2 * hour)];
+        let store = Disk::new(Some(almost));
+        look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+
+        *store.refuses.lock().unwrap() = refuses;
+        network.shows.lock().unwrap()[0].1 = Shows::NoKeys;
+        let old = look_once(&network, &store, &host, &clock, hour).await;
+        // A start again takes time away, so a save refuses none of the writes of this look.
+        assert_eq!(old.owes_cut, refuses == Refuses::All);
+
+        *store.refuses.lock().unwrap() = Refuses::Nothing;
+        network.shows.lock().unwrap()[0].1 = Shows::Keys;
+        store.age(4 * hour);
+        host.pass(4 * hour);
+        let zone = store.look();
+        let (network_of, store_of) = (Arc::clone(&network), Arc::clone(&store));
+        look::look(network_of, store_of, Arc::clone(&clock), zone, old.owes_cut).await;
+        assert!(!store.wrote().contains(&Wrote::End(Some(key))));
+        let proved = store.wait().unwrap().proved_ms;
+        match refuses {
+            // The start again was stored.
+            Refuses::Adds => assert_eq!(proved, 0),
+            // Nothing was stored, so the row keeps its time and counts none of the gap.
+            _ => assert!(proved < u64::try_from((WEEK - hour).as_millis()).unwrap()),
+        }
+    }
+}
+
+/// A server that went back after the wait ended takes the key back, and in a change of the zone
+/// signing key the row of that change keeps its time.
+/// Breaks: the key stays ready. The row of the change is replaced.
+#[tokio::test]
+async fn a_server_that_goes_back_takes_the_key_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    for (file, is_rolling) in [(csk(), false), (rolling(), true)] {
+        let key = first_ds_key(&file).unwrap();
+        let network = Net::new(&file, &[(1, Shows::NoKeys)]);
+        let mut ended = held(file);
+        ended.ready = Some(key);
+        if is_rolling {
+            let other = first_wait(&ended.file, Duration::from_secs(900));
+            ended.waits = vec![SigningWait { goal: 1, ..other }];
+        }
+        let before = ended.waits.clone();
+        let store = Disk::new(Some(ended));
+        look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+        let wrote = store.wrote();
+        let taken = match is_rolling {
+            true => Wrote::Drop,
+            false => Wrote::Withdraw,
+        };
+        assert!(wrote.contains(&taken), "{wrote:?}");
+        if is_rolling {
+            assert_eq!(store.held.lock().unwrap().as_ref().unwrap().waits, before);
+        }
+    }
+}
+
+/// A DS set with more records than a zone has starts each wait for the old DS again, with the TTL
+/// that signs it.
+/// Break: take such a set for silence.
+#[tokio::test]
+async fn too_many_ds_records_start_each_wait_for_the_ds_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    {
+        let mut parent = network.parent.lock().unwrap();
+        parent[0].ds = DsAnswer::TooMany;
+        parent[0].largest_ttl = LargestTtl::Signed(dns_proto::Ttl::new(777).unwrap());
+    }
+    let mut old = held(file);
+    let wait = first_wait(&old.file, Duration::from_secs(3_600));
+    old.waits = vec![SigningWait {
+        kind: WaitKind::Ds,
+        ..wait
+    }];
+    let store = Disk::new(Some(old));
+    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    let again = store.wrote().into_iter().any(|one| {
+        matches!(one, Wrote::Put { wait, replaces: true, ds_ttl: Some(777) }
+            if wait.kind == WaitKind::Ds && wait.proved_ms == 0)
+    });
+    assert!(again, "{:?}", store.wrote());
+}
+
+/// A parent look that did not give each reply to the reader confirms nothing.
+/// Break: take the list for whole.
+#[tokio::test]
+async fn a_part_of_the_replies_of_the_parent_confirms_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let mut network = Net::new(&file, &[(1, Shows::Keys)]);
+    Arc::get_mut(&mut network).unwrap().parent_delivery = Delivery::Part;
+    let store = Disk::new(Some(held(file)));
+    let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert!(!found.report.whole);
+    assert!(store.wait().is_none());
+}
+
+/// A server that the parent named before stays in the list for 7 days, and the mark of a list that
+/// lost one goes after 7 days too. A parent that says nothing counts none of that time.
+/// Breaks: the row goes at once. Time counts while the parent is unknown.
+#[tokio::test]
+async fn a_server_that_no_parent_names_goes_after_seven_days() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let mut old = held(file);
+    old.servers = vec![SigningServer {
+        apex: b"\x07example\x04test\x00".to_vec(),
+        server: at(9),
+        wait: running(HISTORY_WAIT),
+    }];
+    old.lost = Some(running(HISTORY_WAIT));
+    let store = Disk::new(Some(old));
+    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    let wrote = store.wrote();
+    assert!(wrote.contains(&Wrote::Server(at(9), None)), "{wrote:?}");
+    assert!(wrote.contains(&Wrote::Lost(None)), "{wrote:?}");
+
+    network.parent.lock().unwrap()[0].delegated = Delegated::Unknown;
+    let mut unknown = held(csk());
+    unknown.servers = vec![SigningServer {
+        apex: b"\x07example\x04test\x00".to_vec(),
+        server: at(9),
+        wait: running(HISTORY_WAIT),
+    }];
+    let store = Disk::new(Some(unknown));
+    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    let kept = store.wrote().into_iter().any(
+        |one| matches!(one, Wrote::Server(server, Some(wait)) if server == at(9) && wait.boot_id == [0; 16]),
+    );
+    assert!(kept, "{:?}", store.wrote());
+}
+
+/// While a change of the zone signing key runs, the zone is looked at each hour, also with no row
+/// of a wait.
+/// Break: look once a day where the store holds no wait.
+#[tokio::test]
+async fn a_zone_whose_keys_change_has_a_wait_that_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = rolling();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let mut ready = held(file);
+    ready.ready = Some(first_ds_key(&ready.file).unwrap());
+    let store = Disk::new(Some(ready));
+
+    let found = look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert!(store.wait().is_none() && found.waits_run);
+}
+
+/// Each server is named once, with what says the most about it, and the list is bounded.
+/// Breaks: a server is named twice. The bound is not said.
+#[test]
+fn each_server_is_named_once() {
+    use signer::Missing;
+    let origin = |_| ServerOrigin::History;
+    let missing = [
+        Missing::Silent(at(1)),
+        Missing::OtherKeys(at(1)),
+        Missing::Behind(at(1)),
+        Missing::OtherKeys(at(1)),
+        Missing::Servers,
+    ];
+    let (servers, cut) = unconfirmed(&missing, origin);
+    assert!(!cut);
+    assert_eq!(servers.len(), 1);
+    assert_eq!(servers[0].doubt, ServerDoubt::OtherKeys);
+    let many: Vec<Missing> = (0..=u8::try_from(MOST_UNCONFIRMED).unwrap())
+        .map(|last| Missing::Silent(at(last)))
+        .collect();
+    let (servers, cut) = unconfirmed(&many, origin);
+    assert!(cut && servers.len() == MOST_UNCONFIRMED);
+}
+
+/// Let the task run while time passes, on the runtime and on the host. The paused clock of the
+/// runtime moves only when each task and each call of the blocking pool has ended its work.
+async fn pass(host: &Host, by: Duration) {
+    let mut left = by;
+    while !left.is_zero() {
+        let now = left.min(MINUTE);
+        host.pass(now);
+        tokio::time::sleep(now).await;
+        left -= now;
+    }
+}
+
+/// A node with no signed zone asks no server and writes nothing.
+/// Break: ask for a zone that no read gave.
+#[tokio::test(start_paused = true)]
+async fn a_node_with_no_signed_zone_asks_nothing_and_writes_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let network = Net::new(&csk(), &[(1, Shows::Keys)]);
+    let store = Disk::new(None);
+    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let looking = started(
+        Arc::clone(&network),
+        Arc::clone(&store),
+        host.clock(dir.path()),
+        Arc::clone(&report),
+    );
+    pass(&host, Duration::from_secs(60 * 60)).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 0);
+    assert!(store.wrote().is_empty());
+    assert_eq!(report.load().task, SigningTask::Running);
+    looking.stop().await;
+    assert_eq!(report.load().task, SigningTask::Stopped);
+}
+
+/// The first look comes soon after the start, the next one an hour later while a wait runs, and the
+/// report has the zone.
+/// Breaks: no look at the start. A look each minute. A look once a day while a wait runs.
+#[tokio::test(start_paused = true)]
+async fn a_signed_zone_is_looked_at_each_hour_while_a_wait_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let store = Disk::new(Some(held(file)));
+    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let looking = started(
+        Arc::clone(&network),
+        Arc::clone(&store),
+        host.clock(dir.path()),
+        Arc::clone(&report),
+    );
+    pass(&host, MINUTE).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 1);
+    assert!(report.load().zones.contains_key("own"));
+    pass(&host, Duration::from_secs(30 * 60)).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 1);
+    pass(&host, Duration::from_secs(45 * 60)).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 2);
+    looking.stop().await;
+}
+
+/// One look of a zone runs at a time, also where it takes longer than the hour to the next one.
+/// Break: start a look of a zone whose look runs.
+#[tokio::test(start_paused = true)]
+async fn one_look_of_a_zone_runs_at_a_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    network.hangs.store(true, Ordering::SeqCst);
+    let store = Disk::new(Some(held(file)));
+    let report = Arc::new(ArcSwap::<SigningLooks>::default());
+    let looking = started(Arc::clone(&network), store, host.clock(dir.path()), report);
+    pass(&host, Duration::from_secs(2 * 60 * 60)).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 1);
+    looking.stop().await;
+}
+
+/// A zone that is held, stopped or off leaves the read, and its rows keep the last look. When it is
+/// back, and after a start of the server too, no wait counts the time between.
+/// Break: take the last look for one that the next look counts from.
+#[tokio::test(start_paused = true)]
+async fn no_wait_counts_the_time_of_a_zone_that_was_away() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let store = Disk::new(Some(held(file)));
+    let four_hours = Duration::from_secs(4 * 60 * 60);
+    let task = || {
+        let report = Arc::new(ArcSwap::<SigningLooks>::default());
+        let (network, store) = (Arc::clone(&network), Arc::clone(&store));
+        started(network, store, Arc::clone(&clock), report)
+    };
+
+    let looking = task();
+    pass(&host, MINUTE).await;
+    assert_eq!(store.wait().unwrap().proved_ms, 0);
+    store.away.store(true, Ordering::SeqCst);
+    pass(&host, TICK).await;
+    store.age(four_hours);
+    store.away.store(false, Ordering::SeqCst);
+    pass(&host, TICK).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 2);
+    let hour = u64::try_from(HOUR.as_millis()).unwrap();
+    assert!(store.wait().unwrap().proved_ms < hour, "away");
+
+    looking.stop().await;
+    store.age(four_hours);
+    let looking = task();
+    pass(&host, MINUTE).await;
+    assert_eq!(network.asked.load(Ordering::SeqCst), 3);
+    assert!(store.wait().unwrap().proved_ms < hour, "start");
+    looking.stop().await;
+}

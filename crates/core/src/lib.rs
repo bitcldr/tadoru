@@ -53,6 +53,7 @@ pub mod serial_date;
 pub mod serving;
 pub mod shared_secret;
 pub mod signatures;
+pub mod signing_looks;
 pub mod signing_report;
 pub mod subnet;
 pub mod switch;
@@ -121,6 +122,9 @@ pub use secret::Secret;
 pub use serving::{RetentionServed, Serving, TelemetryServed};
 pub use shared_secret::{ServerSecret, SharedSecret};
 pub use signatures::{Report, Signatures};
+pub use signing_looks::{
+    MOST_UNCONFIRMED, ServerDoubt, ServerOrigin, SigningLooks, UnconfirmedServer, ZoneLook,
+};
 pub use signing_report::{
     RenewalFault, SigningReport, SigningTask, SigningTrouble, ZoneSigningReport,
 };
