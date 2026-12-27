@@ -734,7 +734,8 @@ fn a_lost_record_lets_no_new_spelling_in() {
 }
 
 /// With the record lost and a directory of the running revision that does not read, or that is not there, a
-/// rollback to the pair is refused. Break: take a directory that does not read for one that holds the pair.
+/// rollback to the pair is refused. Breaks: take a directory that does not read for one that holds the pair.
+/// Keep the names that a walk gave before it failed.
 #[test]
 fn a_lost_record_and_no_directory_let_no_pair_in() {
     for other in OTHERS {
@@ -750,10 +751,77 @@ fn a_lost_record_and_no_directory_let_no_pair_in() {
         let refused = manager.submit(back("back-link"), NOW);
         let error = refused.expect_err("a directory that does not read");
         assert!(error.to_string().contains("another spelling"), "{error}");
+        assert!(manager.names_held(running).is_empty(), "{other}");
+
+        // A listing can have the oldest entry first or the newest one. So the walk meets the names before
+        // the link in one of these two orders.
+        for entry in std::fs::read_dir(&directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.symlink_metadata().unwrap().is_file() {
+                let bytes = std::fs::read(&path).unwrap();
+                std::fs::remove_file(&path).unwrap();
+                std::fs::write(&path, bytes).unwrap();
+            }
+        }
+        manager.files_of(running).unwrap_err();
+        assert!(manager.names_held(running).is_empty(), "{other}");
 
         std::fs::remove_dir_all(&directory).unwrap();
         let refused = manager.submit(back("back-gone"), NOW);
         refused.expect_err("a directory that is not there");
+    }
+}
+
+/// The directory speaks for the running revision only where the ledger has no record. A record that does not
+/// read, or that is of another revision, is there, and a rollback to the pair is refused. Break: take each of
+/// the two for no record.
+#[test]
+fn a_record_that_is_wrong_is_no_missing_record() {
+    for other in OTHERS {
+        for of_another in [false, true] {
+            let Some((_dir, manager, pair)) = beside_with_no_record(other) else {
+                return;
+            };
+            let running = manager.generations.current().unwrap().unwrap();
+            let bytes = match of_another {
+                true => {
+                    let record = manager.recorded_generation(pair).unwrap().unwrap();
+                    record.to_bytes().unwrap()
+                }
+                false => b"no record".to_vec(),
+            };
+            let written = manager.control.lock_for_tests().execute(
+                "UPDATE commands SET generation = ?1 WHERE revision = ?2",
+                (bytes, i64::try_from(running.value()).unwrap()),
+            );
+            assert_eq!(written.unwrap(), 1);
+            assert!(manager.names_held(running).is_empty(), "{other}");
+            let back = on(&Authority::Socket, "back", Payload::Rollback { to: pair });
+            let refused = manager.submit(back, NOW);
+            refused.expect_err("a record that is wrong");
+        }
+    }
+}
+
+/// Where the ledger lost the whole row of the newest revision, which runs, the first rollback gets its number
+/// and is refused, because its directory is there. That try keeps the number, so the next one goes in, as the
+/// manual says. Break: a directory that runs with no row gives no names.
+#[test]
+fn a_lost_row_takes_the_second_rollback() {
+    for other in OTHERS {
+        let Some((_dir, manager, pair)) = beside_with_no_record(other) else {
+            return;
+        };
+        let running = manager.generations.current().unwrap().unwrap();
+        let gone = "DELETE FROM commands WHERE revision = ?1";
+        let number = i64::try_from(running.value()).unwrap();
+        let deleted = manager.control.lock_for_tests().execute(gone, [number]);
+        assert_eq!(deleted.unwrap(), 1);
+        let back = |name: &str| on(&Authority::Socket, name, Payload::Rollback { to: pair });
+        let error = manager.submit(back("one"), NOW).unwrap_err();
+        assert!(error.to_string().contains("already exists"), "{error}");
+        let made = passes(&manager, back("two"));
+        assert_eq!(manager.verified_current().unwrap(), Some(made), "{other}");
     }
 }
 

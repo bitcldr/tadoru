@@ -6489,14 +6489,19 @@ on the disk after the revision was made. Roll back to a revision that verifies, 
 configuration is refused for the same reason. The other files of the revision still read.
 
 An older build can have left `sign-in.toml` beside a second file or directory of nearly the same name, such as
-`Sign-In.toml`. If the running revision holds both and has no record, get rid of the second name in this order:
+`Sign-In.toml`. If the running revision holds both, and the history still lists it but its record is missing, get
+rid of the second name in this order:
 
-1. Roll back to a revision that verifies. It can hold both names too.
-2. Move the second file or directory out of the config root, and wait until the log names a new revision.
+1. Roll back to a revision that verifies. It can hold both names too. If the rollback says that its revision
+   `already exists`, the history lost the whole entry of the running revision. Run the same rollback again: the
+   next try takes a new number.
+2. Move the second file or directory out of the config root. If the server is stopped, start it. Then look in the
+   log for a new revision.
 
 Before the rollback, the server refuses the edit of step 2, and the rollback then writes the file back. A rollback
 that says `has the name of sign-in.toml in another spelling` would bring a second name that does not run now, or
-the files of the running revision do not read. Roll back to a revision that does not hold both names then.
+the server cannot read which names run: the record of the running revision is there and is wrong, or its files do
+not read. Roll back to a revision that does not hold both names then.
 
 ## `tadoru zone export` refuses
 

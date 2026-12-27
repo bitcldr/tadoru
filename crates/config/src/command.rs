@@ -1184,22 +1184,29 @@ impl ConfigManager {
     }
 
     /// The names of the files that `revision` holds, for the check of a second spelling alone: by its
-    /// record, or by its directory where the ledger has no record. Nothing is held to those names but the
-    /// spelling, and who can make the change is asked apart from this. A record or a directory that does not
-    /// read gives no name, and no name lets no second spelling in.
+    /// record, or by its directory where the ledger has none. Who can make the change is asked apart from
+    /// this. A record that does not read or is of another revision gives no name, and so does a directory
+    /// that does not read. No name lets no second spelling in.
     fn names_held(&self, revision: Revision) -> BTreeSet<PathBuf> {
-        match self.recorded_generation(revision) {
-            Ok(Some(record)) => record
-                .manifest
-                .into_iter()
-                .map(|entry| entry.path)
-                .collect(),
-            Ok(None) => self
-                .files_of(revision)
-                .map(|files| files.into_keys().collect())
-                .unwrap_or_default(),
-            Err(_) => BTreeSet::new(),
+        let mut names = BTreeSet::new();
+        match self.control.by_revision(revision) {
+            Ok(Some(row)) if row.generation.is_some() => {
+                if let Ok(Some((record, _))) = Self::record_in(revision, row) {
+                    names.extend(record.manifest.into_iter().map(|entry| entry.path));
+                }
+            }
+            Ok(_) => {
+                let walked = walk_set(&self.generations.directory(revision), |path, _, _| {
+                    names.insert(path);
+                    Ok(())
+                });
+                if walked.is_err() {
+                    names.clear();
+                }
+            }
+            Err(_) => {}
         }
+        names
     }
 
     /// What one revision holds, as a file set.
