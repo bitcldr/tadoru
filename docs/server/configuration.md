@@ -4763,10 +4763,30 @@ The server writes the changes of a signed zone into its `records.zone` by itself
 The answers, the signatures and the serial that clients see stay as they are. `tadoru zone checkpoint` does it
 at once, with the server running. With the server stopped, a signed or a held zone takes no checkpoint.
 
+A change ends the signing of a name where the server no longer serves that name signed after it: no
+`[signing]` table, `enabled = false` in it, another `kind`, another name, another zone id for the same name,
+or a delete of the zone. The server takes such a change after its looks show that the parent zone has no DS
+record of the zone:
+
+1. Delete each DS record of the zone at its parent.
+2. Wait. The wait begins at the first look where no server of the parent shows a DS record. It is 10 days
+   long where the server never saw the TTL of that DS record. Where it saw the TTL, the wait is 3 days
+   longer than the TTL, and 7 days at the least.
+3. Send the change again.
+
+A change that comes before the end of the wait is refused, and the refusal says what is missing. A DS record
+that a look sees again starts the wait again. A look without an answer from each server of the parent counts
+no time. The change is also refused until the last look showed that no DS record is there. No look asks the
+parent of a name that a `[[forward]]` or a stub covers, so no wait begins for such a zone.
+
+The looks ask no parent of a name of local use: a name under `internal`, `home.arpa`, `test` or `local`, and
+the reverse zones of private and link-local addresses. Where no `[[forward]]` and no stub covers the parent,
+the end of the signing of such a zone needs your confirmation that no parent zone has a DS record of the zone,
+and that no resolver has its key as a trust anchor. This version has no way to send that confirmation, so it
+refuses the change.
+
 These changes of a zone that was served signed are refused in this release:
 
-- The end of the signing: no `[signing]` table, or `enabled = false` in it.
-- Another `kind`, another name, another zone id for the same name, or a delete of the zone.
 - A new key, another `algorithm`, another `split_keys` or another `denial`. If a new adoption of the files
   brought another `algorithm` or another `split_keys` than the key file has, you can put the old value back.
 - A record with a TTL above 345600 seconds, which is 4 days. The first signature of a zone refuses it too.

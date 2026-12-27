@@ -23,6 +23,8 @@ pub(super) fn looked_at(server: &Server) -> SignedZone {
     zones.remove(0)
 }
 
+const TEN_DAYS_MS: u64 = 10 * DAY_MS;
+
 /// The first wait of `seen`, begun.
 fn first_wait(seen: &SignedZone) -> SigningWait {
     SigningWait {
@@ -482,7 +484,7 @@ fn a_read_gives_the_largest_ttl_of_a_ds_set() {
     let (disk, _) = Disk::signed();
     let server = disk.start(T0);
     let seen = looked_at(&server);
-    assert_eq!(seen.largest_ds_ttl, None);
+    assert_eq!(seen.ds_ttl.largest, None);
     let saw = |ds_ttl| LookWrite::SawParent {
         ds_ttl,
         named: &[],
@@ -499,12 +501,12 @@ fn a_read_gives_the_largest_ttl_of_a_ds_set() {
     drop(server);
     let server = disk.start(T0);
     let seen = looked_at(&server);
-    assert_eq!(seen.largest_ds_ttl, Some(3_600));
+    assert_eq!(seen.ds_ttl.largest, Some(3_600));
     let signing = server.manager.zones().signing();
     signing
         .write_look(&seen, saw(DsTtlSeen::default()))
         .unwrap();
-    assert_eq!(looked_at(&server).largest_ds_ttl, Some(3_600));
+    assert_eq!(looked_at(&server).ds_ttl.largest, Some(3_600));
 }
 
 /// Break: take a row that says another time of the first signed serve for the one of the read.
@@ -684,7 +686,6 @@ fn a_read_that_panics_tells_that_it_gave_nothing() {
     assert_eq!(*told.lock().unwrap(), [false]);
 }
 
-const TEN_DAYS_MS: u64 = 10 * DAY_MS;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 /// The whole wait of the looks for the DS record of `seen`.
@@ -758,6 +759,8 @@ fn a_wait_that_is_not_whole_keeps_the_zone_signed() {
     refused(&|wait| wait.proved_ms = DAY_MS, 0, "has 9 days left");
     refused(&|wait| wait.needed_ms += DAY_MS, 0, "has 1 day left");
     refused(&|_| {}, 30, "has 23 days left");
+    let silent = "last look at the parent did not show";
+    refused(&|wait| wait.boot_id = [0; 16], 0, silent);
 }
 
 /// Where a look says that a DS showed again, or the clock lets no wait end, a whole wait does not

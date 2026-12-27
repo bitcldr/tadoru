@@ -13,6 +13,7 @@ use resolver::look::{
     ServerQuestion, ServerReply, Unasked, ZoneAddresses,
 };
 use signer::{FirstDs, first_ds_key};
+use state::WaitKind;
 use tadoru_core::{ServerOrigin, UnixSeconds, ZoneLook};
 use tokio::sync::mpsc;
 use zone::signed_file::Denial;
@@ -243,13 +244,19 @@ pub(super) async fn look<N: Network, S: Store>(
         })
         .await;
     }
+    blocking(&writer, &mut rows, move |writer, rows| {
+        writer.run_unsigned(rows, &shown, answered);
+    })
+    .await;
     let (unconfirmed, cut) = unconfirmed(&missing, origin);
     Looked {
         // A change of a key has no row until its next look confirms. A key that was
         // ready for another key file is not ready for this one.
         waits_run: rows.ready.is_none()
             || rows.ready != first_ds_key(&zone.file).ok()
-            || !rows.waits.is_empty()
+            // The wait before an end of signing counts the time between any two looks, so it asks
+            // for none of its own.
+            || rows.waits.iter().any(|row| row.kind != WaitKind::Unsigned)
             || writer.rolls_a_key(),
         confirmed,
         report: ZoneLook {
@@ -308,6 +315,10 @@ async fn ask_parent<N: Network, S: Store>(
                 let Some(reply) = reply else { break };
                 let shown = parent_shown(std::slice::from_ref(&reply), false, false);
                 replies.push(reply);
+                // A DS record ends what the wait before an end of signing proved, before the look
+                // reads on.
+                let has_ds = shown.clone();
+                blocking(writer, rows, move |writer, rows| writer.ds_shown(rows, &has_ds)).await;
                 if shown.has_too_many() {
                     let ttl = shown.ds_ttl();
                     // The look is not polled here, so it reads on only after the write.

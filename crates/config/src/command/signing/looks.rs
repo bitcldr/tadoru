@@ -17,8 +17,8 @@ use settings::live::Live;
 use settings::zone_defaults::ZoneDefaults;
 use signer::KeyFile;
 use state::{
-    ApexSeen, LookWrite, RunningWait, SigningFact, SigningRollover, SigningServer, SigningWait,
-    StoreError,
+    ApexSeen, DsTtlSeen, LookWrite, RunningWait, SigningFact, SigningRollover, SigningServer,
+    SigningWait, StoreError,
 };
 use tadoru_core::{Revision, UnixSeconds};
 use zone::{Found, Zone, ZoneId};
@@ -41,8 +41,9 @@ pub struct SignedZone {
     pub since: UnixSeconds,
     /// The serial of the version that brought the key file, `None` where nothing says it.
     pub brought: Option<Serial>,
-    /// The largest TTL of a DS set that any parent server showed, `None` where none was seen.
-    pub largest_ds_ttl: Option<u32>,
+    /// The TTL of each DS set that a parent server showed: the largest one that is known, and
+    /// whether one was seen whose TTL is not known.
+    pub ds_ttl: DsTtlSeen,
     /// The NOTIFY targets of the zone.
     pub targets: Vec<SocketAddr>,
     /// The last restore, which a wait that runs is compared with.
@@ -276,7 +277,7 @@ impl SigningHandle<'_> {
                 file,
                 since: served.since,
                 brought: served.brought.map(|brought| brought.serial),
-                largest_ds_ttl: parent.and_then(|row| row.ds_ttl.largest),
+                ds_ttl: parent.map(|row| row.ds_ttl).unwrap_or_default(),
                 targets: settings::notify::targets_of(&zone, defaults)
                     .targets()
                     .to_vec(),

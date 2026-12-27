@@ -252,7 +252,7 @@ impl Disk {
             file: copy(&held.file),
             since: UnixSeconds::new(1),
             brought: Some(Serial::new(SERIAL)),
-            largest_ds_ttl: None,
+            ds_ttl: DsTtlSeen::default(),
             targets: held.targets.clone(),
             restore: None,
             ready: held.ready,
@@ -298,7 +298,8 @@ impl Disk {
     /// The one wait of the DNSKEY set that the store holds.
     fn wait(&self) -> Option<SigningWait> {
         let held = self.held.lock().unwrap();
-        held.as_ref().unwrap().waits.first().cloned()
+        let mut waits = held.as_ref().unwrap().waits.iter();
+        waits.find(|wait| wait.kind == WaitKind::Dnskey).cloned()
     }
 }
 
@@ -861,6 +862,8 @@ async fn a_wait_does_not_count_over_an_old_thing_that_a_save_met() {
         let file = csk();
         let key = first_ds_key(&file).unwrap();
         let network = Net::new(&file, &[(1, Shows::Keys)]);
+        // A parent that says nothing begins no wait before an end of signing, whose writes add time.
+        network.parent.lock().unwrap()[0].ds = DsAnswer::Silent;
         let mut almost = held(file);
         almost.waits = vec![first_wait(&almost.file, WEEK - 2 * hour)];
         let store = Disk::new(Some(almost));
@@ -919,7 +922,9 @@ async fn a_server_that_goes_back_takes_the_key_back() {
         };
         assert!(wrote.contains(&taken), "{wrote:?}");
         if is_rolling {
-            assert_eq!(store.held.lock().unwrap().as_ref().unwrap().waits, before);
+            let mut waits = store.held.lock().unwrap().as_ref().unwrap().waits.clone();
+            waits.retain(|wait| wait.kind != WaitKind::Unsigned);
+            assert_eq!(waits, before);
         }
     }
 }
@@ -1835,4 +1840,125 @@ async fn a_server_behind_the_zone_and_not_behind_the_wait_confirms() {
         look_once(&network, &store, &host, &clock, 4 * hour).await;
         assert!(store.wait().unwrap().proved_ms > before);
     }
+}
+
+/// The wait before the zone can go unsigned that the store holds.
+fn gone_wait(store: &Disk) -> Option<SigningWait> {
+    let held = store.held.lock().unwrap();
+    let mut waits = held.as_ref().unwrap().waits.iter();
+    waits.find(|wait| wait.kind == WaitKind::Unsigned).cloned()
+}
+
+fn millis(time: Duration) -> u64 {
+    u64::try_from(time.as_millis()).unwrap()
+}
+
+/// Where each server of the parent says that no DS record is there, the first look begins the wait
+/// before the zone can go unsigned. It is 10 days long where this server never saw the TTL of a DS
+/// record of the zone, and its row stays when it is whole. A name that the root denies, such as
+/// `corp.lan`, gets the same answer.
+/// Breaks: the wait begins with time behind it, is 7 days long, or goes when it is whole.
+#[tokio::test]
+async fn the_looks_run_the_wait_before_a_zone_goes_unsigned() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let identity = *file.identity().octets();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let store = Disk::new(Some(held(file)));
+    let day = Duration::from_secs(24 * 60 * 60);
+    let hour = Duration::from_secs(60 * 60);
+
+    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    let wait = gone_wait(&store).unwrap();
+    assert_eq!((wait.proved_ms, wait.needed_ms), (0, millis(10 * day)));
+    assert_eq!((wait.serial, wait.goal), (None, 0));
+    assert_eq!(wait.key_identity, Some(identity));
+
+    look_once(&network, &store, &host, &clock, hour).await;
+    let counted = gone_wait(&store).unwrap().proved_ms;
+    assert!(counted > 0 && counted <= millis(hour), "{counted}");
+
+    store.prove(10 * day);
+    look_once(&network, &store, &host, &clock, hour).await;
+    let wait = gone_wait(&store).unwrap();
+    assert!(wait.proved_ms >= wait.needed_ms && wait.boot_id != [0; 16]);
+}
+
+/// A server of the parent that says nothing keeps the time of the wait and counts none, and no
+/// silence begins one. A DS record, also one that a referral alone shows or a set too large to
+/// judge, starts the wait again, and the mark is said before the write.
+/// Breaks: silence counts, or begins a wait. A DS record keeps the time. The referral is not read.
+/// The row is written with no mark.
+#[tokio::test]
+async fn silence_keeps_the_wait_and_a_ds_record_starts_it_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let store = Disk::new(Some(held(file)));
+    let hour = Duration::from_secs(60 * 60);
+    let days = |count: u64| Duration::from_secs(count * 24 * 60 * 60);
+    let answers = |ds: DsAnswer, referred: Option<DsAnswer>| {
+        let mut parent = network.parent.lock().unwrap();
+        (parent[0].ds, parent[0].referred) = (ds, referred);
+    };
+
+    answers(DsAnswer::Silent, None);
+    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert_eq!(gone_wait(&store), None);
+
+    for (ds, referred) in [
+        (DsAnswer::TooMany, None),
+        (DsAnswer::Absent, Some(DsAnswer::TooMany)),
+    ] {
+        answers(DsAnswer::Absent, None);
+        look_once(&network, &store, &host, &clock, hour).await;
+        store.prove(days(3));
+        answers(DsAnswer::Silent, None);
+        look_once(&network, &store, &host, &clock, hour).await;
+        let wait = gone_wait(&store).unwrap();
+        assert_eq!((wait.proved_ms, wait.boot_id), (millis(days(3)), [0; 16]));
+
+        let before = store.wrote().len();
+        answers(ds, referred);
+        look_once(&network, &store, &host, &clock, hour).await;
+        let wait = gone_wait(&store).unwrap();
+        assert_eq!((wait.proved_ms, wait.boot_id), (0, [0; 16]));
+        let wrote = store.wrote().split_off(before);
+        let kind = WaitKind::Unsigned;
+        let saw = wrote.iter().position(|one| *one == Wrote::Saw(kind));
+        let put = wrote.iter().position(|one| {
+            matches!(one, Wrote::Put { wait, .. } if wait.kind == kind && wait.proved_ms == 0)
+        });
+        assert!(saw.is_some() && saw < put, "{wrote:?}");
+    }
+}
+
+/// The wait is as long as a resolver can keep the DS record: a TTL that was seen and 3 days, and
+/// never less than 7 days. A DS record that shows again with a larger TTL makes a running wait
+/// longer.
+/// Breaks: the TTL is not read. A restart keeps the old length.
+#[tokio::test]
+async fn a_large_ds_ttl_makes_the_wait_longer() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    let file = csk();
+    let network = Net::new(&file, &[(1, Shows::Keys)]);
+    let store = Disk::new(Some(held(file)));
+    let day = 24 * 60 * 60;
+    let days = |count: u32| millis(Duration::from_secs(u64::from(count * day)));
+
+    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert_eq!(gone_wait(&store).unwrap().needed_ms, days(10));
+    {
+        let mut parent = network.parent.lock().unwrap();
+        parent[0].ds = DsAnswer::TooMany;
+        parent[0].ttl.largest = dns_proto::Ttl::new(30 * day);
+    }
+    look_once(&network, &store, &host, &clock, Duration::ZERO).await;
+    assert_eq!(gone_wait(&store).unwrap().needed_ms, days(33));
 }

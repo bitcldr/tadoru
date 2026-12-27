@@ -52,6 +52,8 @@ pub(super) enum NotYet {
     NotSeen,
     /// The wait runs, and this much of it is left.
     Runs(Duration),
+    /// The wait is whole, and the last look did not show that no DS is there.
+    NotLast,
     /// A look saw a DS again, and the wait has not begun again on the disk yet.
     SeenAgain,
     /// The wait is whole, and the clock of the server lets no wait end now.
@@ -75,6 +77,10 @@ impl NotYet {
                 "The server saw no DS record at the parent, and the wait for it has {} left. Send \
                  the change again after that",
                 words(left)
+            ),
+            Self::NotLast => String::from(
+                "The last look at the parent did not show that no DS record is there. Send the \
+                 change again after a look that does",
             ),
             Self::SeenAgain => format!(
                 "A look saw a DS record at the parent again, so the wait begins again. {REMOVE}"
@@ -169,6 +175,10 @@ impl Locked<'_> {
         let proved = Duration::from_millis(wait.proved_ms);
         if proved < needed {
             return Err(NotYet::Runs(needed - proved));
+        }
+        // A look that says nothing keeps the time and takes away its boot.
+        if wait.boot_id == [0; 16] {
+            return Err(NotYet::NotLast);
         }
         let clock = self.signing_clock.get().ok_or(NotYet::Clock)?;
         let ends = clock.with_signing_time(Ask::default(), |moment| moment.wait.end().is_ok());

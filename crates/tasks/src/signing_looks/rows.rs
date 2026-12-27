@@ -11,7 +11,7 @@ use std::time::Duration;
 use config::{LookNotWritten, LookWrite, SignedZone};
 use dns_proto::Serial;
 use signer::{
-    FirstDs, FirstDsError, FirstDsFacts, FirstDsWait, KeyRole, Lengths, ParentSeen,
+    FirstDs, FirstDsError, FirstDsFacts, FirstDsWait, KeyRole, Lengths, ParentEvidence, ParentSeen,
     ParentServerSeen, RolloverFacts, SeenServers, StepIdentity, Waited, Word, ZoneSeen,
     first_ds_key, judge_first_ds, judge_rollover,
 };
@@ -22,6 +22,7 @@ use zone_store::zone_clock::{Ask, Evidence, SharedClock, StoredWait, Wait, WaitL
 
 use super::Store;
 use super::debt::{Debts, Number};
+use crate::evidence::ParentShown;
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::signing_looks::rows";
@@ -324,6 +325,97 @@ impl<S: Store> Writer<S> {
         }
     }
 
+    /// A server of the parent shows a DS record, so the wait before the zone can go unsigned
+    /// begins again, at once. The mark goes first, so the end of signing does not rest on the row
+    /// while its write runs, and the mark stays where the write does not end.
+    pub(super) fn ds_shown(&self, rows: &mut Rows, parent: &ParentShown) {
+        if gone_word(parent) != Evidence::OldAgain {
+            return;
+        }
+        let needed = self.unsigned_needs(parent);
+        for at in 0..rows.waits.len() {
+            let row = &rows.waits[at];
+            if row.kind != WaitKind::Unsigned {
+                continue;
+            }
+            let has_time = row.proved_ms > 0 || row.boot_id != [0; 16];
+            if !has_time && row.needed_ms >= needed {
+                continue;
+            }
+            let mark = self.store.saw_old(row);
+            let next = SigningWait {
+                needed_ms: row.needed_ms.max(needed),
+                ..started_again(row)
+            };
+            if self.put(rows, next, Some(at), DsTtlSeen::default()) {
+                self.store.old_written(&mark);
+            }
+        }
+    }
+
+    /// Run the wait before the zone can go unsigned by what the whole look showed. It begins at the
+    /// first look where no server of the parent shows a DS record, and its row stays when it is
+    /// whole: the end of signing reads it. `look` is the clock right after the last answer.
+    pub(super) fn run_unsigned(
+        &self,
+        rows: &mut Rows,
+        parent: &ParentShown,
+        look: Option<WaitLook>,
+    ) {
+        let evidence = gone_word(parent);
+        let needed = self.unsigned_needs(parent);
+        let old = (rows.waits.iter()).position(|row| row.kind == WaitKind::Unsigned);
+        let Some(row) = old
+            .map(|at| &rows.waits[at])
+            .filter(|row| self.is_first(row))
+        else {
+            if let (Some(look), Evidence::Confirms) = (look, evidence) {
+                let begun = running(Wait::begin(self.zone.restore, &look));
+                let next = SigningWait {
+                    apex: self.zone.witness_apex(),
+                    kind: WaitKind::Unsigned,
+                    restore: self.zone.restore.map(RestoreId::new),
+                    key_identity: Some(*self.zone.file.identity().octets()),
+                    serial: None,
+                    needed_ms: needed,
+                    proved_ms: 0,
+                    boot_id: [0; 16],
+                    boot_ms: 0,
+                    goal: 0,
+                    revision: 0,
+                };
+                self.put(rows, with_time(next, begun), old, DsTtlSeen::default());
+            }
+            return;
+        };
+        let row = row.clone();
+        let Ok(mut run) = Wait::from_stored(&stored(time_of(&row))) else {
+            return;
+        };
+        match look {
+            Some(look) => {
+                run.look(self.zone.restore, &look, evidence);
+            }
+            None if evidence == Evidence::OldAgain => run.start_again(),
+            None => run.cut(),
+        }
+        let next = SigningWait {
+            needed_ms: row.needed_ms.max(needed),
+            ..with_time(row, running(run))
+        };
+        self.put(rows, next, old, DsTtlSeen::default());
+    }
+
+    /// The length of the wait before the zone can go unsigned, in milliseconds: as long as a
+    /// resolver can keep a DS record of the zone that it has.
+    fn unsigned_needs(&self, parent: &ParentShown) -> u64 {
+        // A TTL that could not be read once stays a mark, also beside a known one.
+        let largest = self.zone.ds_ttl.largest.max(parent.largest_ttl);
+        let is_unknown = largest.is_none() || self.zone.ds_ttl.is_unknown || parent.ttl_unknown;
+        let needed = Lengths::default().ds_after(largest, is_unknown);
+        u64::try_from(needed.as_millis()).unwrap_or(u64::MAX)
+    }
+
     /// Keep what the look knows of the list of the servers: what the parent names, the servers that
     /// it named before, and the mark that the list lost one.
     pub(super) fn list(&self, rows: &mut Rows, seen: &ListWrites) {
@@ -605,6 +697,26 @@ impl<S: Store> Writer<S> {
             rows.waits.remove(at);
             rows.ready = Some(key);
         }
+    }
+}
+
+/// What a look at the parent says for the wait before a zone can go unsigned: each server of the
+/// whole parent says that no DS is there, or one shows a DS record, or neither is known.
+fn gone_word(parent: &ParentShown) -> Evidence {
+    let has_ds = |(_, seen): &(SocketAddr, ParentServerSeen)| {
+        matches!(seen, ParentServerSeen::Names(_) | ParentServerSeen::TooMany)
+    };
+    if parent.servers.servers.iter().any(has_ds) {
+        return Evidence::OldAgain;
+    }
+    let seen = ParentSeen {
+        now: parent.servers.clone(),
+        largest_ttl: parent.largest_ttl,
+        is_ttl_unknown: parent.ttl_unknown,
+    };
+    match seen.evidence() {
+        ParentEvidence::Absent | ParentEvidence::AbsentUnsigned => Evidence::Confirms,
+        ParentEvidence::Names(_) | ParentEvidence::Unknown => Evidence::Silent,
     }
 }
 
