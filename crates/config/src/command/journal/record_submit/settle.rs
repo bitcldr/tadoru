@@ -469,6 +469,19 @@ pub(super) struct Landing<'a> {
     pub(super) emptied: crate::command::witness::lists::EmptiedLists,
 }
 
+/// Holds the zone of a change of records that panics in its landing, before the lock of the applier
+/// goes. The caller of the landing takes that lock again for the same look at the row, and another
+/// writer that waits can have it first.
+struct HeldInPanic<'a>(crate::command::Locked<'a>, state::RecordKey);
+
+impl Drop for HeldInPanic<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            self.0.hold_left(&self.1, Some(self.0));
+        }
+    }
+}
+
 impl crate::command::Locked<'_> {
     /// Land the change of `landing` (steps 13 to 17), under the lock of the applier:
     /// - step 13: the journal, made where the zone has none. The start of step 14 can
@@ -538,6 +551,8 @@ impl crate::command::Locked<'_> {
         let Some(place) = state::RecordPlace::new(intended) else {
             return internal("the journal is at the highest sequence that the ledger keeps");
         };
+        // A panic from here on can leave the row.
+        let _held = HeldInPanic(*self, submission.key());
         // Step 14.
         let summary = submission.change().summary();
         let request = request_of(submission, revision, &summary);

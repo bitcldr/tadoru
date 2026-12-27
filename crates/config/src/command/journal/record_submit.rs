@@ -695,13 +695,28 @@ impl ConfigManager {
     /// the answer is `500` `internal`, which stores nothing.
     fn quarantine(&self, submission: &RecordSubmission) -> RecordChangeAnswer {
         let applying = self.hold_for(Purpose::Memory);
-        let key = submission.key();
-        let held = match self.control.record_change_of(&key) {
+        let locked = applying.as_ref().ok().map(|held| held.locked());
+        let held = self.hold_left(&submission.key(), locked);
+        tracing::error!(zone = %submission.change().zone(), held, "a change of records stopped inside the server, which holds what it can have left until the next start");
+        drop(applying);
+        RecordChangeAnswer::Internal {
+            rule: "internal",
+            detail: String::from(PANICKED),
+        }
+    }
+
+    /// Hold what the change of `key` can have left, as [`ConfigManager::quarantine`] says, and say what
+    /// it holds. `locked` is the turn of the caller, where it has one.
+    fn hold_left(
+        &self,
+        key: &state::RecordKey,
+        locked: Option<crate::command::Locked<'_>>,
+    ) -> &'static str {
+        match self.control.record_change_of(key) {
             Ok(Some(row)) => match row.result() {
                 // The next write of the zone or the next minute ends it.
                 state::RecordResult::Pending { .. }
-                    if (applying.as_ref())
-                        .is_ok_and(|held| held.locked().unsettled().has_write(row.command())) =>
+                    if locked.is_some_and(|held| held.unsettled().has_write(row.command())) =>
                 {
                     "nothing, because the signed version of the zone ends it"
                 }
@@ -721,12 +736,6 @@ impl ConfigManager {
                 self.hold_unread(&named);
                 "every zone, because the row of its key does not read"
             }
-        };
-        tracing::error!(zone = %submission.change().zone(), held, "a change of records stopped inside the server, which holds what it can have left until the next start");
-        drop(applying);
-        RecordChangeAnswer::Internal {
-            rule: "internal",
-            detail: String::from(PANICKED),
         }
     }
 

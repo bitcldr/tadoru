@@ -15,7 +15,9 @@ use tadoru_core::CommandState;
 use super::LandStep;
 use super::tests::submission;
 use super::{ConfigManager, PANICKED, RecordChangeAnswer, RecordChangeOutcome};
-use crate::command::journal::hooks::submit::{CRASH_AFTER, FAULT, Fault, PANIC_AFTER};
+use crate::command::journal::hooks::submit::{
+    BEFORE_START, CRASH_AFTER, FAULT, Fault, PANIC_AFTER,
+};
 use crate::command::journal::record_change::RecordSubmission;
 use crate::command::journal::updates::tests::{
     add, add_room_zone, command as update, journal, other_command, restarted_recovered, serving,
@@ -294,6 +296,54 @@ fn a_panic_after_the_pending_row_holds_its_zone_until_the_next_start() {
         matches!(answer(&manager, &other, 300), RecordChangeAnswer::Stored(stored)
         if stored.status == 200)
     );
+}
+
+/// An update waits for the lock of the applier while a change of records panics after its pending row.
+/// It gets the lock first, and the zone is held already: it writes no frame, and the next start settles
+/// the row with no frame at its place.
+/// Break: the landing holds nothing itself.
+#[test]
+fn a_writer_that_waits_in_a_panic_finds_the_zone_held() {
+    let (dir, manager, _live) = served();
+    let manager = Arc::new(manager);
+    let sent = submission("example-test", "k1", None, "op");
+    let (tells, hears) = std::sync::mpsc::channel();
+    let own = Arc::clone(&manager);
+    let waits = move |held: &ConfigManager| {
+        let writer = std::thread::spawn(move || {
+            let update = update("u2", add("b", 2));
+            let done = own.zones().submit_update(update, UnixSeconds::new(210));
+            done.is_ok()
+        });
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while held.applier.waiting() == 0 {
+            assert!(std::time::Instant::now() < end, "the update does not wait");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        tells.send(writer).unwrap();
+    };
+    BEFORE_START.with(|hook| hook.replace(Some(Box::new(waits))));
+    PANIC_AFTER.with(|panic| panic.set(Some(LandStep::Row)));
+    let answered = answer(&manager, &sent, 200);
+    assert!(
+        matches!(&answered, RecordChangeAnswer::Internal { detail, .. } if detail == PANICKED),
+        "{answered:?}"
+    );
+    let landed = hears.recv().unwrap().join().unwrap();
+    assert!(!landed, "the update landed on the zone");
+    assert_eq!(on_disk(&dir).1, [1], "no frame");
+    drop(Arc::into_inner(manager).unwrap());
+    let (manager, _live, replayed, _recovered) = restarted_recovered(&dir);
+    assert!(replayed.stopped.is_empty(), "{:?}", replayed.stopped);
+    let row = row_of(&manager, &sent).expect("the row stays");
+    let is_failed = matches!(
+        row.result(),
+        state::RecordResult::Settled {
+            settled: state::RecordSettled::Failed { .. },
+            ..
+        }
+    );
+    assert!(is_failed, "{:?}", row.result());
 }
 
 /// A panic right after the append, with the frame of the change synced and the zone not published,
