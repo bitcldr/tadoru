@@ -143,6 +143,7 @@ fn guarded(state: crate::ApiState, door: Door) -> axum::Router {
             "/api/node/secrets/{name}",
             axum::routing::put(ran).delete(ran),
         )
+        .route("/api/secrets/{name}", axum::routing::put(ran).delete(ran))
         .route(
             "/api/node/transfer-identity",
             axum::routing::get(ran).post(ran),
@@ -360,19 +361,21 @@ async fn the_socket_counts_for_a_row_that_takes_it() {
 }
 
 /// The guard alone, before any handler: on the socket, the kernel's word with no credential lets
-/// the routes of the secrets of the node, of the TSIG keys and the read and the make of the client
-/// identity of transfers through, and nothing else of an admin. The same word on a TCP door, a bad
-/// token or a session cookie in a second `Cookie` header beside it, or the socket with no word,
-/// never reach the handler. A viewer token on the read of the client identity is 403, and an
-/// operator token on its make is 403. Break: drop `Needs::Admin` from the match of `admit`, its
-/// check of the door, or its check of `presented`, one at a time, or `socket: true` from a row of
-/// the client identity, or give its make the right to change the node.
+/// the routes of the secrets of the node, of the shared ones, of the TSIG keys and the read and the
+/// make of the client identity of transfers through, and nothing else of an admin. The same word on
+/// a TCP door, a bad token or a session cookie in a second `Cookie` header beside it, or the socket
+/// with no word, never reach the handler. A viewer token on the read of the client identity is 403,
+/// and an operator token on its make is 403. Break: drop `Needs::Admin` from the match of `admit`,
+/// its check of the door, or its check of `presented`, one at a time, or `socket: true` from a row
+/// of the client identity, or give its make the right to change the node.
 #[tokio::test]
 async fn the_guard_admits_the_socket_for_the_secrets_alone() {
     let routes = [
         ("GET", "/api/node/secrets"),
         ("PUT", "/api/node/secrets/tls_pkcs12_password"),
         ("DELETE", "/api/node/secrets/tls_pkcs12_password"),
+        ("PUT", "/api/secrets/oidc_client_secret"),
+        ("DELETE", "/api/secrets/oidc_client_secret"),
         ("GET", "/api/tsig-keys"),
         ("POST", "/api/tsig-keys"),
         ("DELETE", "/api/tsig-keys/xfr.example.com"),
@@ -1277,11 +1280,13 @@ fn no_operation_has_two_rows() {
     }
 }
 
-/// A route that reads no body reads none, and every change has a limit.
+/// A route that reads no body reads none, and every change has a limit, but the clear of a shared
+/// secret, which reads none.
 #[test]
 fn a_read_takes_no_body_and_a_change_has_a_limit() {
     for route in ROUTES {
-        if route.method == Method::GET {
+        let clear = (&route.method, route.path) == (&Method::DELETE, "/api/secrets/{name}");
+        if route.method == Method::GET || clear {
             assert_eq!(route.body, 0, "{} {}", route.method, route.path);
         } else {
             assert!(route.body > 0, "{} {}", route.method, route.path);
@@ -1289,11 +1294,12 @@ fn a_read_takes_no_body_and_a_change_has_a_limit() {
     }
 }
 
-/// The socket's word counts for a route that needs a right, and for the eight rows of an admin:
-/// the five that change a secret of the node or a TSIG key, the make of the client identity of
-/// transfers, and the two of the override of the signing. Never for another row of an admin, an open route or one of an account's
-/// own credentials. Break: give `POST /api/accounts` the socket, or take it from a row of the TSIG
-/// keys, or take it from the make of the client identity.
+/// The socket's word counts for a route that needs a right, and for the ten rows of an admin: the
+/// five that change a secret of the node or a TSIG key, the two of the shared secrets, the make of
+/// the client identity of transfers, and the two of the override of the signing. Never for another
+/// row of an admin, an open route or one of an account's own credentials. Break: give
+/// `POST /api/accounts` the socket, or take it from a row of the TSIG keys, or take it from the
+/// make of the client identity.
 #[test]
 fn the_socket_counts_for_the_rows_of_a_right_and_the_secret_changes() {
     let mut admin = Vec::new();
@@ -1315,6 +1321,8 @@ fn the_socket_counts_for_the_rows_of_a_right_and_the_secret_changes() {
             (Method::PUT, "/api/node/secrets/{name}"),
             (Method::DELETE, "/api/node/secrets/{name}"),
             (Method::PUT, "/api/node/pkcs12"),
+            (Method::PUT, "/api/secrets/{name}"),
+            (Method::DELETE, "/api/secrets/{name}"),
             (Method::POST, "/api/tsig-keys"),
             (Method::DELETE, "/api/tsig-keys/{name}"),
             (Method::POST, "/api/node/transfer-identity"),
@@ -1412,11 +1420,11 @@ fn the_debug_report_alone_is_on_the_socket_alone() {
     );
 }
 
-/// The bodies of two rows alone go through the wiped path: the change of the PKCS #12 file and its
-/// password, at 16 KiB, and the `POST` of a TSIG key, at 4 KiB, whose bodies hold a secret. Break:
-/// set `wiped` on another row, or take it from one of these.
+/// The bodies of three rows alone go through the wiped path, because they hold a secret: the change
+/// of the PKCS #12 file and its password, and the write of a shared secret, at 16 KiB each, and the
+/// `POST` of a TSIG key, at 4 KiB. Break: set `wiped` on another row, or take it from one of these.
 #[test]
-fn only_the_body_of_a_new_tsig_key_is_wiped() {
+fn only_the_bodies_of_three_changes_are_wiped() {
     let wiped: Vec<_> = ROUTES
         .iter()
         .filter(|route| route.wiped)
@@ -1426,6 +1434,7 @@ fn only_the_body_of_a_new_tsig_key_is_wiped() {
         wiped,
         [
             (Method::PUT, "/api/node/pkcs12", SMALL_BODY),
+            (Method::PUT, "/api/secrets/{name}", SMALL_BODY),
             (Method::POST, "/api/tsig-keys", KEY_BODY),
         ]
     );

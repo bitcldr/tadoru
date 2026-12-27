@@ -101,8 +101,7 @@ pub enum BadValue {
 pub enum SecretFault {
     /// The file is a symbolic link.
     Link,
-    /// The file has a second name, a hard link. Of a shared secret alone. The health has the word of
-    /// [`SecretFault::Link`] for it.
+    /// The file has a second name, a hard link. Of a shared secret alone.
     HardLink,
     /// The file is not a regular file.
     NotAFile,
@@ -139,7 +138,8 @@ impl SecretFault {
     /// The word of the health.
     pub const fn word(self) -> &'static str {
         match self {
-            Self::Link | Self::HardLink => "link",
+            Self::Link => "link",
+            Self::HardLink => "hard_link",
             Self::NotAFile => "not_a_file",
             Self::WrongOwner => "wrong_owner",
             Self::WrongMode => "wrong_mode",
@@ -189,7 +189,7 @@ impl std::fmt::Display for SecretFault {
 /// A secret that is unreadable, for the health.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SecretProblem {
-    pub name: NodeSecret,
+    pub name: crate::ServerSecret,
     pub fault: SecretFault,
 }
 
@@ -313,7 +313,7 @@ mod tests {
     fn each_fault_has_its_word() {
         let words = [
             (SecretFault::Link, "link"),
-            (SecretFault::HardLink, "link"),
+            (SecretFault::HardLink, "hard_link"),
             (SecretFault::NotAFile, "not_a_file"),
             (SecretFault::WrongOwner, "wrong_owner"),
             (SecretFault::WrongMode, "wrong_mode"),

@@ -15,11 +15,11 @@ use api::node_secrets::{
     ChangeAnswer, ChangeAsk, ChangeDone, ChangeFailed, Pkcs12Answer, Pkcs12Ask, Pkcs12Failed,
     SecretAsk, SecretChange, SecretListing, SecretState,
 };
-use tadoru_core::{NodeSecret, UnixSeconds};
+use tadoru_core::{NodeSecret, ServerSecret, UnixSeconds};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 
-use super::{Answer, Book, Done, Failure, Held, Secrets};
+use super::{Answer, Book, Done, Failure, Held, Secrets, noun};
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::secrets::routes";
@@ -123,7 +123,7 @@ async fn run(
 /// route reads as 503 `secret-uncertain`.
 fn ended(joined: Result<(), JoinError>) {
     if let Err(error) = joined {
-        tracing::error!(target: TARGET, error = %crate::ended(&error), "a change of a secret of the node ended before it was logged");
+        tracing::error!(target: TARGET, error = %crate::ended(&error), "a change of a secret ended before it was logged");
     }
 }
 
@@ -288,6 +288,7 @@ fn answer_of(answered: Answer) -> ChangeAnswer {
         Err(Failure::Unknown(_)) => Err(ChangeFailed::Unknown),
         Err(Failure::Lost) => Err(ChangeFailed::Lost),
         Err(Failure::Stopping) => Err(ChangeFailed::Stopping),
+        Err(Failure::Expired) => Err(ChangeFailed::Expired),
         Err(Failure::Pending(words)) => Err(ChangeFailed::Pending(words)),
         Err(Failure::Busy) => Err(ChangeFailed::Busy),
         Err(Failure::LockMissing) => Err(ChangeFailed::LockMissing),
@@ -295,7 +296,7 @@ fn answer_of(answered: Answer) -> ChangeAnswer {
 }
 
 /// The one line of a change: the secret, the actor, and the result in words. Never the value.
-fn logged(secret: NodeSecret, actor: &str, kind: Kind, answer: &ChangeAnswer) {
+fn logged(secret: ServerSecret, actor: &str, kind: Kind, answer: &ChangeAnswer) {
     let change = kind.word();
     match answer {
         Ok(ChangeDone {
@@ -304,7 +305,7 @@ fn logged(secret: NodeSecret, actor: &str, kind: Kind, answer: &ChangeAnswer) {
         }) => tracing::info!(
             target: TARGET,
             %secret, caller = %actor, change, reload = reload.word(),
-            "a change of a secret of the node is in place"
+            "a change of {} is in place", noun(secret)
         ),
         Ok(ChangeDone {
             reload,
@@ -312,19 +313,19 @@ fn logged(secret: NodeSecret, actor: &str, kind: Kind, answer: &ChangeAnswer) {
         }) => tracing::warn!(
             target: TARGET,
             %secret, caller = %actor, change, reload = reload.word(), result = "uncertain",
-            "a change of a secret of the node is in place, and a crash can still lose it"
+            "a change of {} is in place, and a crash can still lose it", noun(secret)
         ),
         // Unknown and lost: the change may be in place. Every other failure left the value of
         // before.
         Err(failed @ (ChangeFailed::Unknown | ChangeFailed::Lost)) => tracing::warn!(
             target: TARGET,
             %secret, caller = %actor, change, result = failed_word(failed),
-            "a change of a secret of the node is not certain"
+            "a change of {} is not certain", noun(secret)
         ),
         Err(failed) => tracing::warn!(
             target: TARGET,
             %secret, caller = %actor, change, result = failed_word(failed),
-            "a change of a secret of the node was not made"
+            "a change of {} was not made", noun(secret)
         ),
     }
 }
@@ -337,6 +338,7 @@ fn failed_word(failed: &ChangeFailed) -> &'static str {
         ChangeFailed::Unknown => "unknown",
         ChangeFailed::Lost => "lost",
         ChangeFailed::Stopping => "stopping",
+        ChangeFailed::Expired => "expired",
         ChangeFailed::Pending(_) => "pending",
         ChangeFailed::Busy => "busy",
         ChangeFailed::LockMissing => "lock_missing",

@@ -38,12 +38,16 @@ async fn an_unreadable_secret_is_named_by_its_word_to_a_caller_with_a_credential
     let (_dir, state, _manager, viewer) = crate::testing::served_as(tadoru_core::Role::Viewer);
     let problems = vec![
         tadoru_core::SecretProblem {
-            name: tadoru_core::NodeSecret::TlsPkcs12Password,
+            name: tadoru_core::NodeSecret::TlsPkcs12Password.into(),
             fault: tadoru_core::SecretFault::WrongMode,
         },
         tadoru_core::SecretProblem {
-            name: tadoru_core::NodeSecret::OutboundProxyPassword,
+            name: tadoru_core::NodeSecret::OutboundProxyPassword.into(),
             fault: tadoru_core::SecretFault::Unsettled,
+        },
+        tadoru_core::SecretProblem {
+            name: tadoru_core::SharedSecret::OidcClientSecret.into(),
+            fault: tadoru_core::SecretFault::HardLink,
         },
     ];
     let state = with_problems(state, problems);
@@ -58,6 +62,7 @@ async fn an_unreadable_secret_is_named_by_its_word_to_a_caller_with_a_credential
     assert_eq!(status, axum::http::StatusCode::UNAUTHORIZED, "{body}");
     assert!(!body.contains("tls_pkcs12_password"), "{body}");
     assert!(!body.contains("outbound_proxy_password"), "{body}");
+    assert!(!body.contains("oidc_client_secret"), "{body}");
 
     let bearer = [("authorization", format!("Bearer {viewer}"))];
     let socket = crate::testing::router(state.clone(), crate::Door::Socket);
@@ -70,6 +75,7 @@ async fn an_unreadable_secret_is_named_by_its_word_to_a_caller_with_a_credential
             serde_json::json!([
                 {"name": "tls_pkcs12_password", "reason": "wrong_mode"},
                 {"name": "outbound_proxy_password", "reason": "unsettled"},
+                {"name": "oidc_client_secret", "reason": "hard_link"},
             ]),
             "{health}"
         );
@@ -106,6 +112,15 @@ fn each_name_of_the_schema_is_the_name_of_its_secret() {
             serde_json::json!(name)
         );
     }
+    let health = [
+        "tls_pkcs12_password",
+        "outbound_proxy_password",
+        "oidc_client_secret",
+    ];
+    let named: Vec<_> = tadoru_core::ServerSecret::all()
+        .map(|secret| serde_json::to_value(UnreadableSecret::from(secret)).unwrap())
+        .collect();
+    assert_eq!(named, health);
 }
 
 /// Each word of the schema, from each fault, written here by hand.
@@ -115,6 +130,7 @@ fn each_fault_gives_its_word_in_the_schema() {
     use tadoru_core::SecretFault;
     let words = [
         (SecretFault::Link, "link"),
+        (SecretFault::HardLink, "hard_link"),
         (SecretFault::NotAFile, "not_a_file"),
         (SecretFault::WrongOwner, "wrong_owner"),
         (SecretFault::WrongMode, "wrong_mode"),

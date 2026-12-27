@@ -19,20 +19,23 @@ use super::*;
 
 const SECRET: NodeSecret = NodeSecret::TlsPkcs12Password;
 const PATH: &str = "/api/node/secrets/tls_pkcs12_password";
-const MARKER: &str = "MARKER-5ec7";
+pub(crate) const MARKER: &str = "MARKER-5ec7";
 /// The bound of every wait of these tests. None of them passes by waiting it out.
-const DEADLINE: Duration = Duration::from_secs(10);
+pub(crate) const DEADLINE: Duration = Duration::from_secs(10);
+/// The wait of a route that a test lets pass. A change must reach the task within it, also on a slow
+/// disk.
+const SHORT: Duration = Duration::from_secs(2);
 
 /// A change that the scripted task saw: its name, its value, and who asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Seen {
-    secret: NodeSecret,
-    value: Option<String>,
-    actor: String,
+pub(crate) struct Seen {
+    pub(crate) secret: ServerSecret,
+    pub(crate) value: Option<String>,
+    pub(crate) actor: String,
 }
 
 /// What the scripted task does with the next change.
-enum Step {
+pub(crate) enum Step {
     Answer(ChangeAnswer),
     /// Hold the change, its permit with it, until the test sends its answer.
     Hold(oneshot::Receiver<ChangeAnswer>),
@@ -42,24 +45,24 @@ enum Step {
 
 /// The task of a test in place of the binary.
 #[derive(Default)]
-struct Script {
+pub(crate) struct Script {
     steps: Mutex<VecDeque<Step>>,
     seen: Mutex<Vec<Seen>>,
     listing: Mutex<Vec<SecretListing>>,
 }
 
 impl Script {
-    fn then(&self, step: Step) {
+    pub(crate) fn then(&self, step: Step) {
         self.steps.lock().unwrap().push_back(step);
     }
 
-    fn seen(&self) -> Vec<Seen> {
+    pub(crate) fn seen(&self) -> Vec<Seen> {
         self.seen.lock().unwrap().clone()
     }
 }
 
 /// `state` with a scripted task behind its routes, whose answers wait at most `wait`.
-fn scripted(state: ApiState, wait: Duration) -> (ApiState, Arc<Script>) {
+pub(crate) fn scripted(state: ApiState, wait: Duration) -> (ApiState, Arc<Script>) {
     let (control, mut asks) = SecretControl::channel();
     let script = Arc::new(Script::default());
     let answering = Arc::clone(&script);
@@ -120,7 +123,7 @@ fn scripted(state: ApiState, wait: Duration) -> (ApiState, Arc<Script>) {
 }
 
 /// A server with a caller of `role`, its token, and a scripted task.
-fn served(role: Role) -> (tempfile::TempDir, ApiState, String, Arc<Script>) {
+pub(crate) fn served(role: Role) -> (tempfile::TempDir, ApiState, String, Arc<Script>) {
     let (dir, state, _manager, token) = crate::testing::served_as(role);
     let (state, script) = scripted(state, DEADLINE);
     (dir, state, token, script)
@@ -128,7 +131,7 @@ fn served(role: Role) -> (tempfile::TempDir, ApiState, String, Arc<Script>) {
 
 /// How a request proves its caller.
 #[derive(Clone, Copy)]
-enum Proof<'a> {
+pub(crate) enum Proof<'a> {
     Nobody,
     Token(&'a str),
     Session {
@@ -137,7 +140,12 @@ enum Proof<'a> {
     },
 }
 
-fn request(method: &str, path: &str, proof: Proof<'_>, body: Option<&[u8]>) -> Request<Body> {
+pub(crate) fn request(
+    method: &str,
+    path: &str,
+    proof: Proof<'_>,
+    body: Option<&[u8]>,
+) -> Request<Body> {
     let mut builder = Request::builder().method(method).uri(path);
     match proof {
         Proof::Nobody => {}
@@ -171,12 +179,15 @@ fn get(proof: Proof<'_>) -> Request<Body> {
 }
 
 /// The JSON body of a write of `value`.
-fn body_of(value: &str) -> Vec<u8> {
+pub(crate) fn body_of(value: &str) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({ "value": value })).unwrap()
 }
 
 /// The status, the headers as text, and the body of one call.
-async fn call(router: &axum::Router, request: Request<Body>) -> (StatusCode, String, String) {
+pub(crate) async fn call(
+    router: &axum::Router,
+    request: Request<Body>,
+) -> (StatusCode, String, String) {
     let response = tokio::time::timeout(DEADLINE, router.clone().oneshot(request))
         .await
         .expect("the route answered within the deadline")
@@ -193,7 +204,7 @@ async fn call(router: &axum::Router, request: Request<Body>) -> (StatusCode, Str
     )
 }
 
-fn kind(body: &str) -> String {
+pub(crate) fn kind(body: &str) -> String {
     serde_json::from_str::<serde_json::Value>(body).unwrap()["type"]
         .as_str()
         .unwrap_or_default()
@@ -201,7 +212,7 @@ fn kind(body: &str) -> String {
 }
 
 /// A session cookie of the tester on `door`, whose forgery token is `the-forgery-token`.
-fn session(state: &ApiState, door: crate::Door) -> String {
+pub(crate) fn session(state: &ApiState, door: crate::Door) -> String {
     let now = crate::routes::now_seconds();
     let (presented, whole) = tadoru_core::Presented::generate();
     let tester = state.auth.account_named("tester").unwrap().unwrap();
@@ -293,7 +304,7 @@ async fn the_refusal_of_an_operator_says_that_it_needs_an_admin() {
 }
 
 /// `request` with the kernel's word of uid 998, as the accept loop of the socket inserts it.
-fn local(mut request: Request<Body>) -> Request<Body> {
+pub(crate) fn local(mut request: Request<Body>) -> Request<Body> {
     request.extensions_mut().insert(crate::Local {
         uid: 998,
         pid: None,
@@ -302,7 +313,7 @@ fn local(mut request: Request<Body>) -> Request<Body> {
 }
 
 /// `request` with a second `Cookie` header that holds `session`, after one of another cookie.
-fn second_cookie(mut request: Request<Body>, session: &str) -> Request<Body> {
+pub(crate) fn second_cookie(mut request: Request<Body>, session: &str) -> Request<Body> {
     let headers = request.headers_mut();
     headers.append("cookie", axum::http::HeaderValue::from_static("other=1"));
     headers.append(
@@ -446,7 +457,7 @@ fn unguarded(state: ApiState) -> axum::Router {
 }
 
 /// [`unguarded`] at `door`. A TCP door gets the client of a TCP peer, and the socket none.
-fn unguarded_at(state: ApiState, door: crate::Door) -> axum::Router {
+pub(crate) fn unguarded_at(state: ApiState, door: crate::Door) -> axum::Router {
     async fn remote(mut request: axum::extract::Request) -> axum::extract::Request {
         let peer =
             tadoru_core::PeerAddress::new(std::net::SocketAddr::from(([192, 0, 2, 9], 40000)))
@@ -787,7 +798,7 @@ async fn a_body_is_json_by_its_type() {
 }
 
 /// Each body that holds the marker, in a value, a member name or an escape, as each refusal.
-fn marked_bodies() -> Vec<Vec<u8>> {
+pub(crate) fn marked_bodies() -> Vec<Vec<u8>> {
     let escaped: String = MARKER
         .chars()
         .map(|c| format!("\\u{:04x}", u32::from(c)))
@@ -812,7 +823,7 @@ fn marked_bodies() -> Vec<Vec<u8>> {
 }
 
 /// What each answer of the task becomes: the status, the type, and the body of a success.
-fn answers() -> Vec<(ChangeAnswer, StatusCode, &'static str)> {
+pub(crate) fn answers() -> Vec<(ChangeAnswer, StatusCode, &'static str)> {
     let done = |reload, durable| Ok(ChangeDone { reload, durable });
     vec![
         (
@@ -1017,10 +1028,13 @@ async fn the_password_of_the_proxy_has_its_own_name() {
     assert_eq!(
         changes,
         vec![
-            (NodeSecret::OutboundProxyPassword, Some("pass".into())),
-            (NodeSecret::OutboundProxyPassword, None),
             (
-                NodeSecret::OutboundProxyPassword,
+                ServerSecret::from(NodeSecret::OutboundProxyPassword),
+                Some("pass".into())
+            ),
+            (ServerSecret::from(NodeSecret::OutboundProxyPassword), None),
+            (
+                ServerSecret::from(NodeSecret::OutboundProxyPassword),
                 Some(format!("{MARKER}\t"))
             ),
         ]
@@ -1107,7 +1121,7 @@ async fn with_no_channel_each_route_is_unavailable() {
 async fn a_channel_that_stays_full_refuses_with_the_value_of_before() {
     let (_dir, state, _manager, token) = crate::testing::served_as(Role::Admin);
     let (control, mut asks) = SecretControl::channel();
-    let control = control.with_wait(Duration::from_millis(300));
+    let control = control.with_wait(SHORT);
     // Two lists fill the room of the channel, and nothing reads it.
     let mut lists = Vec::new();
     for _ in 0..2 {
@@ -1175,7 +1189,7 @@ async fn a_channel_that_nothing_reads_refuses_with_the_value_of_before() {
 #[tokio::test]
 async fn one_change_at_a_time_until_the_task_answers() {
     let (_dir, state, _manager, token) = crate::testing::served_as(Role::Admin);
-    let (state, script) = scripted(state, Duration::from_millis(300));
+    let (state, script) = scripted(state, SHORT);
     let control = state.node_secrets.clone().unwrap();
     let router = crate::testing::router(state, crate::Door::Api);
     let proof = Proof::Token(&token);
@@ -1216,13 +1230,46 @@ async fn one_change_at_a_time_until_the_task_answers() {
     assert_eq!(script.seen().len(), 2);
 }
 
+/// The end of a change counts from the check of its caller: a change that did other work since then,
+/// such as its row in the ledger, has less time left. Break: count from the moment of the ask.
+#[tokio::test]
+async fn the_end_of_a_change_counts_from_the_check_of_its_caller() {
+    let (_dir, state, _manager, _) = crate::testing::served_as(Role::Admin);
+    let (control, mut asks) = SecretControl::channel();
+    let wait = control.wait();
+    let state = ApiState {
+        node_secrets: Some(control),
+        ..state
+    };
+    let since = tokio::time::Instant::now() - Duration::from_secs(5);
+    let by = Acting::socket(String::from("uid:998"));
+    let changing = tokio::spawn(async move {
+        let secret = NodeSecret::TlsPkcs12Password.into();
+        change(
+            &state,
+            Changer { by, since },
+            secret,
+            SecretChange::Clear,
+            None,
+        )
+        .await
+    });
+    let ask = tokio::time::timeout(DEADLINE, asks.recv()).await.unwrap();
+    let Some(SecretAsk::Change(ask)) = ask else {
+        panic!("another ask")
+    };
+    assert_eq!(ask.deadline, since + wait);
+    drop(ask);
+    changing.await.unwrap();
+}
+
 /// A write that the task holds past the wait of its handler keeps the charge of its body after the
 /// `503 secret-uncertain`, and gives it back when the task answers and drops the ask.
 /// A clear carries no charge. Break: send the write with no charge.
 #[tokio::test]
 async fn a_held_write_keeps_its_charge_past_its_answer() {
     let (_dir, state, _manager, token) = crate::testing::served_as(Role::Admin);
-    let (state, script) = scripted(state, Duration::from_millis(300));
+    let (state, script) = scripted(state, SHORT);
     let bodies = Arc::clone(&state.bodies);
     let charged = || crate::guard::PROTECTED_BUDGET - bodies.left().1;
     let router = crate::testing::router(state, crate::Door::Api);
@@ -1294,7 +1341,10 @@ async fn a_delete_drops_its_body_and_a_stalled_body_is_408() {
 /// that another test met first is not read as never wanted. Each run writes three
 /// control lines, from the thread, a spawned task and a blocking thread, which the capture must
 /// hold.
-fn traced<F: std::future::Future<Output = ()>>(json: bool, run: impl FnOnce() -> F) -> String {
+pub(crate) fn traced<F: std::future::Future<Output = ()>>(
+    json: bool,
+    run: impl FnOnce() -> F,
+) -> String {
     static SECOND: std::sync::LazyLock<tracing::Dispatch> = std::sync::LazyLock::new(|| {
         tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default())
     });
@@ -1364,7 +1414,7 @@ fn no_answer_and_no_line_holds_a_value() {
         let kept = &mut answered;
         let text = traced(json, || async move {
             let (_dir, state, _manager, token) = crate::testing::served_as(Role::Admin);
-            let (state, script) = scripted(state, Duration::from_millis(300));
+            let (state, script) = scripted(state, SHORT);
             let router = crate::testing::router(state, crate::Door::Api);
             let proof = Proof::Token(&token);
             for body in marked_bodies() {
@@ -1448,7 +1498,7 @@ where
 }
 
 /// A body that never sends a byte.
-struct Stalled;
+pub(crate) struct Stalled;
 
 impl axum::body::HttpBody for Stalled {
     type Data = axum::body::Bytes;

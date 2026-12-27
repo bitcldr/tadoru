@@ -50,6 +50,7 @@ pub mod reference;
 pub mod routes;
 pub mod search;
 mod secret_decode;
+pub mod secrets;
 pub mod setting_rules;
 mod settings_file;
 pub mod setup;
@@ -235,8 +236,8 @@ pub struct ApiState {
     /// `None` where the state
     /// is built by hand, and then the `discovery` object is absent.
     pub discovery: Option<Arc<arc_swap::ArcSwap<tadoru_core::DiscoveryReport>>>,
-    /// Each secret of the node that is unreadable, which the secret task of the binary publishes at
-    /// the start and after each change. `None` where the
+    /// Each secret of the node, then each one that all nodes share, that is unreadable, which the
+    /// secret task of the binary publishes at the start and after each change. `None` where the
     /// state is built by hand, and then the `secrets` list is absent.
     pub secrets: Option<Published<Vec<tadoru_core::SecretProblem>>>,
     /// Why the key file of TSIG does not read, which the secret task of the binary publishes at
@@ -248,9 +249,9 @@ pub struct ApiState {
     /// `None` where the state is built
     /// by hand, and then the health names no such listener.
     pub listener_devices: Option<Published<Vec<tadoru_core::DeviceFault>>>,
-    /// The channel to the task of the binary that hands the changes of a secret of the node to the
-    /// secret task, the one writer of `secrets/node/`.
-    /// `None` where nothing answers it, and the three routes of the secrets then answer 503.
+    /// The channel to the task of the binary that hands the changes of a secret of the node, or of
+    /// one that all nodes share, to the secret task, the one writer of both.
+    /// `None` where nothing answers it, and the routes of the secrets then answer 503.
     pub node_secrets: Option<node_secrets::SecretControl>,
     /// The door of the client identity of transfers, over the one handle of the process. `None`
     /// where nothing answers it, and its route then answers 503.

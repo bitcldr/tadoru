@@ -3546,6 +3546,7 @@ itself. Fix it, then restart the server:
 | `wrong_mode`, `directory_wrong_mode`                                | `chmod 600` the file, or `chmod 700` the directory                                                              |
 | `wrong_owner`, `directory_wrong_owner`                              | `chown` it, as root, to the account that runs the server. A file of root is refused unless root runs the server |
 | `link`, `not_a_file`, `directory_link`, `directory_not_a_directory` | Put a regular file or a directory at the name                                                                   |
+| `hard_link`                                                         | Remove the other name of the file, or write the secret again. Only a shared secret has this reason              |
 | `empty`, `too_large`, `not_utf8`, `bad_character`                   | The value: 1 to 1024 bytes of UTF-8, with no NUL and no line break, at the end too                              |
 | `unread`, `directory_unread`                                        | The permissions of the state root, or the disk                                                                  |
 | `unsettled`                                                         | Nothing: the last change did not end in a known state, and the next change reads the file again                 |
@@ -3571,9 +3572,8 @@ WARN tadoru::secrets: a shared secret is unreadable, so it counts as unreadable 
 ```
 
 The table above has what to change for each `reason`. For the value, the reasons are `empty`,
-`too_large`, `not_utf8` and `bad_character`. For a shared secret, `link` also stands for a file that
-has a second name, a hard link. Remove the other name, or write the secret again. The health report
-does not name a shared secret.
+`too_large`, `not_utf8` and `bad_character`. A file with a second name, a hard link, has the reason
+`hard_link`. The health report names a shared secret in `secrets`, as it names a secret of the node.
 
 ## A secret of the node in a core dump
 
@@ -3589,15 +3589,22 @@ secret. The server does not turn core dumps off. That is the choice of the opera
 can hold it too, and the wipe does not prevent that while it holds it. `LimitCORE=0` of the unit
 does not reach a shell. Run `ulimit -c 0` in the shell before the command.
 
+The same holds for a shared secret. Both `PUT /api/node/secrets/{name}` and `PUT
+/api/secrets/{name}` carry a value, so the memory of the server holds it while it takes the request.
+The files that hold a secret on the disk are under `secrets/` and `pki/` of the state root, and
+`setup-token` holds the setup token.
+
 A core dump that the system already wrote, such as under `/var/lib/systemd/coredump/`, can hold a
 secret too. Delete it, or keep it as you keep the secret.
 
 ## A change of a secret of the node that is refused
 
-`PUT /api/node/secrets/{name}` writes a secret of the node, and `DELETE` clears it. Both need an
-admin, or a caller on the management socket that is root or the user of the server, with no token
-or session. `tadoru secret set` and `tadoru secret clear` send them that way while the server runs.
-The answer never holds the value, and neither does the log.
+`PUT /api/node/secrets/{name}` writes a secret of the node, and `DELETE` clears it.
+`PUT` and `DELETE /api/secrets/{name}` do the same for a shared secret, with the same answers. The
+lines of the log then say `a change of a shared secret`. All four need an admin, or a caller on the
+management socket that is root or the user of the server, with no token or session. `tadoru secret
+set` and `tadoru secret clear` send them that way while the server runs. The answer never holds the
+value, and neither does the log.
 
 The route checks a change before it hands it on: the role, the name, the body and the value, and
 whether another change runs. A change that one of these checks refuses writes no line. A change
@@ -3621,6 +3628,8 @@ The refusals of the route, which write no line:
 | 400 `unreadable-body` | The body is not `{"value": "..."}`: one member, a string | Send that body, with `content-type: application/json`                                            |
 | 413 `secret-too-long` | The value is longer than 1024 bytes                      | Use a shorter value                                                                              |
 | 422 `invalid-secret`  | The value is empty, or holds a NUL or a line break       | Send 1 to 1024 bytes with no NUL and no line break. A value copied from a file often ends with one |
+| 422 `invalid-secret`  | A shared secret holds a character that is not printable ASCII | Send 1 to 1024 bytes of printable ASCII                                                     |
+| 404 `not-found`       | The name is of the other set, or of none                 | A secret of the node is under `/api/node/secrets`, and a shared one under `/api/secrets`         |
 | 429 `busy`            | Another change of a secret is running                    | Send it again after a second                                                                     |
 
 The answers of the writer of the secrets:
@@ -3631,6 +3640,7 @@ The answers of the writer of the secrets:
 | 422 `secret-refused`   | The running certificate source cannot serve with the value: the file does not read, or it holds a key that is not the key of its leaf | Fix the file first. [A PKCS #12 file the server will not take](#a-pkcs-12-file-the-server-will-not-take) gives each cause. The value of before stays |
 | 503 `secret-unwritten` | A step before the change took failed                                  | The value of before stands. A `warn` line of `tadoru::secrets` names the step and the code of the system      |
 | 503 `secret-unwritten` | The change did not reach the writer: the server is stopping, or the writer was busy for 20 seconds | The value of before stands, and no line is written. The detail says which. Send it again, after the start where the server stopped |
+| 503 `secret-unwritten` | The writer came to the change after its wait of 20 seconds, so it did not start. The line has `result="expired"`. The request usually got `secret-uncertain` before that | The value of before stands. Send it again |
 | 503 `secret-uncertain` | It is not known whether the change took, also where the writer took it and ended before it answered, or whether it lasts a crash | Read `GET /api/node/secrets`, and send the change again                                                       |
 | 503 `secret-uncertain` | The writer took the change, and its result did not come: 20 seconds passed, or the task that hands it on ended | Read `GET /api/node/secrets`. The change may still finish, with its line, or it may not |
 

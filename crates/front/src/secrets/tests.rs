@@ -64,12 +64,9 @@ fn synced_at(secret: ServerSecret) -> Step {
     }
 }
 
-/// The health where `secret` alone is unreadable. It names the secrets of the node alone.
-fn problems(secret: ServerSecret, fault: SecretFault) -> Vec<SecretProblem> {
-    match secret {
-        ServerSecret::Node(name) => vec![SecretProblem { name, fault }],
-        ServerSecret::Shared(_) => Vec::new(),
-    }
+/// The health where `secret` alone is unreadable.
+fn problems(name: ServerSecret, fault: SecretFault) -> Vec<SecretProblem> {
+    vec![SecretProblem { name, fault }]
 }
 
 /// A task over `root`, with the script of a test as its hook. The tests of the routes use it too.
@@ -462,7 +459,7 @@ async fn an_unreadable_secret_is_in_the_health_until_a_write() {
     assert_eq!(
         **running.health.load(),
         vec![SecretProblem {
-            name: SECRET,
+            name: SECRET.into(),
             fault: SecretFault::WrongMode
         }]
     );

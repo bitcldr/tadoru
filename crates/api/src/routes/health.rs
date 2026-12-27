@@ -283,14 +283,37 @@ fn exposure_health(node: &settings::Node) -> Vec<ExposureHealth> {
         .collect()
 }
 
-/// A secret of the node that is unreadable. It holds a name and a word of closed sets, and nothing
-/// of the file: no value, path, mode or user.
+/// A secret of the node, or one that all nodes share, that is unreadable. It holds a name and a
+/// word of closed sets, and nothing of the file: no value, path, mode or user.
 #[derive(Debug, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct SecretHealth {
     /// The name of the secret.
-    pub name: SecretName,
+    pub name: UnreadableSecret,
     /// Why it is unreadable.
     pub reason: SecretHealthReason,
+}
+
+/// A secret that the health can name. The set is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum UnreadableSecret {
+    /// The password of the PKCS #12 file that `tls_pkcs12_file` names.
+    TlsPkcs12Password,
+    /// The password of the user of the outbound proxy.
+    OutboundProxyPassword,
+    /// The secret of this server as a client of an OpenID Connect provider.
+    OidcClientSecret,
+}
+
+impl From<tadoru_core::ServerSecret> for UnreadableSecret {
+    fn from(secret: tadoru_core::ServerSecret) -> Self {
+        use tadoru_core::{NodeSecret, ServerSecret, SharedSecret};
+        match secret {
+            ServerSecret::Node(NodeSecret::TlsPkcs12Password) => Self::TlsPkcs12Password,
+            ServerSecret::Node(NodeSecret::OutboundProxyPassword) => Self::OutboundProxyPassword,
+            ServerSecret::Shared(SharedSecret::OidcClientSecret) => Self::OidcClientSecret,
+        }
+    }
 }
 
 /// A secret of the node, by its name. The set is closed.
@@ -312,13 +335,15 @@ impl From<tadoru_core::NodeSecret> for SecretName {
     }
 }
 
-/// Why a secret of the node is unreadable. The words that start with `directory_` are about
-/// `secrets/` or `secrets/node/` under the state root, and then every secret has the same word.
+/// Why a secret is unreadable. The words that start with `directory_` are about `secrets/` or the
+/// directory of the file below it, and then every secret of that directory has the same word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SecretHealthReason {
     /// The file is a symbolic link.
     Link,
+    /// The file has a second name, a hard link. Of a secret that all nodes share alone.
+    HardLink,
     /// The file is not a regular file.
     NotAFile,
     /// Another user than the one that runs the server owns the file.
@@ -331,7 +356,7 @@ pub enum SecretHealthReason {
     TooLarge,
     /// The file is not UTF-8.
     NotUtf8,
-    /// The file holds a NUL or a line break.
+    /// The file holds a character that the secret cannot hold, such as a NUL or a line break.
     BadCharacter,
     /// The file does not open or read.
     Unread,
@@ -354,7 +379,8 @@ impl From<tadoru_core::SecretFault> for SecretHealthReason {
     fn from(fault: tadoru_core::SecretFault) -> Self {
         use tadoru_core::SecretFault;
         match fault {
-            SecretFault::Link | SecretFault::HardLink => Self::Link,
+            SecretFault::Link => Self::Link,
+            SecretFault::HardLink => Self::HardLink,
             SecretFault::NotAFile => Self::NotAFile,
             SecretFault::WrongOwner => Self::WrongOwner,
             SecretFault::WrongMode => Self::WrongMode,

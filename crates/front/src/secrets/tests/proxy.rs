@@ -217,7 +217,7 @@ async fn an_unreadable_password_of_the_proxy_is_in_the_health_by_its_name() {
     assert_eq!(
         **health.load(),
         vec![SecretProblem {
-            name: PROXY,
+            name: PROXY.into(),
             fault: SecretFault::WrongMode
         }]
     );

@@ -145,7 +145,7 @@ pub(super) const HEALTH: &[Row] = &[
     row(
         "secrets",
         Rule::Table(&[
-            row("name", Rule::Word("SecretName")),
+            row("name", Rule::Word("UnreadableSecret")),
             row("reason", Rule::Word("SecretHealthReason")),
         ]),
     ),

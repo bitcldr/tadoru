@@ -12,6 +12,13 @@
 //! one: a value is a [`Secret`] from the first copy that the reader of the body makes
 //! ([`body::read`]).
 //!
+//! The routes of the secrets that all nodes share ([`crate::secrets`]) send their changes the same
+//! way.
+//!
+//! A change starts only within the wait of its route, counted from the check of its caller. The
+//! writer looks at that end right before it touches the file, so a change that waited behind
+//! another one does not start on the word of a caller whose rights can be gone by then.
+//!
 //! One change runs at a time. Its permit goes with the ask and is dropped only after the task
 //! answered it and the binary logged it, so a handler that gave up at its wait does not let a
 //! second change in beside the first.
@@ -31,7 +38,8 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse as _;
 use serde::Serialize;
 use tadoru_core::{
-    BadValue, NodeSecret, Refusal, Reload, ReloadFailure, Secret, SecretFault, UnixSeconds,
+    BadValue, NodeSecret, Refusal, Reload, ReloadFailure, Secret, SecretFault, ServerSecret,
+    UnixSeconds,
 };
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 
@@ -86,6 +94,16 @@ impl SecretControl {
     /// wait passed, or the task dropped the reply, and the task may still run it or may not.
     pub(crate) async fn ask<T>(&self, ask: SecretAsk, answer: oneshot::Receiver<T>) -> Asked<T> {
         let deadline = tokio::time::Instant::now() + self.wait;
+        self.ask_until(deadline, ask, answer).await
+    }
+
+    /// [`SecretControl::ask`], with the end of the wait given.
+    async fn ask_until<T>(
+        &self,
+        deadline: tokio::time::Instant,
+        ask: SecretAsk,
+        answer: oneshot::Receiver<T>,
+    ) -> Asked<T> {
         match tokio::time::timeout_at(deadline, self.asks.send(ask)).await {
             Ok(Ok(())) => {}
             Ok(Err(_)) => return Asked::Closed,
@@ -210,7 +228,7 @@ pub enum Pkcs12Failed {
 /// A write or a clear of one secret.
 #[derive(Debug)]
 pub struct ChangeAsk {
-    pub secret: NodeSecret,
+    pub secret: ServerSecret,
     pub change: SecretChange,
     /// Who asked, as the log line names them: the identifier of the account, or `uid:N` for the
     /// kernel's word on the socket.
@@ -218,8 +236,8 @@ pub struct ChangeAsk {
     pub reply: oneshot::Sender<ChangeAnswer>,
     /// Held until the change is answered and logged, and dropped then.
     pub permit: OwnedSemaphorePermit,
-    /// The end of the wait of the route, which a write of `tls_pkcs12_password` waits for
-    /// `prune.lock` within.
+    /// The end of the wait of the route, counted from the check of the caller. A change of
+    /// `tls_pkcs12_password` waits for `prune.lock` within it, and no change starts after it.
     pub deadline: tokio::time::Instant,
     /// The charge of the body that the value of a write is read from, held with the value until the
     /// change is answered and logged, and dropped with the permit. So a change that the task still
@@ -263,6 +281,8 @@ pub enum ChangeFailed {
     Lost,
     /// The server is stopping, and this change did not start.
     Stopping,
+    /// The writer came to this change after its deadline, so it did not start.
+    Expired,
     /// A staged password of a change of the PKCS #12 file waits for its settle, so the password
     /// does not change alone. The words say why, and name no value. Nothing was written.
     Pending(String),
@@ -543,7 +563,7 @@ pub(crate) async fn write_node_secret(
     }
     // The value is a copy of the body, so the ask keeps its charge.
     let keep = charge.map(|axum::Extension(charge)| charge);
-    change(&state, by, secret, SecretChange::Write(value), keep).await
+    change(&state, by, secret.into(), SecretChange::Write(value), keep).await
 }
 
 /// Clear a secret of the node. A clear of a secret that is not set answers `reload: none`, so a
@@ -578,35 +598,45 @@ pub(crate) async fn clear_node_secret(
     let Some(secret) = NodeSecret::from_name(&name) else {
         return no_such_secret().into_response();
     };
-    change(&state, by, secret, SecretChange::Clear, None).await
+    change(&state, by, secret.into(), SecretChange::Clear, None).await
+}
+
+/// Who asks for a change, and since when: the moment before the check, which the end of the change
+/// counts from.
+pub(crate) struct Changer {
+    by: Acting,
+    since: tokio::time::Instant,
 }
 
 /// Who asks for a change, as the line of the change names them: the kernel's word on the socket
 /// where no credential arrived, and otherwise a credential of an admin, with the
 /// forgery token of a session. The guard checks the same first, and this holds the handler to it on
 /// its own. `FromSocket` holds a word of the socket's door alone.
-async fn changer(
+pub(crate) async fn changer(
     state: &ApiState,
     headers: &HeaderMap,
     local: auth::FromSocket,
     client: crate::guard::Client,
-) -> Result<Acting, Problem> {
+) -> Result<Changer, Problem> {
+    let since = tokio::time::Instant::now();
     if let Some(local) = local.0
         && !auth::presented(crate::Door::Socket, headers)
     {
         auth::kernel_for_admin(client)?;
-        return Ok(Acting::socket(local.actor()));
+        let by = Acting::socket(local.actor());
+        return Ok(Changer { by, since });
     }
     let caller = auth::writer(state, headers, client, Needs::Admin, now_seconds).await?;
-    Ok(caller.acting)
+    let by = caller.acting;
+    Ok(Changer { by, since })
 }
 
 /// Send one change and answer with what it did. The ask carries `keep`, the charge of the body of
 /// a write, so the bytes stay counted while the task holds the value, also past the answer.
-async fn change(
+pub(crate) async fn change(
     state: &ApiState,
-    by: Acting,
-    secret: NodeSecret,
+    Changer { by, since }: Changer,
+    secret: ServerSecret,
     change: SecretChange,
     keep: Option<Arc<Charge>>,
 ) -> axum::response::Response {
@@ -625,16 +655,17 @@ async fn change(
         Err(problem) => return problem.into_response(),
     };
     let (reply, answer, untaken) = begun.relay(change_ended);
+    let deadline = since + control.wait;
     let ask = SecretAsk::Change(ChangeAsk {
         secret,
         change,
         actor: by.id().to_owned(),
         reply,
         permit,
-        deadline: tokio::time::Instant::now() + control.wait,
+        deadline,
         keep,
     });
-    match control.ask(ask, answer).await {
+    match control.ask_until(deadline, ask, answer).await {
         Asked::Answered(answered) => answer_of(answered),
         // Nothing took the change, and its permit went back with it.
         Asked::Closed => {
@@ -675,6 +706,7 @@ fn change_ended(answered: &ChangeAnswer) -> Ended {
         Err(ChangeFailed::Refused(_)) => Ended::Failed("secret-refused"),
         Err(ChangeFailed::Unwritten) => Ended::Failed("unwritten"),
         Err(ChangeFailed::Stopping) => Ended::Failed("stopping"),
+        Err(ChangeFailed::Expired) => Ended::Failed("expired"),
         Err(ChangeFailed::Pending(_)) => Ended::Failed("pkcs12-pending"),
         Err(ChangeFailed::Busy) => Ended::Failed("busy"),
         Err(ChangeFailed::LockMissing) => Ended::Failed("lock-missing"),
@@ -712,6 +744,11 @@ fn answer_of(answered: ChangeAnswer) -> axum::response::Response {
         .into_response(),
         Err(ChangeFailed::Stopping) => unwritten(
             "the server is stopping, so this change did not start and the value of before stands",
+        )
+        .into_response(),
+        Err(ChangeFailed::Expired) => unwritten(
+            "the writer of the secrets came to this change after its wait, so it did not start and \
+             the value of before stands. Send it again",
         )
         .into_response(),
         Err(ChangeFailed::Unknown) => uncertain(
@@ -772,7 +809,7 @@ pub(crate) fn lock_missing() -> Problem {
 
 pub(crate) fn nobody_answers() -> Problem {
     Problem::unavailable(
-        "nothing answers the routes of the secrets of the node, so there is nothing to read or change",
+        "nothing answers the routes of the secrets, so there is nothing to read or change",
     )
 }
 
@@ -794,7 +831,7 @@ pub(crate) fn not_json() -> Problem {
 }
 
 /// The one answer of every body that does not read. It holds nothing of the body.
-fn unreadable() -> Problem {
+pub(crate) fn unreadable() -> Problem {
     Problem::new(
         StatusCode::BAD_REQUEST,
         "unreadable-body",
@@ -809,7 +846,7 @@ pub(crate) fn bad_value(bad: BadValue) -> Problem {
             StatusCode::PAYLOAD_TOO_LARGE,
             "secret-too-long",
             "The value is too long for a secret",
-            "a secret of the node is at most 1024 bytes of UTF-8",
+            "a secret is at most 1024 bytes",
         ),
         BadValue::Empty | BadValue::Nul | BadValue::LineBreak => Problem::new(
             StatusCode::UNPROCESSABLE_ENTITY,
@@ -817,7 +854,7 @@ pub(crate) fn bad_value(bad: BadValue) -> Problem {
             "That is not a value a secret can hold",
             format!("{bad}. A secret is 1 to 1024 bytes of UTF-8, with no NUL and no line break"),
         ),
-        // Of a shared secret alone, which no route here takes.
+        // Of a shared secret alone.
         BadValue::NotPrintable => Problem::new(
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid-secret",
@@ -851,7 +888,7 @@ pub(crate) fn busy() -> axum::response::Response {
         StatusCode::TOO_MANY_REQUESTS,
         "busy",
         "Another request of this kind is running",
-        "another change of a secret of the node is running. Try again in a second",
+        "another change of a secret is running. Try again in a second",
     )
     .into_response();
     response
@@ -862,4 +899,4 @@ pub(crate) fn busy() -> axum::response::Response {
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-mod tests;
+pub(crate) mod tests;

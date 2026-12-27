@@ -9,16 +9,21 @@ use std::time::Duration;
 
 use api::node_secrets::SecretControl;
 use http_body_util::BodyExt as _;
-use tadoru_core::{Refusal, Reload, ReloadFailure, Secret};
+use tadoru_core::{Refusal, Reload, ReloadFailure, Secret, UnixSeconds};
 
 use super::super::files::Step;
 use super::super::files::hooks::When;
 use super::super::tests::{Running, on_disk, started, started_proxied};
 use super::*;
 
+mod shared;
+
 const MARKER: &str = "MARKER-r0u7";
 /// The bound of every wait of these tests. None of them passes by waiting it out.
 const DEADLINE: Duration = Duration::from_secs(10);
+/// The wait of a route that a test lets pass. A change must reach the writer within it, also on a
+/// slow disk, or it does not start.
+const SHORT: Duration = Duration::from_secs(2);
 /// A token of the admin that [`admin_state`] makes.
 const TOKEN: &str = "testtoken.00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 const PATH: &str = "/api/node/secrets/tls_pkcs12_password";
@@ -132,6 +137,7 @@ struct Rig {
     forwarder: Forwarder,
     socket: PathBuf,
     actor: String,
+    config: Arc<config::ConfigManager>,
     serving: tokio::task::JoinHandle<std::io::Result<()>>,
     /// The budgets of the bodies of the served state, which a held write keeps charged.
     bodies: Arc<api::guard::Budgets>,
@@ -154,6 +160,7 @@ async fn rig_over(root: tempfile::TempDir, running: Running, wait: Duration) -> 
     let api = tempfile::tempdir().unwrap();
     let (state, actor) = admin_state(api.path(), control.with_wait(wait));
     let bodies = Arc::clone(&state.bodies);
+    let config = Arc::clone(&state.config);
     let runtime_dir = api.path().join("run");
     let socket = runtime_dir.join(api::SOCKET);
     let serving = tokio::spawn(async move { api::serve(&runtime_dir, state).await });
@@ -171,6 +178,7 @@ async fn rig_over(root: tempfile::TempDir, running: Running, wait: Duration) -> 
         forwarder,
         socket,
         actor,
+        config,
         serving,
         bodies,
     }
@@ -507,7 +515,7 @@ fn a_write_past_the_wait_finishes_logs_and_frees_its_permit() {
     let mut actor = String::new();
     let kept = &mut actor;
     let text = traced(false, |_| async move {
-        let rig = Arc::new(rig(Duration::from_millis(300)).await);
+        let rig = Arc::new(rig(SHORT).await);
         *kept = rig.actor.clone();
         let (reached, release) = rig.running.files.faults.hold(Step::Write);
         let writing = tokio::spawn({
@@ -765,7 +773,7 @@ fn the_stop_answers_what_waits_and_joins_a_held_change() {
         let ask = |value: &str| {
             let (reply, answer) = oneshot::channel();
             let ask = SecretAsk::Change(ChangeAsk {
-                secret: NodeSecret::TlsPkcs12Password,
+                secret: NodeSecret::TlsPkcs12Password.into(),
                 change: SecretChange::Write(Secret::new(value)),
                 actor: String::from("account-0042"),
                 reply,
@@ -834,7 +842,7 @@ fn no_answer_and_no_line_holds_a_value() {
         let mut answers = Vec::new();
         let kept = &mut answers;
         let text = traced(json, |_| async move {
-            let rig = Arc::new(rig(Duration::from_millis(300)).await);
+            let rig = Arc::new(rig(SHORT).await);
             let value = format!("{MARKER}-value");
             kept.push(rig.put(&value).await);
             *rig.running.script.refuse.lock().unwrap() = Some(Refusal::DoesNotOpen);

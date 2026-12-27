@@ -219,6 +219,8 @@ fn steps() -> Vec<Step> {
     let state = "/api/blocking/state";
     let one = "/api/node/secrets/{name}";
     let password = "/api/node/secrets/tls_pkcs12_password";
+    let shared = "/api/secrets/{name}";
+    let client = "/api/secrets/oidc_client_secret";
     vec![
         step(
             "PUT",
@@ -299,6 +301,24 @@ fn steps() -> Vec<Step> {
             "",
             ActAction::SecretClear,
             Some("tls_pkcs12_password"),
+            None,
+        ),
+        step(
+            "PUT",
+            shared,
+            client,
+            &secret,
+            ActAction::SecretSet,
+            Some("oidc_client_secret"),
+            None,
+        ),
+        step(
+            "DELETE",
+            shared,
+            client,
+            "",
+            ActAction::SecretClear,
+            Some("oidc_client_secret"),
             None,
         ),
         step(

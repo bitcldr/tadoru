@@ -64,8 +64,8 @@ pub(crate) enum What {
     /// With the checksum only where this server wrote it, so no text of a request is in the row.
     AcceptList(blocklist::SourceId, Option<blocklist::Checksum>),
     Flush(Reach),
-    SetSecret(tadoru_core::NodeSecret),
-    ClearSecret(tadoru_core::NodeSecret),
+    SetSecret(tadoru_core::ServerSecret),
+    ClearSecret(tadoru_core::ServerSecret),
     /// The name of the key, as the list of the keys shows it.
     AddKey(String),
     RemoveKey(String),

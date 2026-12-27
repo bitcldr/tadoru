@@ -97,10 +97,9 @@ impl Book {
         }
     }
 
-    /// Each unreadable secret of the node, for the health.
+    /// Each unreadable secret, for the health: those of the node, then those that all nodes share.
     fn problems(&self) -> Vec<SecretProblem> {
-        NodeSecret::ALL
-            .into_iter()
+        ServerSecret::all()
             .filter_map(|name| match self.entry(name).held {
                 Held::Unreadable(fault) => Some(SecretProblem { name, fault }),
                 _ => None,
@@ -228,6 +227,8 @@ pub(crate) enum Failure {
     Lost,
     /// The task stopped before it took the change.
     Stopping,
+    /// The task came to the change after its deadline. Nothing was written.
+    Expired,
     /// A stage of a change of the PKCS #12 file waits for its settle. The words say why, and
     /// what the server does about it. Nothing was written.
     Pending(String),
@@ -723,6 +724,7 @@ impl Inner {
                     cause: Cause::System(None),
                 }));
             }
+            in_time(deadline)?;
             match self.files.write(secret, &value) {
                 Outcome::Committed { done, synced } => {
                     // The stage goes only where the path still names the file that the value
@@ -765,6 +767,7 @@ impl Inner {
                     cause: Cause::System(None),
                 }));
             }
+            in_time(deadline)?;
             match self.files.clear(secret) {
                 Outcome::Committed { done, synced } => {
                     let reload = match done || !unset {
@@ -798,6 +801,15 @@ fn not_run(error: &config::CommandError) -> Failure {
     match error {
         config::CommandError::NotSettled { .. } => Failure::Pending(error.to_string()),
         _ => Failure::Stopping,
+    }
+}
+
+/// Refuse a change whose caller was checked too long ago: their rights can be gone by now. Asked
+/// right before the change of the file.
+fn in_time(deadline: Option<std::time::Instant>) -> Result<(), Failure> {
+    match deadline {
+        Some(deadline) if std::time::Instant::now() >= deadline => Err(Failure::Expired),
+        _ => Ok(()),
     }
 }
 
@@ -1109,8 +1121,8 @@ impl Secrets {
         self.write_until(secret, value, None).await
     }
 
-    /// [`Secrets::write`], where a write of `tls_pkcs12_password` waits for `prune.lock` until
-    /// a little before `deadline`.
+    /// [`Secrets::write`], which writes nothing once `deadline` passed. A write of
+    /// `tls_pkcs12_password` waits for `prune.lock` until a little before it.
     pub(crate) async fn write_until(
         &self,
         secret: impl Into<ServerSecret>,
@@ -1249,7 +1261,7 @@ impl Stopper {
 
 /// Start the task over the book that [`open`] read and the keys of TSIG that
 /// [`tsig::TsigServed::open`] read: the handle, the stop, and the problems of the health of the
-/// node secrets, which the task keeps current. The task keeps the handle of the keys current.
+/// secrets, which the task keeps current. The task keeps the handle of the keys current.
 pub fn spawn(
     runtime: &tokio::runtime::Handle,
     files: Files,
