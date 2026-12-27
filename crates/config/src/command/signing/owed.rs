@@ -103,7 +103,7 @@ impl Locked<'_> {
                 }
             };
             // A name whose signing ended serves nothing until the end is proven, which can come later.
-            self.withholds_ends_of(command)?;
+            self.withholds_ends_of(command, now)?;
             if let Err(Waits(problem)) = ended {
                 tracing::error!(
                     %command,
@@ -626,9 +626,34 @@ impl Locked<'_> {
                     "a change of signed zones that the start left is not at its end, so no other \
                      change is taken. A later pass over the configuration root tries it again"
                 );
+                self.serve_what_is_proven(command, now);
             }
         }
         true
+    }
+
+    /// Judge the ends of the change `command` once more, whose last step waits, and give the clients each
+    /// name whose end is proven by now. Another zone of the change can wait for a person.
+    fn serve_what_is_proven(&self, command: &CommandId, now: UnixSeconds) {
+        let withheld = self.withheld_for(command);
+        let served = self.withholds_ends_of(command, now).and_then(|()| {
+            if withheld.is_empty() || !self.withheld_for(command).is_empty() {
+                return Ok(());
+            }
+            self.serve_again(now).inspect_err(|_| {
+                // The clients do not have the names yet, so the next try finds them here.
+                if let Some(held) = self.witness_lock().as_mut() {
+                    held.set_unproven(command, withheld);
+                }
+            })
+        });
+        if let Err(Waits(problem)) = served.map_err(Waits::from) {
+            tracing::error!(
+                command = command.as_str(),
+                problem,
+                "a name whose signing ended is not served yet. A later pass tries it again"
+            );
+        }
     }
 
     /// Publish the running revision once more, where the clients have another one or where the start
@@ -701,28 +726,56 @@ impl Locked<'_> {
         }
     }
 
-    /// Withhold each name whose signing the change `command` ends, until its end is proven. The rows
-    /// alone say of such a name that it can serve with no signature.
+    /// Withhold each name whose signing the change `command` ended with no proof, and no other one of it.
+    /// The rows alone say of such a name that it can serve with no signature. The store itself protects a
+    /// name whose end is still owed, and a target that failed ends no signing.
     ///
     /// # Errors
     ///
     /// The read of the change that failed. Nothing then says which names these are.
-    fn withholds_ends_of(&self, command: &CommandId) -> Result<(), StoreError> {
+    fn withholds_ends_of(&self, command: &CommandId, now: UnixSeconds) -> Result<(), CommandError> {
         let decision = self.decision_of(command)?;
-        let targets = decision.into_iter().flat_map(|one| one.targets);
-        let ends = targets.filter(|stored| stored.target.fact == SignedFact::End);
-        let apexes = ends.map(|stored| stored.target.apex).collect();
+        let is_ended = |stored: &&StoredTarget| {
+            stored.state == TargetState::Done && stored.target.fact == SignedFact::End
+        };
+        let ended = decision.iter().flat_map(|one| &one.targets);
+        let mut apexes: Vec<Vec<u8>> = ended
+            .filter(is_ended)
+            .map(|stored| stored.target.apex.clone())
+            .collect();
+        if let Some(decision) = decision.as_ref().filter(|_| !apexes.is_empty())
+            && (self.says_the_end_of(decision)?
+                || self
+                    .proven(decision, self.generations.current()?, now)
+                    .is_ok())
+        {
+            apexes.clear();
+        }
         if let Some(held) = self.witness_lock().as_mut() {
             held.set_unproven(command, apexes);
         }
         Ok(())
     }
 
-    /// Whether this start withholds a name until the end of `command` is proven.
-    pub(super) fn withholds_for(&self, command: &CommandId) -> bool {
-        self.witness_lock()
-            .as_ref()
-            .is_some_and(|held| held.is_unproven(command))
+    /// Whether the ledger has the last sentence of `decision` as one that was made. It gets that only
+    /// after the proof of the end.
+    fn says_the_end_of(&self, decision: &SigningDecision) -> Result<bool, StoreError> {
+        let DecisionKind::Generation { revision, .. } = decision.head.kind else {
+            return Ok(false);
+        };
+        let row = self.control.get(&decision.head.command)?;
+        Ok(row.is_some_and(|row| {
+            row.revision == Some(Revision::new(revision))
+                && row.state == CommandState::Activated
+                && row.problem == sentence_of(decision)
+        }))
+    }
+
+    /// The names that this start withholds until the end of `command` is proven.
+    pub(super) fn withheld_for(&self, command: &CommandId) -> Vec<Vec<u8>> {
+        let held = self.witness_lock();
+        held.as_ref()
+            .map_or_else(Vec::new, |held| held.unproven_of(command).to_vec())
     }
 
     fn finish_ended(&self, command: &CommandId, now: UnixSeconds) -> Result<(), Waits> {

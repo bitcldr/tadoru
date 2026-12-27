@@ -410,9 +410,14 @@ fn a_start_withholds_a_name_until_its_end_is_proven() {
                 }
                 zoned.repair(cut);
                 match by {
-                    "writer" => {
+                    "writer" if cut == Cut::Rows => {
                         let taken = server.update("u1", 7);
                         taken.unwrap_or_else(|error| panic!("{case}: {error}"));
+                    }
+                    // The store itself protects a name whose end is owed, so its change waits for a pass.
+                    "writer" => {
+                        server.update("u1", 7).unwrap_err();
+                        super::super::starts::pass(&server, 90);
                     }
                     "pass" => super::super::starts::pass(&server, 90),
                     _ => {
@@ -428,6 +433,128 @@ fn a_start_withholds_a_name_until_its_end_is_proven() {
                 assert_eq!(answers(&server.live, "lab.test"), "serves", "{case}");
             }
         }
+    }
+}
+
+/// A start withholds no name whose state does not wait for the proof that fails: one whose end is in the
+/// ledger, with an old key file that waits, and one whose change failed, which is signed as before.
+/// Breaks: each end counts, whatever the ledger says. A target that failed counts.
+#[test]
+fn a_start_with_no_proof_serves_a_name_that_does_not_wait_for_it() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let permitted = Permitted::new();
+    zoned.cut(Cut::Key);
+    server.save("leave", replace(META, PLAIN)).unwrap();
+    drop((permitted, server));
+    stop_proofs(&zoned.disk, None);
+    let server = zoned.start();
+    assert_eq!(answers(&server.live, APEX), "serves");
+    assert!(plain_serial(&server).unwrap() > zoned.serial);
+    let_proofs(&zoned.disk);
+    zoned.repair(Cut::Key);
+    super::super::starts::pass(&server, 90);
+    zoned.has_left(&server, ("leave", &sentence()), "the key file waited");
+
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let permitted = Permitted::new();
+    zoned.cut(Cut::Decided);
+    server.save("leave", replace(META, PLAIN)).unwrap_err();
+    let active = server.manager.generations.current().unwrap().unwrap();
+    drop((permitted, server));
+    zoned.repair(Cut::Decided);
+    // As a power cut leaves it after the failure and before the ledger has it.
+    let store = state::testing::witness(&state_root(&zoned.disk.dir)).unwrap();
+    let basis = state::SigningBasis {
+        active: Some(active.value()),
+        ..state::SigningBasis::default()
+    };
+    let stood = [(wire(APEX), state::KeyStood::NotAfter)];
+    let command = CommandId::new("leave").unwrap();
+    store
+        .fail_decision(&command, ("an input is gone", &stood), &basis, at(30))
+        .unwrap();
+    let kept = store.decision(&command).unwrap().unwrap();
+    assert!(
+        kept.targets
+            .iter()
+            .all(|one| one.state == TargetState::Failed)
+    );
+    drop(store);
+    stop_proofs(&zoned.disk, None);
+    let server = zoned.start();
+    assert_eq!(server.serves(), Ok(zoned.serial));
+    let_proofs(&zoned.disk);
+    super::super::starts::pass(&server, 90);
+    assert!(facts(&zoned.disk).targets.is_empty());
+    assert_eq!(server.state("leave"), CommandState::Failed);
+    assert_eq!(server.serves(), Ok(zoned.serial));
+}
+
+/// One change ends the signing of a name and moves another zone, which cannot end. The name serves as
+/// soon as its own end is proven: at the start, or with the first pass or writer after the disk works.
+/// The change stays open for the other zone until that one ends too.
+/// Breaks: the name waits for each zone of its change. The proof frees the name and no client hears it.
+#[test]
+fn a_name_does_not_wait_for_another_zone_of_its_change() {
+    for by in ["the start", "a pass", "a writer"] {
+        let zoned = Zoned::new();
+        let server = zoned.start();
+        // Its records take an edit by hand only without updates.
+        let lab = "name = \"lab.test\"\nkind = \"primary\"\n";
+        server
+            .save("lab", replace("zones/lab-test/zone.toml", lab))
+            .unwrap();
+        let permitted = Permitted::new();
+        zoned.cut(Cut::Rows);
+        let both = vec![
+            replace(META, PLAIN),
+            replace("zones/lab-test/records.zone", &records_at("lab.test", 5, 9)),
+        ];
+        let open = server.save("leave", Payload::Batch(both)).unwrap_err();
+        assert!(matches!(open, CommandError::NotSettled { .. }), "{open}");
+        drop((permitted, server));
+        zoned.repair(Cut::Rows);
+        // No fault of a test makes an unsigned zone wait after its row, so the store says that it waits.
+        zoned.disk.outside(
+            "UPDATE signing_targets SET state = 'owed' WHERE name LIKE 'lab.test%';
+             CREATE TRIGGER no_lab BEFORE UPDATE ON signing_targets
+             WHEN OLD.name LIKE 'lab.test%' AND NEW.state <> 'owed'
+             BEGIN SELECT RAISE(ABORT, 'this zone waits, for a test'); END",
+        );
+        let store = state::testing::witness(&state_root(&zoned.disk.dir)).unwrap();
+        let command = CommandId::new("leave").unwrap();
+        let kept = store.decision(&command).unwrap().unwrap();
+        drop(store);
+        let states: Vec<_> = kept.targets.iter().map(|one| one.state).collect();
+        assert_eq!(states, [TargetState::Owed, TargetState::Done], "{by}");
+        let server = match by {
+            "the start" => zoned.start(),
+            _ => {
+                stop_proofs(&zoned.disk, None);
+                let server = zoned.start();
+                let says = answers(&server.live, APEX);
+                assert!(says.starts_with(STOP_OWED), "{by}: {says}");
+                super::super::starts::pass(&server, 80);
+                assert_eq!(answers(&server.live, APEX), says, "{by}");
+                let_proofs(&zoned.disk);
+                match by {
+                    "a pass" => super::super::starts::pass(&server, 90),
+                    // Its own change waits for the other zone.
+                    _ => drop(server.save("u1", replace(META, PLAIN)).unwrap_err()),
+                }
+                server
+            }
+        };
+        assert_eq!(answers(&server.live, APEX), "serves", "{by}");
+        assert!(plain_serial(&server).unwrap() > zoned.serial, "{by}");
+        assert!(!held(&server).is_empty(), "{by}");
+        assert_ne!(server.state("leave"), CommandState::Activated, "{by}");
+        zoned.disk.outside("DROP TRIGGER no_lab");
+        super::super::starts::pass(&server, 95);
+        zoned.has_left(&server, ("leave", &sentence()), by);
+        assert_eq!(answers(&server.live, "lab.test"), "serves", "{by}");
     }
 }
 

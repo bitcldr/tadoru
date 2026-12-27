@@ -580,9 +580,12 @@ impl Held {
         self.protect_again();
     }
 
-    /// Withhold `apexes`, whose signing `command` ended with no proof, until [`Held::set_proven`].
+    /// Withhold `apexes`, whose signing `command` ended with no proof, until [`Held::set_proven`]. With
+    /// none, no name waits for `command`.
     pub(super) fn set_unproven(&mut self, command: &CommandId, apexes: Vec<Vec<u8>>) {
-        if !apexes.is_empty() {
+        if apexes.is_empty() {
+            self.set_proven(command);
+        } else {
             self.unproven.insert(command.clone(), apexes);
             self.protect_again();
         }
@@ -595,9 +598,9 @@ impl Held {
         }
     }
 
-    /// Whether a name waits for the proof of the end of `command`.
-    pub(super) fn is_unproven(&self, command: &CommandId) -> bool {
-        self.unproven.contains_key(command)
+    /// The names that wait for the proof of the end of `command`.
+    pub(super) fn unproven_of(&self, command: &CommandId) -> &[Vec<u8>] {
+        self.unproven.get(command).map_or(&[], Vec::as_slice)
     }
 
     /// Bring the names that the store gave together with those that this process holds back.

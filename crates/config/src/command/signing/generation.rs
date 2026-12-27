@@ -1865,7 +1865,7 @@ impl Locked<'_> {
         let now = UnixSeconds::new(self.wall_now());
         for (command, state) in self.owner().held() {
             let is_own = self.change_book().is_own(&command);
-            if is_own || (self.serves_a_set() && self.withholds_for(&command)) {
+            if is_own || (self.serves_a_set() && !self.withheld_for(&command).is_empty()) {
                 self.retry_one(&command, state, now);
             }
         }
