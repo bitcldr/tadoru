@@ -17562,7 +17562,7 @@ export type CheckpointErrors = {
      */
     408: Problem;
     /**
-     * The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`)
+     * The state of the zone is in the way, and a later change or the next start settles it: it is frozen and its files wait for its thaw (`zone-frozen`), it is stopped or its last update did not settle (`zone-state`), or a command waits for the next start (`unfinished`). Or the zone is a catalog zone, whose records the server builds, or a secondary zone, whose records come from its primaries, or the local root, a copy of the root zone (`zone-kind`, with `setting` `kind`). Or a key whose first try was refused (`already-refused`) or has not settled (`unfinished`). Or an earlier change of signed zones, or an earlier command of this signed zone, has not settled (`not-settled`), and the problem names it where the account can view it: nothing was recorded, so send the checkpoint again with the same key, and if it stays, restart the server
      */
     409: Problem;
     /**
@@ -17578,7 +17578,7 @@ export type CheckpointErrors = {
      */
     429: Problem;
     /**
-     * Recording the checkpoint failed, or reading the credential failed
+     * Recording the checkpoint failed, the last change of a signed or held zone is not at its end (`storage`), or reading the credential failed. The server tries that end again each minute, or a restart ends it where the zone is stopped, or a start ends it after the hold of the zone. The problem says which, and no key keeps this answer
      */
     500: Problem;
     /**

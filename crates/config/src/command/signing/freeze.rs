@@ -47,8 +47,10 @@ impl Locked<'_> {
             Err(End::Refused(_)) => {}
         }
         // An update in a run puts the zone in doubt too. The freeze waits for it, or finds it still
-        // there in its last turn.
-        if !self.is_in_doubt(id) || self.unsettled().has_run(id) {
+        // there in its last turn. The end of another write that the ledger did not take counts beside
+        // that run.
+        let is_late = self.unsettled().late_of(id).is_some();
+        if !is_late && (!self.is_in_doubt(id) || self.unsettled().has_run(id)) {
             return Ok(());
         }
         // No later turn ends an update of a held zone that a start left.
@@ -58,6 +60,23 @@ impl Locked<'_> {
         };
         let why = "the ledger did not take the end of its last update";
         Err(self.still_owes(id, waits.as_deref().unwrap_or(why)))
+    }
+
+    /// End what an earlier write of `zone` left, before a checkpoint of it by hand or by the timer.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::settle_for_files`], and for a signed or a held zone as
+    /// [`Self::no_unfinished_command`].
+    pub(in crate::command) fn settle_for_checkpoint(
+        &self,
+        zone: &ZoneId,
+    ) -> Result<(), CommandError> {
+        self.settle_for_files(zone)?;
+        match self.signing_bar(zone) {
+            Some(_) => self.no_unfinished_command(zone),
+            None => Ok(()),
+        }
     }
 
     /// Refuse a freeze, a thaw or a checkpoint of `zone` while the ledger holds an unfinished command

@@ -24,7 +24,7 @@ struct Seen {
     /// The serial of the clients and the one of the records.
     serials: (Result<u32, String>, u32),
     files: [Option<Vec<u8>>; 2],
-    row: (dns_proto::Serial, Option<[u8; 32]>),
+    row: state::WitnessRow,
 }
 
 fn by() -> crate::command::By {
@@ -62,12 +62,12 @@ pub(super) fn is_made<T: std::fmt::Debug>(done: &Result<T, CommandError>) -> boo
 
 impl Updated {
     fn seen(&self, fixture: &Fixture) -> Seen {
-        let (zone, row) = (self.run.zone(), fixture.row());
+        let zone = self.run.zone();
         Seen {
             records: zone.transferable(),
             serials: (self.run.serves(), zone.soa().serial.value()),
             files: fixture.octets(),
-            row: (row.serial, row.digest),
+            row: fixture.row(),
         }
     }
 
@@ -178,6 +178,15 @@ fn a_held_zone_takes_a_checkpoint() {
 }
 
 impl Updated {
+    /// The last place of the journal that this process knows.
+    fn known_place(&self) -> state::JournalPlace {
+        use crate::command::journal::updates::Head;
+        match self.run.manager.head(&id()) {
+            Some(Head::At { place, .. } | Head::Unsettled { known: place }) => place,
+            None => panic!("the zone has no head"),
+        }
+    }
+
     fn head_place(&self) -> state::JournalPlace {
         let Some(crate::command::journal::updates::Head::At { place, .. }) =
             self.run.manager.head(&id())
@@ -190,6 +199,7 @@ impl Updated {
 
 /// The server stops at each step of a checkpoint. The next start serves the same octets, no command
 /// waits, and the zone takes a checkpoint and an update.
+/// Break: the start does not end the command of a stage that it finished.
 #[test]
 fn a_stop_at_each_step_of_a_checkpoint_loses_nothing() {
     for step in [
@@ -239,9 +249,13 @@ fn a_checkpoint_waits_for_the_write_before_it() {
         manager.note_due(&id(), place, Instant::now());
         let root = fixture.root();
         match case {
+            // The version serves, and its file waits for its name.
             "renewal" => {
                 left_open(&server.run, T0 + 20 * DAY, true);
-                server.run.store(state::SerialWitness::fail_next_read);
+                let path = fixture.path(Which::Committed);
+                std::fs::remove_file(&path).unwrap();
+                std::fs::create_dir(&path).unwrap();
+                assert!(server.run.settle().is_empty());
             }
             "row" => {
                 let done = server.send_by("b", 9, &|| {
@@ -275,20 +289,14 @@ fn a_checkpoint_waits_for_the_write_before_it() {
         );
         assert!(!server.has_row("c"), "{case}");
         match case {
-            "renewal" => server.run.store(state::SerialWitness::fail_next_read),
             "append" | "freeze" => RETRACT_FAILS_AT.set(Some(0)),
             _ => {}
         }
         let ran = tick(manager, 1);
-        let is_kept = server.due() == (1, 0);
-        if case == "renewal" {
-            // The try of the refusal by hand can have ended the row.
-            assert!(is_kept || ran.is_some_and(|done| is_made(&done)), "{case}");
-        } else {
-            assert!(ran.is_none() && is_kept, "{case}: {:?}", server.due());
-            assert_eq!(server.revision(), revision, "{case}");
-        }
+        assert!(ran.is_none(), "{case}: {ran:?}");
+        assert_eq!((server.due(), server.revision()), ((1, 0), revision));
         match case {
+            "renewal" => std::fs::remove_dir(fixture.path(Which::Committed)).unwrap(),
             "row" => state(&fixture, "DROP TRIGGER no_row"),
             "append" | "freeze" => RETRACT_FAILS_AT.set(None),
             "ledger" => server.ledger("DROP TRIGGER stops_b"),
@@ -305,9 +313,50 @@ fn a_checkpoint_waits_for_the_write_before_it() {
     }
 }
 
+/// An update of a zone is in its run. Another one lands beside it, and the ledger does not take its end.
+/// The run hides nothing of that: the timer keeps the zone and makes no revision.
+/// Break: a zone with a run owes nothing.
+#[test]
+fn a_late_end_beside_a_run_holds_the_checkpoint() {
+    let (fixture, keys, serial) = signed();
+    let server = Rc::new(Updated::of(&fixture, &keys));
+    assert!(server.send("a1", 9).is_ok());
+    server.is_due_at_one();
+    let looks = Rc::new(Cell::new(0));
+    let (own, looked) = (Rc::clone(&server), Rc::clone(&looks));
+    turns::set_budget(Some(TurnBudget::of_records(0)));
+    turns::before_each_run(move |manager| {
+        looked.set(looked.get() + 1);
+        if looked.get() > 1 {
+            return;
+        }
+        own.ledger(&stops("UPDATE OF state", "TRUE"));
+        let done = own.send("b", 9);
+        assert!(is_not_known(&done), "{done:?}");
+        let revision = own.revision();
+        manager.note_due(&id(), own.known_place(), Instant::now());
+        let held = manager.hold_for(crate::command::applying::Purpose::Write);
+        let settled = held.unwrap().locked().settle_for_files(&id());
+        assert!(settled.is_err());
+        let ran = tick(manager, 1);
+        assert!(ran.is_none(), "{ran:?}");
+        assert_eq!((own.due(), own.revision()), ((1, 0), revision));
+        own.ledger("DROP TRIGGER stops_b");
+    });
+    let hooked = Hooked;
+    let done = server.send("c", 9);
+    drop(hooked);
+    assert!(matches!(done, Ok(UpdateDone::Applied)), "{done:?}");
+    assert!(looks.get() > 0, "no run came");
+    assert_eq!(server.run.serves(), Ok(serial + 3));
+    let made = tick(&server.run.manager, 2).unwrap();
+    assert!(is_made(&made), "{made:?}");
+    assert_eq!(past_the_files(&server), 0);
+}
+
 /// A freeze whose frame was taken back waits for the next start alone. No key keeps the refusal of a
-/// checkpoint for it.
-/// Break: the key keeps it, as for a zone that is not signed.
+/// checkpoint for it, and the timer keeps the zone, also after a later update.
+/// Breaks: the key keeps it, as for a zone that is not signed. The timer asks for the open write alone.
 #[test]
 fn no_key_keeps_the_wait_of_a_checkpoint() {
     let (fixture, keys, _) = signed();
@@ -325,12 +374,67 @@ fn no_key_keeps_the_wait_of_a_checkpoint() {
         "{refused:?}"
     );
     assert!(!server.has_row("c"));
+    server.is_due_at_one();
+    assert!(server.send("d", 9).is_ok());
+    let revision = server.revision();
+    let ran = tick(manager, 1);
+    assert!(ran.is_none(), "{ran:?}");
+    assert_eq!((server.due(), server.revision()), ((1, 0), revision));
     drop(server);
     let server = Updated::of(&fixture, &keys);
     // The freeze wrote the files before its frame.
     let done = keyed(&server.run.manager, "c");
     assert!(done.is_ok(), "{done:?}");
     assert_eq!(past_the_files(&server), 0);
+}
+
+/// The timer stops inside the server while it ends the write before the checkpoint. The zone stays due,
+/// also where only the room of the set asks for it.
+/// Break: the timer keeps the zone from the checkpoint on alone.
+#[test]
+fn a_stop_in_the_end_of_an_earlier_write_keeps_the_zone_due() {
+    let (fixture, keys, serial) = signed();
+    let server = Updated::of(&fixture, &keys);
+    let manager = &server.run.manager;
+    STOP_AFTER.set(Some(Step::Frame));
+    catch_unwind(AssertUnwindSafe(|| server.send("b", 9))).unwrap_err();
+    let place = server.known_place();
+    manager.note_room(&id(), place, Instant::now());
+    STOP_AFTER.set(Some(Step::Row));
+    catch_unwind(AssertUnwindSafe(|| tick(manager, 1))).unwrap_err();
+    assert_eq!(server.due(), (1, 0));
+    let made = tick(manager, 2).unwrap();
+    assert!(is_made(&made), "{made:?}");
+    assert_eq!(past_the_files(&server), 0);
+    assert_eq!(server.run.serves(), Ok(serial + 1));
+}
+
+/// A zone waited for the whole time that it gives way to updates, and its earlier write is open at that
+/// tick. It takes its checkpoint at the next tick after the end, also beside waiting updates.
+/// Break: the zone gets a new moment.
+#[test]
+fn a_checkpoint_that_waits_keeps_its_place_in_the_queue() {
+    let (fixture, keys, _) = signed();
+    let server = Updated::of(&fixture, &keys);
+    let manager = &server.run.manager;
+    assert!(server.send("a1", 9).is_ok());
+    let since = Instant::now();
+    manager.note_room(&id(), server.head_place(), since);
+    FAIL_NEXT_SYNC.set(true);
+    RETRACT_FAILS_AT.set(Some(0));
+    assert!(is_not_known(&server.send("b", 9)));
+    let ticks = |seconds: u64| {
+        let at = since + Duration::from_secs(seconds);
+        let zones = manager.zones();
+        zones.run_one_due_checkpoint(UnixSeconds::new(NOW + 80), at, true)
+    };
+    let wait = crate::command::zone_files::checkpoint::CHECKPOINT_WAIT_SECONDS;
+    RETRACT_FAILS_AT.set(Some(0));
+    assert!(ticks(wait).is_none());
+    assert_eq!(server.due(), (1, 0));
+    RETRACT_FAILS_AT.set(None);
+    let (_, made) = ticks(wait + 60).unwrap();
+    assert!(is_made(&made), "{made:?}");
 }
 
 /// With the server stopped, a signed or a held zone takes no checkpoint, and the words say what to do.
@@ -429,7 +533,7 @@ impl Updated {
 /// Breaks: the prune leaves each signed zone alone. It does not ask for the open write.
 #[test]
 fn the_prune_takes_the_journal_of_a_signed_zone() {
-    for case in ["quiet", "open", "opens", "no row"] {
+    for case in ["quiet", "open", "opens", "no row", "no row in the copy"] {
         let (fixture, keys, serial) = signed();
         let server = Arc::new(Updated::of(&fixture, &keys));
         let manager = &server.run.manager;
@@ -454,12 +558,17 @@ fn the_prune_takes_the_journal_of_a_signed_zone() {
             assert!(is_not_known(&server.send("b", 9)));
             RETRACT_FAILS_AT.set(Some(0));
         };
+        // The write stops before its row, so only the state of the zone says that it is open.
+        let stops = |server: &Updated| {
+            STOP_AFTER.set(Some(Step::Open));
+            catch_unwind(AssertUnwindSafe(|| server.send("b", 9))).unwrap_err();
+        };
         match case {
             "open" => opens(&server),
-            // The write stops before its row, so only the state of the zone says that it is open.
-            "no row" => {
-                STOP_AFTER.set(Some(Step::Open));
-                catch_unwind(AssertUnwindSafe(|| server.send("b", 9))).unwrap_err();
+            "no row" => stops(&server),
+            "no row in the copy" => {
+                let own = Arc::clone(&server);
+                AFTER_COPY.set(Some(Box::new(move |_| stops(&own))));
             }
             "opens" => {
                 let own = Arc::clone(&server);
@@ -479,7 +588,10 @@ fn the_prune_takes_the_journal_of_a_signed_zone() {
                 assert_eq!(frames(&fixture), 0);
             }
             "open" | "no row" => assert_eq!(ran, None),
-            _ => assert_eq!(ran, Some(Pruned::Changed)),
+            _ => {
+                assert_eq!(ran, Some(Pruned::Changed), "{case}");
+                assert!(frames(&fixture) >= earlier, "{case}");
+            }
         }
         server.settle();
         assert_eq!(server.is_unsettled(), None, "{case}");

@@ -199,11 +199,8 @@ impl ConfigManager {
         if let Some(row) = answered()? {
             return repeated_checkpoint(row);
         }
-        // What an earlier write of a signed zone owes ends first, and no key keeps this refusal.
-        tried.locked().settle_for_files(zone)?;
-        if self.signing_bar(zone).is_some() {
-            tried.locked().no_unfinished_command(zone)?;
-        }
+        // No key keeps this refusal.
+        tried.locked().settle_for_checkpoint(zone)?;
         let decided = self.waiting_row(zone, None).and_then(|waiting| {
             if let Some(waiting) = waiting {
                 return Err(CommandError::Unfinished {
@@ -2019,7 +2016,13 @@ impl ZonesHandle<'_> {
         }
         // The candidates in turn, under the lock: one that the reading drops, or puts back with a
         // moment ahead, leaves the tick to the next, so a ripe zone does not wait a minute. Each
-        // turn takes an entry that is due now away, or puts it back ahead, so the turns end.
+        // turn takes an entry that is due now away, puts it back ahead, or leaves its zone out of this
+        // tick, so the turns end.
+        let mut left_out = std::collections::BTreeSet::new();
+        let mut claimed = PutBack {
+            manager: self.manager,
+            zone: None,
+        };
         let (zone, due, owed) = loop {
             let (zone, due) = {
                 // The zones whose moment came, the one due longest first.
@@ -2030,7 +2033,7 @@ impl ZonesHandle<'_> {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .due
                     .iter()
-                    .filter(|(_, due)| due.since <= at)
+                    .filter(|(zone, due)| due.since <= at && !left_out.contains(*zone))
                     .map(|(zone, due)| (zone.clone(), *due))
                     .collect();
                 candidates.sort_by_key(|(_, due)| due.since);
@@ -2050,6 +2053,7 @@ impl ZonesHandle<'_> {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .due
                     .remove(&zone);
+                claimed.zone = Some((zone.clone(), due));
                 (zone, due)
             };
             // The barrier of a change of records, before any read of the zone.
@@ -2059,17 +2063,13 @@ impl ZonesHandle<'_> {
             // A zone that waits for the serial witness takes no checkpoint: its head lies behind
             // its row until its move lands, and a checkpoint moves no serial. Its entry goes back
             // one retry wait ahead, with no failure kept, and the tick goes on to the next zone.
-            // Nor does a signed zone whose last write is not at its end. The timer of the signing
-            // tries that write each minute, so the next tick looks again. A write that is in its run
-            // holds no checkpoint back: a busy zone has one at each tick.
-            let waits = match self.manager.witness_wait_of(&zone) {
-                Some(reason) => Some((reason.to_string(), retry_wait())),
-                None => (tried.locked().settle_for_files(&zone).err())
-                    .map(|open| (open.to_string(), Duration::from_secs(1))),
-            };
-            if let Some((reason, wait)) = waits {
-                tracing::debug!(%zone, reason, "the zone takes its checkpoint later");
-                if let Some(since) = at.checked_add(wait) {
+            if self.manager.witness_wait_of(&zone).is_some() {
+                tracing::debug!(
+                    %zone,
+                    "the zone waits for the serial witness, and takes its checkpoint after its move"
+                );
+                claimed.zone = None;
+                if let Some(since) = at.checked_add(retry_wait()) {
                     self.manager
                         .checkpoints
                         .lock()
@@ -2077,6 +2077,16 @@ impl ZonesHandle<'_> {
                         .due
                         .insert(zone, Due { since, ..due });
                 }
+                continue;
+            }
+            // Nor does a signed zone whose last write is not at its end. It keeps its moment, so it
+            // gives way to updates no longer than before, and the next tick looks again. A write that
+            // is in its run holds no checkpoint back: a busy zone has one at each tick.
+            if let Err(open) = tried.locked().settle_for_checkpoint(&zone) {
+                let (id, reason) = (zone.as_str(), open.logged().to_string());
+                tracing::debug!(zone = id, reason, "the zone takes its checkpoint later");
+                claimed.put_back();
+                left_out.insert(zone);
                 continue;
             }
             // The zone again, as it stands under the lock: a generation can have listed it, or a
@@ -2096,6 +2106,7 @@ impl ZonesHandle<'_> {
                     break (zone, due, None);
                 }
                 Trigger::Listed | Trigger::Below => {
+                    claimed.zone = None;
                     self.manager
                         .checkpoints
                         .lock()
@@ -2114,6 +2125,7 @@ impl ZonesHandle<'_> {
                     if ready <= at {
                         break (zone, due, None);
                     }
+                    claimed.zone = None;
                     self.manager
                         .checkpoints
                         .lock()
@@ -2136,25 +2148,18 @@ impl ZonesHandle<'_> {
         let read = owed.is_none();
         let outcome = match owed {
             Some(reason) => Err(in_the_way(self.manager, &zone, &reason)),
-            None => {
-                let mut guard = PutBack {
-                    manager: self.manager,
-                    zone: Some((zone.clone(), due)),
-                };
-                let outcome = match tried.generation() {
-                    Ok(tried) => self.manager.checkpoint_locked(
-                        tried,
-                        &zone,
-                        now.value(),
-                        running.map(Revision::value),
-                        (Asked::Trigger, Acting::server()),
-                    ),
-                    Err(shut) => Err(shut.into()),
-                };
-                guard.zone = None;
-                outcome
-            }
+            None => match tried.generation() {
+                Ok(tried) => self.manager.checkpoint_locked(
+                    tried,
+                    &zone,
+                    now.value(),
+                    running.map(Revision::value),
+                    (Asked::Trigger, Acting::server()),
+                ),
+                Err(shut) => Err(shut.into()),
+            },
         };
+        claimed.zone = None;
         let head = (read && outcome.is_err())
             .then(|| self.manager.journal_head(&zone).ok())
             .flatten();
@@ -2320,14 +2325,14 @@ enum Trigger {
     Absent,
 }
 
-/// Puts a claimed zone back as due where the checkpoint of the tick panics.
+/// Puts a claimed zone back as due where its checkpoint waits, or where the tick panics.
 struct PutBack<'a> {
     manager: &'a ConfigManager,
     zone: Option<(zone::ZoneId, Due)>,
 }
 
-impl Drop for PutBack<'_> {
-    fn drop(&mut self) {
+impl PutBack<'_> {
+    fn put_back(&mut self) {
         if let Some((zone, due)) = self.zone.take() {
             self.manager
                 .checkpoints
@@ -2336,6 +2341,12 @@ impl Drop for PutBack<'_> {
                 .due
                 .insert(zone, due);
         }
+    }
+}
+
+impl Drop for PutBack<'_> {
+    fn drop(&mut self) {
+        self.put_back();
     }
 }
 
