@@ -13,6 +13,7 @@ use state::CLEANUP_CANCELLED;
 
 mod asked;
 mod ended;
+mod receipt;
 
 /// The permission for `example.test` on this thread, until it drops.
 pub(in crate::command::signing::generation::tests) struct Permitted;

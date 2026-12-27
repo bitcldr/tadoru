@@ -15,6 +15,7 @@ use state::{
 };
 use tadoru_core::{CommandId, Revision, UnixSeconds};
 
+use super::debt::sentence_of;
 use super::owed::was_made;
 use super::walk::Waits;
 use crate::command::applying::owner::State;
@@ -63,11 +64,10 @@ fn judge(row: &OverrideRow, receipt: Option<&SigningDecision>) -> Verdict {
     let Some((receipt, stored)) = fits else {
         return Verdict::Failed(not_carried_out(row));
     };
-    let Some(end) = &receipt.head.end else {
-        return Verdict::Open;
-    };
-    // A restore can end a decision as void after its work was done, and `made` then says so.
-    if stored.state == TargetState::Done || end.made == Some(true) {
+    let end = receipt.head.end.as_ref();
+    // The signing ended also while its old files are still there. A restore can end a decision as void
+    // after its work was done, and `made` then says so.
+    if stored.state == TargetState::Done || end.is_some_and(|end| end.made == Some(true)) {
         return Verdict::Applied(match stored.target.row {
             TargetRow::Signed(new) => {
                 format!(
@@ -75,9 +75,16 @@ fn judge(row: &OverrideRow, receipt: Option<&SigningDecision>) -> Verdict {
                     new.serial
                 )
             }
-            TargetRow::Unsigned(_) | TargetRow::Stays => String::from(SIGNING_ENDED),
+            // What became of the key file, where a zone was named and the target itself is done.
+            TargetRow::Unsigned(_) | TargetRow::Stays => (stored.target.zone_id.as_ref())
+                .filter(|_| stored.state == TargetState::Done)
+                .and_then(|_| sentence_of(receipt))
+                .unwrap_or_else(|| String::from(SIGNING_ENDED)),
         });
     }
+    let Some(end) = end else {
+        return Verdict::Open;
+    };
     let problem = stored.problem.as_ref().or(end.problem.as_ref());
     Verdict::Failed(problem.map_or_else(|| String::from(ENDED), Clone::clone))
 }
@@ -88,18 +95,23 @@ fn is_by_generation(row: &OverrideRow, decision: &SigningDecision) -> bool {
 }
 
 impl Locked<'_> {
-    /// The command of each receipt of an override that ended, by what the store holds.
-    fn ended_receipts(&self) -> Vec<CommandId> {
+    /// The command of each receipt of an override that was carried out, by what the store holds alone. The
+    /// one of an end of signing is open while the old files are there, and it was carried out all the same.
+    fn receipts(&self) -> Vec<CommandId> {
         let Some(protected) = self.protected_names() else {
             return Vec::new();
         };
-        let ended = protected.decisions().iter();
-        let ended = ended.filter(|head| is_receipt(head.kind) && head.end.is_some());
-        ended.map(|head| head.command.clone()).collect()
+        let carried_out = |head: &&DecisionHead| match head.kind {
+            DecisionKind::Leave => true,
+            kind => is_receipt(kind) && head.end.is_some(),
+        };
+        let receipts = protected.decisions().iter().filter(carried_out);
+        receipts.map(|head| head.command.clone()).collect()
     }
 
-    /// Each override with no end in the ledger. Where the ledger does not say, none is judged: what
-    /// one of them carried out has its receipt in the witness, and this start proves that.
+    /// Each override with no end in the ledger. Where the ledger does not say, none is judged here.
+    /// One that was carried out has its receipt in the witness, and [`Self::receipts`] finds that
+    /// without the ledger.
     fn received_overrides(&self) -> Vec<OverrideRow> {
         self.control.received_overrides().unwrap_or_else(|error| {
             tracing::error!(
@@ -128,7 +140,7 @@ impl Locked<'_> {
                 apexes.insert(row.apex);
             }
         }
-        for command in self.ended_receipts() {
+        for command in self.receipts() {
             let receipt = self.decision_of(&command)?;
             let targets = receipt.into_iter().flat_map(|receipt| receipt.targets);
             apexes.extend(targets.map(|stored| stored.target.apex));
@@ -165,7 +177,7 @@ impl Locked<'_> {
         let received = self.received_overrides().into_iter();
         let commands = received
             .map(|row| row.command)
-            .chain(self.ended_receipts())
+            .chain(self.receipts())
             .filter(|command| commands.insert(command.to_string()));
         for command in commands {
             self.end_by_receipt(&command, now);
@@ -300,11 +312,14 @@ impl Locked<'_> {
         if let Some(receipt) = unfit.filter(|receipt| is_void(&receipt.head)) {
             // A restore brought another ledger. The receipt then only says which key file is the one of
             // an ended signing, and it goes once a new key is in its place.
-            if !self.is_kept(receipt) {
-                self.forget(command)?;
+            match self.is_kept(receipt) {
+                true => self.renewal_marks.set_told(command),
+                false => self.forget(command)?,
             }
         } else if unfit.is_some() {
-            // No write of this server leaves a receipt without its audit row.
+            // No write of this server leaves a receipt without its audit row. One line in each run
+            // is enough.
+            self.renewal_marks.set_told(command);
             tracing::error!(
                 %command,
                 "the witness has the receipt of an override of a signed zone, and the ledger has \
@@ -341,8 +356,12 @@ impl Locked<'_> {
             state = ?ended.state,
             "the ledger has the end of an override of a signed zone"
         );
-        if fits {
-            self.forget(command)?;
+        // It stays while old files are there, and while a key file of the ended signing is at its place.
+        if let Some(receipt) = receipt.filter(|receipt| fits && receipt.head.end.is_some()) {
+            match self.is_kept(&receipt) {
+                true => self.renewal_marks.set_told(command),
+                false => self.forget(command)?,
+            }
         }
         Ok(true)
     }

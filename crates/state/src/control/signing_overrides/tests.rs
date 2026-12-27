@@ -119,6 +119,36 @@ fn an_end_stays_and_each_call_is_a_real_write() {
     }
 }
 
+/// The end of a signing that was applied takes later words of the same end, because its key file gets its
+/// retired name after it. Its state and its time stay, and so does each other end.
+/// Breaks: the words stay. A failure replaces the end. Each way takes later words.
+#[test]
+fn an_applied_end_of_a_signing_takes_later_words() {
+    use OverrideEnd::{Applied, Failed, Unknown};
+    for (asked, first, later, expected) in [
+        (OverrideWay::Leave, Applied("a"), Applied("b"), "b"),
+        (OverrideWay::Leave, Applied("a"), Failed("b"), "a"),
+        (OverrideWay::Leave, Failed("a"), Applied("b"), "a"),
+        (OverrideWay::Serve, Applied("a"), Applied("b"), "a"),
+        (OverrideWay::Delete, Applied("a"), Applied("b"), "a"),
+    ] {
+        let case = format!("{asked:?} {first:?} {later:?}");
+        let (_dir, ledger) = ledger();
+        let name = command("c");
+        let new = NewOverride {
+            asked,
+            ..new(&name, 1, APEX)
+        };
+        ledger.record_override(&new, AT).unwrap();
+        let row = ledger.end_override(&new, first, AT).unwrap();
+        let now = ledger.end_override(&new, later, LATER).unwrap();
+        assert_eq!(now.result.as_deref(), Some(expected), "{case}");
+        assert_eq!((now.state, now.settled_at), (row.state, row.settled_at));
+        let unknown = ledger.end_override(&new, Unknown, LATER).unwrap();
+        assert_eq!(unknown, now, "{case}");
+    }
+}
+
 /// An apex has one override at `received` at a time. Another apex, and the same one after the end,
 /// take a new one.
 /// Break: the look at the open row left out, and the index gives an error that names no apex.

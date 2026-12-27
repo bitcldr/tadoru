@@ -57,7 +57,7 @@ impl Server {
     }
 
     /// Write that a person looked at each end of the signing and said that its DS record is gone.
-    fn says_the_record_is_gone(&self) {
+    pub(super) fn says_the_record_is_gone(&self) {
         let apex = wire(APEX);
         let ledger = &self.manager.control;
         let ends = ledger.open_ends(&apex).unwrap().unwrap();

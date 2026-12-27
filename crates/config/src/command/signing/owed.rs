@@ -76,8 +76,10 @@ impl Locked<'_> {
                 self.keys_at_start(&head.command, now);
                 continue;
             }
-            if !matches!(head.kind, DecisionKind::Generation { .. }) && head.end.is_some() {
-                // The receipt of an override. Its audit row gets its end after the publication.
+            let is_receipt = head.kind == DecisionKind::Leave || head.end.is_some();
+            if !matches!(head.kind, DecisionKind::Generation { .. }) && is_receipt {
+                // The receipt of an override. Its audit row gets its end after the publication, and
+                // an end of signing by it can have the cleanup alone left.
                 continue;
             }
             let command = &head.command;
@@ -125,6 +127,9 @@ impl Locked<'_> {
             );
         }
         self.prove_overrides(now)?;
+        // Each receipt is durable now, so no outcome of this start or of a later one needs the old
+        // files, also where the serve gate stops the zone. Only a running server publishes first, because
+        // its clients can still have the version of before.
         self.pay_debts(now);
         self.reads_what_it_wrote()?;
         if let (Some(facts), Some(open)) = (self.protected_names(), &self.key_files) {
@@ -805,6 +810,13 @@ impl Locked<'_> {
         let Some(decision) = self.decision_of(command)? else {
             return Ok(());
         };
+        if decision.head.kind == DecisionKind::Leave {
+            // A start gives the audit row its end after it published.
+            return match self.serves_a_set() {
+                true => self.settle_override(command, now).map(drop),
+                false => Ok(()),
+            };
+        }
         if self.is_told_now(&decision)? && self.is_kept(&decision) {
             self.renewal_marks.set_told(command);
             return Ok(());

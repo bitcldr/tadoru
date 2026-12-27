@@ -409,21 +409,24 @@ fn receipt(
 
 /// The rule of the end, for each state of a receipt, and for a receipt that another part says is of
 /// another override.
-/// Breaks: a void receipt with its work done fails, or one that a restore says was made. An open one ends. One of the four parts is not
-/// compared.
+/// Breaks: a void receipt with its work done fails, or one that a restore says was made. The end of a
+/// signing waits for its old files. One of the four parts is not compared.
 #[test]
 fn the_receipt_alone_says_the_end() {
     use DecisionResult::{Applied, Failed, Void};
     let done = (TargetState::Done, None);
     let failed = |problem: &str| Verdict::Failed(String::from(problem));
     let ended = || Verdict::Applied(String::from("the signing ended"));
+    let says =
+        |words: &str| Verdict::Applied(format!("{words}zone example-test ended its signing"));
+    let restored_first = format!("{}; ", crate::command::signing::owed::RESTORED);
     let row = asked(&wire(APEX), OverrideWay::Leave);
     let leave = |end, target| receipt(DecisionKind::Leave, end, target);
     for (receipt, verdict) in [
-        (leave(None, done), Verdict::Open),
+        (leave(None, done), says("")),
         (leave(None, (TargetState::Owed, None)), Verdict::Open),
-        (leave(Some((Applied, None)), done), ended()),
-        (leave(Some((Void, None)), done), ended()),
+        (leave(Some((Applied, None)), done), says("")),
+        (leave(Some((Void, None)), done), says(&restored_first)),
         (
             leave(Some((Void, None)), (TargetState::Owed, None)),
             failed(ENDED),
@@ -452,6 +455,10 @@ fn the_receipt_alone_says_the_end() {
         restored.head.end.as_mut().unwrap().made = made;
         assert_eq!(judge(&row, Some(&restored)), verdict, "{made:?}");
     }
+
+    let mut of_no_zone = leave(Some((Applied, None)), done);
+    of_no_zone.targets[0].target.zone_id = None;
+    assert_eq!(judge(&row, Some(&of_no_zone)), ended());
 
     let whole = leave(Some((Applied, None)), done);
     let mut others = vec![

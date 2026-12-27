@@ -16,7 +16,8 @@ use state::{
 };
 use tadoru_core::{CommandId, UnixSeconds};
 use zone::ZoneId;
-use zone_store::signed_zones::PlaceError;
+use zone::signed_file::FailureClass;
+use zone_store::signed_zones::{PlaceError, SignedUnread, Which, read_header};
 
 use super::guard::Protected;
 use super::lost::KEYS_DIR;
@@ -24,6 +25,7 @@ use super::next_keys::{self, Ended, NextFile};
 use super::owed::{BETWEEN, RESTORED};
 use super::renew::{End, NotRenewed, refused, waits};
 use super::walk::Waits;
+use crate::command::witness::apex_key;
 use crate::command::{KeyFileFault, KeyRetirement, KeyStand, Locked, RetiredName};
 
 /// Whether each cleanup of a change that was made is over.
@@ -80,7 +82,11 @@ pub(super) fn entries(rows: &SigningRows) -> Owed {
     for head in &rows.decisions {
         let is_open = (rows.targets.iter())
             .any(|line| line.command == head.command && line.state == TargetState::Owed);
-        if !matches!(head.kind, DecisionKind::Generation { .. }) || is_open {
+        let has_words = matches!(
+            head.kind,
+            DecisionKind::Generation { .. } | DecisionKind::Leave
+        );
+        if !has_words || is_open {
             continue;
         }
         let files = match head.end {
@@ -90,6 +96,26 @@ pub(super) fn entries(rows: &SigningRows) -> Owed {
         owed.results.insert(head.command.clone(), files);
     }
     owed
+}
+
+/// Whether the clean-up of a zone whose signing ended can delete the signed versions at its place.
+enum Versions {
+    Nothing,
+    /// They are of its name, or they can serve nobody.
+    Own,
+    /// At least one is of another name, or no file that this build knows, for this reason.
+    Stay(String),
+}
+
+/// What one signed version says of itself.
+pub(super) enum VersionFile {
+    Nothing,
+    /// Its header is whole, and it has this name.
+    Of(Name<'static>),
+    /// It is damaged, or behind a mount. It can serve nobody, and it proves no name.
+    Nobodys,
+    /// This build cannot read whose it is, for this reason.
+    Unknown(String),
 }
 
 /// What the sentence of a zone whose signing ended says after its id.
@@ -244,22 +270,17 @@ impl Locked<'_> {
             )));
         };
         self.is_not_in_use(&id, apex)?;
-        match zone_store::signed_zones::remove(&self.roots.state.path, &id) {
-            Ok(_) => {}
-            // Nothing that this server wrote, so it stays, and it keeps nothing else.
-            Err(
-                error @ (PlaceError::Link(_)
-                | PlaceError::NotRegular(_)
-                | PlaceError::Directory(_)
-                | PlaceError::DirectoryLink(_)
-                | PlaceError::NotDirectory(_)),
-            ) => tracing::warn!(
+        match self.version_files(&id, apex)? {
+            Versions::Stay(why) => tracing::warn!(
                 zone = id.as_str(),
-                %error,
-                "a signed version of a zone whose signing ended stays, because it is no file of this \
-                 server"
+                why,
+                "the signed versions at the place of a zone whose signing ended stay, because nothing \
+                 says that they are its own"
             ),
-            Err(error) => return Err(Waits(format!("zone {id}: {error}"))),
+            Versions::Nothing | Versions::Own => {
+                zone_store::signed_zones::remove(&self.roots.state.path, &id)
+                    .map_err(|error| Waits(format!("zone {id}: {error}")))?;
+            }
         }
         self.is_not_in_use(&id, apex)?;
         let end = self.key_debt(&id, target)?;
@@ -274,6 +295,57 @@ impl Locked<'_> {
             "took away the old files of a zone whose signing ended"
         );
         Ok(())
+    }
+
+    /// Whose the signed versions at the place of the zone `id` are, by a look at the header of each one. A
+    /// damaged one can serve nobody, so it counts as one of `apex`.
+    ///
+    /// # Errors
+    ///
+    /// A read that says nothing, which a later look can do.
+    fn version_files(&self, id: &ZoneId, apex: &[u8]) -> Result<Versions, Waits> {
+        let mut found = Versions::Nothing;
+        for which in [Which::Next, Which::Committed] {
+            match self.version_file(id, which)? {
+                VersionFile::Nothing => {}
+                VersionFile::Of(name) if apex_key(&name) == apex => found = Versions::Own,
+                VersionFile::Of(name) => {
+                    let which = which.name();
+                    return Ok(Versions::Stay(format!("{which} is a version of {name}")));
+                }
+                VersionFile::Nobodys => found = Versions::Own,
+                VersionFile::Unknown(why) => return Ok(Versions::Stay(why)),
+            }
+        }
+        Ok(found)
+    }
+
+    /// What the signed version `which` of the zone `id` says of itself.
+    ///
+    /// # Errors
+    ///
+    /// A read that says nothing, which a later look can do.
+    pub(super) fn version_file(&self, id: &ZoneId, which: Which) -> Result<VersionFile, Waits> {
+        Ok(match read_header(&self.roots.state.path, id, which) {
+            Ok(None) => VersionFile::Nothing,
+            Ok(Some(header)) => VersionFile::Of(header.apex().clone()),
+            Err(SignedUnread::Place(place)) => match place {
+                // The delete crosses no mount either, and it says if there is anything to delete.
+                PlaceError::MountPoint(_) | PlaceError::NoBeneath(_) => VersionFile::Nobodys,
+                PlaceError::Link(_)
+                | PlaceError::NotRegular(_)
+                | PlaceError::Directory(_)
+                | PlaceError::DirectoryLink(_)
+                | PlaceError::NotDirectory(_) => VersionFile::Unknown(place.to_string()),
+                place => return Err(Waits(format!("zone {id}: {place}"))),
+            },
+            Err(unread) => match unread.class() {
+                FailureClass::Damaged => VersionFile::Nobodys,
+                // Nothing in it tells this build whose it is.
+                FailureClass::Foreign => VersionFile::Unknown(unread.to_string()),
+                FailureClass::Temporary => return Err(Waits(format!("zone {id}: {unread}"))),
+            },
+        })
     }
 
     /// Whether no signature at another name than `apex` has the files of the zone `id`.

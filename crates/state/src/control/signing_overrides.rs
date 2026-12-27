@@ -526,7 +526,9 @@ fn clears_an_end(
     Ok(())
 }
 
-/// Give the row of `own` the end `end`, where it has none. `false` where there is no row.
+/// Give the row of `own` the end `end`, where it has none. An end of the signing that was
+/// applied takes later words of the same end, because its key file gets its retired name after it. `false`
+/// where there is no row.
 fn ends(
     transaction: &Transaction<'_>,
     own: Own<'_>,
@@ -546,7 +548,10 @@ fn ends(
             "UPDATE signing_overrides SET
                  proofs = proofs + 1,
                  state = CASE state WHEN 'received' THEN ?2 ELSE state END,
-                 result = CASE state WHEN 'received' THEN ?3 ELSE result END,
+                 result = CASE
+                     WHEN state = 'received' THEN ?3
+                     WHEN state = 'applied' AND ?2 = 'applied' AND asked = 'leave' THEN ?3
+                     ELSE result END,
                  settled_at = CASE state WHEN 'received' THEN ?4 ELSE settled_at END
              WHERE command = ?1",
             params![

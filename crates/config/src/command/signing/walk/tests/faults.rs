@@ -79,8 +79,9 @@ impl Left {
         problem.unwrap()
     }
 
-    /// Write a decision for the end of signing of `other.test`, which no other decision names.
-    fn decide_other(&self) -> CommandId {
+    /// Write a decision of the kind `kind` for the end of signing of `other.test`, which no other decision
+    /// names.
+    fn decide_other(&self, kind: DecisionKind) -> CommandId {
         let open = CommandId::new("another").unwrap();
         let target = SigningTarget {
             apex: wire("other.test"),
@@ -101,7 +102,7 @@ impl Left {
         };
         let new = NewDecision {
             command: open.clone(),
-            kind: DecisionKind::Leave,
+            kind,
             targets: vec![target],
         };
         let basis = Self::basis(self.before);
@@ -360,35 +361,27 @@ fn a_journal_with_no_room_in_memory_keeps_the_change_open() {
     }
 }
 
-/// An open change that this build does not carry out stands beside one that it does. It holds each
-/// writer, takes no place of a walk, and stays as it is. Breaks: it takes the place of the walk; it
-/// holds nobody.
+/// An override ended the signing of another name, and its old files are still there. An open generation
+/// ends beside it as if it were not there, and no later change waits for it.
+/// Break: the start takes the record of the override for a change of an unknown kind.
 #[test]
-fn a_change_of_another_kind_stays_beside_an_open_generation() {
+fn the_end_of_another_signing_stays_beside_an_open_generation() {
     let left = Left::decided();
-    let other = left.decide_other();
+    let other = left.decide_other(DecisionKind::Leave);
+    RETIRE.set(Some(disk_fault()));
     let manager = left.start(|| answers(Err(disk_fault()), Ok(None)));
-    let mut states = held(&manager);
-    states.sort_by(|a, b| a.0.cmp(&b.0));
-    let both = [
-        (other.clone(), State::OtherKind),
-        (command(), State::Walking),
-    ];
-    assert_eq!(states, both);
+    assert_eq!(held(&manager), [(command(), State::Walking)]);
     drop(manager);
 
     let manager = left.start(there);
     assert_eq!(ledger(&manager), (CommandState::Activated, None));
-    assert_eq!(held(&manager), [(other.clone(), State::OtherKind)]);
+    assert_eq!(held(&manager), []);
     let open = left.store().decision(&other).unwrap().unwrap();
     assert_eq!(open.head.end, None);
     let edit = replaced(records_at("lab.test", 7, 9));
     let edit = crate::command::tests::command("later", edit);
-    let refused = manager.submit(edit, at(30)).unwrap_err();
-    assert!(
-        matches!(&refused, CommandError::NotSettled { command } if *command == other),
-        "{refused:?}"
-    );
+    manager.submit(edit, at(30)).unwrap();
+    RETIRE.set(None);
 }
 
 /// A staged revision that waits for another change is not pruned, however many newer ones are
@@ -397,12 +390,21 @@ fn a_change_of_another_kind_stays_beside_an_open_generation() {
 #[test]
 fn a_prune_keeps_a_revision_that_waits_for_another_change() {
     let left = Left::staged(|_| {});
-    left.decide_other();
     let unnamed = left.revision.value() + 1;
+    left.decide_other(DecisionKind::Generation {
+        revision: unnamed + 100,
+        before: Some(left.before.value()),
+    });
     for revision in (unnamed..).take(crate::generation::KEEP + 5) {
         std::fs::create_dir(left.generation(Revision::new(revision))).unwrap();
     }
-    let manager = left.start(there);
+    // The other change does not end, because the store does not take its end.
+    let manager = left.start_with(there, || {
+        left.sql(
+            "CREATE TRIGGER no_end BEFORE UPDATE ON signing_decisions
+             BEGIN SELECT RAISE(ABORT, 'no end, for a test'); END",
+        );
+    });
     assert_eq!(ledger(&manager), (CommandState::Staged, None));
     assert!(left.generation(left.revision).is_dir());
     assert!(!left.generation(Revision::new(unnamed)).exists());
