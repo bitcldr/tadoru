@@ -281,8 +281,8 @@ fn a_stopped_server_ends_a_hold_with_the_version_of_the_row() {
         (
             NOW - 3_600,
             Clock::Synchronized,
-            "the zone clock is in doubt: the wall clock went back. Look at the clock of the host, then \
-             run `tadoru zone clock resume`, and ask again",
+            "the zone clock is in doubt: the wall clock was before the time of aging.clock at the \
+             start. Look at the clock of the host, then run `tadoru zone clock resume`, and ask again",
         ),
         (
             NOW + 120,
