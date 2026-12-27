@@ -19,8 +19,8 @@ use crate::command::{KeyFiles, Locked};
 /// How often one walk tries the rename of the key file. Each try after the first looks again.
 const TRIES: usize = 2;
 /// Why a step of a rollover fails that waited too long for its key file.
-const OLD_LOOK: &str = "its key file was not in place in time, and the last look at the servers is too \
-                        old now. The zone keeps its keys, and the next look judges the step again";
+const OLD_LOOK: &str = "its key file was not in place in time. The last look at the servers is too old \
+                        now, or a later look saw the old keys. The zone keeps its keys, and the next look judges the step again";
 
 impl Locked<'_> {
     /// Go on with the open change of keys `command`, once. `Ok` says that the store has its end.
@@ -74,8 +74,8 @@ impl Locked<'_> {
         let clock = self.signing_clock.get().map(|clock| &**clock);
         let mut tries = 0;
         while step != KeyStep::None {
-            // The look can get too old between two tries.
-            if !grounds.still_stand(clock) {
+            // The look can get too old between two tries, and another look can see the old keys.
+            if !grounds.still_stand(clock, &self.renewal_marks.old_seen, &target.apex) {
                 return fails(Conflict {
                     moved: step == KeyStep::Moved,
                     ..Conflict::new(

@@ -85,17 +85,23 @@ const STEP_NAMES: &str = "zsk-rollover:";
 pub(super) enum Grounds {
     /// Nothing that a server shows can take them away.
     Stand,
-    /// This look, for as long as it is young.
-    Look(WaitLook),
+    /// This look, for as long as it is young and no later look sees the old keys again. `marks` is the
+    /// number of the last mark before the decision.
+    Look { look: WaitLook, marks: u64 },
     /// A step of an earlier run. Nobody looked at the servers since, and nothing says how long that is.
     Gone,
 }
 
 impl Grounds {
-    pub(super) fn of(rests_on: Option<&Rests>) -> Self {
+    /// Those of a change that rests on `rests_on`. The caller asks it before the decision, which refuses
+    /// each mark that comes in between.
+    pub(super) fn of(rests_on: Option<&Rests>, seen: &OldSeen) -> Self {
         match rests_on {
             None | Some(Rests::Ready) => Self::Stand,
-            Some(Rests::Waited { look, .. }) => Self::Look(*look),
+            Some(Rests::Waited { look, .. }) => Self::Look {
+                look: *look,
+                marks: seen.last(),
+            },
         }
     }
 
@@ -107,10 +113,19 @@ impl Grounds {
         }
     }
 
-    pub(super) fn still_stand(self, clock: Option<&SharedClock>) -> bool {
+    /// Whether they stand for the zone at `apex` now.
+    pub(super) fn still_stand(
+        self,
+        clock: Option<&SharedClock>,
+        seen: &OldSeen,
+        apex: &[u8],
+    ) -> bool {
         match self {
             Self::Stand => true,
-            Self::Look(look) => is_fresh(clock.and_then(|clock| clock.age_of(&look))),
+            Self::Look { look, marks } => {
+                is_fresh(clock.and_then(|clock| clock.age_of(&look)))
+                    && !seen.saw_since(apex, marks)
+            }
             Self::Gone => false,
         }
     }

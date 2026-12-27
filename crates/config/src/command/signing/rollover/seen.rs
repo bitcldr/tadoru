@@ -8,6 +8,7 @@
 //!
 //! The marks are in memory alone. A start has none, and the row of the wait says what is proved.
 
+use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use state::{SigningWait, WaitKind};
@@ -62,6 +63,8 @@ pub(in crate::command) struct OldSeen(Mutex<Marks>);
 struct Marks {
     /// At most one for each wait.
     standing: Vec<OldMark>,
+    /// The number of the last mark of each apex, also after that mark went.
+    last_of: HashMap<Vec<u8>, u64>,
     last: u64,
 }
 
@@ -79,6 +82,7 @@ impl OldSeen {
         };
         marks.standing.retain(|other| other.about != mark.about);
         marks.standing.push(mark.clone());
+        marks.last_of.insert(wait.apex.clone(), mark.number);
         mark
     }
 
@@ -92,6 +96,17 @@ impl OldSeen {
         (marks.standing).retain(|mark| mark.about.apex != apex || is_there(mark));
         let of_apex = marks.standing.iter().filter(|mark| mark.about.apex == apex);
         of_apex.cloned().collect()
+    }
+
+    /// The number of the last mark. Each later one has a larger number.
+    pub(super) fn last(&self) -> u64 {
+        self.marks().last
+    }
+
+    /// Whether a look saw the old keys of the zone at `apex` after the mark with the number `number`.
+    /// It counts also where the row of its wait began again since.
+    pub(super) fn saw_since(&self, apex: &[u8], number: u64) -> bool {
+        (self.marks().last_of.get(apex)).is_some_and(|&last| last > number)
     }
 
     /// The marks for a step, which holds them until its decision is written or refused.

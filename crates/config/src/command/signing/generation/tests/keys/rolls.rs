@@ -592,12 +592,15 @@ fn a_step_is_not_decided_once_a_look_takes_it_back() {
 }
 
 /// A look that sees the old keys while the decision of a step is written waits for that write. So the
-/// step is decided first, and the mark is about a wait that is gone: it stops no later step.
+/// step is decided first. The look can then come before the key file has its place, and the step fails.
+/// It can also come after that, and the step goes to its end. The mark is then about a wait that is gone:
+/// it stops no later step.
 /// Breaks: the guard goes before the write. A mark stops each step of the apex.
 #[test]
 fn a_look_waits_for_the_decision_that_is_on_its_way() {
     let (zone, server) = begun();
     let server = Arc::new(server);
+    let before = stands(&zone, &server);
     let look = server.look(&zone.file());
     let (own, wait) = (Arc::clone(&server), look.wait.clone());
     let (tells, told) = std::sync::mpsc::channel();
@@ -610,14 +613,22 @@ fn a_look_waits_for_the_decision_that_is_on_its_way() {
         });
         tells.send(sees).unwrap();
     })));
-    server.step(&look).unwrap();
+    let taken = server.step(&look);
     let sees = told.try_recv().expect("no look came in the write");
     let decisions = sees.join().unwrap();
     let (command, _) = zone.steps().pop().unwrap();
     let is_there = decisions.iter().any(|one| one.command.as_str() == command);
     assert!(is_there, "the mark came before the decision");
-    assert_eq!(zone.stage(), RolloverStage::ZskReplaced);
     let signing = server.manager.zones().signing();
+    if let Err(refused) = taken {
+        let is_open = matches!(refused, NotRolled::Keys(CommandError::NotSettled { .. }));
+        assert!(!is_open, "{refused:?}");
+        for mark in signing.old_marks(&wire(APEX), &server.waits()) {
+            signing.old_written(&mark);
+        }
+        failed(&zone, &server, &before);
+    }
+    assert_eq!(zone.stage(), RolloverStage::ZskReplaced);
     let next = server.look(&zone.file());
     server.step(&next).unwrap();
     assert_eq!(zone.stage(), RolloverStage::Idle);
@@ -787,6 +798,48 @@ fn a_later_try_of_a_step_needs_a_young_look() {
         assert_eq!(zone.stage(), RolloverStage::Idle, "{cut}");
         assert_eq!(server.waits(), [], "{cut}");
         zone.is_clean(cut);
+    }
+}
+
+/// A look sees the old keys of the zone again between the decision of a step and its later try. The step
+/// fails, also where the wait began again on the disk before that try. A mark from before the decision
+/// and a mark of another zone stop nothing.
+/// Breaks: the later try asks for no mark. A mark that went counts no more. The mark of another zone
+/// counts. A mark from before the decision counts.
+#[test]
+fn a_later_try_of_a_step_asks_for_a_look_that_saw_the_old_keys() {
+    for (case, stops) in [
+        ("stands", true),
+        ("went", true),
+        ("another zone", false),
+        ("before", false),
+    ] {
+        let (zone, server) = before_a_step(true);
+        let before = stands(&zone, &server);
+        let signing = || server.manager.zones().signing();
+        if case == "before" {
+            let earlier = server.wait(WaitKind::Signature, Duration::from_secs(1));
+            signing().old_written(&signing().saw_old(&earlier));
+        }
+        let look = cut_at(&zone, &server, "the new name").unwrap();
+        zone.keys.heal();
+        let mut wait = look.wait.clone();
+        if case == "another zone" {
+            wait.apex = wire("other.test");
+        }
+        let mark = (case != "before").then(|| signing().saw_old(&wait));
+        if let Some(mark) = mark.as_ref().filter(|_| case == "went") {
+            signing().old_written(mark);
+        }
+        server.settle();
+        if !stops {
+            assert_eq!(zone.stage(), RolloverStage::Idle, "{case}");
+            continue;
+        }
+        if let Some(mark) = &mark {
+            signing().old_written(mark);
+        }
+        failed(&zone, &server, &before);
     }
 }
 

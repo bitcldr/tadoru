@@ -467,7 +467,7 @@ impl Locked<'_> {
                 to: Some(done.key),
             },
             signs: signed.is_some(),
-            grounds: Grounds::of(rests_on.as_ref()),
+            grounds: Grounds::of(rests_on.as_ref(), &self.renewal_marks.old_seen),
             has_moved: false,
             head: None,
             made: None,
