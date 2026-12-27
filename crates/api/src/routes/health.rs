@@ -354,7 +354,7 @@ impl From<tadoru_core::SecretFault> for SecretHealthReason {
     fn from(fault: tadoru_core::SecretFault) -> Self {
         use tadoru_core::SecretFault;
         match fault {
-            SecretFault::Link => Self::Link,
+            SecretFault::Link | SecretFault::HardLink => Self::Link,
             SecretFault::NotAFile => Self::NotAFile,
             SecretFault::WrongOwner => Self::WrongOwner,
             SecretFault::WrongMode => Self::WrongMode,

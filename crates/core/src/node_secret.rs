@@ -49,13 +49,8 @@ impl NodeSecret {
     /// Whether `value` can be this secret: 1 to 1024 bytes of UTF-8, with no NUL and no line
     /// break. One rule for the routes, the command, the task and the read of a file.
     pub fn check(self, value: &Secret) -> Result<(), BadValue> {
+        check_length(value)?;
         let text = value.expose();
-        if text.is_empty() {
-            return Err(BadValue::Empty);
-        }
-        if text.len() > Self::LARGEST {
-            return Err(BadValue::TooLong);
-        }
         if text.contains('\0') {
             return Err(BadValue::Nul);
         }
@@ -72,6 +67,15 @@ impl std::fmt::Display for NodeSecret {
     }
 }
 
+/// The bounds of the length of a value, one rule for a secret of the node and a shared one.
+pub(crate) fn check_length(value: &Secret) -> Result<(), BadValue> {
+    match value.len() {
+        0 => Err(BadValue::Empty),
+        length if length > NodeSecret::LARGEST => Err(BadValue::TooLong),
+        _ => Ok(()),
+    }
+}
+
 /// Why a value cannot be a secret. No text holds a part of the value.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum BadValue {
@@ -83,17 +87,23 @@ pub enum BadValue {
     Nul,
     #[error("the value holds a line break")]
     LineBreak,
+    /// Of a shared secret alone.
+    #[error("the value holds a character that is not printable ASCII")]
+    NotPrintable,
 }
 
 /// Why a secret is unreadable, not absent: one word of a closed set, which the health shows.
 ///
 /// A start reads a file only where it and the directories above it pass their checks. The words
-/// that start with `directory_` are about `secrets/` or `secrets/node/`, and then every name has
-/// the same word.
+/// that start with `directory_` are about `secrets/` or the directory of the file below it, and then
+/// every name of that directory has the same word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SecretFault {
     /// The file is a symbolic link.
     Link,
+    /// The file has a second name, a hard link. Of a shared secret alone. The health has the word of
+    /// [`SecretFault::Link`] for it.
+    HardLink,
     /// The file is not a regular file.
     NotAFile,
     /// Another user than the one that runs the server owns the file.
@@ -106,19 +116,19 @@ pub enum SecretFault {
     TooLarge,
     /// The file is not UTF-8.
     NotUtf8,
-    /// The file holds a NUL or a line break.
+    /// The file holds a character that its secret cannot hold, such as a NUL or a line break.
     BadCharacter,
     /// The file does not open or read.
     Unread,
-    /// `secrets/` or `secrets/node/` is a symbolic link.
+    /// `secrets/` or a directory below it is a symbolic link.
     DirectoryLink,
-    /// `secrets/` or `secrets/node/` is not a directory.
+    /// `secrets/` or a directory below it is not a directory.
     DirectoryNotADirectory,
-    /// Another user than the one that runs the server owns `secrets/` or `secrets/node/`.
+    /// Another user than the one that runs the server owns `secrets/` or a directory below it.
     DirectoryWrongOwner,
-    /// The mode of `secrets/` or `secrets/node/` is not 0700.
+    /// The mode of `secrets/` or a directory below it is not 0700.
     DirectoryWrongMode,
-    /// `secrets/` or `secrets/node/` does not open.
+    /// `secrets/` or a directory below it does not open.
     DirectoryUnread,
     /// A write or a clear ended in a state the server does not know, and the look at the disk
     /// after it failed. The next change of the name reads the disk again.
@@ -129,7 +139,7 @@ impl SecretFault {
     /// The word of the health.
     pub const fn word(self) -> &'static str {
         match self {
-            Self::Link => "link",
+            Self::Link | Self::HardLink => "link",
             Self::NotAFile => "not_a_file",
             Self::WrongOwner => "wrong_owner",
             Self::WrongMode => "wrong_mode",
@@ -153,13 +163,16 @@ impl std::fmt::Display for SecretFault {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
             Self::Link => "the file is a symbolic link",
+            Self::HardLink => "the file has a second name, a hard link",
             Self::NotAFile => "the file is not a regular file",
             Self::WrongOwner => "the file is not owned by the user that runs the server",
             Self::WrongMode => "the mode of the file is not 0600",
             Self::Empty => "the file is empty",
             Self::TooLarge => "the file is larger than 1024 bytes",
             Self::NotUtf8 => "the file is not UTF-8",
-            Self::BadCharacter => "the file holds a NUL or a line break",
+            Self::BadCharacter => {
+                "the file holds a character that the secret cannot hold, such as a line break"
+            }
             Self::Unread => "the file does not read",
             Self::DirectoryLink => "a directory of the secrets is a symbolic link",
             Self::DirectoryNotADirectory => "a directory of the secrets is not a directory",
@@ -300,6 +313,7 @@ mod tests {
     fn each_fault_has_its_word() {
         let words = [
             (SecretFault::Link, "link"),
+            (SecretFault::HardLink, "link"),
             (SecretFault::NotAFile, "not_a_file"),
             (SecretFault::WrongOwner, "wrong_owner"),
             (SecretFault::WrongMode, "wrong_mode"),

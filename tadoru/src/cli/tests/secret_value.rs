@@ -145,7 +145,7 @@ fn a_start_after_a_write_reads_the_new_value() {
     std::fs::set_permissions(&leftover, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     let opened = Files::new(roots.state.path.clone()).open();
-    assert_eq!(opened.removed, vec![NAME]);
+    assert_eq!(opened.removed, vec![NAME.into()]);
     match &opened.held[NAME.index()] {
         Held::Set { value, .. } => assert_eq!(value.expose(), MARKER),
         other => panic!("{other:?}"),

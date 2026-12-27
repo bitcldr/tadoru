@@ -90,6 +90,8 @@ fn a_file_that_does_not_open_with_the_password_changes_nothing() {
 /// A FIFO, a directory and a link to a FIFO at the path are refused as no regular file at once,
 /// with no lock taken: a backup that holds the share is not waited for. Break: open the path with
 /// no `O_NONBLOCK` in `pkcs12_kind` (the test then waits for its deadline).
+// rustix has no `mknodat` on macOS.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_path_that_is_no_regular_file_is_refused_with_no_wait() {
     let task = Task::new();
@@ -520,7 +522,8 @@ fn hooked(
     })
 }
 
-/// A FIFO with no writer at `path`.
+/// A FIFO with no writer at `path`. rustix has no `mknodat` on macOS.
+#[cfg(not(target_os = "macos"))]
 fn fifo_at(path: &Path) {
     rustix::fs::mknodat(
         rustix::fs::CWD,
@@ -539,7 +542,11 @@ fn fifo_at(path: &Path) {
 /// compare of the device and the inode out of the read of the save.
 #[test]
 fn a_file_swapped_after_its_try_is_refused_by_its_save() {
-    for fifo in [false, true] {
+    for fifo in [
+        false,
+        #[cfg(not(target_os = "macos"))]
+        true,
+    ] {
         let swapped = Arc::new(std::sync::Mutex::new(None::<PathBuf>));
         let at = Arc::clone(&swapped);
         let task = hooked(
@@ -550,7 +557,10 @@ fn a_file_swapped_after_its_try_is_refused_by_its_save() {
                 let bytes = std::fs::read(&path).unwrap();
                 std::fs::remove_file(&path).unwrap();
                 match fifo {
+                    #[cfg(not(target_os = "macos"))]
                     true => fifo_at(&path),
+                    #[cfg(target_os = "macos")]
+                    true => unreachable!("no case here has a FIFO"),
                     false => {
                         placed(path.parent().unwrap(), "b.p12", &bytes, 0o600);
                     }
@@ -581,6 +591,7 @@ fn a_file_swapped_after_its_try_is_refused_by_its_save() {
 /// The file in force turned into a FIFO with no writer by hand: the check of the same file reads
 /// its device and inode alone and never opens it, so a pair of another file lands in time, and a
 /// save right after it lands too. Break: count a path whose identity differs as the same file.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_fifo_in_place_of_the_file_in_force_holds_up_nothing() {
     let task = Task::new();

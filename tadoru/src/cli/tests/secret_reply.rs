@@ -123,6 +123,8 @@ fn a_backslash_anywhere_refuses_the_answer() {
 #[test]
 fn every_fault_of_the_health_reads() {
     let every = |fault: SecretFault| match fault {
+        // Of a shared secret alone, with the word of a link, so the list below does not hold it.
+        SecretFault::HardLink => fault,
         SecretFault::Link
         | SecretFault::NotAFile
         | SecretFault::WrongOwner

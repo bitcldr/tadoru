@@ -5,7 +5,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::{Path, PathBuf};
 
 use super::super::files::hooks::{INJECTED, When};
-use super::super::files::{judge_directory, temporary_name};
+use super::super::files::judge_directory;
 use super::*;
 
 /// A secret whose octets, and whose base64, no print may hold.
@@ -237,6 +237,8 @@ fn each_fault_of_the_file_has_its_word() {
             }),
             TsigFileFault::NotAFile,
         ),
+        // rustix has no `mknodat` on macOS.
+        #[cfg(not(target_os = "macos"))]
         (
             "a FIFO",
             Box::new(|root: &Path| {
@@ -785,7 +787,8 @@ fn a_start_removes_a_stopped_write_and_nothing_else() {
     assert_eq!(set(opened.held).len(), 1);
     // The temporary name of a secret of the node is another name.
     assert_ne!(
-        temporary_name(tadoru_core::NodeSecret::TlsPkcs12Password),
+        tadoru_core::ServerSecret::from(tadoru_core::NodeSecret::TlsPkcs12Password)
+            .temporary_name(),
         TEMPORARY
     );
 }

@@ -219,11 +219,12 @@ impl Files {
         };
         let name = record.transaction.value_name();
         values.retain(|value| *value != name);
-        let found = match super::files::read_named(&walk, &name, NodeSecret::TlsPkcs12Password) {
-            Held::Set { value, .. } => OnDisk::Stage { record, value },
-            Held::Unset => OnDisk::Spent { record },
-            Held::Unreadable(fault) => unreadable(&name, fault),
-        };
+        let found =
+            match super::files::read_named(&walk, &name, NodeSecret::TlsPkcs12Password.into()) {
+                Held::Set { value, .. } => OnDisk::Stage { record, value },
+                Held::Unset => OnDisk::Spent { record },
+                Held::Unreadable(fault) => unreadable(&name, fault),
+            };
         Looked {
             found,
             leftovers: values,

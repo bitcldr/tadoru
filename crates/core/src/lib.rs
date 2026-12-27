@@ -51,6 +51,7 @@ pub mod route;
 pub mod secret;
 pub mod serial_date;
 pub mod serving;
+pub mod shared_secret;
 pub mod signatures;
 pub mod signing_report;
 pub mod subnet;
@@ -118,6 +119,7 @@ pub use route::{
 };
 pub use secret::Secret;
 pub use serving::{RetentionServed, Serving, TelemetryServed};
+pub use shared_secret::{ServerSecret, SharedSecret};
 pub use signatures::{Report, Signatures};
 pub use signing_report::{
     RenewalFault, SigningReport, SigningTask, SigningTrouble, ZoneSigningReport,

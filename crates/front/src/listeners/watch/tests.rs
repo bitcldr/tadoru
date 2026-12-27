@@ -359,7 +359,10 @@ async fn a_key_that_is_no_regular_file_is_refused_before_an_open() {
     let dir = tempfile::tempdir().unwrap();
     let serving = serving_in_the_state_root(dir.path());
     let looks = key_looks(&serving.key, opened_key);
+    // rustix has no `mknodat` on macOS, so the pipe is a case elsewhere alone.
+    #[cfg(not(target_os = "macos"))]
     let pipe = dir.path().join("cache/tls/pipe");
+    #[cfg(not(target_os = "macos"))]
     rustix::fs::mknodat(
         rustix::fs::CWD,
         &pipe,
@@ -375,7 +378,12 @@ async fn a_key_that_is_no_regular_file_is_refused_before_an_open() {
             seen.set(true);
         }
     });
-    for target in [pipe.as_path(), Path::new("/dev/null")] {
+    let targets = [
+        #[cfg(not(target_os = "macos"))]
+        pipe.as_path(),
+        Path::new("/dev/null"),
+    ];
+    for target in targets {
         std::fs::remove_file(&serving.key).unwrap();
         std::os::unix::fs::symlink(target, &serving.key).unwrap();
         let refused = serving.listeners.certificate_for(&serving.revision(2));

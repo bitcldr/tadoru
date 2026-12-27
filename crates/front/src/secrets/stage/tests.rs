@@ -315,6 +315,7 @@ pub(super) fn book_with(in_place: Option<&str>, staging: Staging) -> Book {
             generation: 0,
             held: held(secret),
         }),
+        shared: tadoru_core::SharedSecret::ALL.map(|_| Entry::read(Held::Unset)),
         staging,
     }
 }

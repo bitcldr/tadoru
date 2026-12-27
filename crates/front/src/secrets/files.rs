@@ -1,4 +1,4 @@
-//! The files of `secrets/node/` under the state root: the checks, the read, the order of a write
+//! The files of `secrets/node/` and `secrets/shared/` under the state root: the checks, the read, the order of a write
 //! and of a clear, and the removal of a write that stopped. The walk to a directory under
 //! `secrets/` and the order of a write serve the key file of TSIG in `secrets/tsig/` too, and the
 //! open of a directory and the checks serve the key files of the zones in `secrets/dnssec/`.
@@ -20,7 +20,7 @@ use std::time::SystemTime;
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 use rustix::io::Errno;
-use tadoru_core::{NodeSecret, Secret, SecretFault};
+use tadoru_core::{NodeSecret, Secret, SecretFault, ServerSecret, SharedSecret};
 use zeroize::Zeroizing;
 
 /// The mode of each directory of the secrets, and of each file.
@@ -34,6 +34,8 @@ pub enum Held {
     Set {
         value: Secret,
         /// The time of the last change of the file, from the descriptor that was read or written.
+        /// It is for display. It does not prove which value was in use at a moment: a clock can be
+        /// set back, two writes can have one time, and a restore gives the file a time of its own.
         changed_at: Option<SystemTime>,
     },
     /// The file is there, or may be, and is not read: not the same as not set.
@@ -54,6 +56,7 @@ pub enum Step {
     Remove,
     Look,
     SyncNode,
+    SyncShared,
     SyncTsig,
     SyncSecrets,
     SyncRoot,
@@ -104,6 +107,7 @@ impl Step {
             Self::Remove => "the file of the secret could not be removed",
             Self::Look => "the name of the secret could not be looked at after an error",
             Self::SyncNode => "secrets/node did not sync",
+            Self::SyncShared => "secrets/shared did not sync",
             Self::SyncTsig => "secrets/tsig did not sync",
             Self::SyncSecrets => "secrets did not sync",
             Self::SyncRoot => "the state root did not sync",
@@ -200,14 +204,25 @@ pub enum Outcome<T> {
 pub(super) enum Leaf {
     /// `secrets/node/`, the secrets of the node.
     Node,
+    /// `secrets/shared/`, the secrets that all nodes share.
+    Shared,
     /// `secrets/tsig/`, the key file of TSIG.
     Tsig,
 }
 
 impl Leaf {
+    /// The directory of the file of `secret`.
+    fn of(secret: ServerSecret) -> Self {
+        match secret {
+            ServerSecret::Node(_) => Self::Node,
+            ServerSecret::Shared(_) => Self::Shared,
+        }
+    }
+
     fn name(self) -> &'static str {
         match self {
             Self::Node => "node",
+            Self::Shared => "shared",
             Self::Tsig => "tsig",
         }
     }
@@ -215,6 +230,7 @@ impl Leaf {
     fn sync_step(self) -> Step {
         match self {
             Self::Node => Step::SyncNode,
+            Self::Shared => Step::SyncShared,
             Self::Tsig => Step::SyncTsig,
         }
     }
@@ -225,7 +241,7 @@ impl Leaf {
 pub(super) struct Walk {
     root: OwnedFd,
     secrets: OwnedFd,
-    /// `secrets/node/` or `secrets/tsig/`.
+    /// The directory of the [`Leaf`].
     pub(super) leaf: OwnedFd,
     /// The step of the sync of `leaf`.
     sync: Step,
@@ -285,55 +301,67 @@ impl Files {
         }
     }
 
-    /// What a start reads: each name of [`NodeSecret::ALL`], after the removal of each temporary
-    /// file that a stopped write left. A directory that fails a check makes every name unreadable
-    /// with its word, and nothing is removed from it. `removed` names each temporary file that was
-    /// removed, and `left` each that could not be.
+    /// What a start reads: each name of [`NodeSecret::ALL`] and of [`SharedSecret::ALL`], after the
+    /// removal of each temporary file that a stopped write left. A directory that fails a check makes
+    /// every name in it unreadable with its word, and nothing is removed from it. The other directory
+    /// is read all the same. `removed` names each temporary file that was removed, and `left` each
+    /// that could not be.
     pub fn open(&self) -> Opened {
-        let mut opened = Opened {
-            held: NodeSecret::ALL.map(|_| Held::Unset),
-            removed: Vec::new(),
-            left: Vec::new(),
-        };
-        let walk = match self.walk(Leaf::Node, false) {
-            Ok(Found::Missing) => return opened,
+        let mut swept = Swept::default();
+        // The temporary files of a write of a stage, which no read takes either.
+        let stages = super::stage::TEMPORARIES
+            .map(|temporary| (temporary.to_owned(), NodeSecret::TlsPkcs12Password.into()));
+        let held = self.open_leaf(Leaf::Node, NodeSecret::ALL, &stages, &mut swept);
+        let shared = self.open_leaf(Leaf::Shared, SharedSecret::ALL, &[], &mut swept);
+        Opened {
+            held,
+            shared,
+            removed: swept.removed,
+            left: swept.left,
+        }
+    }
+
+    /// [`Files::open`] of the names `names` in the directory `leaf`, with the temporary files
+    /// `others` beside the one of each name.
+    fn open_leaf<S: Copy + Into<ServerSecret>, const NAMES: usize>(
+        &self,
+        leaf: Leaf,
+        names: [S; NAMES],
+        others: &[(String, ServerSecret)],
+        swept: &mut Swept,
+    ) -> [Held; NAMES] {
+        let walk = match self.walk(leaf, false) {
+            Ok(Found::Missing) => return names.map(|_| Held::Unset),
             Ok(Found::Walked(walk)) => walk,
             Err(failed) => {
                 let fault = match failed.cause {
                     Cause::Judged(fault) => fault,
                     Cause::System(_) => SecretFault::DirectoryUnread,
                 };
-                opened.held = NodeSecret::ALL.map(|_| Held::Unreadable(fault));
-                return opened;
+                return names.map(|_| Held::Unreadable(fault));
             }
         };
-        for secret in NodeSecret::ALL {
-            match self.remove_leftover(&walk, &temporary_name(secret)) {
-                Ok(true) => opened.removed.push(secret),
-                Ok(false) => {}
-                Err(failed) => opened.left.push((secret, failed)),
-            }
-        }
-        // The temporary files of a write of a stage, which no read takes either.
-        for temporary in super::stage::TEMPORARIES {
+        let before = swept.removed.len();
+        let own = names.map(|name| (name.into().temporary_name(), name.into()));
+        for (temporary, secret) in own.iter().chain(others) {
             match self.remove_leftover(&walk, temporary) {
-                Ok(true) => opened.removed.push(NodeSecret::TlsPkcs12Password),
+                Ok(true) => swept.removed.push(*secret),
                 Ok(false) => {}
-                Err(failed) => opened.left.push((NodeSecret::TlsPkcs12Password, failed)),
+                Err(failed) => swept.left.push((*secret, failed)),
             }
         }
-        if !opened.removed.is_empty() {
+        if swept.removed.len() > before {
             // Best effort: a removal that a crash undoes leaves a file that the next start removes.
             let _ = state::sync::full(&walk.leaf);
         }
-        opened.held = NodeSecret::ALL.map(|secret| read(&walk, secret));
-        opened
+        names.map(|name| read(&walk, name.into()))
     }
 
     /// Whether a file is at the name, for a clear to tell a change from nothing to do. A missing
     /// directory holds nothing.
-    pub(crate) fn present(&self, secret: NodeSecret) -> Result<bool, Failed> {
-        let Found::Walked(walk) = self.walk(Leaf::Node, false)? else {
+    pub(crate) fn present(&self, secret: impl Into<ServerSecret>) -> Result<bool, Failed> {
+        let secret = secret.into();
+        let Found::Walked(walk) = self.walk(Leaf::of(secret), false)? else {
             return Ok(false);
         };
         self.before(Step::Look)?;
@@ -345,8 +373,9 @@ impl Files {
     }
 
     /// Read one name again, as a start does, with no removal.
-    pub fn read(&self, secret: NodeSecret) -> Held {
-        match self.walk(Leaf::Node, false) {
+    pub fn read(&self, secret: impl Into<ServerSecret>) -> Held {
+        let secret = secret.into();
+        match self.walk(Leaf::of(secret), false) {
             Ok(Found::Missing) => Held::Unset,
             Ok(Found::Walked(walk)) => read(&walk, secret),
             Err(Failed {
@@ -358,14 +387,19 @@ impl Files {
     }
 
     /// Write `value` as the secret, in this order: a temporary file, synced, then renamed over the
-    /// name, which is the commit, then the sync of `node/`, `secrets/` and the state root. The
+    /// name, which is the commit, then the sync of the directory, `secrets/` and the state root. The
     /// chain is synced at each write, so a directory that an earlier attempt made is durable before
     /// this one says that it is. `done` is the time of the change of the file.
-    pub fn write(&self, secret: NodeSecret, value: &Secret) -> Outcome<Option<SystemTime>> {
+    pub fn write(
+        &self,
+        secret: impl Into<ServerSecret>,
+        value: &Secret,
+    ) -> Outcome<Option<SystemTime>> {
+        let secret = secret.into();
         self.replace(
-            Leaf::Node,
+            Leaf::of(secret),
             secret.name(),
-            &temporary_name(secret),
+            &secret.temporary_name(),
             value.expose().as_bytes(),
         )
     }
@@ -417,11 +451,12 @@ impl Files {
         }
     }
 
-    /// Remove the secret. The removal is the commit, then `node/` syncs. The sync runs where
+    /// Remove the secret. The removal is the commit, then its directory syncs. The sync runs where
     /// nothing was there too, so a retry of a clear whose sync failed ends with an answer that a
     /// crash cannot undo. `done` says whether a file was removed.
-    pub fn clear(&self, secret: NodeSecret) -> Outcome<bool> {
-        let walk = match self.walk(Leaf::Node, false) {
+    pub fn clear(&self, secret: impl Into<ServerSecret>) -> Outcome<bool> {
+        let secret = secret.into();
+        let walk = match self.walk(Leaf::of(secret), false) {
             Ok(Found::Walked(walk)) => walk,
             Ok(Found::Missing) => {
                 return Outcome::Committed {
@@ -455,15 +490,15 @@ impl Files {
         };
         Outcome::Committed {
             done: removed,
-            synced: self.sync(&walk.leaf, Step::SyncNode),
+            synced: self.sync(&walk.leaf, walk.sync),
         }
     }
 
-    /// Sync `node/` alone, for a clear that has nothing to remove.
-    pub(crate) fn sync_node(&self) -> Result<(), Failed> {
-        match self.walk(Leaf::Node, false)? {
+    /// Sync the directory of `secret` alone, for a clear that has nothing to remove.
+    pub(crate) fn sync_directory(&self, secret: ServerSecret) -> Result<(), Failed> {
+        match self.walk(Leaf::of(secret), false)? {
             Found::Missing => Ok(()),
-            Found::Walked(walk) => self.sync(&walk.leaf, Step::SyncNode),
+            Found::Walked(walk) => self.sync(&walk.leaf, walk.sync),
         }
     }
 
@@ -674,8 +709,17 @@ impl Files {
 pub struct Opened {
     /// Each name, in the order of [`NodeSecret::ALL`].
     pub held: [Held; NodeSecret::ALL.len()],
-    pub removed: Vec<NodeSecret>,
-    pub(crate) left: Vec<(NodeSecret, Failed)>,
+    /// Each shared name, in the order of [`SharedSecret::ALL`].
+    pub shared: [Held; SharedSecret::ALL.len()],
+    pub removed: Vec<ServerSecret>,
+    pub(crate) left: Vec<(ServerSecret, Failed)>,
+}
+
+/// The temporary files that the read of a start met: each that it removed, and each that stays.
+#[derive(Default)]
+struct Swept {
+    removed: Vec<ServerSecret>,
+    left: Vec<(ServerSecret, Failed)>,
 }
 
 /// The identity of a staged file, which proves a rename that gave an error.
@@ -685,19 +729,14 @@ pub(super) struct Staged {
     pub(super) changed_at: Option<SystemTime>,
 }
 
-/// The one temporary name of a secret.
-pub(crate) fn temporary_name(secret: NodeSecret) -> String {
-    format!(".{}.tmp", secret.name())
-}
-
 /// Read the file of `secret`. Each check runs on the descriptor that is read, and a file that fails
 /// one is unreadable with its word, never read.
-fn read(walk: &Walk, secret: NodeSecret) -> Held {
+fn read(walk: &Walk, secret: ServerSecret) -> Held {
     read_named(walk, secret.name(), secret)
 }
 
 /// [`read`] of the file `name`, which holds a value of `secret`, such as a staged value.
-pub(super) fn read_named(walk: &Walk, name: &str, secret: NodeSecret) -> Held {
+pub(super) fn read_named(walk: &Walk, name: &str, secret: ServerSecret) -> Held {
     let opened = rustix::fs::openat(&walk.leaf, name, READ_FLAGS, Mode::empty());
     read_opened(opened, || is_link(&walk.leaf, name), secret, None)
 }
@@ -770,7 +809,12 @@ pub(crate) fn read_placed_as(
     let opened = rustix::fs::open(staged, READ_FLAGS, Mode::empty());
     let link =
         || std::fs::symlink_metadata(staged).is_ok_and(|found| found.file_type().is_symlink());
-    PlacedRead::Held(read_opened(opened, link, secret, Some((service, mode))))
+    PlacedRead::Held(read_opened(
+        opened,
+        link,
+        secret.into(),
+        Some((service, mode)),
+    ))
 }
 
 /// The read of the file of `secret` that `opened` opened, where `link` tells a link at its name.
@@ -778,7 +822,7 @@ pub(crate) fn read_placed_as(
 fn read_opened(
     opened: rustix::io::Result<OwnedFd>,
     link: impl FnOnce() -> bool,
-    secret: NodeSecret,
+    secret: ServerSecret,
     placed: Option<(u32, u32)>,
 ) -> Held {
     let descriptor = match opened {
@@ -805,6 +849,11 @@ fn read_opened(
         service,
     ) {
         return Held::Unreadable(fault);
+    }
+    // A name elsewhere of the same file: another program can hold it, and no check of a directory
+    // sees it. A file that a write replaced since the open has no name left, and it reads.
+    if matches!(secret, ServerSecret::Shared(_)) && metadata.nlink() > 1 {
+        return Held::Unreadable(SecretFault::HardLink);
     }
     // One allocation of a fixed length, wiped at its drop, so no growth leaves a copy behind.
     let mut bytes = Zeroizing::new(vec![0u8; NodeSecret::LARGEST + 1]);

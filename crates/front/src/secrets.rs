@@ -1,5 +1,6 @@
-//! The secrets of this node, under `secrets/node/` of the state root, and the secret task: the one
-//! writer of that directory while the server runs.
+//! The secrets of this node, under `secrets/node/` of the state root, those that all nodes share,
+//! under `secrets/shared/`, and the secret task: the one writer of both directories while the server
+//! runs.
 //!
 //! `files` holds the checks, the read, and the order of a write and of a clear. The task takes
 //! one change at a time over a channel, runs its file work on a blocking thread, and keeps the
@@ -27,6 +28,7 @@ use std::sync::{Arc, PoisonError, RwLock};
 use arc_swap::ArcSwap;
 use tadoru_core::{
     BadValue, NodeSecret, ProxyKind, Refusal, Reload, Secret, SecretFault, SecretProblem,
+    ServerSecret, SharedSecret,
 };
 use tokio::sync::{mpsc, oneshot};
 
@@ -59,21 +61,43 @@ pub struct Entry {
     pub held: Held,
 }
 
-/// Each name of [`NodeSecret::ALL`], with its entry, and the stage of `tls_pkcs12_password`.
+impl Entry {
+    /// What a start read, of generation 0.
+    fn read(held: Held) -> Self {
+        Self {
+            generation: 0,
+            held,
+        }
+    }
+}
+
+/// Each name of [`NodeSecret::ALL`] and of [`SharedSecret::ALL`], with its entry, and the stage of
+/// `tls_pkcs12_password`.
 #[derive(Clone, Debug)]
 pub struct Book {
     entries: [Entry; NodeSecret::ALL.len()],
+    shared: [Entry; SharedSecret::ALL.len()],
     /// A password staged with the command that names a new PKCS #12 file. Each change of it moves
     /// the generation of `tls_pkcs12_password`, as a change of the password does.
     pub(crate) staging: Staging,
 }
 
 impl Book {
-    pub fn entry(&self, secret: NodeSecret) -> &Entry {
-        &self.entries[secret.index()]
+    pub fn entry(&self, secret: impl Into<ServerSecret>) -> &Entry {
+        match secret.into() {
+            ServerSecret::Node(secret) => &self.entries[secret.index()],
+            ServerSecret::Shared(secret) => &self.shared[secret.index()],
+        }
     }
 
-    /// Each unreadable secret, for the health.
+    fn entry_mut(&mut self, secret: ServerSecret) -> &mut Entry {
+        match secret {
+            ServerSecret::Node(secret) => &mut self.entries[secret.index()],
+            ServerSecret::Shared(secret) => &mut self.shared[secret.index()],
+        }
+    }
+
+    /// Each unreadable secret of the node, for the health.
     fn problems(&self) -> Vec<SecretProblem> {
         NodeSecret::ALL
             .into_iter()
@@ -105,10 +129,8 @@ impl SecretBook {
     #[cfg(any(test, feature = "test-support"))]
     pub fn unset() -> Arc<Self> {
         Arc::new(Self::new(Book {
-            entries: NodeSecret::ALL.map(|_| Entry {
-                generation: 0,
-                held: Held::Unset,
-            }),
+            entries: NodeSecret::ALL.map(|_| Entry::read(Held::Unset)),
+            shared: SharedSecret::ALL.map(|_| Entry::read(Held::Unset)),
             staging: Staging::None,
         }))
     }
@@ -128,7 +150,7 @@ impl SecretBook {
     /// `generation`, and `None` where it moved.
     pub(crate) fn while_current<T>(
         &self,
-        secret: NodeSecret,
+        secret: impl Into<ServerSecret>,
         generation: u64,
         run: impl FnOnce(&Entry) -> T,
     ) -> Option<T> {
@@ -140,10 +162,14 @@ impl SecretBook {
     /// Put `held` in place for `secret`, move its generation alone, and answer the new
     /// generation and the problems of the new book. The secret task is its one caller outside
     /// the tests.
-    pub(crate) fn publish(&self, secret: NodeSecret, held: Held) -> (u64, Vec<SecretProblem>) {
+    pub(crate) fn publish(
+        &self,
+        secret: impl Into<ServerSecret>,
+        held: Held,
+    ) -> (u64, Vec<SecretProblem>) {
         let mut book = self.0.write().unwrap_or_else(PoisonError::into_inner);
         let mut next = Book::clone(&book);
-        let entry = &mut next.entries[secret.index()];
+        let entry = next.entry_mut(secret.into());
         entry.generation += 1;
         entry.held = held;
         let generation = entry.generation;
@@ -215,7 +241,7 @@ pub(crate) type Answer = Result<Done, Failure>;
 
 /// A change that the task takes.
 enum Ask {
-    Node(NodeAsk),
+    File(FileAsk),
     AddKey {
         key: tsig::NewKey,
         reply: oneshot::Sender<Result<tsig::KeyAdded, tsig::KeyFailure>>,
@@ -230,23 +256,23 @@ enum Ask {
     },
 }
 
-/// A change of a secret of the node.
-enum NodeAsk {
+/// A change of a secret with a file of its own: of the node, or a shared one.
+enum FileAsk {
     Write {
-        secret: NodeSecret,
+        secret: ServerSecret,
         value: Secret,
         deadline: Option<std::time::Instant>,
         reply: oneshot::Sender<Answer>,
     },
     Clear {
-        secret: NodeSecret,
+        secret: ServerSecret,
         deadline: Option<std::time::Instant>,
         reply: oneshot::Sender<Answer>,
     },
 }
 
-impl NodeAsk {
-    fn secret(&self) -> NodeSecret {
+impl FileAsk {
+    fn secret(&self) -> ServerSecret {
         match self {
             Self::Write { secret, .. } | Self::Clear { secret, .. } => *secret,
         }
@@ -263,7 +289,7 @@ impl Ask {
     /// Answer that the task stopped before it took the change.
     fn refuse(self) {
         match self {
-            Self::Node(ask) => {
+            Self::File(ask) => {
                 let _ = ask.reply().send(Err(Failure::Stopping));
             }
             Self::AddKey { reply, .. } => {
@@ -381,7 +407,7 @@ impl Readers {
         }
     }
 
-    fn reload(&self, secret: NodeSecret, generation: u64) -> Reload {
+    fn reload(&self, secret: ServerSecret, generation: u64) -> Reload {
         match self {
             Self::Nothing => {
                 let _ = (secret, generation);
@@ -440,19 +466,21 @@ struct Hold {
 }
 
 impl Inner {
-    fn readers(&self, secret: NodeSecret) -> Readers {
+    fn readers(&self, secret: ServerSecret) -> Readers {
         #[cfg(test)]
         if let Some(script) = &self.script {
             return Readers::Scripted(Arc::clone(script));
         }
         match (secret, &self.certificate) {
-            (NodeSecret::TlsPkcs12Password, Some(certificate)) => Readers::Certificate {
+            (ServerSecret::Node(NodeSecret::TlsPkcs12Password), Some(certificate)) => Readers::Certificate {
                 under: certificate.listeners.under(&certificate.live),
                 certificate: certificate.clone(),
                 judged: None,
             },
-            (NodeSecret::TlsPkcs12Password, None) => Readers::Nothing,
-            (NodeSecret::OutboundProxyPassword, _) => match &self.ways {
+            (ServerSecret::Node(NodeSecret::TlsPkcs12Password), None)
+            // Nothing of the running revision reads it.
+            | (ServerSecret::Shared(SharedSecret::OidcClientSecret), _) => Readers::Nothing,
+            (ServerSecret::Node(NodeSecret::OutboundProxyPassword), _) => match &self.ways {
                 Some(ways) => Readers::Proxy {
                     tried: ways.running_proxy(),
                     ways: ways.clone(),
@@ -465,9 +493,11 @@ impl Inner {
     /// Put `held` in place, publish the health, hand the password of the proxy to every caller, and
     /// reload. The callers take it before the change answers, with a proxy in force or none, so a
     /// revision that sets a proxy later finds the password of now.
-    fn commit(&self, secret: NodeSecret, held: Held, readers: &Readers) -> Reload {
+    fn commit(&self, secret: ServerSecret, held: Held, readers: &Readers) -> Reload {
         let handed = match (secret, &self.ways) {
-            (NodeSecret::OutboundProxyPassword, Some(ways)) => Some((ways, held.clone())),
+            (ServerSecret::Node(NodeSecret::OutboundProxyPassword), Some(ways)) => {
+                Some((ways, held.clone()))
+            }
             _ => None,
         };
         let (generation, problems) = self.book.publish(secret, held);
@@ -482,7 +512,7 @@ impl Inner {
 
     /// Before a change of a name whose last change ended unknown, read the disk again and put what
     /// it holds in place.
-    fn settle(&self, secret: NodeSecret) {
+    fn settle(&self, secret: ServerSecret) {
         let unsettled = matches!(
             self.book.load().entry(secret).held,
             Held::Unreadable(SecretFault::Unsettled)
@@ -495,7 +525,7 @@ impl Inner {
 
     /// The name is in a state that nothing knows: readers stop trusting it, and the next change
     /// reads the disk again.
-    fn unsettle(&self, secret: NodeSecret) {
+    fn unsettle(&self, secret: ServerSecret) {
         self.commit(
             secret,
             Held::Unreadable(SecretFault::Unsettled),
@@ -510,11 +540,13 @@ impl Inner {
     /// another name, or for a task with no configuration.
     fn hold_for(
         &self,
-        secret: NodeSecret,
+        secret: ServerSecret,
         deadline: Option<std::time::Instant>,
         write: bool,
     ) -> Result<Option<Hold>, Failure> {
-        let (NodeSecret::TlsPkcs12Password, Some(manager)) = (secret, &self.config) else {
+        let (ServerSecret::Node(NodeSecret::TlsPkcs12Password), Some(manager)) =
+            (secret, &self.config)
+        else {
             return Ok(None);
         };
         let deadline = deadline
@@ -671,7 +703,7 @@ impl Inner {
 
     fn write(
         &self,
-        secret: NodeSecret,
+        secret: ServerSecret,
         value: Secret,
         deadline: Option<std::time::Instant>,
     ) -> Answer {
@@ -713,7 +745,7 @@ impl Inner {
         })
     }
 
-    fn clear(&self, secret: NodeSecret, deadline: Option<std::time::Instant>) -> Answer {
+    fn clear(&self, secret: ServerSecret, deadline: Option<std::time::Instant>) -> Answer {
         let hold = self.hold_for(secret, deadline, false)?;
         self.under_applier(hold.as_ref(), || {
             self.settle(secret);
@@ -721,7 +753,7 @@ impl Inner {
             // Nothing to clear: no try, no generation and no reload, and the answer of the sync, so a
             // retry of a clear whose sync failed ends with an answer that a crash cannot undo.
             if unset && self.files.present(secret) == Ok(false) {
-                return Ok(answer(Reload::None, self.files.sync_node()));
+                return Ok(answer(Reload::None, self.files.sync_directory(secret)));
             }
             let mut readers = self.readers(secret);
             readers.try_candidate(None).map_err(Failure::Refused)?;
@@ -782,23 +814,25 @@ fn answer(reload: Reload, synced: Result<(), Failed>) -> Done {
 pub fn open(files: &Files) -> Book {
     let Opened {
         held,
+        shared,
         removed,
         left,
     } = files.open();
     for secret in removed {
-        tracing::info!(target: TARGET, %secret, "removed the temporary file of a write of a secret of the node that stopped");
+        tracing::info!(target: TARGET, %secret, "removed the temporary file of a write of {} that stopped", noun(secret));
     }
     for (secret, failed) in left {
-        tracing::warn!(target: TARGET, %secret, error = %failed, "the temporary file of a write of a secret of the node that stopped stays; the next write removes it");
+        tracing::warn!(target: TARGET, %secret, error = %failed, "the temporary file of a write of {} that stopped stays; the next write removes it", noun(secret));
     }
-    for (secret, held) in NodeSecret::ALL.into_iter().zip(&held) {
+    for (secret, held) in ServerSecret::all().zip(held.iter().chain(&shared)) {
         if let Held::Unreadable(fault) = held {
             tracing::warn!(
                 target: TARGET,
                 %secret,
-                file = %format_args!("secrets/node/{secret}"),
+                file = %format_args!("secrets/{}/{secret}", secret.directory()),
                 reason = fault.word(),
-                "a secret of the node is unreadable, so it counts as unreadable and not as not set: {fault}"
+                "{} is unreadable, so it counts as unreadable and not as not set: {fault}",
+                noun(secret)
             );
         }
     }
@@ -815,11 +849,17 @@ pub fn open(files: &Files) -> Book {
         }
     }
     Book {
-        entries: held.map(|held| Entry {
-            generation: 0,
-            held,
-        }),
+        entries: held.map(Entry::read),
+        shared: shared.map(Entry::read),
         staging: Staging::of(&looked.found),
+    }
+}
+
+/// What a log line calls a secret, before its name.
+fn noun(secret: ServerSecret) -> &'static str {
+    match secret {
+        ServerSecret::Node(_) => "a secret of the node",
+        ServerSecret::Shared(_) => "a shared secret",
     }
 }
 
@@ -1065,7 +1105,7 @@ pub struct Secrets {
 
 impl Secrets {
     #[cfg(test)]
-    pub(crate) async fn write(&self, secret: NodeSecret, value: Secret) -> Answer {
+    pub(crate) async fn write(&self, secret: impl Into<ServerSecret>, value: Secret) -> Answer {
         self.write_until(secret, value, None).await
     }
 
@@ -1073,13 +1113,14 @@ impl Secrets {
     /// a little before `deadline`.
     pub(crate) async fn write_until(
         &self,
-        secret: NodeSecret,
+        secret: impl Into<ServerSecret>,
         value: Secret,
         deadline: Option<std::time::Instant>,
     ) -> Answer {
+        let secret = secret.into();
         let (reply, answer) = oneshot::channel();
         self.ask(
-            Ask::Node(NodeAsk::Write {
+            Ask::File(FileAsk::Write {
                 secret,
                 value,
                 deadline,
@@ -1092,19 +1133,20 @@ impl Secrets {
     }
 
     #[cfg(test)]
-    pub(crate) async fn clear(&self, secret: NodeSecret) -> Answer {
+    pub(crate) async fn clear(&self, secret: impl Into<ServerSecret>) -> Answer {
         self.clear_until(secret, None).await
     }
 
     /// [`Secrets::clear`], with the deadline of [`Secrets::write_until`].
     pub(crate) async fn clear_until(
         &self,
-        secret: NodeSecret,
+        secret: impl Into<ServerSecret>,
         deadline: Option<std::time::Instant>,
     ) -> Answer {
+        let secret = secret.into();
         let (reply, answer) = oneshot::channel();
         self.ask(
-            Ask::Node(NodeAsk::Clear {
+            Ask::File(FileAsk::Clear {
                 secret,
                 deadline,
                 reply,
@@ -1307,7 +1349,7 @@ async fn run(inner: Arc<Inner>, mut asks: mpsc::Receiver<Ask>, mut stopped: ones
         };
         let working = Arc::clone(&inner);
         match ask {
-            Ask::Node(ask) => node(&inner, ask).await,
+            Ask::File(ask) => file(&inner, ask).await,
             Ask::AddKey { key, reply } => {
                 let joined =
                     tokio::task::spawn_blocking(move || working.keys().add(key, now_seconds()))
@@ -1336,12 +1378,12 @@ async fn run(inner: Arc<Inner>, mut asks: mpsc::Receiver<Ask>, mut stopped: ones
     }
 }
 
-/// One change of a secret of the node, to its answer.
-async fn node(inner: &Arc<Inner>, ask: NodeAsk) {
+/// One change of a secret of the node or of a shared one, to its answer.
+async fn file(inner: &Arc<Inner>, ask: FileAsk) {
     let secret = ask.secret();
     let working = Arc::clone(inner);
     let (reply, answer) = match ask {
-        NodeAsk::Write {
+        FileAsk::Write {
             secret,
             value,
             deadline,
@@ -1350,7 +1392,7 @@ async fn node(inner: &Arc<Inner>, ask: NodeAsk) {
             reply,
             tokio::task::spawn_blocking(move || working.write(secret, value, deadline)).await,
         ),
-        NodeAsk::Clear {
+        FileAsk::Clear {
             secret,
             deadline,
             reply,
@@ -1363,7 +1405,7 @@ async fn node(inner: &Arc<Inner>, ask: NodeAsk) {
         Ok(answer) => answer,
         Err(error) => {
             // No payload: the panic hook writes it, and a value can be in it.
-            tracing::error!(target: TARGET, %secret, error = %crate::ended(&error), "a change of a secret of the node ended without its answer");
+            tracing::error!(target: TARGET, %secret, error = %crate::ended(&error), "a change of {} ended without its answer", noun(secret));
             let unsettling = Arc::clone(inner);
             let _ = tokio::task::spawn_blocking(move || unsettling.unsettle(secret)).await;
             // Nothing tells how far the work went, so the result is not known.
@@ -1375,13 +1417,13 @@ async fn node(inner: &Arc<Inner>, ask: NodeAsk) {
     };
     match &answer {
         Err(Failure::Unwritten(failed)) => {
-            tracing::warn!(target: TARGET, %secret, error = %failed, "a change of a secret of the node was not written");
+            tracing::warn!(target: TARGET, %secret, error = %failed, "a change of {} was not written", noun(secret));
         }
         Err(Failure::Unknown(failed)) => {
-            tracing::warn!(target: TARGET, %secret, error = %failed, "a change of a secret of the node ended in a state that is not known; the next change reads the disk again");
+            tracing::warn!(target: TARGET, %secret, error = %failed, "a change of {} ended in a state that is not known; the next change reads the disk again", noun(secret));
         }
         Ok(Done::Uncertain { failed, .. }) => {
-            tracing::warn!(target: TARGET, %secret, error = %failed, "a change of a secret of the node is in place, and the sync after it failed, so a crash can still lose it");
+            tracing::warn!(target: TARGET, %secret, error = %failed, "a change of {} is in place, and the sync after it failed, so a crash can still lose it", noun(secret));
         }
         _ => {}
     }

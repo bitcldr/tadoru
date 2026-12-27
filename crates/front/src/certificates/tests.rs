@@ -1254,6 +1254,8 @@ fn the_buffer_is_wiped_whole_with_a_clear_key_in_it() {
 /// A FIFO at the path of a PKCS #12 file is refused by its metadata before any open, so no I/O
 /// reaches it, as none must reach a device whose driver can block in an open. Break: leave the
 /// check of the metadata before the open out of `Named::opened`.
+// rustix has no `mknodat` on macOS.
+#[cfg(not(target_os = "macos"))]
 #[test]
 fn a_path_that_is_no_regular_file_is_refused_before_its_open() {
     let dir = tempfile::tempdir().unwrap();

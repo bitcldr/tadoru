@@ -817,6 +817,13 @@ pub(crate) fn bad_value(bad: BadValue) -> Problem {
             "That is not a value a secret can hold",
             format!("{bad}. A secret is 1 to 1024 bytes of UTF-8, with no NUL and no line break"),
         ),
+        // Of a shared secret alone, which no route here takes.
+        BadValue::NotPrintable => Problem::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "invalid-secret",
+            "That is not a value a secret can hold",
+            format!("{bad}. A shared secret is 1 to 1024 bytes of printable ASCII"),
+        ),
     }
 }
 

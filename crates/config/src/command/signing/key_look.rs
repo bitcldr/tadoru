@@ -175,6 +175,7 @@ pub(super) fn says_nothing(fault: KeyFileFault) -> bool {
             | SecretFault::DirectoryWrongOwner
             | SecretFault::DirectoryWrongMode => true,
             SecretFault::Link
+            | SecretFault::HardLink
             | SecretFault::NotAFile
             | SecretFault::WrongOwner
             | SecretFault::WrongMode

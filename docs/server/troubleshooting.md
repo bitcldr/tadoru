@@ -3558,6 +3558,23 @@ of a file, except a directory at the name of the secret: the command removes no 
 it away first. A `reason` of a directory, one that starts with `directory_`, makes the command
 refuse too, and it repairs nothing.
 
+### A shared secret that is unreadable
+
+A shared secret is one that is the same on every node. It is a file under `secrets/shared/` of the
+state root, such as `secrets/shared/oidc_client_secret`. A start reads it by the rules of a secret of
+the node, in the directories `secrets/` and `secrets/shared/`. Its value is 1 to 1024 bytes of
+printable ASCII. A shared secret that is unreadable does not stop the start. The log shows one
+warning:
+
+```
+WARN tadoru::secrets: a shared secret is unreadable, so it counts as unreadable and not as not set: the mode of the file is not 0600 secret=oidc_client_secret file=secrets/shared/oidc_client_secret reason="wrong_mode"
+```
+
+The table above has what to change for each `reason`. For the value, the reasons are `empty`,
+`too_large`, `not_utf8` and `bad_character`. For a shared secret, `link` also stands for a file that
+has a second name, a hard link. Remove the other name, or write the secret again. The health report
+does not name a shared secret.
+
 ## A secret of the node in a core dump
 
 The server holds each secret of the node in its memory while it runs. It wipes a value when it lets
