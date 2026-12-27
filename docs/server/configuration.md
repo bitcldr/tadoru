@@ -2571,11 +2571,14 @@ After that time:
   new values. If it was refused, it loses the reason too. The audit and the history no longer list it.
   Its number, its state and the names of the files that it changed stay in the state file, because the
   server reads them at a start.
+- An old override of the signing of a zone loses who asked for it, how they came in, their session or
+  token, and their address. The audit still lists it, with the name of the zone, what was asked, what the
+  person saw and how it ended. The time counts from its end.
 - An old act, such as a flush of the cache or a login, is deleted. An entry with the action
   `audit-pruned` says what a clean-up took.
 
 A change whose revision you can still go back to keeps everything, whatever its age. The entries of the
-accounts, of the serial witness and of an override of the signing stay too. A change of records has its own
+accounts and of the serial witness stay too. A change of records has its own
 time of 90 days.
 
 After an upgrade from a build with no `keep_days`, the first clean-up comes once the server ran for a day with a steady clock. The

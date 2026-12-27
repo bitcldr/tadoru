@@ -1,5 +1,6 @@
 //! The end of the time that the audit keeps an entry: an old act goes, and an old change of the
-//! configuration loses who made it, from where, why and which values it changed.
+//! configuration loses who made it, from where, why and which values it changed. An old override of the
+//! signing of a zone loses who asked for it and from where.
 //!
 //! The row of such a change stays, with its number, its state and its record. The recovery of a start,
 //! the signing of a zone and the answer to a repeat read rows of any age, so to delete one is not safe.
@@ -59,7 +60,11 @@ const CANDIDATES: &str = "
 pub const REASON_GONE: &str = "it was refused, and the server no longer keeps the reason, because the change is older than the \
      days that the audit keeps";
 
-/// The most commands that one batch clears. A cleared row leaves an index and its values go, and the
+/// What stands in the column of the actor of an override once the row is cleared. The table takes no empty
+/// text there.
+pub(super) const NOBODY: &str = "-";
+
+/// The most commands that one batch clears, and the most overrides. A cleared row leaves an index and its values go, and the
 /// batch holds the lock of the applier.
 pub const CLEAR_BATCH: usize = 100;
 
@@ -129,7 +134,7 @@ impl AuditClock {
 /// What one batch did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Cleaned {
-    /// The changes that lost their words.
+    /// The changes that lost their words, and the overrides of a signing that lost who asked.
     pub cleared: usize,
     /// The acts that went.
     pub acts: usize,
@@ -184,7 +189,9 @@ impl ControlStore {
             let before = now
                 .value()
                 .saturating_sub(i64::from(days).saturating_mul(86_400));
-            let (cleared, more_commands) = clear_commands(transaction, now, before, kept)?;
+            let (changes, more_commands) = clear_commands(transaction, now, before, kept)?;
+            let overrides = clear_overrides(transaction, before)?;
+            let cleared = changes + overrides;
             let (old, old_receipts) = old_acts(transaction, before)?;
             let (extra, extra_receipts) = extra_acts(transaction, ACTS_BATCH.saturating_sub(old))?;
             let receipts = old_receipts + extra_receipts;
@@ -192,15 +199,16 @@ impl ControlStore {
             // The end of a row that says what went is no news, so it makes no row of its own.
             if cleared + acts > receipts {
                 let detail = format!(
-                    "older than {days} days: {cleared} changes lost their words and {old} acts went; \
-                     past {ACTS_OF_A_KIND} of a kind: {extra} acts went"
+                    "older than {days} days: {changes} changes lost their words and {old} acts went; \
+                     past {ACTS_OF_A_KIND} of a kind: {extra} acts went; {overrides} overrides of a \
+                     signing lost who asked"
                 );
                 receipt(transaction, now, &detail)?;
             }
             Ok(Cleaned {
                 cleared,
                 acts,
-                more: more_commands || acts >= ACTS_BATCH,
+                more: more_commands || overrides == CLEAR_BATCH || acts >= ACTS_BATCH,
                 steady: true,
             })
         })?;
@@ -300,6 +308,26 @@ fn clear(transaction: &Transaction<'_>, id: &str, now: UnixSeconds) -> Result<()
         )
         .map(drop)
         .map_err(failed)
+}
+
+/// Take who asked out of the overrides of a signing that ended before `before`, and say how many there
+/// were. The rest of the row stays: it says what a person decided about the signing, and a start, a
+/// `resume` and a restore read rows of any age by their id, their apex and their way. A row with no end
+/// has no `settled_at`, so it keeps all.
+fn clear_overrides(transaction: &Transaction<'_>, before: i64) -> Result<usize, StoreError> {
+    let most = i64::try_from(CLEAR_BATCH).unwrap_or(i64::MAX);
+    transaction
+        .execute(
+            "UPDATE signing_overrides SET
+               actor = ?3, actor_id = NULL, actor_name = NULL, how = NULL, credential = NULL,
+               client = NULL
+             WHERE rowid IN
+               (SELECT rowid FROM signing_overrides
+                 WHERE settled_at < ?1 AND actor <> ?3
+                 ORDER BY settled_at, rowid LIMIT ?2)",
+            params![before, most, NOBODY],
+        )
+        .map_err(|error| StoreError::failed("clearing the old overrides", &error))
 }
 
 /// Delete the acts from before `before`, the oldest first: how many went, and how many of them say what

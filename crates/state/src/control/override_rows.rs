@@ -6,6 +6,7 @@
 use rusqlite::{OptionalExtension as _, Row, params};
 use tadoru_core::{CommandId, UnixSeconds, WayIn};
 
+use super::clearing::NOBODY;
 use super::{ControlStore, Given, MAX_AUDIT_ROWS};
 use crate::error::StoreError;
 use crate::witness::{AuditState, apex_text};
@@ -116,7 +117,8 @@ fn read(row: &Row<'_>) -> rusqlite::Result<OverrideListed> {
         result: row.get(5)?,
         at: UnixSeconds::new(row.get(6)?),
         given: Given {
-            id: Some(id.unwrap_or(actor)),
+            // A clean-up of the audit took who asked.
+            id: id.or_else(|| (actor != NOBODY).then_some(actor)),
             name: row.get(9)?,
             how: how.and_then(|word| WayIn::from_label(&word)),
             credential: row.get(11)?,

@@ -1066,6 +1066,49 @@ fn a_request_sent_again_after_a_start_does_not_act_again() {
     assert_eq!(after.0, Ok(after.1));
 }
 
+/// The clean-up of the audit took who asked out of the row. The same request sent again then gets no answer
+/// of before, and it does not act: the name is held again, and the hold stands.
+/// Break: a cleared row counts as no row, so the request is a new override.
+#[test]
+fn a_request_whose_row_was_cleared_does_not_act_again() {
+    let (fixture, files) = held();
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let ask = server.ask();
+    let by = format!("api:override:{ask}");
+    server.release(&by, &ask).unwrap();
+    drop(server);
+    hold(&fixture.dir, APEX);
+    let server = Server::of(&fixture, &files, Clock::Synchronized);
+    let ledger = &server.manager.control;
+    let (mut clock, start) = (state::AuditClock::default(), std::time::Instant::now());
+    let mut cleared = 0;
+    for days in [40, 42] {
+        // The clock has to be steady for a day first.
+        let ran = u64::try_from(days * DAY).unwrap();
+        let at = start + std::time::Duration::from_secs(ran);
+        let now = UnixSeconds::new(NOW + days * DAY);
+        cleared += ledger
+            .clean_audit(&mut clock, (now, at), 30, &[])
+            .unwrap()
+            .cleared;
+    }
+    assert!(cleared > 0);
+    let given = ledger.override_given(&command(&by)).unwrap().unwrap();
+    assert_eq!(given.id, None);
+
+    let before = (fixture.serial(), fixture.files());
+    for ask in [ask, server.ask()] {
+        let again = server.release(&by, &ask);
+        assert!(
+            matches!(again, Err(OverrideError::OtherCommand(_))),
+            "{again:?}"
+        );
+    }
+    assert_eq!(server.facts(&by), (true, false));
+    assert_eq!((fixture.serial(), fixture.files()), before);
+    assert_eq!(server.state(&by), Some(AuditState::Applied));
+}
+
 /// No text of the preview, of the answer, of the audit row and of the log has a piece of the private
 /// key, also where the log keeps each information.
 /// Break: a refusal or the preview writes the key file.

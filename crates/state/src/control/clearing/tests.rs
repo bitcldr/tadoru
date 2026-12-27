@@ -7,7 +7,7 @@ use rusqlite::params;
 use tadoru_core::{Acting, ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 
 use super::{ACTS_OF_A_KIND, AuditClock, CLEAR_BATCH, Cleaned, REASON_GONE, STEADY_SECONDS};
-use crate::control::{Again, ControlStore};
+use crate::control::{Again, ControlStore, NewOverride, OverrideEnd, OverrideRow, OverrideWay};
 
 const DAY: i64 = 86_400;
 const NOW: i64 = 2_000 * DAY;
@@ -485,4 +485,107 @@ fn nothing_goes_before_a_day_of_a_steady_clock() {
             .unwrap();
         assert_eq!(done.steady, goes, "step {step}");
     }
+}
+
+/// An override of a signing that ended before the limit loses who asked for it, and keeps what it was, what
+/// the person saw and how it ended. One that ended later keeps all, also where it was asked for long ago,
+/// and so does one with no end. The next look finds nothing. A row of an older build, which has the
+/// identifier in one column alone, loses it too.
+/// Breaks: leave one column out. Ask the time at which it was asked for. Take a row with no end. Read the
+/// mark of a cleared row as an identifier.
+#[test]
+fn an_old_override_loses_who_asked_and_keeps_the_rest() {
+    let (_dir, store) = store();
+    let ends = [
+        ("a", LIMIT - 9, Some(LIMIT - 1)),
+        ("b", LIMIT - 9, Some(LIMIT)),
+        ("c", LIMIT - 9, None),
+        ("d", LIMIT - 9, Some(LIMIT - 2)),
+    ];
+    for (name, asked, ended) in ends {
+        let (command, by) = (id(name), alice());
+        let new = NewOverride {
+            audit: [name.as_bytes()[0]; 16],
+            command: &command,
+            apex: &[&[1][..], name.as_bytes(), b"\x04test\0"].concat(),
+            asked: OverrideWay::Leave,
+            actor: "a-secret",
+            by: &by,
+            shown: "it is held",
+            said: "the risk",
+        };
+        store
+            .record_override(&new, UnixSeconds::new(asked))
+            .unwrap();
+        if let Some(ended) = ended {
+            let end = OverrideEnd::Applied("the signing ended");
+            store
+                .end_override(&new, end, UnixSeconds::new(ended))
+                .unwrap();
+        }
+    }
+    store
+        .lock_for_tests()
+        .execute(
+            "UPDATE signing_overrides SET actor_id = NULL, actor_name = NULL, how = NULL,
+                 credential = NULL, client = NULL WHERE command = 'd'",
+            [],
+        )
+        .unwrap();
+    let texts = |name: &str| -> String {
+        let sql = "SELECT concat_ws('|', actor, actor_id, actor_name, how, credential, client)
+                     FROM signing_overrides WHERE command = ?1";
+        let connection = store.lock_for_tests();
+        connection
+            .query_row(sql, params![name], |row| row.get(0))
+            .unwrap()
+    };
+    let before = ends.map(|(name, ..)| store.signing_override(&id(name)).unwrap().unwrap());
+    let whole = "a-secret|a-secret|alice-secret|session|s-secret|2001:db8::7";
+    assert_eq!(texts("a"), whole);
+
+    let mut clock = steady(&store);
+    let done = clean(&store, &mut clock, &[]);
+    assert_eq!((done.cleared, done.more), (2, false));
+    let said = store.acts(1).unwrap().remove(0).detail.unwrap();
+    assert!(
+        said.contains(" 0 changes") && said.contains("; 2 overrides"),
+        "{said}"
+    );
+    for ((name, ..), before) in ends.iter().zip(before) {
+        let after = store.signing_override(&id(name)).unwrap().unwrap();
+        let (listed, seen) = store.override_seen(&id(name)).unwrap().unwrap();
+        let is_cleared = ["a", "d"].contains(name);
+        assert_eq!(texts(name), if is_cleared { "-" } else { whole }, "{name}");
+        assert_eq!(listed.given.id.is_none(), is_cleared, "{name}");
+        assert_eq!((&*seen.shown, &*seen.said), ("it is held", "the risk"));
+        let actor = after.actor.clone();
+        assert_eq!(after, OverrideRow { actor, ..before }, "{name}");
+    }
+    assert_eq!(clean(&store, &mut clock, &[]).cleared, 0);
+}
+
+/// A batch takes the overrides that ended first, up to its bound, and says that more can wait. Break: the
+/// overrides do not say that more waits.
+#[test]
+fn a_batch_of_old_overrides_has_a_bound() {
+    let (_dir, store) = store();
+    store
+        .lock_for_tests()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?2)
+             INSERT INTO signing_overrides
+               (audit, command, apex, asked, actor, shown, said, state, result, received_at, settled_at)
+             SELECT CAST(printf('%016d', i) AS BLOB), 'c' || i, X'016100', 'serve', 'a', '', '',
+                    'applied', '', 1, ?1 - i FROM n",
+            params![LIMIT, i64::try_from(CLEAR_BATCH + 1).unwrap()],
+        )
+        .unwrap();
+    let mut clock = steady(&store);
+    let first = clean(&store, &mut clock, &[]);
+    assert_eq!((first.cleared, first.more), (CLEAR_BATCH, true));
+    let newest = store.signing_override(&id("c1")).unwrap().unwrap();
+    assert_eq!(newest.actor, "a");
+    let second = clean(&store, &mut clock, &[]);
+    assert_eq!((second.cleared, second.more), (1, false));
 }
