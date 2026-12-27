@@ -46,6 +46,7 @@ one command's own.
 | `config rollback`   | Works. The same way                                             |
 | `config recover-pending` | Refused. It needs the state root to itself                 |
 | `accounts ...`      | Works. All five, reads and writes alike. Refused while a restore runs, and after one that stopped half-way |
+| `audit`             | Needs it. The server reads the audit                            |
 | `blocklist export`  | Works. It reads a file and takes no lock                        |
 | `blocklist import`  | Works. The server imports the file, sent over its socket        |
 | `blocklist status`  | Works. It reads what the server is serving                      |
@@ -495,6 +496,40 @@ script that has a token.
 the recovery path. Over the API, changing your own password takes the current one. Either way,
 the sessions and the API tokens of the account end, and the line of the command says how many
 tokens ended.
+
+## `tadoru audit`
+
+The audit says who changed what, when and from where. This command prints it from a running server, the last
+written entry first. After a change of the clock, two times can stand out of order. Run it as root or as the user of the server, as in `sudo -u tadoru tadoru audit`.
+
+```bash
+# The last seven days.
+tadoru audit
+
+# What one account did in the last 30 days.
+tadoru audit --since 30d --actor alice
+
+# Each entry as one line of JSON, for a script.
+tadoru audit --since 12h --json
+```
+
+| Option         | Default | What it does                                                                        |
+| -------------- | ------- | ----------------------------------------------------------------------------------- |
+| `--since TIME` | `7d`    | How far back. A number and a unit: `s`, `m`, `h` or `d`                               |
+| `--actor NAME` |         | The entries of one account: its name at the time of the entry, or its identifier     |
+| `--json`       |         | Each entry as one line of JSON, with the fields of `GET /api/audit`                   |
+
+A line gives the time in UTC, the account, its address, how it came in, the action, and what it touched:
+
+```
+2026-12-27 09:14:03 UTC  alice from 192.0.2.7 (session)  cache-flush all
+```
+
+An entry that failed ends with `[failed: ...]` and the reason.
+
+The command also shows the entries of the accounts and the sessions, which an administrator alone reads in the console.
+It leaves out the changes of records and keys that the server made for a machine or for itself, such as a dynamic update. `GET /api/audit` gives those
+with `machines=true`. It asks over the socket, and the two users that the socket takes can open the state file themselves.
 
 ## `tadoru blocklist`
 

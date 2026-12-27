@@ -244,6 +244,8 @@ enum Command {
         #[command(subcommand)]
         what: accounts::AccountCommand,
     },
+    /// Show who changed what, when and from where, on a server that is running.
+    Audit(cli::AuditArgs),
     /// Read a list in, write one out, and say what the published lists are doing.
     ///
     /// Your own entries and pattern rules in `blocking.toml`, as a plain file of names or a
@@ -502,6 +504,17 @@ pub(crate) fn start_step(step: &'static str) {
     tracing::debug!(target: "tadoru::start", step, "the start reached a step");
 }
 
+/// The roots of the command `named`, or `None` where `bootstrap.toml` does not read, which it says.
+fn roots_for(args: &Args, named: &str) -> Option<Roots> {
+    match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
+        Ok(bootstrap) => Some(Roots::resolve(&args.roots(), &bootstrap)),
+        Err(error) => {
+            eprintln!("{named}: {error}");
+            None
+        }
+    }
+}
+
 /// Print what went wrong the way a person reads it, and stop.
 ///
 /// Returning the error from `main` would print its `Debug`, and a configuration
@@ -524,125 +537,88 @@ fn main() -> std::process::ExitCode {
             return cli::run(what, &Roots::resolve(&args.roots(), &Bootstrap::default()));
         }
 
-        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                eprintln!("tadoru config: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
+        let Some(roots) = roots_for(&args, "tadoru config") else {
+            return std::process::ExitCode::FAILURE;
         };
-        let roots = Roots::resolve(&args.roots(), &bootstrap);
         return cli::run(what, &roots);
     }
 
     // The accounts, which are a store operation rather than a configuration change.
     if let Some(Command::Accounts { what }) = args.command.clone() {
-        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                eprintln!("tadoru accounts: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
+        let Some(roots) = roots_for(&args, "tadoru accounts") else {
+            return std::process::ExitCode::FAILURE;
         };
-        let roots = Roots::resolve(&args.roots(), &bootstrap);
         return accounts::run(what, &roots, unix_time());
+    }
+
+    // The audit, which the server reads and merges.
+    if let Some(Command::Audit(asked)) = args.command.clone() {
+        let Some(roots) = roots_for(&args, "tadoru audit") else {
+            return std::process::ExitCode::FAILURE;
+        };
+        return cli::audit(&asked, &roots);
     }
 
     // The manual blocklist entries, in and out as a file of names. It is a configuration
     // change like any other, so it goes through the write path.
     if let Some(Command::Blocklist { what }) = args.command.clone() {
-        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                eprintln!("tadoru blocklist: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
+        let Some(roots) = roots_for(&args, "tadoru blocklist") else {
+            return std::process::ExitCode::FAILURE;
         };
-        let roots = Roots::resolve(&args.roots(), &bootstrap);
         return cli::blocklist(what, &roots);
     }
 
     // The disable switch, which is runtime state a running server holds and nothing else
     // does, so there is no offline path to fall back to.
     if let Some(Command::Blocking { what }) = args.command.clone() {
-        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                eprintln!("tadoru blocking: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
+        let Some(roots) = roots_for(&args, "tadoru blocking") else {
+            return std::process::ExitCode::FAILURE;
         };
-        let roots = Roots::resolve(&args.roots(), &bootstrap);
         return cli::blocking(what, &roots);
     }
 
     // The cache, which a running server holds in memory. `flush --all` with none running deletes
     // the snapshot on disk under the state root's lock.
     if let Some(Command::Cache { what }) = args.command.clone() {
-        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                eprintln!("tadoru cache: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
+        let Some(roots) = roots_for(&args, "tadoru cache") else {
+            return std::process::ExitCode::FAILURE;
         };
-        let roots = Roots::resolve(&args.roots(), &bootstrap);
         return cli::cache(what, &roots);
     }
 
     // The ACME account, which the renewal task of a running server writes, so the command takes
     // the state root's lock.
     if let Some(Command::Acme { what }) = args.command.clone() {
-        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                eprintln!("tadoru acme: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
+        let Some(roots) = roots_for(&args, "tadoru acme") else {
+            return std::process::ExitCode::FAILURE;
         };
-        let roots = Roots::resolve(&args.roots(), &bootstrap);
         return cli::acme(what, &roots);
     }
 
     // A secret of the node: over the socket while the server runs, and written under the state
     // root's lock with it stopped.
     if let Some(Command::Secret { what }) = args.command.clone() {
-        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                eprintln!("tadoru secret: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
+        let Some(roots) = roots_for(&args, "tadoru secret") else {
+            return std::process::ExitCode::FAILURE;
         };
-        let roots = Roots::resolve(&args.roots(), &bootstrap);
         return cli::secret(what, &roots);
     }
 
     // A TSIG key: over the socket while the server runs, and the key file under the state root's
     // lock with it stopped.
     if let Some(Command::Tsig { what }) = args.command.clone() {
-        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                eprintln!("tadoru tsig: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
+        let Some(roots) = roots_for(&args, "tadoru tsig") else {
+            return std::process::ExitCode::FAILURE;
         };
-        let roots = Roots::resolve(&args.roots(), &bootstrap);
         return cli::tsig(what, &roots);
     }
 
     // The client identity of transfers: over the socket while the server runs, and read from the
     // files under the state root's lock with it stopped.
     if let Some(Command::Transfer { what }) = args.command.clone() {
-        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                eprintln!("tadoru transfer: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
+        let Some(roots) = roots_for(&args, "tadoru transfer") else {
+            return std::process::ExitCode::FAILURE;
         };
-        let roots = Roots::resolve(&args.roots(), &bootstrap);
         return cli::transfer(what, &roots);
     }
 
@@ -672,14 +648,9 @@ fn main() -> std::process::ExitCode {
         if !running {
             return cli::regex_pattern(&words, &qtype, invert);
         }
-        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                eprintln!("tadoru regex-test: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
+        let Some(roots) = roots_for(&args, "tadoru regex-test") else {
+            return std::process::ExitCode::FAILURE;
         };
-        let roots = Roots::resolve(&args.roots(), &bootstrap);
         return cli::regex_running(&roots, &words, &qtype);
     }
 
@@ -737,14 +708,9 @@ fn main() -> std::process::ExitCode {
             eprintln!("tadoru rewrite: {refused}");
             return std::process::ExitCode::FAILURE;
         }
-        let bootstrap = match Bootstrap::read(&Roots::bootstrap_path(&args.roots())) {
-            Ok(bootstrap) => bootstrap,
-            Err(error) => {
-                eprintln!("tadoru rewrite: {error}");
-                return std::process::ExitCode::FAILURE;
-            }
+        let Some(roots) = roots_for(&args, "tadoru rewrite") else {
+            return std::process::ExitCode::FAILURE;
         };
-        let roots = Roots::resolve(&args.roots(), &bootstrap);
         return cli::rewrite(&roots, &only);
     }
 
@@ -806,6 +772,7 @@ fn archive_command(command: Command) -> Option<cli::ArchiveCommand> {
         | Command::Health { .. }
         | Command::DebugBundle { .. }
         | Command::Dig(_)
+        | Command::Audit(_)
         | Command::Rewrite { .. } => None,
         Command::Backup {
             output,
@@ -1852,6 +1819,9 @@ fn serve_and_stop(
     stops: &mut Stops,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let snapshots = spawn_watches(&opened, &path, &reloading, &manager, roots, pipe);
+    // Before the first thing that writes an entry, which gets a line then.
+    let audit_lines = api::audit::follow(&manager, &opened.auth);
+    opened.runtime.spawn(audit_lines);
 
     // From here on an edit to a config file becomes a command, so the promise
     // that these are text files you edit is one the server keeps while it runs

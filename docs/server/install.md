@@ -873,6 +873,12 @@ The server follows no symbolic link at `zones` in the state root or at the folde
 it. Where one of them is a link, make it the directory itself, or a bind mount, before you start
 the new build. Otherwise each zone behind the link stops, and takes no update.
 
+After a build with no audit, the first start of this one brings `state.sqlite` to a new schema and builds new indexes. An older build
+refuses that file, so the backup of step 2 is the only way back. Stop every older server before a newer `tadoru` opens
+its state root, also for a command. On a machine with a long history, leave free space of about the size of
+`state.sqlite`. Old changes lose their details after a while
+([How long the audit keeps an entry](configuration.md#how-long-the-audit-keeps-an-entry)).
+
 Read [Zones answer the private ranges](#zones-answer-the-private-ranges) below before the first
 upgrade to a build with the narrow default of `query_from`. A zone that answered clients outside
 your network can stop doing so.

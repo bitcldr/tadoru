@@ -2098,6 +2098,14 @@ const PART_WRITES: &[PartWrite] = &[
                 "the pages of the audit, inside the reads of the accounts",
             ),
             (
+                "crates/api/src/audit/lines.rs",
+                "a line of the log for each entry, which reads alone",
+            ),
+            (
+                "crates/api/src/audit/lines/tests.rs",
+                "a test that makes an account, through ApiState::auth",
+            ),
+            (
                 "crates/api/src/auth/reads.rs",
                 "the reads of the accounts on blocking threads",
             ),

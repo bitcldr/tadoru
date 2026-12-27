@@ -2555,6 +2555,10 @@ A change whose revision you can still go back to keeps everything, whatever its 
 accounts, of the serial witness and of an override of the signing stay too. A change of records has its own
 time of 90 days.
 
+After an upgrade from a build with no `keep_days`, the first clean-up comes once the server ran for a day with a steady clock. The
+clean-ups then clear the changes older than 365 days, except those that you can still go back to. To keep them longer, set
+`keep_days` before that day ends.
+
 A clean-up also takes the oldest acts of one kind past 20,000, and the oldest entries of the sessions of one
 account past 1,000: logins, logouts, ended sessions and alarms about guessed passwords. So a flood of one kind takes no entry of another. Between two clean-ups there can be more.
 

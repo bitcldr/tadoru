@@ -40,6 +40,7 @@ mod json;
 mod online;
 /// The reader of an answer of the server.
 mod reply;
+pub(super) use online::percent_encoded;
 
 /// What `tadoru tsig` can do.
 #[derive(Debug, Clone, Subcommand)]

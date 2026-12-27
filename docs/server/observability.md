@@ -501,6 +501,30 @@ At `trace` the log names every query, whatever `store_names` says, and so do its
 The zone name of a refused zone transfer is logged at `debug`. Where names must stay out of the log,
 keep `resolver` and `pipeline` below `debug`, and keep `log_level` below `trace`.
 
+## A copy of the audit on another machine
+
+The server writes one line for each entry of the audit, at the level `INFO` with the target `audit`. So a machine that
+collects the log has a copy of the audit. A person who controls this machine can change the audit in the state root,
+and also a log file here. They cannot change the lines that already left. Send the log to another machine where this
+matters to you.
+
+- A line comes a few seconds after the entry. An act, such as a flush of the cache, gets its line when it ends. If its
+  end is not known after 10 minutes, its line says `outcome="started"`.
+- `ledger` and `entry` name the entry, and `GET /api/audit/{ledger}/{row}` gives it whole.
+- A line holds the names of the accounts and their addresses. For a change of the configuration it names the files and
+  the settings, and never a value. Where a change failed, the audit has the reason and the line does not.
+- The changes of records and keys that the server made for a machine or for itself get no line.
+- The page of the logs in the console, `GET /api/logs` and the debug bundle leave these lines out, because an operator
+  reads those and an administrator alone reads the whole audit.
+- An entry that the server writes while no server runs, or in the last seconds before a stop, gets no line. This holds
+  for a command such as `tadoru config apply` with the server stopped. The audit has the entry.
+- The log drops lines where its reader is too slow, and says so
+  ([Lines to look for](#lines-to-look-for)). So the copy can have a gap, and the audit has every entry.
+- More than 4,096 entries of one kind within two seconds do not all get a line. A `WARN` line with the same target says so.
+
+A `log_level` of `"warn"` or `"error"` drops these lines. A `TADORU_LOG` that names targets alone drops them too. To
+keep them, add `audit=info` to it, as in `TADORU_LOG=warn,audit=info`. To drop them, add `audit=off`.
+
 ## Lines to look for
 
 Most of the time the log holds a few `INFO` lines at the start and one for each new revision. A

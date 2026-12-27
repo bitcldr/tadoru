@@ -276,7 +276,7 @@ fn word(value: &impl Serialize) -> String {
 
 /// `text` with each control character written as `\x` and two hex digits, and each format
 /// character as `\u{` and its hex digits.
-pub(super) fn shown(text: &str) -> Cow<'_, str> {
+pub(crate) fn shown(text: &str) -> Cow<'_, str> {
     if !text
         .chars()
         .any(|character| is_control(character) || is_format(character))

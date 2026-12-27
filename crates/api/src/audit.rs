@@ -25,9 +25,11 @@ use crate::problem::Problem;
 use crate::routes::now_seconds;
 use crate::{ApiState, auth};
 
+mod lines;
 mod merge;
 mod rows;
 
+pub use lines::follow;
 pub use rows::{AuditLedger, AuditOutcome, AuditRow};
 
 use merge::{BadCursor, Places, Read, Scope, Work, cursor_of, cursor_text};

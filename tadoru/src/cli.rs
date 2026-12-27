@@ -17,6 +17,7 @@ use blocklist_command::MAX_IMPORT_BYTES;
 
 pub use acme_command::{AcmeCommand, acme};
 pub use archive::{ArchiveCommand, archive};
+pub use audit::{AuditArgs, audit};
 pub use blocking::{BlockingCommand, blocking};
 pub use blocklist_command::{BlocklistCommand, blocklist};
 pub use cache_command::{CacheCommand, cache};
@@ -34,6 +35,7 @@ pub use zone_command::{ZoneCommand, zone};
 #[path = "cli/acme.rs"]
 mod acme_command;
 mod archive;
+mod audit;
 mod blocking;
 #[path = "cli/blocklist.rs"]
 mod blocklist_command;

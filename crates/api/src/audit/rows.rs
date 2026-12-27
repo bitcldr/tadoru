@@ -61,6 +61,16 @@ pub enum AuditOutcome {
     Failed,
 }
 
+impl AuditOutcome {
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Done => "done",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 /// One row of the audit: who did what, when, from where, and how it ended.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct AuditRow {
@@ -128,6 +138,11 @@ pub(super) struct Viewer {
 impl Viewer {
     pub(super) fn of(caller: Caller) -> Self {
         Self { caller }
+    }
+
+    /// The server itself, which reads each row.
+    pub(super) fn of_the_server() -> Self {
+        Self::of(Caller::local(crate::Local { uid: 0, pid: None }))
     }
 
     /// Whether the caller reads each row and each field: an admin, or the word of the kernel on the

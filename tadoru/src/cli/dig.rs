@@ -31,6 +31,7 @@ use crate::dns_client_route::{
 use crate::trust_store::TrustStore;
 
 mod text;
+pub(super) use text::shown;
 
 /// The server where `--server` names none and the config root holds no `node.toml`: plain DNS on
 /// loopback.
