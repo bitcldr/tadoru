@@ -1263,6 +1263,7 @@ impl ConfigManager {
                     UnixSeconds::new(now),
                 ),
             }
+            .inspect_err(|_| applying.locked().owes_failed(id, &command.id, &problem))
             .map_err(CommandError::from)?;
         }
         outcome
@@ -1492,7 +1493,9 @@ impl ConfigManager {
                 command: &command.id,
                 digest: journal_digest(command),
                 // Its row stands since the lock.
-                begin: &|_| Some(Ends::Command(command.id.clone())),
+                ends: &|_| Some(Ends::Command(command.id.clone())),
+                begin: &|_| true,
+                not_before: None,
                 published: &published,
                 before,
                 source: applied.zone,

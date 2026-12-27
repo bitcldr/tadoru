@@ -270,12 +270,19 @@ impl Record {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SigningTime {
     at: Reading,
+    /// The time of the zone clock then.
+    clock: SystemTime,
 }
 
 impl SigningTime {
     /// The wall time for the signature.
     pub fn wall(&self) -> SystemTime {
         self.at.wall()
+    }
+
+    /// The time of the zone clock, by which a sweep takes its limit. It goes back only at a resume.
+    pub fn zone_clock(&self) -> SystemTime {
+        self.clock
     }
 
     /// How far the wall clock moved against the boot-time clock from `since` to this time, or `None`
@@ -402,7 +409,10 @@ impl ZoneClock {
         if let Some(cause) = self.causes_at(at).iter().find(refuses) {
             return Err(NoSigning::Held(cause));
         }
-        let now = SigningTime { at };
+        let now = SigningTime {
+            at,
+            clock: self.now(at),
+        };
         if let Some(step) = ask.since.iter().find_map(|since| now.moved_since(since)) {
             return Err(NoSigning::Moved(step));
         }

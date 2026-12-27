@@ -191,8 +191,8 @@ pub trait UpdatesWaiting: Send + Sync {
     /// End one [`UpdatesWaiting::close`] of the queue of `zone`, whatever the freeze came to.
     fn open(&self, zone: &zone::ZoneId);
 
-    /// Put `zone` in doubt for a command that the start found with no known result, until the value
-    /// drops. While a zone is in doubt, the query path does not say by itself that an update of it
+    /// Put `zone` in doubt for a command with no known result that no client owns, one that the start
+    /// found or a write of the server, until the value drops. While a zone is in doubt, the query path does not say by itself that an update of it
     /// failed.
     fn doubt(&self, zone: &zone::ZoneId) -> DoubtShare;
 

@@ -224,6 +224,12 @@ impl Locked<'_> {
             }
         }
         self.end_again();
+        // A try writes, so none runs beside a change of signed zones, as for a generation.
+        if self.nothing_open().is_ok() {
+            for id in self.owed_results() {
+                let _tried = self.try_owed(&id, &|| self.wall_now());
+            }
+        }
         self.renewal_marks.lost().iter().cloned().collect()
     }
 }
@@ -613,8 +619,11 @@ impl Locked<'_> {
         self.end_commands(&published, None, UnixSeconds::new(self.wall_now()));
     }
 
-    /// Try again the end of a command that the ledger did not take.
+    /// Try again the end of each command that the ledger did not take.
     pub(super) fn end_again(&self) {
+        for (id, late) in self.unsettled().lates() {
+            self.end_late(&id, late);
+        }
         if let Some(live) = self.live.as_ref().filter(|_| self.unsettled().has_ends()) {
             self.end_what_serves(live);
         }
@@ -859,7 +868,7 @@ impl Locked<'_> {
         Ok(None)
     }
 
-    /// End what each zone owes from an earlier renewal, before `payload` is recorded. A change of
+    /// End what each zone owes from an earlier write, before `payload` is recorded. A change of
     /// the files of a zone is made on the row of its version, so that row must be known.
     ///
     /// # Errors
@@ -877,7 +886,14 @@ impl Locked<'_> {
                 return Err(self.still_owes(&id, &why));
             }
         }
-        Ok(())
+        // The files of such a zone can take its frame out of the journal, and a start then finds no
+        // end for the command.
+        self.end_again();
+        let mut owing = self.owes_ends().into_iter();
+        match owing.find(|id| self.changes_zone(payload, id)) {
+            Some(id) => Err(self.still_owes(&id, super::write::LATE)),
+            None => Ok(()),
+        }
     }
 
     /// The refusal of a change that waits for the end of an earlier one of the zone `id`.

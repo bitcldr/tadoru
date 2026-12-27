@@ -682,15 +682,12 @@ impl ConfigManager {
     fn quarantine(&self, submission: &RecordSubmission) -> RecordChangeAnswer {
         let applying = self.hold_for(Purpose::Memory);
         let key = submission.key();
-        let zone = submission.change().zone();
         let held = match self.control.record_change_of(&key) {
             Ok(Some(row)) => match row.result() {
                 // The next write of the zone or the next minute ends it.
                 state::RecordResult::Pending { .. }
-                    if (applying.as_ref()).is_ok_and(|applying| {
-                        let open = applying.locked().unsettled().write_of(zone);
-                        open.as_ref() == Some(row.command())
-                    }) =>
+                    if (applying.as_ref())
+                        .is_ok_and(|held| held.locked().unsettled().has_write(row.command())) =>
                 {
                     "nothing, because the signed version of the zone ends it"
                 }
@@ -848,7 +845,7 @@ impl ConfigManager {
         match lookup(now) {
             Err(error) => return answered(self.locked_ledger(&error)),
             Ok(row) => {
-                if let Some(answer) = self.locked_repeat(row.as_ref(), submission) {
+                if let Some(answer) = applying.locked().locked_repeat(row.as_ref(), submission) {
                     return answered(answer);
                 }
             }
@@ -868,7 +865,7 @@ impl ConfigManager {
         }
         let id = change.zone();
         let store = |refusal: Refusal| {
-            answered(self.store_refusal(
+            answered(applying.locked().store_refusal(
                 submission,
                 (published.revision.value(), limits),
                 refusal,
@@ -963,9 +960,10 @@ impl ConfigManager {
             && !precondition.is_any()
         {
             let stale = precondition.is_empty_list() || {
-                let Some(version) = self
-                    .zones()
-                    .zone_view()
+                // The view of this turn: the barrier can have served a write since the last one.
+                let Some(version) = applying
+                    .locked()
+                    .built_view()
                     .and_then(|view| view.records_version(id))
                 else {
                     return answered(RecordChangeAnswer::again(format!(
@@ -1122,16 +1120,16 @@ impl ConfigManager {
                     Ok(outcomes) => outcomes,
                     Err(answer) => return answered(answer),
                 };
-                let Some(version) = self
-                    .zones()
-                    .zone_view()
+                let Some(version) = applying
+                    .locked()
+                    .built_view()
                     .and_then(|view| view.records_version(id))
                 else {
                     return answered(RecordChangeAnswer::again(format!(
                         "the version of the records of zone {id} is not known now"
                     )));
                 };
-                return answered(self.store_unchanged(
+                return answered(applying.locked().store_unchanged(
                     submission,
                     (published.revision.value(), limits),
                     (outcomes, &version),
@@ -1233,7 +1231,7 @@ impl ConfigManager {
             super::updates::Bound::Journal(open) => Some(open.place()),
             super::updates::Bound::None => None,
         };
-        if let Some(answer) = self.admit_journal_row(
+        if let Some(answer) = applying.locked().admit_journal_row(
             submission,
             (published.revision.value(), limits),
             (&bases, place),
@@ -1304,7 +1302,9 @@ impl ConfigManager {
             emptied,
         }))
     }
+}
 
+impl crate::command::Locked<'_> {
     /// Whether a start of `submission` as a row that writes a journal would meet a bound now, in a
     /// read that writes nothing (step 12), with the bases `bases`: the answer of the bound, a
     /// repeat of a row of the key, or a failure of the ledger. A zone at its pinned bound is noted
@@ -1616,12 +1616,15 @@ impl ConfigManager {
             .err()
             .map(|refused| unasked(&refused))
     }
+}
 
+impl crate::command::Locked<'_> {
     /// The answer of a repeat of `row` under the lock, for the change of `submission`, where the
     /// request does not go on. A pending row, of this request or of another under the same key,
     /// which another writer of the ledger started, holds its zone as owing its result
     /// (`Owed::Started`) before the answer, so no writer of the zone's journal passes it until a
-    /// start decides it. A zone that owes a result already keeps it.
+    /// start decides it. A zone that owes a result already keeps it. A row that the open work of this
+    /// process ends holds nothing, whatever zone the request names.
     ///
     /// The word of the request is asked for the zone of the row first, whatever way led to the row, so
     /// a refused request holds nothing and hears nothing of it.
@@ -1636,6 +1639,7 @@ impl ConfigManager {
         }
         if let Some(row) = row
             && let state::RecordResult::Pending { place, .. } = row.result()
+            && !self.unsettled().has_write(row.command())
         {
             self.hold_pending(row.command(), place.place().journal);
         }

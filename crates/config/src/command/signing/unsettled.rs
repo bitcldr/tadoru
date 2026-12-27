@@ -76,6 +76,14 @@ pub(super) struct JournalWork {
     pub(super) _room: Option<Room>,
 }
 
+/// The end of a write of a signed zone that the ledger did not take yet.
+#[derive(Debug, Clone)]
+pub(super) struct LateEnd {
+    pub(super) command: CommandId,
+    /// The place of the frame, which the zone serves, or why the command failed with no frame.
+    pub(super) end: Result<JournalPlace, String>,
+}
+
 /// The journal that an update appends its frame to.
 pub(super) struct Written {
     pub(super) journal: OpenJournal,
@@ -151,6 +159,9 @@ pub(in crate::command) struct Unsettled {
     start: Mutex<Option<Arc<Replayed>>>,
     /// A published version has the change of a command whose end the ledger did not take.
     ends: AtomicBool,
+    /// The write of each zone whose end the ledger did not take. The one of a change of records is in
+    /// the results that the server owes.
+    late: Mutex<BTreeMap<ZoneId, LateEnd>>,
     /// Each update whose result is not known, with its share in the doubt of its zone, which the
     /// query path reads. An owner of the start has its own command here too.
     doubts: Mutex<BTreeMap<CommandId, DoubtShare>>,
@@ -177,6 +188,34 @@ impl Unsettled {
             Some(Open::Journal(work)) => Some(work.ends.command().clone()),
             _ => None,
         }
+    }
+
+    /// Whether the open work of some zone ends `command`.
+    pub(in crate::command) fn has_write(&self, command: &CommandId) -> bool {
+        let held = self.held();
+        let mut open = held.values();
+        open.any(|open| matches!(open, Open::Journal(work) if work.ends.command() == command))
+    }
+
+    /// Say which end of the last write of the zone `id` the ledger did not take, or that it has it.
+    pub(super) fn late(&self, id: &ZoneId, late: Option<LateEnd>) {
+        let mut held = self.late.lock().unwrap_or_else(PoisonError::into_inner);
+        match late {
+            Some(late) => held.insert(id.clone(), late),
+            None => held.remove(id),
+        };
+    }
+
+    /// The command of the last write of the zone `id`, where the ledger did not take its end.
+    pub(super) fn late_of(&self, id: &ZoneId) -> Option<CommandId> {
+        let held = self.late.lock().unwrap_or_else(PoisonError::into_inner);
+        held.get(id).map(|late| late.command.clone())
+    }
+
+    /// Each zone with an end that the ledger did not take.
+    pub(super) fn lates(&self) -> BTreeMap<ZoneId, LateEnd> {
+        let held = self.late.lock().unwrap_or_else(PoisonError::into_inner);
+        held.clone()
     }
 
     /// The command of the change of the keys of `id`, where one is open.

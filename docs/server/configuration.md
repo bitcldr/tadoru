@@ -4636,6 +4636,12 @@ counts the zone as `unsettled`, with the reason. Make sure that the disk is heal
 again at each update of the zone and each minute, and needs no restart. The zone then has the update
 whole or not at all.
 
+If the server cannot write the result of a change of the records to the [ledger](glossary.md#ledger),
+the next change of the zone waits. This is so for each of the four kinds of change. An update that waits
+gets SERVFAIL, or no answer while the result of the change before is not known. A save that changes the
+files of the zone is refused for now, and a save of another file goes on. The server tries again at each
+change of the zone and each minute. Make sure that the disk is healthy and has room.
+
 If the disk fails in the middle of a freeze of the zone, the server takes the freeze out of the journal in
 the same way. The freeze then fails, and the zone is not frozen. While that does not work, the zone is
 `unsettled` too. A held zone stays `stopped` then, and its reason names both the hold and the freeze. A

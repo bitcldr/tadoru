@@ -9,6 +9,7 @@
 //! crash after the append leaves a frame that the next start replays and finishes the row from.
 
 use std::cell::Cell;
+use std::time::SystemTime;
 
 use dns_proto::Serial;
 use tadoru_core::UnixSeconds;
@@ -76,6 +77,8 @@ pub(super) struct SignedSweep<'a> {
     pub(super) journal: Bound,
     pub(super) held: Held,
     pub(super) carried: crate::command::zone_files::room::Carried,
+    /// The limit of the sweep, on the zone clock.
+    pub(super) through: SystemTime,
     pub(super) now: i64,
 }
 
@@ -92,20 +95,19 @@ impl crate::command::Locked<'_> {
         let (command, now) = (sweep.command, sweep.now);
         let (id, from) = (sweep.before.id(), sweep.before.served_soa().serial);
         let row = Cell::new(Ok(false));
-        let begin = |_: Prepared| match self.record_sweep(id, command, now) {
-            Ok(()) => {
-                row.set(Ok(true));
-                Some(Ends::Command(command.id.clone()))
-            }
-            Err(outcome) => {
-                row.set(Err(outcome));
-                None
-            }
+        let ends = |_: Prepared| Some(Ends::Command(command.id.clone()));
+        let begin = |_: &Ends| {
+            let recorded = self.record_sweep(id, command, now);
+            let has_row = recorded.is_ok();
+            row.set(recorded.map(|()| true));
+            has_row
         };
         let write = SignedWrite {
             command: &command.id,
             digest: sweep.digest,
+            ends: &ends,
             begin: &begin,
+            not_before: Some(sweep.through),
             published: sweep.published,
             before: sweep.before,
             source: sweep.applied.zone,
@@ -142,10 +144,13 @@ impl crate::command::Locked<'_> {
         };
         match why {
             NotWritten::Unknown(reason) => crashed(reason),
-            NotWritten::Later(reason) if has_row => ExpiryOutcome::Failed {
-                recorded: self.settle_failed(&command.id, &reason, now),
-                reason,
-            },
+            NotWritten::Later(reason) if has_row => {
+                let recorded = self.settle_failed(&command.id, &reason, now);
+                if recorded == SweepRecorded::Received {
+                    self.owes_failed(id, &command.id, &reason);
+                }
+                ExpiryOutcome::Failed { reason, recorded }
+            }
             NotWritten::Later(reason) => ExpiryOutcome::Deferred { reason },
             NotWritten::Broken(reason) => refused(SweepCheck::Rule, reason),
             NotWritten::Large(reason) => refused(SweepCheck::Room, reason),

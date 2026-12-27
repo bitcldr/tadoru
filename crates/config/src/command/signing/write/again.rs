@@ -14,7 +14,7 @@ use crate::command::Locked;
 use crate::command::journal::updates::{Append, JournalEnd, Served};
 use crate::command::signing::renew::{End, Filed, other_row, same_row, shared, waits};
 use crate::command::signing::start::names;
-use crate::command::signing::unsettled::{JournalWork, Open};
+use crate::command::signing::unsettled::{JournalWork, LateEnd, Open};
 use crate::command::witness::lists::{EmptiedLists, PublishedAs};
 
 /// Why a command whose frame was taken back is `failed`.
@@ -53,7 +53,13 @@ impl Locked<'_> {
             match &work.ends {
                 // Where the ledger does not take it, the zone owes that result.
                 Ends::Records(end) => self.refuse_records(id, end, TAKEN_BACK, self.wall_now()),
-                Ends::Command(command) => self.ends_unwritten(command, TAKEN_BACK),
+                Ends::Command(command) => {
+                    let late = LateEnd {
+                        command: command.clone(),
+                        end: Err(String::from(TAKEN_BACK)),
+                    };
+                    self.end_late(id, late);
+                }
             }
             tracing::info!(
                 zone = id.as_str(),
@@ -73,7 +79,8 @@ impl Locked<'_> {
         Ok(())
     }
 
-    /// End `command`, whose frame is not on the disk, as `failed`. The zone waits for nothing of it.
+    /// End `command`, a freeze whose frame is not on the disk, as `failed`. The zone waits for nothing
+    /// of it.
     pub(in crate::command::signing) fn ends_unwritten(&self, command: &CommandId, problem: &str) {
         let now = UnixSeconds::new(self.wall_now());
         if let Err(error) = self.control.fail_unwritten(command, problem, now) {

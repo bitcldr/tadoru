@@ -106,7 +106,7 @@ impl Fixture {
                 let meta = format!("{EXPIRES}{}", crate::command::tests::ZONE_META);
                 let edit = by_file("expiry", replace("zones/example-test/zone.toml", &meta));
                 (manager.submit(edit, UnixSeconds::new(NOW + 2))).unwrap();
-                let node = "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                let node = "tls_listen = [\"192.0.2.1:8853\"]\nacme_terms_agreed = true\n\
                             acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n";
                 let edit = by_file("node", replace(settings::node::FILE, node));
                 (manager.submit(edit, UnixSeconds::new(NOW + 2))).unwrap();

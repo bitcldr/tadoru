@@ -1,0 +1,414 @@
+//! The end of a write that the ledger did not take, and what stands between a row and its frame.
+
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use super::*;
+use crate::command::journal::record_submit::tests::change_that_unwinds;
+use crate::command::signing::write::hooks::at;
+
+const LATER: UnixSeconds = UnixSeconds::new(NOW + 81);
+
+/// How a write comes to its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ends {
+    Served,
+    /// The frame is not on the disk.
+    Unwritten,
+}
+
+use Ends::{Served, Unwritten};
+
+impl Ends {
+    fn state(self) -> &'static str {
+        match self {
+            Served => "activated",
+            Unwritten => "failed",
+        }
+    }
+}
+
+impl Updated {
+    /// Make the next write leave open whether the zone has it.
+    fn leaves_open(&self, fixture: &Fixture, ends: Ends) {
+        match ends {
+            Served => {
+                let root = fixture.root();
+                at(Step::Frame, move || in_state(&root, NO_ROW));
+            }
+            Unwritten => {
+                FAIL_NEXT_SYNC.set(true);
+                RETRACT_FAILS_AT.set(Some(0));
+            }
+        }
+    }
+
+    /// End what [`Self::leaves_open`] did.
+    fn ends_open(&self, fixture: &Fixture, ends: Ends) {
+        RETRACT_FAILS_AT.set(None);
+        if ends == Served {
+            state(fixture, "DROP TRIGGER no_row");
+        }
+    }
+
+    fn is_open(&self) -> bool {
+        self.run.manager.zones().signing().is_open()
+    }
+
+    /// One run of the timer of each minute.
+    fn minute(&self) {
+        self.run.manager.zones().signing().settle_open(LATER);
+    }
+
+    fn tag(&self) -> String {
+        let view = self.run.manager.zones().zone_view().unwrap();
+        format!("\"{}\"", view.records_version(&id()).unwrap())
+    }
+
+    fn saves(&self, name: &str, path: &str, content: &str) -> bool {
+        let edit = crate::command::tests::command(name, replace(path, content));
+        self.run.manager.submit(edit, LATER).is_ok()
+    }
+}
+
+/// A write that a later turn ends, under a ledger that takes no end of it. The turn that ends the
+/// write does not write behind it, and neither does the next one.
+/// Breaks: the barrier does not ask again after the open work. The end of a command goes with its
+/// frame.
+#[test]
+fn a_late_end_that_the_ledger_does_not_take_bars_the_next_write() {
+    for writer in WRITERS {
+        for ends in [Served, Unwritten] {
+            let says = (writer, ends);
+            let (fixture, _keys, server, serial) = writer.ready();
+            let earlier = frames(&fixture) + usize::from(ends == Served);
+            server.takes_no_end(writer);
+            server.leaves_open(&fixture, ends);
+            assert_eq!(server.write(writer, "k1"), Heard::Unknown, "{says:?}");
+            server.ends_open(&fixture, ends);
+            for name in ["c", "e"] {
+                let next = server.send(name, 9);
+                assert!(next.is_err(), "{says:?}: {next:?}");
+                assert_eq!(frames(&fixture), earlier, "{says:?}");
+                assert_eq!(server.ends(writer), ["received"], "{says:?}");
+            }
+            server.ledger("DROP TRIGGER stops_b");
+            if writer == Records {
+                let heard = server.write(writer, "k1");
+                match ends {
+                    Served => assert_eq!(heard, Heard::In(Some(serial + 1))),
+                    Unwritten => assert!(matches!(heard, Heard::Out(_)), "{heard:?}"),
+                }
+            }
+            server.updates("d");
+            assert_eq!(server.ends(writer), [ends.state()], "{says:?}");
+            assert_eq!(server.took(writer), ends == Served, "{says:?}");
+            assert_eq!(frames(&fixture), earlier + 1, "{says:?}");
+        }
+    }
+}
+
+/// The timer alone ends a write on a zone that nobody writes to.
+/// Breaks: the timer asks for no result of a change of records. The open work does not count it. The
+/// end of a refused command is dropped.
+#[test]
+fn the_timer_alone_gives_the_ledger_an_end() {
+    for writer in WRITERS {
+        for ends in [Served, Unwritten] {
+            let says = (writer, ends);
+            let (_fixture, _keys, server, _) = writer.ready();
+            assert!(!server.is_open(), "{says:?}");
+            server.takes_no_end(writer);
+            FAIL_NEXT_APPEND.set(ends == Unwritten);
+            let heard = server.write(writer, "k1");
+            assert!(!matches!(heard, Heard::In(_)), "{says:?}: {heard:?}");
+            server.minute();
+            assert_eq!(server.ends(writer), ["received"], "{says:?}");
+            assert!(server.is_open(), "{says:?}");
+            server.ledger("DROP TRIGGER stops_b");
+            server.minute();
+            assert_eq!(server.ends(writer), [ends.state()], "{says:?}");
+            assert!(!server.is_open(), "{says:?}");
+            assert_eq!(server.took(writer), ends == Served, "{says:?}");
+            assert!(!server.shares.is_in_doubt(), "{says:?}");
+        }
+    }
+}
+
+/// An update whose end the ledger does not take is one entry of its zone too.
+/// Break: the next update goes on.
+#[test]
+fn an_update_whose_end_the_ledger_does_not_take_bars_the_next_one() {
+    let (fixture, _keys, server, _) = Records.ready();
+    let earlier = frames(&fixture);
+    server.ledger(&stops("UPDATE OF state", "OLD.id = 'b'"));
+    assert!(is_not_known(&server.send("b", 9)));
+    assert!(is_not_known(&server.send("c", 9)));
+    assert_eq!(frames(&fixture), earlier + 1);
+    server.ledger("DROP TRIGGER stops_b");
+    server.updates("c");
+    assert_eq!(server.state("b"), CommandState::Activated);
+}
+
+/// A save of the files of a zone waits for the end of its last write. A save of another file goes on.
+/// Break: the gate of a save asks for the open work alone.
+#[test]
+fn a_save_of_a_zone_waits_for_the_end_of_its_write() {
+    let path = "zones/example-test/zone.toml";
+    for writer in WRITERS {
+        let (_fixture, _keys, server, _) = writer.ready();
+        let files = server.run.manager.generations.current().unwrap().unwrap();
+        let files = server.run.manager.generations.directory(files);
+        let content = std::fs::read_to_string(files.join(path)).unwrap();
+        let content = format!("{content}# a note\n");
+        server.takes_no_end(writer);
+        assert_eq!(server.write(writer, "k1"), Heard::Unknown, "{writer:?}");
+        assert!(!server.saves("n1", path, &content), "{writer:?}");
+        assert!(
+            server.saves("n2", "server.toml", "# a note\n"),
+            "{writer:?}"
+        );
+        assert_eq!(server.ends(writer), ["received"], "{writer:?}");
+        server.ledger("DROP TRIGGER stops_b");
+        assert!(server.saves("n3", path, &content), "{writer:?}");
+        assert_eq!(server.ends(writer), ["activated"], "{writer:?}");
+        assert!(server.took(writer), "{writer:?}");
+    }
+}
+
+/// A save of another zone goes on while a zone owes an end. The new generation names the last frame
+/// that is on the disk for sure as the end of the journal of that zone, and no place after it. A
+/// restart from it gives the zone and the command their end.
+/// Break: the head of the journal counts the frame that was taken back.
+#[test]
+fn a_save_of_another_zone_names_no_frame_that_is_not_proven() {
+    for writer in WRITERS {
+        for ends in [Served, Unwritten] {
+            let says = (writer, ends);
+            let (fixture, keys, server, _) = writer.ready();
+            let earlier = frames(&fixture) + usize::from(ends == Served);
+            server.takes_no_end(writer);
+            FAIL_NEXT_SYNC.set(ends == Unwritten);
+            let heard = server.write(writer, "k1");
+            assert!(!matches!(heard, Heard::In(_)), "{says:?}: {heard:?}");
+            let manager = &server.run.manager;
+            let before = manager.generations.current().unwrap();
+            add_room_zone(manager);
+            assert_eq!(server.ends(writer), ["received"], "{says:?}");
+            let revision = manager.generations.current().unwrap();
+            assert!(revision > before, "{says:?}");
+
+            let made = manager.recorded_generation(revision.unwrap()).unwrap();
+            let marks = made.unwrap().journals;
+            let marks = marks.iter().find(|marks| marks.zone == id().as_str());
+            let head = marks.unwrap().head;
+            let path = fixture.root().join("zones/example-test/updates.jnl");
+            let journal = zone::journal::outline(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(journal.frames.len(), earlier, "{says:?}");
+            let last = journal.frames.last().unwrap();
+            assert_eq!(
+                (head.sequence, head.checksum),
+                (last.sequence, last.checksum),
+                "{says:?}"
+            );
+            drop(server);
+
+            let server = Updated::of(&fixture, &keys);
+            let _renewed = server.run.renew(T0);
+            assert_eq!(server.took(writer), ends == Served, "{says:?}");
+            assert_eq!(server.ends(writer), [ends.state()], "{says:?}");
+            server.updates("d");
+        }
+    }
+}
+
+/// While the frame or the publication of a write of the server is open, an update behind it gets no
+/// answer. After that it gets one.
+/// Break: a write of the server has no share in the doubt of its zone.
+#[test]
+fn an_update_behind_an_open_write_of_the_server_gets_no_answer() {
+    for writer in WRITERS {
+        for ends in [Served, Unwritten] {
+            let says = (writer, ends);
+            let (fixture, _keys, server, _) = writer.ready();
+            server.leaves_open(&fixture, ends);
+            assert_eq!(server.write(writer, "k1"), Heard::Unknown, "{says:?}");
+            assert!(server.shares.is_in_doubt(), "{says:?}");
+            if ends == Unwritten {
+                RETRACT_FAILS_AT.set(Some(0));
+            }
+            let next = server.send("c", 9);
+            assert!(is_not_known(&next), "{says:?}: {next:?}");
+            server.ends_open(&fixture, ends);
+            server.updates("d");
+            assert!(!server.shares.is_in_doubt(), "{says:?}");
+        }
+    }
+}
+
+/// A change of records stops after its row. A write that waited for the lock comes first, before the
+/// server holds anything for the stop. It ends the row and takes the sequence of the frame.
+/// Break: the open work stands after the row.
+#[test]
+fn a_write_that_waits_behind_a_stop_after_the_row_ends_the_row() {
+    let (fixture, keys, server, _) = Records.ready();
+    let earlier = frames(&fixture);
+    let sent = submission_of(id().as_str(), "k1", None, "op", adds(1));
+    STOP_AFTER.set(Some(Step::Begun));
+    let manager = &server.run.manager;
+    let stopped = catch_unwind(AssertUnwindSafe(|| {
+        change_that_unwinds(manager, &sent, ASKS)
+    }));
+    assert!(stopped.is_err());
+    assert_eq!(server.ends(Records), ["received"]);
+    server.updates("c");
+    assert_eq!(server.ends(Records), ["failed"]);
+    assert_eq!(frames(&fixture), earlier + 1);
+    assert!(matches!(server.write(Records, "k1"), Heard::Out(_)));
+    drop(server);
+
+    let server = Updated::of(&fixture, &keys);
+    assert_eq!(server.ends(Records), ["failed"]);
+    assert!(server.has("c") && !server.took(Records));
+    server.updates("d");
+}
+
+/// The clock moves after the version is made. The refusal writes no row, so the same key applies once
+/// the clock is right again. The row of a challenge stands before.
+/// Break: the row comes before the last look at the clock.
+#[test]
+fn a_late_refusal_of_the_clock_writes_no_row() {
+    for writer in WRITERS {
+        let (fixture, keys, server, serial) = writer.ready();
+        drop(server);
+        let shift = Arc::new(AtomicU64::new(0));
+        let read = Arc::clone(&shift);
+        let clock = clock_that(Clock::Synchronized, T0, move |wall| {
+            wall + read.load(Ordering::SeqCst)
+        });
+        let server = Updated::start(&fixture, &keys, clock, |_| {});
+        let earlier = frames(&fixture);
+        let step = Arc::clone(&shift);
+        at(Step::Version, move || step.store(400, Ordering::SeqCst));
+        let heard = server.write(writer, "k1");
+        assert!(matches!(heard, Heard::Later(_)), "{writer:?}: {heard:?}");
+        let rows: &[&str] = if writer == Acme { &["failed"] } else { &[] };
+        assert_eq!(server.ends(writer), rows, "{writer:?}");
+        assert_eq!(frames(&fixture), earlier, "{writer:?}");
+        assert_eq!(fixture.files(), (true, false), "{writer:?}");
+        assert!(!server.shares.is_in_doubt(), "{writer:?}");
+        assert_eq!(server.is_unsettled(), None, "{writer:?}");
+        shift.store(0, Ordering::SeqCst);
+        let heard = server.write(writer, "k1");
+        assert!(matches!(heard, Heard::In(_)), "{writer:?}: {heard:?}");
+        assert_eq!(server.run.serves(), Ok(serial + 1), "{writer:?}");
+    }
+}
+
+/// A key names the open write of one zone, and a client sends it again for another zone. The first
+/// zone goes on without a restart.
+/// Break: the repeat holds the zone of the row, although the open work of this process ends it.
+#[test]
+fn a_key_sent_for_another_zone_holds_no_zone_of_open_work() {
+    for ends in [Served, Unwritten] {
+        let (fixture, _keys, server, _) = Records.ready();
+        add_room_zone(&server.run.manager);
+        server.leaves_open(&fixture, ends);
+        assert_eq!(server.write(Records, "k1"), Heard::Unknown, "{ends:?}");
+        let other = server.answer("other-test", "k1", None, adds(1));
+        assert!(!matches!(&other, RecordChangeAnswer::Stored(stored) if stored.status == 200));
+        server.ends_open(&fixture, ends);
+        let heard = server.change("k2", adds(2));
+        assert!(matches!(heard, Heard::In(_)), "{ends:?}: {heard:?}");
+        assert_eq!(
+            server.ends(Records),
+            [ends.state(), "activated"],
+            "{ends:?}"
+        );
+        server.updates("d");
+    }
+}
+
+/// The lock of a change serves the write before it first. So `If-Match` and the version of an answer
+/// that changes nothing go by the records after that write.
+/// Break: they go by the view that the turn before published.
+#[test]
+fn a_change_goes_by_the_records_that_its_own_turn_serves() {
+    let (fixture, _keys, server, serial) = Records.ready();
+    assert_eq!(server.change("first", adds(1)), Heard::In(Some(serial + 1)));
+    for case in ["stale", "same"] {
+        let earlier = frames(&fixture);
+        let old = server.tag();
+        let name = if case == "stale" { "b" } else { "c" };
+        server.leaves_open(&fixture, Served);
+        assert!(is_not_known(&server.send(name, 9)), "{case}");
+        server.ends_open(&fixture, Served);
+        match case {
+            "stale" => {
+                let heard = server.change_if("k1", Some(&old), adds(2));
+                let is_stale = matches!(&heard, Heard::Out(why) if why.contains("version-moved"));
+                assert!(is_stale, "{heard:?}");
+            }
+            _ => {
+                let answer = server.answer(id().as_str(), "k2", None, adds(1));
+                let RecordChangeAnswer::Stored(stored) = answer else {
+                    panic!("{answer:?}");
+                };
+                assert_eq!(stored.status, 200);
+                let body = String::from_utf8(stored.body.to_vec()).unwrap();
+                assert!(body.contains(server.tag().trim_matches('"')), "{body}");
+            }
+        }
+        assert_ne!(server.tag(), old, "{case}");
+        assert!(server.has(name), "{case}");
+        assert_eq!(frames(&fixture), earlier + 1, "{case}");
+    }
+}
+
+/// The clock goes back after the sweep read its limit, and a person resumes it before the frame. A
+/// record whose time is not there yet stays, and nothing is written.
+/// Breaks: the last look at the clock does not ask for the limit. It asks the wall clock alone, which
+/// can be behind the zone clock.
+#[test]
+fn a_clock_that_goes_back_after_the_limit_removes_no_record() {
+    for resumes in [true, false] {
+        let (fixture, keys, server, serial) = Expiry.ready();
+        drop(server);
+        let behind = Arc::new(AtomicU64::new(0));
+        let read = Arc::clone(&behind);
+        let clock = clock_that(Clock::Synchronized, T0, move |wall| {
+            wall - read.load(Ordering::SeqCst)
+        });
+        let server = Updated::start(&fixture, &keys, clock, |_| {});
+        let (earlier, octets) = (frames(&fixture), fixture.octets());
+        let clock = Arc::clone(server.run.manager.signing_clock.get().unwrap());
+        let step = Arc::clone(&behind);
+        at(Step::Version, move || {
+            step.store(200, Ordering::SeqCst);
+            if resumes {
+                clock.resume().unwrap();
+            }
+        });
+        let heard = server.expire();
+        if !resumes {
+            assert_eq!(heard, Heard::In(Some(serial + 1)));
+            continue;
+        }
+        assert!(matches!(heard, Heard::Later(_)), "{heard:?}");
+        assert!(server.has("h0") && server.has("h1"));
+        assert_eq!(server.ends(Expiry), [""; 0]);
+        assert_eq!(frames(&fixture), earlier);
+        assert!(fixture.octets() == octets);
+        assert_eq!(server.run.serves(), Ok(serial));
+        // Once its time is there, the record goes.
+        behind.store(0, Ordering::SeqCst);
+        server
+            .run
+            .manager
+            .signing_clock
+            .get()
+            .unwrap()
+            .resume()
+            .unwrap();
+        assert_eq!(server.expire(), Heard::In(Some(serial + 1)));
+    }
+}

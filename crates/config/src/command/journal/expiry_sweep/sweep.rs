@@ -128,7 +128,8 @@ impl ZonesHandle<'_> {
             Err(Blocked::Unsampled) => ExpiryOutcome::Blocked(ClockBlock::Unsampled),
         };
         // The write of a signed zone asks the same clock for the time of its signatures, and again
-        // right before its frame, so the clock is free there. A step since the limit refuses it.
+        // right before its frame, so the clock is free there. A clock that went back since the limit
+        // refuses it.
         let swept = match self.manager.signing_bar(id) {
             None => clock.with_limit(sweep),
             Some(_) => clock.with_limit(|limit| limit).map(sweep),
@@ -327,6 +328,7 @@ impl crate::command::Locked<'_> {
                 journal: bound,
                 held,
                 carried,
+                through: limit.through,
                 now,
             };
             return self.write_signed_sweep(live, write, counts);

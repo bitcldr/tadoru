@@ -22,7 +22,8 @@ pub enum DoubtOwner {
     /// The command with this id: from the moment when its client can hear no SERVFAIL of the query
     /// path any more, until its result is known.
     Command(String),
-    /// The start of the server, which found commands of the zone whose result it does not know.
+    /// The server itself: a command of the zone that the start found with no known result, or a
+    /// write of the server.
     Start,
 }
 

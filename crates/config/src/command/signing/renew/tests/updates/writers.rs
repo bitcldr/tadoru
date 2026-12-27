@@ -9,6 +9,8 @@ use crate::command::journal::expiry_sweep::{ExpiryOutcome, SweepRecorded};
 use crate::command::journal::record_submit::tests::{adds, submission_of};
 use crate::command::journal::record_submit::{RecordChangeAnswer, RecordChangeOutcome};
 
+mod ends;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Writer {
     Records,
@@ -99,14 +101,29 @@ impl Updated {
     }
 
     fn change(&self, key: &str, lists: zone::Lists) -> Heard {
-        let sent = submission_of(id().as_str(), key, None, "op", lists);
+        self.change_if(key, None, lists)
+    }
+
+    /// The answer to a change of the zone `zone`, which holds where `tag` is the version of its
+    /// records.
+    fn answer(
+        &self,
+        zone: &str,
+        key: &str,
+        tag: Option<&str>,
+        lists: zone::Lists,
+    ) -> RecordChangeAnswer {
+        let sent = submission_of(zone, key, tag, "op", lists);
         let at = || UnixSeconds::new(ASKS);
         let zones = self.run.manager.zones();
-        let answer = match zones.submit_record_change(&sent, &at, &|| true, &at) {
+        match zones.submit_record_change(&sent, &at, &|| true, &at) {
             RecordChangeOutcome::Answered(answer) => answer,
             other => panic!("{other:?}"),
-        };
-        match answer {
+        }
+    }
+
+    fn change_if(&self, key: &str, tag: Option<&str>, lists: zone::Lists) -> Heard {
+        match self.answer(id().as_str(), key, tag, lists) {
             RecordChangeAnswer::Stored(stored) if stored.status == 200 => {
                 Heard::In(number(&stored.body, "serial"))
             }
@@ -233,14 +250,14 @@ fn each_writer_serves_signed_when_its_answer_comes() {
 }
 
 /// A stop at each step of each writer. The next write or the next start ends what the stop left, and
-/// the journal has one frame of it at most. Only a row of a change of records with no version behind
-/// it holds the zone until a start.
-/// Breaks: the work stands after the frame. The change of records holds its zone although the next
+/// the journal has one frame of it at most.
+/// Breaks: the work stands after the frame. A stop before the row stops the zone. The change of records holds its zone although the next
 /// write ends it.
 #[test]
 fn a_stop_at_each_step_of_each_writer_is_settled() {
     let steps = [
         Step::Version,
+        Step::Open,
         Step::Begun,
         Step::Append,
         Step::Frame,
@@ -257,17 +274,16 @@ fn a_stop_at_each_step_of_each_writer_is_settled() {
                 let _ = catch_unwind(AssertUnwindSafe(|| server.write(writer, "k1")));
                 assert_eq!(STOP_AFTER.get(), None, "{says:?}");
                 let has_frame = match step {
-                    Step::Version | Step::Begun => false,
+                    Step::Version | Step::Open | Step::Begun => false,
                     // The next write takes a frame back that the server took no note of.
                     Step::Append => !goes_on,
                     Step::Frame | Step::Row | Step::Served => true,
                 };
-                let is_held = writer == Records && step == Step::Begun;
                 if goes_on {
                     let next = server.send("c", 9);
-                    assert_eq!(next.is_ok(), !is_held, "{says:?}: {next:?}");
+                    assert!(next.is_ok(), "{says:?}: {next:?}");
                     assert_eq!(server.took(writer), has_frame, "{says:?}");
-                    let new = usize::from(has_frame) + usize::from(!is_held);
+                    let new = usize::from(has_frame) + 1;
                     assert_eq!(frames(&fixture), earlier + new, "{says:?}");
                 }
                 drop(server);
@@ -280,7 +296,7 @@ fn a_stop_at_each_step_of_each_writer_is_settled() {
                 let ends: &[&str] = match (has_frame, step, writer) {
                     (true, ..) => &["activated"],
                     // The row of the two others comes after the version.
-                    (false, Step::Version, Records | Expiry) => &[],
+                    (false, Step::Version | Step::Open, Records | Expiry) => &[],
                     (false, ..) => &["failed"],
                 };
                 assert_eq!(server.ends(writer), ends, "{says:?}");

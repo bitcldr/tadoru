@@ -163,6 +163,23 @@ pub(in crate::command) fn submission_of(
     .unwrap()
 }
 
+/// A change of records whose panic goes on to the caller, before the server holds what it left. So
+/// the lock of the applier is free then, as for a writer that waited for it.
+#[cfg(debug_assertions)]
+pub(in crate::command) fn change_that_unwinds(
+    manager: &ConfigManager,
+    submission: &RecordSubmission,
+    now: i64,
+) {
+    let clock = || now;
+    let _ = manager.submit_record_change_once(
+        submission,
+        (&clock, &clock),
+        &|| true,
+        &super::RECORD_LIMITS,
+    );
+}
+
 fn answer(manager: &ConfigManager, submission: &RecordSubmission, now: i64) -> RecordChangeAnswer {
     match manager.zones().submit_record_change(
         submission,
@@ -468,8 +485,8 @@ fn a_repeat_gets_the_first_answer_and_a_stored_version_moved_holds() {
 }
 
 /// An `If-Match` that is an empty list holds for no version: the stored `409` `version-moved`,
-/// whose row keeps the list as `,`. It reads no version, so a view whose states do not read,
-/// where a tag answers `503`, stores it all the same, and a repeat gets it again.
+/// whose row keeps the list as `,`. A view whose states do not read stops neither
+/// this list nor a tag, because each change builds the view again under its own lock.
 #[test]
 fn an_empty_if_match_list_is_a_stored_version_moved() {
     let (_dir, manager, _live) = serving();
@@ -496,16 +513,13 @@ fn an_empty_if_match_list_is_a_stored_version_moved() {
             .unwrap()
     );
     manager.locked_for_tests(|locked| locked.lose_view());
-    let unknown = answer(
+    // The change builds the view again under its own lock, so the tag still holds.
+    let known = answer(
         &manager,
         &submission("example-test", "k2", Some(&tag), "alice"),
         220,
     );
-    assert!(
-        matches!(&unknown, RecordChangeAnswer::Again { status: 503, detail, .. }
-            if detail.contains("is not known now")),
-        "{unknown:?}"
-    );
+    assert!(landed(&known), "{known:?}");
     manager.locked_for_tests(|locked| locked.lose_view());
     let lost = submission("example-test", "k3", Some(","), "alice");
     let first = stored(answer(&manager, &lost, 230));
@@ -617,7 +631,8 @@ fn a_stored_line_is_one_excerpt_in_the_row_and_the_body() {
         detail: String::from("the zone holds no such record"),
         line: Some(line),
     };
-    let first = stored(manager.store_refusal(
+    let held = manager.hold_applying().unwrap();
+    let first = stored(held.locked().store_refusal(
         &sent,
         (
             (manager.live.as_ref().unwrap().snapshot().revision).value(),
@@ -626,6 +641,7 @@ fn a_stored_line_is_one_excerpt_in_the_row_and_the_body() {
         refusal,
         100,
     ));
+    drop(held);
     let value: serde_json::Value = serde_json::from_slice(&first.body).unwrap();
     assert_eq!(
         (&value["list"], &value["index"], &value["excerpt"]),
@@ -1802,11 +1818,11 @@ fn the_gates_answer_in_their_order() {
     );
 }
 
-/// A bare `*` reads no version, as no `If-Match` does: where no view of the zones is in place,
-/// as before the first release of the lock after a start, `*` goes on, and a tag answers `503`
-/// and stores nothing.
+/// Where no view of the zones is in place, as before the first release of the lock after a start, a
+/// bare `*` goes on. A tag is judged by the view that the change builds under its own lock.
+/// Break: the tag is judged by the view in place.
 #[test]
-fn a_bare_wildcard_reads_no_version() {
+fn a_wildcard_and_a_tag_are_judged_with_no_view_in_place() {
     let (_dir, manager, _live) = serving();
     manager.view.store(None);
     let any = answer(
@@ -1820,17 +1836,10 @@ fn a_bare_wildcard_reads_no_version() {
     manager.view.store(None);
     let tag = format!("\"{}\"", "0f".repeat(16));
     let sent = submission("example-test", "k2", Some(&tag), "op");
-    let unknown = answer(&manager, &sent, 100);
-    assert!(
-        matches!(unknown, RecordChangeAnswer::Again { status: 503, .. }),
-        "{unknown:?}"
-    );
-    assert!(
-        manager
-            .control
-            .stored_record_change(&sent.key(), UnixSeconds::new(100))
-            .unwrap()
-            .is_none()
+    let moved = stored(answer(&manager, &sent, 100));
+    assert_eq!(
+        (moved.status, rule_of(&moved)),
+        (409, String::from("version-moved"))
     );
 }
 
@@ -2296,7 +2305,8 @@ fn a_failure_of_the_engine_is_stored_or_answered() {
         panic!("stored");
     };
     assert_eq!((refusal.rule, refusal.status), ("unreplayable", 500));
-    let first = stored(manager.store_refusal(
+    let held = manager.hold_applying().unwrap();
+    let first = stored(held.locked().store_refusal(
         &sent,
         (
             (manager.live.as_ref().unwrap().snapshot().revision).value(),
@@ -2305,6 +2315,7 @@ fn a_failure_of_the_engine_is_stored_or_answered() {
         refusal,
         100,
     ));
+    drop(held);
     assert_eq!(
         (first.status, rule_of(&first)),
         (500, String::from("unreplayable"))

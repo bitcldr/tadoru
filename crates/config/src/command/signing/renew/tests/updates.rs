@@ -1078,12 +1078,12 @@ fn a_doubt_beside_a_refused_turn_counts() {
     }
 }
 
-/// The ledger refuses the end of one served update alone. A save and a later update go through beside
-/// it. After a restart both updates are at their end, each frame is in the journal once, and no serial
-/// went back.
+/// The ledger refuses the end of one served update alone. A save of another file and a renewal go
+/// through beside it, and a later update waits. After a restart the update is at its end, each frame
+/// is in the journal once, and no serial went back.
 /// Break: the start ends no command of a frame that a later version covers.
 #[test]
-fn a_save_and_an_update_beside_an_end_that_the_ledger_refused_lose_nothing() {
+fn a_save_and_a_renewal_beside_an_end_that_the_ledger_refused_lose_nothing() {
     let (fixture, keys, serial) = signed();
     let journal = fixture.root().join("zones/example-test/updates.jnl");
     let frames = || -> Vec<[u8; 16]> {
@@ -1100,22 +1100,20 @@ fn a_save_and_an_update_beside_an_end_that_the_ledger_refused_lose_nothing() {
     assert!(saved.is_ok(), "{saved:?}");
     assert!(server.run.live.snapshot().revision > revision);
     assert_eq!(server.run.serves(), Ok(serial + 1));
-    let done = server.send("c", 9);
-    assert!(matches!(done, Ok(UpdateDone::Applied)), "{done:?}");
+    assert!(is_not_known(&server.send("c", 9)));
+    moved(&server.run.renew(T0 + 20 * DAY));
     assert_eq!(server.run.serves(), Ok(serial + 2));
     assert_eq!(server.state("b"), CommandState::Received);
     assert!(server.shares.is_in_doubt());
     drop(server);
 
     let server = Updated::of(&fixture, &keys);
-    server.run.renew(T0);
-    for name in ["b", "c"] {
-        assert_eq!(server.state(name), CommandState::Activated, "{name}");
-        assert!(server.has(name), "{name}");
-    }
+    server.run.renew(T0 + 20 * DAY);
+    assert_eq!(server.state("b"), CommandState::Activated);
+    assert!(server.has("b") && !server.has("c"));
     assert!(!server.shares.is_in_doubt());
     let after = frames();
-    assert_eq!(after.len(), before.len() + 2);
+    assert_eq!(after.len(), before.len() + 1);
     assert_eq!(after.iter().collect::<BTreeSet<_>>().len(), after.len());
     assert_eq!(server.run.serves(), Ok(serial + 2));
     assert_eq!(fixture.serial(), serial + 2);

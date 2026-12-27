@@ -273,7 +273,9 @@ impl Drop for Applying<'_> {
     /// process, because it can have committed a change that it did not queue.
     fn drop(&mut self) {
         let locked = self.locked();
-        let is_open = locked.owner().open().is_some() || locked.unsettled().owes();
+        let is_open = locked.owner().open().is_some() || {
+            locked.unsettled().owes() || !locked.owes_ends().is_empty()
+        };
         locked.renewal_marks.set_open(is_open);
         let uncertain = locked.unsettled().uncertain();
         locked.renewal_marks.set_uncertain(uncertain);

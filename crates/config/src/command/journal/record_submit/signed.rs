@@ -81,14 +81,27 @@ impl Locked<'_> {
         // What stopped the start of the row, and the journal before the frame of a row that stands.
         let not_begun = Cell::new(None);
         let row = Cell::new(None);
-        let begin = |prepared: Prepared| {
-            let place = prepared.before.intended().and_then(state::RecordPlace::new);
-            let Some(place) = place else {
-                let why = "the journal is at the highest sequence that the ledger keeps";
-                not_begun.set(Some(internal(why)));
+        let place = |before: Before| before.intended().and_then(state::RecordPlace::new);
+        let too_high = "the journal is at the highest sequence that the ledger keeps";
+        let ends = |prepared: Prepared| {
+            if place(prepared.before).is_none() {
+                not_begun.set(Some(internal(too_high)));
                 return None;
+            }
+            Some(Ends::Records(Box::new(RecordsEnd {
+                key,
+                command: command.clone(),
+                before: prepared.before,
+                outcomes: write.outcomes.clone().at_serial(prepared.serial),
+            })))
+        };
+        let begin = |ends: &Ends| {
+            let Ends::Records(end) = ends else {
+                return false;
             };
-            let outcomes = write.outcomes.clone().at_serial(prepared.serial);
+            let Some(place) = place(end.before) else {
+                return false;
+            };
             let summary = submission.change().summary();
             let request = request_of(submission, revision, &summary);
             let started = self.control.start_record_change_as(
@@ -99,33 +112,25 @@ impl Locked<'_> {
                 drawn,
                 |_| state::RecordStart::Pending {
                     place,
-                    outcomes: outcomes.clone(),
+                    outcomes: end.outcomes.clone(),
                 },
             );
             match started {
-                Ok(state::RecordStarted::New(command)) => {
-                    row.set(Some(prepared.before));
-                    Some(Ends::Records(Box::new(RecordsEnd {
-                        key,
-                        command,
-                        before: prepared.before,
-                        outcomes,
-                    })))
+                Ok(state::RecordStarted::New(_)) => {
+                    row.set(Some(end.before));
+                    return true;
                 }
-                Ok(started) => {
-                    not_begun.set(Some(self.start_answer(started, submission)));
-                    None
-                }
-                Err(error) => {
-                    not_begun.set(Some(self.locked_ledger(&error)));
-                    None
-                }
+                Ok(started) => not_begun.set(Some(self.start_answer(started, submission))),
+                Err(error) => not_begun.set(Some(self.locked_ledger(&error))),
             }
+            false
         };
         let signed = SignedWrite {
             command: &command,
             digest: command_digest(&command),
+            ends: &ends,
             begin: &begin,
+            not_before: None,
             published: write.published,
             before: write.before,
             source: write.applied.zone,
@@ -146,7 +151,12 @@ impl Locked<'_> {
             Err(why) => why,
         };
         if let NotWritten::Unknown(reason) = &why {
-            tracing::error!(%command, zone = %id, %reason, "the result of a change of records is not known");
+            tracing::error!(
+                command = command.as_str(),
+                zone = id.as_str(),
+                reason,
+                "the result of a change of records is not known"
+            );
             return Ok(owed_answer(&command));
         }
         // A row that stands ends as `failed`, because the journal took nothing of its change.
@@ -155,7 +165,12 @@ impl Locked<'_> {
                 NotWritten::Later(reason) => reason,
                 other => format!("{other:?}"),
             };
-            tracing::error!(%command, zone = %id, %reason, "the journal did not take a change of records after its row");
+            tracing::error!(
+                command = command.as_str(),
+                zone = id.as_str(),
+                reason,
+                "the journal did not take a change of records after its row"
+            );
             let of = Settling::new(key, &command, id, before);
             return Ok(match self.refuse_append(&of, &reason, now) {
                 Ok(settled) => settled_answer(settled, submission, &command),
@@ -200,6 +215,11 @@ impl Locked<'_> {
         reason: &str,
         now: i64,
     ) {
+        // The work stands before its row, so a stop between the two leaves nothing to end.
+        let row = self.control.record_change_of(&end.key);
+        if row.is_ok_and(|row| row.is_none_or(|row| row.command() != &end.command)) {
+            return;
+        }
         // No answer goes out, and a refusal that does not build stopped the zone.
         let _ = self.refuse_append(&end.settling(id), reason, now);
     }
