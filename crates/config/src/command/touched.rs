@@ -72,7 +72,8 @@ fn fits(origin: &ChangeOrigin, authority: &Authority, released: bool) -> bool {
         | ChangeOrigin::DynamicUpdate { .. }
         | ChangeOrigin::Acme { .. }
         | ChangeOrigin::Witness { .. }
-        | ChangeOrigin::Expiry { .. } => matches!(authority, Authority::Server),
+        | ChangeOrigin::Expiry { .. }
+        | ChangeOrigin::Signing { .. } => matches!(authority, Authority::Server),
         // Nothing makes a command of another node yet, so no word is right for one.
         ChangeOrigin::Cluster { .. } => false,
     }

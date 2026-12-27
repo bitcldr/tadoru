@@ -196,6 +196,9 @@ pub enum RevisionOrigin {
     Expiry,
     /// A sync of the members of a secondary catalog zone, with the catalog as its actor.
     Catalog,
+    /// A change of the keys of a signed zone by the server, which never makes a revision, so no
+    /// revision of the history has it.
+    Signing,
 }
 
 impl From<&tadoru_core::ChangeOrigin> for RevisionOrigin {
@@ -210,6 +213,7 @@ impl From<&tadoru_core::ChangeOrigin> for RevisionOrigin {
             Origin::Witness { .. } => Self::Witness,
             Origin::Expiry { .. } => Self::Expiry,
             Origin::Catalog { .. } => Self::Catalog,
+            Origin::Signing { .. } => Self::Signing,
         }
     }
 }
@@ -568,6 +572,7 @@ mod tests {
             (ChangeOrigin::Witness { zone: "z".into() }, "witness"),
             (ChangeOrigin::Expiry { zone: "z".into() }, "expiry"),
             (ChangeOrigin::Catalog { zone: "z".into() }, "catalog"),
+            (ChangeOrigin::Signing { zone: "z".into() }, "signing"),
         ];
         for (origin, literal) in &origins {
             assert_eq!(word(RevisionOrigin::from(origin)), *literal);

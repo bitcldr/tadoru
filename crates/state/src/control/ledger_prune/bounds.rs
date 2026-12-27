@@ -426,6 +426,29 @@ fn a_finished_move_of_the_witness_is_audited_and_then_pruned() {
     assert_eq!(audited(&store), ["witness:at"]);
 }
 
+/// The prune takes no change of the keys that the server made, however old it is, so the audit keeps
+/// it. Break: name the origin `signing` in the three steps of the prune.
+#[test]
+fn the_prune_leaves_each_change_of_the_keys() {
+    let (_dir, store) = fresh();
+    let start = Instant::now();
+    let (at, time) = past_hold(start);
+    let old = Some(time - KEEP - 1);
+    for (journal, (id, state, kept)) in (1_u8..).zip([
+        ("signing:stamped", "activated", old),
+        ("signing:failed", "failed", old),
+        ("signing:fresh", "activated", None),
+    ]) {
+        command(&store, id, ("signing", None, state, Some(1)), journal);
+        stamp(&store, id, kept);
+    }
+    let counts = store.ledger_batch(frame(start), &|| at).unwrap();
+    assert_eq!((counts.stamped, counts.deleted), (0, 0), "{counts:?}");
+    for id in ["signing:stamped", "signing:failed", "signing:fresh"] {
+        assert!(present(&store, id), "{id}");
+    }
+}
+
 /// The prune takes the finished expiry sweeps through its three steps, as it takes an update.
 /// At the frame time
 /// F of the batch: a sweep stamped ahead of F is capped to F, a finished sweep with no stamp gets F,

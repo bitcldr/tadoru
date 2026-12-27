@@ -133,6 +133,9 @@ pub enum ChangeOrigin {
     /// A sync of the members of this secondary catalog zone, which the server makes from the copy
     /// of the catalog that it serves.
     Catalog { zone: String },
+    /// A change of the keys that sign this zone, which the server makes for itself, such as a step of
+    /// a key rollover. No request and no command of a person gives it.
+    Signing { zone: String },
 }
 
 impl ChangeOrigin {
@@ -148,6 +151,7 @@ impl ChangeOrigin {
             Self::Witness { .. } => "witness",
             Self::Expiry { .. } => "expiry",
             Self::Catalog { .. } => "catalog",
+            Self::Signing { .. } => "signing",
         }
     }
 
@@ -161,7 +165,8 @@ impl ChangeOrigin {
             | Self::Acme { zone }
             | Self::Witness { zone }
             | Self::Expiry { zone }
-            | Self::Catalog { zone } => Some(zone),
+            | Self::Catalog { zone }
+            | Self::Signing { zone } => Some(zone),
             Self::Filesystem => None,
         }
     }
@@ -189,6 +194,9 @@ impl ChangeOrigin {
                 zone: zone.to_string(),
             }),
             ("catalog", Some(zone)) => Some(Self::Catalog {
+                zone: zone.to_string(),
+            }),
+            ("signing", Some(zone)) => Some(Self::Signing {
                 zone: zone.to_string(),
             }),
             _ => None,
@@ -358,6 +366,9 @@ mod tests {
             ChangeOrigin::Catalog {
                 zone: "catalog-example".into(),
             },
+            ChangeOrigin::Signing {
+                zone: "example-net".into(),
+            },
         ];
 
         for origin in origins {
@@ -379,6 +390,7 @@ mod tests {
         assert!(ChangeOrigin::from_parts("witness", None).is_none());
         assert!(ChangeOrigin::from_parts("expiry", None).is_none());
         assert!(ChangeOrigin::from_parts("catalog", None).is_none());
+        assert!(ChangeOrigin::from_parts("signing", None).is_none());
     }
 
     /// A move of the serial witness is its own origin, with the zone as its actor.

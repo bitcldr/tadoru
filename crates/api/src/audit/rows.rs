@@ -301,14 +301,22 @@ impl Viewer {
         } = row;
         let known = ChangeOrigin::from_parts(&origin, actor.as_deref());
         // An origin that this build does not know is shown, because nobody can say that it is a machine.
-        let of_a_person = matches!(
-            known,
-            None | Some(
-                ChangeOrigin::Api { .. } | ChangeOrigin::Filesystem | ChangeOrigin::Cluster { .. }
-            )
-        );
+        let of_a_machine = match &known {
+            None
+            | Some(
+                ChangeOrigin::Api { .. } | ChangeOrigin::Filesystem | ChangeOrigin::Cluster { .. },
+            ) => None,
+            Some(
+                origin @ (ChangeOrigin::DynamicUpdate { .. }
+                | ChangeOrigin::Acme { .. }
+                | ChangeOrigin::Witness { .. }
+                | ChangeOrigin::Expiry { .. }
+                | ChangeOrigin::Catalog { .. }
+                | ChangeOrigin::Signing { .. }),
+            ) => origin.actor(),
+        };
         // A revision is a change of the configuration, whoever made it.
-        if revision.is_none() && !of_a_person && !machines {
+        if revision.is_none() && of_a_machine.is_some() && !machines {
             return None;
         }
         if revision.is_none() && !self.sees_records() {
@@ -324,13 +332,7 @@ impl Viewer {
             (None, true) => "keys",
             (None, false) => "records",
         };
-        let zone = match &known {
-            Some(
-                ChangeOrigin::Api { .. } | ChangeOrigin::Filesystem | ChangeOrigin::Cluster { .. },
-            )
-            | None => None,
-            Some(of_a_zone) => of_a_zone.actor().map(ToOwned::to_owned),
-        };
+        let zone = of_a_machine.map(ToOwned::to_owned);
         // A row of before the column holds the name of a person in `actor`.
         let of_before = match &known {
             Some(ChangeOrigin::Api { user }) => Some(user.clone()),

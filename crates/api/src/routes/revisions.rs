@@ -29,8 +29,9 @@ pub struct RevisionRow {
     /// What the change was, in words.
     pub summary: String,
     /// Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`,
-    /// `expiry` or `catalog`. An expiry sweep makes no revision, so no row of the history has
-    /// `expiry`. A sync of a secondary catalog zone is `catalog`, with the catalog as the actor.
+    /// `expiry`, `catalog` or `signing`. An expiry sweep and a change of the keys of a zone make no
+    /// revision, so no row of the history has `expiry` or `signing`. A sync of a secondary catalog
+    /// zone is `catalog`, with the catalog as the actor.
     pub origin: RevisionOrigin,
     /// Who or what inside that origin. Absent for an origin with nobody behind it.
     #[serde(skip_serializing_if = "Option::is_none")]

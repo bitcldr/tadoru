@@ -205,6 +205,35 @@ fn a_change_of_records_needs_the_zones() {
     assert_eq!(facts(&row), [None; 3]);
 }
 
+/// A change of the keys that the server made is a change of the keys of its zone. It shows where the
+/// changes by a machine are asked for, and only to an account that can view the zones.
+/// Breaks: take it for a change of a person. Show it to an account that views the history alone.
+#[test]
+fn a_change_of_keys_by_the_server_needs_the_zones() {
+    let step = || CommandRow {
+        keys: true,
+        ..command("signing", Some("lab-test"), None)
+    };
+    let admin = role(Role::Admin);
+    assert_eq!(of_command(&admin, step(), false), None);
+    let row = of_command(&admin, step(), true).unwrap();
+    assert_eq!(row.action, "keys");
+    assert_eq!(row.object.as_deref(), Some("lab-test"));
+
+    let history = (Section::History, Level::View);
+    for machines in [false, true] {
+        assert_eq!(of_command(&limited(&[history]), step(), machines), None);
+    }
+    let zones = limited(&[history, (Section::Zones, Level::View)]);
+    assert!(of_command(&zones, step(), true).is_some());
+    let mut one_zone = Rights::of_role(Role::Limited);
+    one_zone.add(&Rights::on_section(history.0, history.1).unwrap());
+    let lab = dns_proto::Name::from_text("lab.test").unwrap();
+    one_zone.add(&Rights::on_zone(lab, Level::View));
+    let one_zone = viewer(one_zone, How::Session);
+    assert_eq!(of_command(&one_zone, step(), true), None);
+}
+
 /// A revision whose parts nobody can tell is a row with no word of it, for an account that cannot view
 /// each part. Break: copy the name or the summary of the ledger into the row.
 #[test]

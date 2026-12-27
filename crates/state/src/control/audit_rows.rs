@@ -15,7 +15,7 @@ mod tests;
 
 /// The columns of [`CommandRow`] after its place, in the order in which [`read`] takes them.
 const COLUMNS: &str = "id, revision, origin, actor, summary, state, problem, received_at,
-    signing_act IS NOT NULL, actor_id, actor_name, how, credential, client";
+    signing_act IS NOT NULL OR origin = 'signing', actor_id, actor_name, how, credential, client";
 
 /// A command as the audit lists it. What it changed is in [`ControlStore::changes_of`], because that
 /// text can be long.
@@ -36,7 +36,8 @@ pub struct CommandRow {
     pub state: String,
     pub problem: Option<String>,
     pub at: UnixSeconds,
-    /// Whether it changed the keys of a signed zone with no revision.
+    /// Whether it changed the keys of a signed zone with no revision: by the act of a person, or by the
+    /// server for itself.
     pub keys: bool,
     pub given: Given,
 }

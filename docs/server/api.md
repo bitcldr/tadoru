@@ -9873,7 +9873,7 @@ One revision, as the history shows it.
 | `changed` | [`Changes`](#schema-changes) | no | The files that the revision changed, and the settings of each, by name and with no value. A refused change has it too: what it tried to change. Absent for a row recorded before the ledger recorded what a revision changed, for a change refused before it built a set of files (such as a stale `If-Match`), and where the server could not record it, which it logs as a warning. |
 | `command` | string | yes | The command that asked for it. A client whose change timed out with no key to retry with looks for this. |
 | `hidden` | boolean | no | `true` where the revision changed a file or thawed a zone that the account cannot view, or where nobody can tell what it changed. `changed` then holds what the account can view, `command` is `hidden`, and `actor` is absent. Absent for every other row. An account that cannot view each part of the configuration reads a `summary` made from the files that it can view, and fixed words in `problem`, on every row, because the words of a change can name something else. It reads an `actor` and a `command` for the origin `api` alone. |
-| `origin` | [`RevisionOrigin`](#schema-revisionorigin) | yes | Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`, `expiry` or `catalog`. An expiry sweep makes no revision, so no row of the history has `expiry`. A sync of a secondary catalog zone is `catalog`, with the catalog as the actor. |
+| `origin` | [`RevisionOrigin`](#schema-revisionorigin) | yes | Where it came from: `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`, `expiry`, `catalog` or `signing`. An expiry sweep and a change of the keys of a zone make no revision, so no row of the history has `expiry` or `signing`. A sync of a secondary catalog zone is `catalog`, with the catalog as the actor. |
 | `problem` | string | no | Why it was refused. Absent for a change that was applied. |
 | `restorable` | boolean | yes | `true` where a rollback to this revision can find its content now: the row holds a record that names the revision, `generations/<revision>/` is on disk, the revision does not run, and the row does not say `failed`. A fact of the moment of the read, not a promise: a prune can delete the directory before the rollback, which then answers 422. |
 | `revision` | integer | yes | The number this change became. Numbers only ever go up, including for a rollback and for a change that was refused. |
@@ -9888,7 +9888,7 @@ One revision, as the history shows it.
 
 Where a change of the configuration came from.
 
-One of `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`, `expiry`, `catalog`.
+One of `api`, `filesystem`, `cluster`, `dynamic-update`, `acme`, `witness`, `expiry`, `catalog`, `signing`.
 
 <a id="schema-revisionstate"></a>
 

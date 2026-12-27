@@ -153,7 +153,9 @@ fn makes_no_revision(origin: &ChangeOrigin) -> Result<(), StoreError> {
         | ChangeOrigin::Cluster { .. }
         | ChangeOrigin::DynamicUpdate { .. }
         | ChangeOrigin::Witness { .. }
-        | ChangeOrigin::Expiry { .. } => Ok(()),
+        | ChangeOrigin::Expiry { .. }
+        // The prune of the ledger takes no row of it: a key change stays in the audit.
+        | ChangeOrigin::Signing { .. } => Ok(()),
     }
 }
 
@@ -1703,12 +1705,13 @@ impl ControlStore {
                 | ChangeOrigin::Acme { .. }
                 | ChangeOrigin::Witness { .. }
                 | ChangeOrigin::Expiry { .. }
-                | ChangeOrigin::Catalog { .. },
+                | ChangeOrigin::Catalog { .. }
+                | ChangeOrigin::Signing { .. },
             ) => {
                 return Err(StoreError::refused(
                     &"a journal command is no dynamic update, no ACME record, no move of the \
-                      serial witness, no expiry sweep and no sync of a catalog zone, which the \
-                      server writes for itself",
+                      serial witness, no expiry sweep, no sync of a catalog zone and no change of \
+                      the keys of a zone, which the server writes for itself",
                 ));
             }
             Some(

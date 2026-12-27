@@ -2947,6 +2947,9 @@ fn a_journal_command_records_its_row_with_its_journal() {
         ChangeOrigin::Catalog {
             zone: "a-test".into(),
         },
+        ChangeOrigin::Signing {
+            zone: "a-test".into(),
+        },
     ];
     for origin in &origins {
         let hidden = id(&format!("remake-{}", origin.label()));

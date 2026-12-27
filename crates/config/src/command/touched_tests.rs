@@ -1015,6 +1015,7 @@ fn each_origin_takes_its_words_and_no_other() {
         (ChangeOrigin::Acme { zone: own() }, server, server),
         (ChangeOrigin::Witness { zone: own() }, server, server),
         (ChangeOrigin::Expiry { zone: own() }, server, server),
+        (ChangeOrigin::Signing { zone: own() }, server, server),
         // A person releases a plan that waits, and the server syncs by itself.
         (ChangeOrigin::Catalog { zone: own() }, server, person),
     ];
