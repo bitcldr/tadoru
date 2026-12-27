@@ -132,10 +132,12 @@ RFC 8020 can take that NXDOMAIN for the whole name. A resolver behind this serve
 signatures needs a trust anchor for a private zone, or an exception from the check.
 
 A prepared key file of a zone, `secrets/dnssec/<zone id>/keys.toml.next` under the state root, can stay after a
-change of the keys that failed, or after the zone ended its signing. The server deletes it only where a record says
-that the server made it for that change, because it can be the only copy of a key. While it is there, the keys of the
-zone do not change, and the refusal names the file. If nothing needs it, stop the server, move the file out of the
-state root, keep it, and start the server again.
+change of the keys that failed, or after the zone ended its signing. It can be the only copy of a key. So at a name
+that is neither served signed nor held, the server deletes it only where a record of a change names it as the new key
+file of that change. At a name that is served signed, a start also deletes one that no record names, where the key
+file in place is the one that last signed the zone. While a prepared key file is there, the keys of the zone do not
+change, and the refusal names the file. If nothing needs it, stop the server, move the file out of the state root,
+keep it, and start the server again.
 
 ## Turning the check off
 

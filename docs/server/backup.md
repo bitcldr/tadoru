@@ -1572,8 +1572,9 @@ the rules for them:
   a proof ends the hold.
 - A restore that stopped before its end can have put each key file here into its place. So the next run also holds
   each name whose key file is here, unless this node signed with that key. That can be a zone that was never signed.
-  To end such a hold, give the zone the table `[signing]` with `enabled = true`. Then run
-  `tadoru zone signing override <apex> --serve`. The server signs the zone with that key file.
+  The way out works only in a build that can sign a zone. Start the server, and give the zone the table `[signing]`
+  with `enabled = true`. Its `algorithm` and `split_keys` must fit the key file that is there, or `--serve` is
+  refused. Then run `tadoru zone signing override <apex> --serve`. The server signs the zone with that key file.
 - A decision about signing that did not finish ends here, and the rest of its work is cancelled. What it changed
   before the restore stays. This holds for the decisions of this node and for those of the archive.
 - The archive can replace the ledger of this node. The result of a decision of the archive then comes in where the
