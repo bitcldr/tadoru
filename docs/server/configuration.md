@@ -4692,7 +4692,8 @@ new record without its signature. The update fails with SERVFAIL, and changes no
 - The zone changed three times while the server made the signatures.
 
 The signatures of a large zone can take longer than a client waits. The update is then in the zone all the
-same once they are ready, and its client gets no answer. The client can send the same update again.
+same once they are ready, and its client gets no answer. The client can send the same update again. Updates
+of other zones go on in that time. Updates of the same zone wait in their order.
 
 If a signed zone does not take the record, for example one with a TTL above 345600 seconds, the update
 fails with REFUSED.

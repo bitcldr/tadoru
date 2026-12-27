@@ -1,9 +1,11 @@
 //! The end of the channel of RFC 2136 updates that this crate holds.
 //!
 //! The query path sends each update that the policy of its zone lets in. This end hands each one
-//! to the command applier as a command of origin `DynamicUpdate`, one at a time and in the order
-//! the query path sent them, so the updates of one zone apply in the order they came. Each runs on
-//! a blocking thread, because the applier takes its lock, writes the ledger and syncs the journal.
+//! to the command applier as a command of origin `DynamicUpdate`. The updates of one zone apply in the
+//! order they came. An update of a zone that this server signs can wait long for its signatures, so
+//! such a zone has a lane of its own, and the others go on beside it. All other updates go one at a
+//! time. Each runs on a blocking thread, because the applier takes its lock, writes the ledger and
+//! syncs the journal.
 //!
 //! The checkpoints of the zones run from a timer of their own ([`checkpoints`]), beside this loop,
 //! one a minute at most. A checkpoint gives way to the updates that hold a place in the queue of
@@ -13,7 +15,8 @@
 //! on the query path (`Reload::commit_zones`). So a query that comes after the answer of an update
 //! reads the zones with it.
 
-use std::sync::Arc;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, PoisonError};
 use tadoru_core::UnixSeconds;
 
 use config::{ConfigManager, UpdateDone, UpdateFailed};
@@ -22,35 +25,140 @@ use pipeline::{
     DoubtOwner, Reply, UpdateAnswer, UpdateExtended, UpdateQueue, UpdateRequest, UpdateResult,
 };
 use tokio::sync::mpsc;
+use tokio::task::JoinSet;
+use zone::ZoneId;
 
 /// The target of the log events of this module: its path in the crate `tadoru`.
 const TARGET: &str = "tadoru::updates";
 
-/// Apply each update until the query path's end of the channel is gone, and answer its code.
+/// How many signed zones have an update at the applier at once. Each one can hold a blocking thread for
+/// as long as the signatures of its zone take.
+const LANES: usize = 8;
+
+/// Apply each update until the query path's end of the channel is gone, and answer its code. It
+/// returns once each lane is empty.
 ///
-/// The next request waits until the one before it is answered, so the applier sees the requests
-/// in the order of the channel. A request that nobody waits for any more is dropped before it
-/// writes anything: its deadline passed and the query path answered SERVFAIL, or its query is
-/// gone. The applier decides it at two points: once it holds its lock, and again just before the
-/// row ([`config::ZonesHandle::submit_update_while`]). Past them it is answered even where its deadline
-/// passes meanwhile, because the change happens, so a late SERVFAIL can still come for an update
-/// that applies. A panic of the applier drops its request, which the query path answers
+/// The updates of a zone reach the applier in the order of the channel. An update of a zone that is not
+/// signed waits for each one of these before it. A request that nobody waits for any more is dropped
+/// before it writes anything: its deadline passed and the query path answered SERVFAIL, or its query is
+/// gone. The applier decides it once it holds its lock, again just before the row, and before a run of
+/// the signer ([`config::ZonesHandle::submit_update_while`]). Past them it is answered even where its
+/// deadline passes meanwhile, because the change happens, so a late SERVFAIL can still come for an
+/// update that applies. A panic of the applier drops its request, which the query path answers
 /// SERVFAIL, and the next request goes on.
-pub async fn answer(
-    manager: Arc<ConfigManager>,
+pub async fn answer(manager: Arc<ConfigManager>, requests: mpsc::UnboundedReceiver<UpdateRequest>) {
+    let zones = Arc::clone(&manager);
+    answer_by(
+        requests,
+        move |zone| zones.zones().signs_updates(zone),
+        move |request| {
+            apply(&manager, request, crate::unix_time());
+        },
+    )
+    .await;
+}
+
+/// [`answer`], with `has_lane` for whether an update of a zone goes into a lane, and `apply` for one
+/// request.
+async fn answer_by(
     mut requests: mpsc::UnboundedReceiver<UpdateRequest>,
+    has_lane: impl Fn(&ZoneId) -> bool,
+    apply: impl Fn(UpdateRequest) + Send + Sync + 'static,
 ) {
+    let apply = Arc::new(apply);
+    let lanes = Arc::new(Lanes::default());
+    let mut running = JoinSet::new();
     while let Some(request) = requests.recv().await {
+        while running.try_join_next().is_some() {}
         if request.is_abandoned() {
             continue;
         }
-        let manager = Arc::clone(&manager);
-        let applied = tokio::task::spawn_blocking(move || {
-            apply(&manager, request, crate::unix_time());
-        })
-        .await;
-        if let Err(error) = applied {
-            tracing::error!(target: TARGET, error = %crate::ended(&error), "the applier of an update stopped, and the update got no answer");
+        let zone = request.zone.clone();
+        match lanes.send(request, || has_lane(&zone)) {
+            Sent::Queued => {}
+            Sent::NoLane(request) => run(&apply, *request).await,
+            Sent::Starts => {
+                let (lanes, apply) = (Arc::clone(&lanes), Arc::clone(&apply));
+                running.spawn(async move {
+                    let mut lane = zone;
+                    while let Some(request) = lanes.next(&mut lane) {
+                        run(&apply, request).await;
+                    }
+                });
+            }
+        }
+    }
+    while running.join_next().await.is_some() {}
+}
+
+/// Apply `request` on a blocking thread, and log a panic of it.
+async fn run(apply: &Arc<impl Fn(UpdateRequest) + Send + Sync + 'static>, request: UpdateRequest) {
+    let apply = Arc::clone(apply);
+    let applied = tokio::task::spawn_blocking(move || apply(request)).await;
+    if let Err(error) = applied {
+        tracing::error!(target: TARGET, error = %crate::ended(&error), "the applier of an update stopped, and the update got no answer");
+    }
+}
+
+/// The updates of the signed zones, each zone in the order of the channel.
+#[derive(Default)]
+struct Lanes(Mutex<Queues>);
+
+#[derive(Default)]
+struct Queues {
+    /// Each zone with a lane, or with none yet because all of them run.
+    zones: HashMap<ZoneId, VecDeque<UpdateRequest>>,
+    /// The zones that wait for a lane, the oldest first.
+    waits: VecDeque<ZoneId>,
+    running: usize,
+}
+
+/// Where a request went.
+enum Sent {
+    /// Behind the other requests of its zone, or of a zone that waits for a lane.
+    Queued,
+    /// It is the first one of its zone, and a lane starts with it.
+    Starts,
+    /// Its zone has no lane and takes none.
+    NoLane(Box<UpdateRequest>),
+}
+
+impl Lanes {
+    /// Queue `request` where its zone has a lane, or takes one as `has_lane` says. A zone keeps its lane
+    /// until it is empty, also where it is not signed any more, so no request passes an earlier one.
+    fn send(&self, request: UpdateRequest, has_lane: impl FnOnce() -> bool) -> Sent {
+        let mut queues = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(queue) = queues.zones.get_mut(&request.zone) {
+            queue.push_back(request);
+            return Sent::Queued;
+        }
+        if !has_lane() {
+            return Sent::NoLane(Box::new(request));
+        }
+        let zone = request.zone.clone();
+        queues.zones.insert(zone.clone(), VecDeque::from([request]));
+        if queues.running == LANES {
+            queues.waits.push_back(zone);
+            return Sent::Queued;
+        }
+        queues.running += 1;
+        Sent::Starts
+    }
+
+    /// The next request of the lane of `zone`. An empty lane goes to the zone that waited longest, and
+    /// `None` ends it.
+    fn next(&self, zone: &mut ZoneId) -> Option<UpdateRequest> {
+        let mut queues = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if let Some(request) = queues.zones.get_mut(zone).and_then(VecDeque::pop_front) {
+                return Some(request);
+            }
+            queues.zones.remove(zone);
+            let Some(waits) = queues.waits.pop_front() else {
+                queues.running -= 1;
+                return None;
+            };
+            *zone = waits;
         }
     }
 }

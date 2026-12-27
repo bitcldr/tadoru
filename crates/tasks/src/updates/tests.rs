@@ -1023,3 +1023,181 @@ async fn an_update_that_is_turned_away_in_a_doubt_gets_no_answer() {
         drop(doubt);
     }
 }
+
+/// The number of a request that the applier of a test takes as a panic.
+const PANICS: u8 = 99;
+
+/// The answering end with an applier that holds each request until the test lets its zone go.
+struct Applier {
+    channel: mpsc::UnboundedSender<UpdateRequest>,
+    says: Arc<Mutex<Says>>,
+    ends: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Default)]
+struct Says {
+    /// The zones with a lane.
+    signed: Vec<String>,
+    /// The zones whose requests go on.
+    free: Vec<String>,
+    /// The requests that began, and those that ended, each by its zone and its number.
+    began: Vec<String>,
+    ended: Vec<String>,
+}
+
+impl Applier {
+    fn new<const N: usize>(signed: [&str; N]) -> Self {
+        let (channel, receiver) = mpsc::unbounded_channel();
+        let says = Arc::new(Mutex::new(Says {
+            signed: signed.map(String::from).to_vec(),
+            ..Says::default()
+        }));
+        let (lanes, own) = (Arc::clone(&says), Arc::clone(&says));
+        let has_lane = move |zone: &ZoneId| {
+            lanes
+                .lock()
+                .unwrap()
+                .signed
+                .iter()
+                .any(|own| own == zone.as_str())
+        };
+        let apply = move |request: UpdateRequest| {
+            let std::net::IpAddr::V4(sender) = request.sender.address() else {
+                unreachable!("each request comes from an IPv4 address")
+            };
+            let (zone, number) = (request.zone.as_str(), sender.octets()[3]);
+            let name = format!("{zone} {number}");
+            own.lock().unwrap().began.push(name.clone());
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while !own.lock().unwrap().free.iter().any(|own| own == zone) {
+                assert!(std::time::Instant::now() < end, "{name} is held for good");
+                std::thread::sleep(std::time::Duration::from_millis(2));
+            }
+            assert_ne!(number, PANICS, "a panic for a test");
+            own.lock().unwrap().ended.push(name);
+        };
+        let ends = tokio::spawn(answer_by(receiver, has_lane, apply));
+        Self {
+            channel,
+            says,
+            ends,
+        }
+    }
+
+    fn send(&self, zone: &str, number: u8) {
+        let (request, answer) = UpdateRequest::new(
+            ZoneId::new(zone).unwrap(),
+            update(&[], &[("b", &address(number))]),
+            zone::Sender::new([192, 0, 2, number].into(), zone::Transport::Stream),
+            pipeline::Transport::Tcp,
+            tokio::time::Instant::now() + std::time::Duration::from_secs(60),
+        );
+        // A query that is gone abandons its request.
+        std::mem::forget(answer);
+        self.channel.send(request).unwrap();
+    }
+
+    fn frees(&self, zone: &str) {
+        self.says.lock().unwrap().free.push(zone.to_owned());
+    }
+
+    /// Wait until `name` is among the requests that `which` gives.
+    async fn waits(&self, which: fn(&Says) -> &Vec<String>, name: &str) {
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !which(&self.says.lock().unwrap())
+            .iter()
+            .any(|own| own == name)
+        {
+            assert!(std::time::Instant::now() < end, "{name} does not come");
+            tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+        }
+    }
+
+    /// The requests of `zone` that ended, in order.
+    fn ended(&self, zone: &str) -> Vec<u8> {
+        let says = self.says.lock().unwrap();
+        let own = says.ended.iter().filter_map(|name| name.split_once(' '));
+        own.filter(|(of, _)| *of == zone)
+            .map(|(_, number)| number.parse().unwrap())
+            .collect()
+    }
+
+    async fn stops(self) -> Arc<Mutex<Says>> {
+        drop(self.channel);
+        self.ends.await.unwrap();
+        self.says
+    }
+}
+
+/// An update of a signed zone is held. One of another signed zone and one of a zone that is not signed
+/// end beside it. The later ones of its own zone wait, also once the zone is not signed any more, and
+/// end in their order, one after a panic too. The loop returns after the last one.
+/// Breaks: a request of a zone with a lane asks whether the zone is signed. A lane ends with a panic.
+/// The loop does not wait for the lanes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_update_of_a_signed_zone_holds_no_other_zone() {
+    let applier = Applier::new(["a-test", "b-test"]);
+    applier.send("a-test", 1);
+    applier.waits(|says| &says.began, "a-test 1").await;
+    applier.frees("b-test");
+    applier.frees("plain-test");
+    for number in [PANICS, 2, 3] {
+        applier.send("a-test", number);
+    }
+    applier.send("b-test", 1);
+    applier.send("plain-test", 1);
+    applier.waits(|says| &says.ended, "b-test 1").await;
+    applier.waits(|says| &says.ended, "plain-test 1").await;
+    applier.says.lock().unwrap().signed.clear();
+    applier.send("a-test", 4);
+    applier.send("plain-test", 2);
+    applier.waits(|says| &says.ended, "plain-test 2").await;
+    assert_eq!(applier.says.lock().unwrap().began.len(), 4);
+    assert!(applier.ended("a-test").is_empty());
+    applier.frees("a-test");
+    let says = applier.stops().await;
+    let says = says.lock().unwrap();
+    let own = says.ended.iter().filter(|name| name.starts_with("a-test"));
+    assert!(own.eq(["a-test 1", "a-test 2", "a-test 3", "a-test 4"]));
+}
+
+/// Each lane has an update that is held. The updates of a ninth signed zone wait, and one of a zone that
+/// is not signed ends. The first lane that is empty takes the ninth zone. A zone whose lane ended gets a
+/// new one.
+/// Breaks: there is no bound. A zone that waits gets no lane.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_zone_waits_where_each_lane_is_taken() {
+    let zones: [String; LANES + 1] = std::array::from_fn(|zone| format!("z{zone}-test"));
+    let applier = Applier::new(std::array::from_fn::<_, { LANES + 1 }, _>(|zone| {
+        &*zones[zone]
+    }));
+    for zone in &zones {
+        applier.send(zone, 1);
+    }
+    let ninth = &zones[LANES];
+    applier.send(ninth, 2);
+    applier.frees(ninth);
+    applier.frees("plain-test");
+    applier.send("plain-test", 1);
+    applier.waits(|says| &says.ended, "plain-test 1").await;
+    for zone in &zones[..LANES] {
+        applier
+            .waits(|says| &says.began, &format!("{zone} 1"))
+            .await;
+    }
+    assert!(applier.ended(ninth).is_empty());
+    applier.frees(&zones[3]);
+    applier
+        .waits(|says| &says.ended, &format!("{ninth} 2"))
+        .await;
+    assert_eq!(applier.ended(ninth), [1, 2]);
+    applier.send(&zones[3], 2);
+    applier
+        .waits(|says| &says.ended, &format!("{} 2", zones[3]))
+        .await;
+    for zone in &zones[..LANES] {
+        applier.frees(zone);
+    }
+    let says = applier.stops().await;
+    assert_eq!(says.lock().unwrap().ended.len(), LANES + 4);
+}
