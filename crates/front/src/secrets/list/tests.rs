@@ -498,3 +498,48 @@ fn a_pointer_that_is_too_long_names_no_key() {
         );
     }
 }
+
+/// The list and the store of ACME that serves give one verdict on the same `current`: both take it,
+/// or it names no certificate for both. Break: a bound, or a rule of the text, in one of them alone.
+#[test]
+fn the_list_and_the_store_of_acme_judge_a_pointer_the_same() {
+    const POINTER: &str = "pki/acme/current";
+    let lines = |count: usize| [b"03-ab".as_slice(), &vec![b'\n'; count]].concat();
+    let inputs: [(Vec<u8>, bool); 13] = [
+        (lines(1), true),
+        (lines(0), true),
+        (lines(2), true),
+        (lines(251), true),
+        (lines(252), false),
+        (lines(400), false),
+        (Vec::new(), false),
+        (b"\n".to_vec(), false),
+        (b"03-ab\n03-ac\n".to_vec(), false),
+        (b"03-ab\r\n".to_vec(), false),
+        (b" 03-ab\n".to_vec(), false),
+        (b"../03-ab\n".to_vec(), false),
+        (b"03-ab\xff\n".to_vec(), false),
+    ];
+    for (text, names) in inputs {
+        let root = whole();
+        let pointer = root.path().join(POINTER);
+        std::fs::write(&pointer, &text).unwrap();
+        // The certificate of the test does not parse, so a pointer that is taken fails below it.
+        let failed = acme::store::Store::new(root.path()).current().unwrap_err();
+        let refused = match failed {
+            acme::store::StoreError::Unreadable { path, .. }
+            | acme::store::StoreError::Io { path, .. } => path == pointer,
+            _ => false,
+        };
+        let shown = String::from_utf8_lossy(&text);
+        assert_eq!(refused, !names, "the store: {shown:?}");
+        let listed = one(root.path(), ListedSecret::AcmeCertificateKey);
+        let expected = match names {
+            true => at(1000),
+            // An empty file has a word of its own.
+            false if text.is_empty() => fault(SecretFault::Empty),
+            false => fault(SecretFault::Unsettled),
+        };
+        assert_eq!(listed, expected, "the list: {shown:?}");
+    }
+}

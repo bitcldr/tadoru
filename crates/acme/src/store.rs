@@ -19,6 +19,7 @@
 //! certificate serving.
 
 use std::collections::HashMap;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -72,10 +73,18 @@ fn is_serial(serial: &str) -> bool {
             .all(|octet| octet.is_ascii_hexdigit() || octet == b'-')
 }
 
+/// The most bytes of a `current` that names a certificate: the longest name that a directory can
+/// have, and the line feed that [`Store::make_current`] writes after it.
+pub const POINTER_BOUND: u64 = 256;
+
 /// The name of the certificate directory that `text`, the content of `current`, names, or `None`
-/// where it names none.
-pub fn pointed(text: &str) -> Option<&str> {
-    let serial = text.trim_end_matches('\n');
+/// where it names none. The one rule of every reader of `current`. A reader takes one byte more
+/// than [`POINTER_BOUND`] at most, and this refuses a text of that length.
+pub fn pointed(text: &[u8]) -> Option<&str> {
+    if text.len() as u64 > POINTER_BOUND {
+        return None;
+    }
+    let serial = std::str::from_utf8(text).ok()?.trim_end_matches('\n');
     is_serial(serial).then_some(serial)
 }
 
@@ -587,7 +596,7 @@ impl Store {
             return Ok(None);
         }
         let pointer = self.root.join("current");
-        let Some(text) = read_optional(&pointer)? else {
+        let Some(text) = read_pointer(&pointer)? else {
             return Ok(None);
         };
         // The pointer is text of the state root, so a pointer at no certificate is named by its own
@@ -728,6 +737,25 @@ fn io(path: &Path, error: &std::io::Error) -> StoreError {
 /// The text of `path`, or `None` where it does not exist. A symbolic link is refused, because the
 /// tree of a secret follows none.
 fn read_optional(path: &Path) -> Result<Option<String>, StoreError> {
+    read_with(path, |path| std::fs::read_to_string(path))
+}
+
+/// The start of `current` at `path`, one byte more than [`POINTER_BOUND`] at most, as
+/// [`read_optional`] reads a file.
+fn read_pointer(path: &Path) -> Result<Option<Vec<u8>>, StoreError> {
+    read_with(path, |path| {
+        let mut text = Vec::new();
+        let file = std::fs::File::open(path)?;
+        file.take(POINTER_BOUND + 1).read_to_end(&mut text)?;
+        Ok(text)
+    })
+}
+
+/// What `read` gives of `path`, or `None` where it does not exist. A symbolic link is refused.
+fn read_with<T>(
+    path: &Path,
+    read: impl FnOnce(&Path) -> std::io::Result<T>,
+) -> Result<Option<T>, StoreError> {
     match std::fs::symlink_metadata(path) {
         Ok(metadata) if metadata.file_type().is_symlink() => {
             return Err(StoreError::Io {
@@ -738,7 +766,7 @@ fn read_optional(path: &Path) -> Result<Option<String>, StoreError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         _ => {}
     }
-    match std::fs::read_to_string(path) {
+    match read(path) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(io(path, &error)),
@@ -1254,6 +1282,24 @@ mod tests {
             Store::new(root.path()).current().is_err(),
             "a read followed pki/acme"
         );
+    }
+
+    /// The longest pointer that a write can leave names its certificate, and one byte more names
+    /// none, whatever the byte. Break: a bound below the longest name of a directory, or none.
+    #[test]
+    fn a_pointer_has_one_bound() {
+        let longest = "a".repeat(255);
+        let written = format!("{longest}\n");
+        assert_eq!(pointed(written.as_bytes()), Some(longest.as_str()));
+        for more in ["\n", "a"] {
+            assert_eq!(pointed(format!("{written}{more}").as_bytes()), None);
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let acme = dir.path().join("pki/acme");
+        std::fs::create_dir_all(&acme).unwrap();
+        std::fs::write(acme.join("current"), "0a\n".repeat(100_000)).unwrap();
+        let read = read_pointer(&acme.join("current")).unwrap().unwrap();
+        assert_eq!(read.len() as u64, POINTER_BOUND + 1);
     }
 
     /// A chain with a block that does not read is refused whole, and a stored chain holds the

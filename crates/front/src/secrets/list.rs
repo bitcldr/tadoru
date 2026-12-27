@@ -40,9 +40,6 @@ pub const BOUND: Duration = Duration::from_secs(4);
 const MOST_NAMES: usize = KeyFileFault::MOST_NAMES;
 /// The entry that names the certificate in force of a store.
 const POINTER: &str = "current";
-/// The longest such entry of ACME that a look reads, whose store has no bound. A longer one names no
-/// directory: no name of one has more than 255 bytes.
-const ACME_POINTER_BOUND: u64 = 256;
 const KEY: &str = "key.pem";
 /// The new key of an ACME account, while the authority may hold either.
 const NEXT_KEY: &str = "key.next.pem";
@@ -172,13 +169,10 @@ impl Look<'_> {
                     path: &["pki", "acme"],
                     below: Some("certificates"),
                     rule: Rule::Any,
-                    pointer: ACME_POINTER_BOUND,
+                    pointer: acme::store::POINTER_BOUND,
                     key: None,
                 };
-                self.in_force(&store, |text| {
-                    let text = std::str::from_utf8(text).ok()?;
-                    acme::store::pointed(text).map(str::to_owned)
-                })
+                self.in_force(&store, |text| acme::store::pointed(text).map(str::to_owned))
             }
             ListedSecret::SelfSignedKey => self.made_here(Kind::SelfSigned),
             ListedSecret::TransferIdentityKey => self.made_here(Kind::TransferClient),
