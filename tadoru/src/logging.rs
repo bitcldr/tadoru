@@ -188,7 +188,7 @@ const QUIET_LIBRARIES: [&str; 7] = [
 /// operator. Standard output keeps such an event where `TADORU_LOG` names its library, because the
 /// operator of the machine asked for it there. A test holds this list to the members of the
 /// workspace.
-pub(crate) const SERVER_CRATES: [&str; 26] = [
+pub(crate) const SERVER_CRATES: [&str; 27] = [
     "acme",
     "api",
     "blocklist",
@@ -201,6 +201,7 @@ pub(crate) const SERVER_CRATES: [&str; 26] = [
     "file_io",
     "front",
     "http3_quic",
+    "identity",
     "outbound",
     "pipeline",
     "query_log",
