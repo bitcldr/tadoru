@@ -9,6 +9,8 @@ use tadoru_core::{Acting, ChangeOrigin};
 use super::*;
 use crate::command::signing::ask::AskId;
 use crate::command::signing::end_signing::NewEnd;
+use crate::command::signing::lost::KEYS_DIR;
+use crate::command::signing::preview::hooks::RECORDS_READ;
 use crate::command::signing::preview::{OfferedWay, OverrideError};
 use crate::command::signing::source_at::Found;
 use crate::watcher::Reconciler;
@@ -26,16 +28,20 @@ fn by_admin() -> crate::command::By {
     )
 }
 
+fn offers_of(manager: &ConfigManager) -> Result<AskId, String> {
+    let signing = manager.zones().signing();
+    let shown = signing.preview_override("a-1", &name(APEX)).unwrap();
+    let mut ways = shown.ways.into_iter();
+    match ways.find(|(way, _)| *way == OverrideWay::Leave).unwrap().1 {
+        OfferedWay::Open { ask, .. } => Ok(ask),
+        OfferedWay::Closed { reason } => Err(reason),
+    }
+}
+
 impl Server {
     /// The way `leave` of a new preview, or why it is closed.
     fn offers(&self) -> Result<AskId, String> {
-        let signing = self.manager.zones().signing();
-        let shown = signing.preview_override("a-1", &name(APEX)).unwrap();
-        let mut ways = shown.ways.into_iter();
-        match ways.find(|(way, _)| *way == OverrideWay::Leave).unwrap().1 {
-            OfferedWay::Open { ask, .. } => Ok(ask),
-            OfferedWay::Closed { reason } => Err(reason),
-        }
+        offers_of(&self.manager)
     }
 
     fn end_by(
@@ -695,51 +701,241 @@ fn a_refused_change_fails_the_override() {
     );
 }
 
-/// The hold of a name whose zone asks for no signature stays: the act is refused before its audit row.
-/// Break: the act makes a change that ends nothing.
+/// The override ends the hold of a name where no zone asks for a signature: with each thing that can stand
+/// there, while the server runs and with it stopped. No generation is made. The person hears what the audit
+/// keeps, and a repeat hears the same, also after a start.
+/// Breaks: the act asks for a zone at the name. It asks for a running server. It takes the way of a signed
+/// zone, whose change nothing needs. The audit row names another command.
 #[test]
-fn a_hold_with_no_signed_zone_does_not_end_here() {
-    let zoned = Zoned::new();
+fn a_person_ends_the_hold_of_a_name_with_no_signed_zone() {
+    for (way, payload, after) in ways() {
+        for runs in [true, false] {
+            let case = format!("{way}, runs: {runs}");
+            let zoned = Zoned::held_after(payload.clone(), after, "none");
+            let (first, ask, current, server) = if runs {
+                let server = zoned.start();
+                let ask = server.offers().unwrap();
+                let current = server.manager.generations.current().unwrap();
+                (server.end(&ask), ask, current, server)
+            } else {
+                let keys = zoned.keys.clone();
+                let manager = ConfigManager::open(&roots_of(&zoned.disk.dir)).unwrap();
+                let open = move || Ok(Box::new(keys.clone()) as Box<dyn crate::command::KeyFiles>);
+                let manager = crate::command::with_key_files(manager, open);
+                let ask = offers_of(&manager).unwrap();
+                let command = CommandId::new("leave").unwrap();
+                let by = Acting::session("a-1", "ann", "s-1", None);
+                let current = manager.generations.current().unwrap();
+                let stopped = manager.stopped();
+                let first = stopped.end_signing(&command, ("a-1", &by), &name(APEX), &ask);
+                drop(manager);
+                assert_eq!(zoned.keys.names(), [CURRENT], "{case}");
+                (first, ask, current, zoned.start())
+            };
+            let said = first.unwrap_or_else(|error| panic!("{case}: {error:?}"));
+            // With the server stopped, the key file gets its retired name at the next start.
+            let first = match runs {
+                true => sentence(),
+                false => String::from(
+                    "zone example-test ended its signing. Its key file is not retired yet",
+                ),
+            };
+            assert_eq!(said, first, "{case}");
+            zoned.ended(&server, after, &case);
+            let kept = server.audit("leave").unwrap().1.unwrap();
+            assert_eq!(kept, sentence(), "{case}");
+            for server in [server, zoned.start()] {
+                assert_eq!(server.end(&ask), Ok(kept.clone()), "{case}");
+                let now = server.manager.generations.current().unwrap();
+                assert_eq!(now, current, "{case}");
+                zoned.ended(&server, after, &case);
+            }
+        }
+    }
+}
+
+/// The zone at the held name has another id than the one that signed it, and a key file of another name is
+/// under that id. The preview names the old key file, and the act retires that one alone.
+/// Breaks: the key file of the zone at the name goes. The preview shows the directory of that zone.
+#[test]
+fn the_old_key_file_under_another_id_goes_alone() {
+    let (way, payload, after) = ways().swap_remove(4);
+    assert_eq!((way, after), ("another id", After::Other));
+    let zoned = Zoned::held_after(payload, after, "none");
+    let other = ZoneId::new("other").unwrap();
+    let not_of_it = octets_of(&new_file("renamed.test", 1));
+    zoned.keys.1.put(&other, &not_of_it);
     let server = zoned.start();
-    let permitted = Permitted::new();
-    server.save("plain", replace(META, PLAIN)).unwrap();
-    drop((permitted, server));
-    hold(&zoned.disk.dir, APEX);
+
+    let shown = server.manager.zones().signing();
+    let shown = shown.preview_override("a-1", &name(APEX)).unwrap();
+    let place = format!("The key file at {KEYS_DIR}/{}/keys.toml reads.", id());
+    let named = shown.lines.iter().filter(|line| line.contains("keys.toml"));
+    let named: Vec<&String> = named.collect();
+    assert!(
+        matches!(&named[..], [one] if one.starts_with(&place)),
+        "{:?}",
+        shown.lines
+    );
+
+    let ask = server.offers().unwrap();
+    assert_eq!(server.end(&ask), Ok(sentence()));
+    zoned.ended(&server, after, way);
+    assert_eq!(zoned.keys.retired_of(), [id()]);
+    assert_eq!(zoned.keys.1.octets(&other), Some(not_of_it));
+}
+
+/// The preview and the first look of the act found no key file of the name, and one comes after that. The
+/// act ends nothing and its audit row fails, so the hold and the file stay, and the next preview shows it.
+/// Break: the key file is looked for once.
+#[test]
+fn a_key_file_that_nobody_saw_keeps_the_hold() {
+    let zoned = Zoned::held_plain();
+    let octets = zoned.keys.take(CURRENT).unwrap();
+    std::fs::remove_file(zoned.disk.path(Which::Committed)).unwrap();
     let server = zoned.start();
-    let current = server.manager.generations.current().unwrap();
-    let ended = server.end(&server.offers().unwrap());
-    let Err(OverrideError::Refused(why)) = ended else {
-        panic!("{ended:?}");
+    let ask = server.offers().unwrap();
+    let (keys, late) = (zoned.keys.clone(), octets.clone());
+    RECORDS_READ.set(Some(Box::new(move || {
+        keys.put(CURRENT, late.clone());
+        false
+    })));
+    let failed = server.end(&ask);
+    RECORDS_READ.set(None);
+    assert!(
+        matches!(failed, Err(OverrideError::Failed { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(server.audit("leave").unwrap().0, AuditState::Failed);
+    assert_eq!(zoned.keys.octets(CURRENT), Some(octets));
+    assert_eq!(facts(&zoned.disk).holds.len(), 1);
+    assert!(plain_serial(&server).is_err(), "the hold ended");
+
+    let again = server.offers().unwrap();
+    let ended = server.end_by(("again", "a-1", &name(APEX)), &again);
+    assert_eq!(ended, Ok(sentence()));
+}
+
+/// Another key file takes the place of the seen one between the two looks of one act. The act ends nothing
+/// and its audit row fails, so the new file and the hold stay.
+/// Break: the permission of the act names no key file.
+#[test]
+fn a_key_file_that_comes_during_the_act_keeps_the_hold() {
+    let zoned = Zoned::held_plain();
+    let server = zoned.start();
+    let ask = server.offers().unwrap();
+    let (keys, other) = (zoned.keys.clone(), octets_of(&new_file(APEX, 7)));
+    let comes = {
+        let (keys, other) = (keys.clone(), other.clone());
+        move || keys.put(CURRENT, other)
     };
-    assert!(why.contains("no zone at this name asks"), "{why}");
-    assert_eq!(server.audit("leave"), None);
-    assert_eq!(server.manager.generations.current().unwrap(), current);
+    // The first look is of what the person saw, and the second one is of the file that goes.
+    zoned.keys.before("look", {
+        let keys = keys.clone();
+        move || keys.before("look", comes)
+    });
+    let failed = server.end(&ask);
+    assert!(
+        matches!(failed, Err(OverrideError::Failed { .. })),
+        "{failed:?}"
+    );
+    assert_eq!(keys.octets(CURRENT), Some(other));
+    assert_eq!(server.audit("leave").unwrap().0, AuditState::Failed);
+    assert_eq!(facts(&zoned.disk).holds.len(), 1);
     assert!(plain_serial(&server).is_err(), "the hold ended");
 }
 
+/// The end of a hold that waits has no answer yet, and a repeat says so too. Once a pass ended it, the
+/// repeat gives its answer. One that the store did not take is told as failed, and so is each repeat.
+/// Breaks: an end that waits counts as done. The failure of the store counts as the end of the hold.
+#[test]
+fn the_answer_for_a_held_name_is_the_end_of_its_audit_row() {
+    let zoned = Zoned::held_plain();
+    let server = zoned.start();
+    let ask = server.offers().unwrap();
+    stop_proofs(&zoned.disk, None);
+    for _ in 0..2 {
+        let open = server.end(&ask);
+        assert!(
+            matches!(open, Err(OverrideError::NotSettled(_))),
+            "{open:?}"
+        );
+        assert_eq!(server.audit("leave"), Some((AuditState::Received, None)));
+    }
+    let_proofs(&zoned.disk);
+    super::super::super::starts::pass(&server, 90);
+    let said = server.end(&ask).unwrap();
+    assert_eq!(said, sentence());
+    zoned.ended(&server, After::Zone, "after the pass");
+
+    let zoned = Zoned::held_plain();
+    let server = zoned.start();
+    let ask = server.offers().unwrap();
+    zoned.disk.outside(
+        "CREATE TRIGGER no_decision BEFORE INSERT ON signing_decisions
+         BEGIN SELECT RAISE(ABORT, 'the disk takes no write, for a test'); END",
+    );
+    for _ in 0..2 {
+        let failed = server.end(&ask);
+        assert!(
+            matches!(failed, Err(OverrideError::Failed { .. })),
+            "{failed:?}"
+        );
+    }
+    assert_eq!(server.audit("leave").unwrap().0, AuditState::Failed);
+    assert!(plain_serial(&server).is_err(), "the hold ended");
+}
+
+/// The person saw no zone at the held name, and then one came, or the other way round. The act is refused
+/// before its audit row, and the hold stays.
+/// Break: a name with no zone is judged by nothing.
+#[test]
+fn a_held_name_that_changed_is_looked_at_again() {
+    let (_, deleted, after) = ways().swap_remove(3);
+    assert_eq!(after, After::Nothing);
+    let back = Payload::Batch(vec![
+        create(META, PLAIN),
+        create(RECORDS, &records_at(APEX, 1, 9)),
+    ]);
+    let empty = Zoned::held_after(deleted, after, "none");
+    let gone = Payload::Batch(delete().to_vec());
+    for (zoned, change) in [(empty, back), (Zoned::held_plain(), gone)] {
+        let server = zoned.start();
+        let ask = server.offers().unwrap();
+        server.save("between", change).unwrap();
+        assert_eq!(server.end(&ask), Err(OverrideError::Changed));
+        assert_eq!(server.audit("leave"), None);
+        assert_eq!(facts(&zoned.disk).holds.len(), 1);
+        assert!(plain_serial(&server).is_err(), "the hold ended");
+    }
+}
+
 /// Records that are not the ones that the person saw are refused by their digest, where no mark of a file
-/// says so. No row is written, and the zone stays signed.
+/// says so. No row is written, and the zone stays signed, or its hold stays where it asks for no signature.
 /// Break: the digest is not compared.
 #[test]
 fn records_that_the_person_did_not_see_end_no_signing() {
-    let zoned = Zoned::new();
-    let server = zoned.start();
-    let serial = server.serves();
-    let ask = server.offers().unwrap();
-    let ask = {
-        let applying = server.manager.hold_plain();
-        let asks = applying.locked().override_asks();
-        let now = std::time::Instant::now();
-        let mut kept = asks.take(&ask, now).unwrap();
-        let Found::Read(digest) = &mut kept.found else {
-            panic!("the records were not read");
+    for zoned in [Zoned::new(), Zoned::held_plain()] {
+        let server = zoned.start();
+        let served = answers(&server.live, APEX);
+        let ask = server.offers().unwrap();
+        let ask = {
+            let applying = server.manager.hold_plain();
+            let asks = applying.locked().override_asks();
+            let now = std::time::Instant::now();
+            let mut kept = asks.take(&ask, now).unwrap();
+            let Found::Read(digest) = &mut kept.found else {
+                panic!("the records were not read");
+            };
+            digest[0] ^= 1;
+            asks.keep(kept, now)
         };
-        digest[0] ^= 1;
-        asks.keep(kept, now)
-    };
-    assert_eq!(server.end(&ask), Err(OverrideError::Changed));
-    assert_eq!(server.audit("leave"), None);
-    assert_eq!(server.serves(), serial);
+        let before = facts(&zoned.disk).holds;
+        assert_eq!(server.end(&ask), Err(OverrideError::Changed));
+        assert_eq!(server.audit("leave"), None);
+        assert_eq!(answers(&server.live, APEX), served);
+        assert_eq!(facts(&zoned.disk).holds, before);
+    }
 }
 
 /// A restore ends the change at a step of it. The audit row then ends by the word of the restore, and with

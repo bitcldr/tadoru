@@ -2489,9 +2489,11 @@ first one runs, and the first outcome after it, also after a restart. With no `I
 refused. An override that a restore ended with no proof of its outcome answers `signing-unknown`, also
 each later time. Ask for the preview again, because it says what stands now.
 
-`leave` ends the signing of the zone as a new revision that turns its `[signing]` table off, under
-the same command. In this version `delete` is closed and answers `signing-refused`. `answer` is text
-for a person.
+`leave` ends the signing of a zone as a new revision that turns its `[signing]` table off, under the
+same command. Where no zone at the held name asks for a signature, it ends the hold and makes no
+revision, and the name then answers with what stands there. If no zone that is turned on stands there,
+a wider zone of this server answers for the name. In this version `delete` is closed and
+answers `signing-refused`. `answer` is text for a person.
 
 Role: `admin`, or the server's own uid or root on the socket.
 
@@ -2544,8 +2546,7 @@ It changes nothing. The server keeps what it showed for 30 minutes or until its 
 
 A program can rely on `action`, on whether a way has `ask` or `reason`, and on the `ask` itself.
 `lines`, `words` and `reason` are text for a person, which another version can write in another way.
-In this version `serve` and `leave` can be open, and `delete` is closed. `leave` is closed too for a
-held name with no zone that asks for a signature.
+In this version `serve` and `leave` can be open, and `delete` is closed.
 
 Role: `admin`, or the server's own uid or root on the socket.
 

@@ -505,7 +505,7 @@ fn a_zone_that_is_off_is_not_a_missing_zone() {
         let off = preview(&manager);
         assert!(says(&off, SERVE).is_err_and(|why| why.contains("Turn it on")));
         match says(&off, LEAVE) {
-            Ok(words) => assert!(runs && !words.contains("above the name"), "{words}"),
+            Ok(words) => assert!(runs && words.contains("above the name"), "{words}"),
             Err(why) => assert!(!runs && why.contains("Start the server first"), "{why}"),
         }
         assert!(says(&off, DELETE).is_err());

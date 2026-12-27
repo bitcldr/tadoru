@@ -3,8 +3,8 @@
 //! `ask` of that preview, so the act is refused where something moved in between.
 //!
 //! While the server runs, it asks the two routes over the socket. With the server stopped, one manager
-//! gives the preview and ends a hold, under the lock of the state root. Only a running server ends a
-//! signing, because that changes the zone.
+//! gives the preview and ends a hold, under the lock of the state root. Only a running server ends the
+//! signing of a zone, because that changes the zone.
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::Arc;
@@ -31,7 +31,8 @@ pub struct Way {
     /// End the hold and serve the zone signed with its key file.
     #[arg(long)]
     serve: bool,
-    /// End the signing of the name and serve the zone with no signature. The server has to run.
+    /// End the signing of the name and serve the zone with no signature. For a zone that asks for a
+    /// signature, the server has to run.
     #[arg(long)]
     leave: bool,
     /// Delete a signed zone whose records do not read, and end its signing. This version shows the
@@ -267,21 +268,32 @@ fn stopped(
         lines: preview.lines,
         way: match ways.find(|(own, _)| *own == way) {
             Some((_, OfferedWay::Closed { reason })) => Err(reason),
-            Some((OverrideWay::Serve, OfferedWay::Open { ask, words })) => Ok((ask, words)),
+            Some((OverrideWay::Serve | OverrideWay::Leave, OfferedWay::Open { ask, words })) => {
+                Ok((ask, words))
+            }
             _ => Err(NOT_HERE.to_owned()),
         },
     };
     let ask = agreed(shown, way, typed, input())?;
     let command = config::CommandId::new(format!("cli:override:{ask}"))
         .ok_or_else(|| String::from("could not name the command that records the override"))?;
-    let witness = witness_file(&manager)?;
-    let clock = || host_clock(witness.as_deref());
-    let done = manager
-        .stopped()
-        .release_hold(&command, (&actor, &by), apex, &ask, &clock)
-        .map_err(|error| error.to_string())?;
+    let by = (&*actor, &by);
+    let (done, next) = match way {
+        OverrideWay::Leave => {
+            let done = manager.stopped().end_signing(&command, by, apex, &ask);
+            (done, "gives what stands at the name")
+        }
+        _ => {
+            let witness = witness_file(&manager)?;
+            let clock = || host_clock(witness.as_deref());
+            let stopped = manager.stopped();
+            let done = stopped.release_hold(&command, by, apex, &ask, &clock);
+            (done, "serves the zone")
+        }
+    };
+    let done = done.map_err(|error| error.to_string())?;
     Ok(format!(
-        "{apex}: {done}. Start the server, because it serves the zone from its next start"
+        "{apex}: {done}. Start the server, because it {next} from its next start"
     ))
 }
 

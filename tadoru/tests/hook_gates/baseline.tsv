@@ -1,6 +1,4 @@
 finding	a	crates/config/src/command/signing/evidence.rs	-	#[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
-finding	a	crates/config/src/command/signing/leave_held.rs	-	#[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
-finding	a	crates/config/src/command/signing/leave_held.rs	-	#[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
 finding	b	crates/acme/src/client.rs	-	a field under cfg(test): Fixture
 finding	b	crates/acme/src/client.rs	lookup	a statement under cfg(test): Self::Fixture
 finding	b	crates/acme/src/client.rs	open	a statement under cfg(test): Self::Fixture

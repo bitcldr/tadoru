@@ -36,8 +36,6 @@ const MOST_TEXT: usize = 4096;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
     pub apex: Name<'static>,
-    /// Whether a zone that asks for a signature is at the name.
-    pub is_signed: bool,
     /// Each way of an override, open or closed.
     pub ways: Vec<(OverrideWay, OfferedWay)>,
     /// What stands now, one fact in each line.
@@ -453,7 +451,7 @@ pub(super) fn other_stop(stops: &str) -> Option<&str> {
 }
 
 /// The zone that `row` names.
-fn zone_of(row: &WitnessRow) -> Option<ZoneId> {
+pub(super) fn zone_of(row: &WitnessRow) -> Option<ZoneId> {
     ZoneId::new(row.zone_id.as_deref()?).ok()
 }
 
@@ -467,6 +465,11 @@ impl Stands {
         self.named.as_ref().map(|(id, _)| id)
     }
 
+    /// Whether the zone that was read is the one that the look at the name gave, or both gave none.
+    pub(super) fn names_the_noted_zone(&self) -> bool {
+        self.id() == self.noted.zone.as_ref() && self.is_signed() == self.noted.is_signed
+    }
+
     /// Whether a zone that asks for a signature is there.
     pub(super) fn is_signed(&self) -> bool {
         asks_for_a_signature(self.named.as_ref())
@@ -475,7 +478,7 @@ impl Stands {
     /// Whether the way `leave` is open for a name with no signed zone, where the zone at the name is still
     /// the one of [`Noted`].
     pub(super) fn leaves_unsigned(&self) -> Result<(), OverrideError> {
-        if self.id() != self.noted.zone.as_ref() || self.is_signed() != self.noted.is_signed {
+        if !self.names_the_noted_zone() {
             return Err(OverrideError::Changed);
         }
         if self.is_signed() {
@@ -505,7 +508,6 @@ impl Stands {
             (way, shown)
         });
         Preview {
-            is_signed: self.is_signed(),
             apex: self.apex,
             ways: ways.into(),
             lines,
@@ -660,11 +662,11 @@ impl Stands {
         ))
     }
 
-    /// The sentence for a name with no zone of its own.
+    /// The sentence for a name with no zone of its own that is turned on.
     fn wider(&self) -> &'static str {
-        match self.named {
-            Some(_) => "",
-            None => {
+        match &self.named {
+            Some((_, zone)) if zone.enabled => "",
+            _ => {
                 " If another zone of this server is above the name, that zone answers for it from \
                  then on."
             }

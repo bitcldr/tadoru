@@ -1,7 +1,7 @@
 //! A change of the keys of a signed zone: what the clients, the key files, the row, the store and the
 //! ledger have after each end of it, in the same process and after a restart.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dns_proto::Name;
 use signer::{KeyFileId, KeyMode, KeyRole, NewKeyAlgorithm, RolloverState, StoredKey};
@@ -50,6 +50,8 @@ struct Slot {
     /// Each call that fails, with how often it still does.
     faults: Vec<(&'static str, KeyFileFault, usize)>,
     calls: Vec<&'static str>,
+    /// Each zone whose key file had to get its retired name.
+    retired_of: BTreeSet<ZoneId>,
     before: Option<Before>,
 }
 
@@ -102,6 +104,11 @@ impl Store {
     fn count(&self, call: &str) -> usize {
         let slot = self.0.lock().unwrap();
         slot.calls.iter().filter(|made| **made == call).count()
+    }
+
+    fn retired_of(&self) -> Vec<ZoneId> {
+        let slot = self.0.lock().unwrap();
+        slot.retired_of.iter().cloned().collect()
     }
 
     fn names(&self) -> Vec<String> {
@@ -302,7 +309,8 @@ impl KeyFiles for Store {
         Ok(free.unwrap())
     }
 
-    fn retire(&self, _: &ZoneId, identity: KeyFileId, name: &RetiredName) -> KeyRetirement {
+    fn retire(&self, zone: &ZoneId, identity: KeyFileId, name: &RetiredName) -> KeyRetirement {
+        self.0.lock().unwrap().retired_of.insert(zone.clone());
         match self.call("retire") {
             Ok(()) => {}
             Err(fault @ KeyFileFault::Step { .. }) => return KeyRetirement::Unknown(fault),

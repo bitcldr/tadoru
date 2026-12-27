@@ -32,9 +32,6 @@ pub const CHECK_PATH: &str = "/api/zone-signing/override/check";
 
 /// Why a way is closed that this build cannot carry out.
 const NOT_HERE: &str = "this server cannot do this yet";
-/// Why `leave` is closed for a held name with no zone that asks for a signature.
-const NO_SIGNED_ZONE: &str = "no zone at this name asks for a signature, and this server cannot end \
-                              the hold of such a name yet";
 
 /// The name to look at.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -120,7 +117,6 @@ pub struct OverrideWayShown {
 
 impl OverrideShown {
     fn of(preview: Preview) -> Self {
-        let is_signed = preview.is_signed;
         let ways = preview.ways.into_iter().filter_map(|(way, offered)| {
             let action = OverrideAction::of(way)?;
             let closed = |reason| OverrideWayShown {
@@ -133,9 +129,6 @@ impl OverrideShown {
                 OfferedWay::Closed { reason } => closed(reason),
                 OfferedWay::Open { .. } if action == OverrideAction::Delete => {
                     closed(NOT_HERE.to_owned())
-                }
-                OfferedWay::Open { .. } if action == OverrideAction::Leave && !is_signed => {
-                    closed(NO_SIGNED_ZONE.to_owned())
                 }
                 OfferedWay::Open { ask, words } => OverrideWayShown {
                     action,
@@ -206,8 +199,7 @@ fn name_of(text: &str) -> Result<Name<'static>, Problem> {
 ///
 /// A program can rely on `action`, on whether a way has `ask` or `reason`, and on the `ask` itself.
 /// `lines`, `words` and `reason` are text for a person, which another version can write in another way.
-/// In this version `serve` and `leave` can be open, and `delete` is closed. `leave` is closed too for a
-/// held name with no zone that asks for a signature.
+/// In this version `serve` and `leave` can be open, and `delete` is closed.
 ///
 /// Role: `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -290,9 +282,11 @@ pub async fn check(
 /// refused. An override that a restore ended with no proof of its outcome answers `signing-unknown`, also
 /// each later time. Ask for the preview again, because it says what stands now.
 ///
-/// `leave` ends the signing of the zone as a new revision that turns its `[signing]` table off, under
-/// the same command. In this version `delete` is closed and answers `signing-refused`. `answer` is text
-/// for a person.
+/// `leave` ends the signing of a zone as a new revision that turns its `[signing]` table off, under the
+/// same command. Where no zone at the held name asks for a signature, it ends the hold and makes no
+/// revision, and the name then answers with what stands there. If no zone that is turned on stands there,
+/// a wider zone of this server answers for the name. In this version `delete` is closed and
+/// answers `signing-refused`. `answer` is text for a person.
 ///
 /// Role: `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(

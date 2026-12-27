@@ -1,28 +1,33 @@
-//! The end of the signing of a zone that stays, by a person who saw what stands and what the risk is.
+//! The end of the signing of a name, by a person who saw what stands and what the risk is. One turn
+//! judges all that the person saw again, writes the audit row, and then ends the signing.
 //!
-//! It is a change of the `zone.toml` of the zone, and the guard of the signed names refuses such a
-//! change with no permission. So one turn judges all that the person saw again, writes the audit row,
-//! and then makes the change with a [`Permit`] that this turn alone has. The decision of the change
-//! names the audit row, and it is the receipt of the override: after a cut, the row gets its end from
-//! it, or fails where no decision is there.
+//! Where a signed zone stands at the name, that is a change of its `zone.toml`, and the guard of the
+//! signed names refuses such a change with no permission. So the turn makes it with a [`Permit`] that
+//! this turn alone has. Where no such zone stands, no zone changes, and one write of the serial witness
+//! ends the hold of the name.
+//!
+//! The decision of the one or the other names the audit row, and it is the receipt of the override:
+//! after a cut, the row gets its end from it, or fails where no decision is there.
 
 use dns_proto::Name;
 use signer::KeyFile;
-use state::{AuditState, NewOverride, OverrideWay, StoreError};
-use tadoru_core::{Again, CommandId, UnixSeconds};
+use state::{AuditState, NewOverride, OverrideWay, Permission, StoreError};
+use tadoru_core::rights::Authority;
+use tadoru_core::{Acting, Again, ChangeOrigin, CommandId, UnixSeconds};
 use zone::signed_file::Denial;
 use zone::{SigningPolicy, ZoneId};
 
 use super::ask::{Ask, AskId, Runs};
 use super::generation::NO_KEYS;
 use super::guard::meta_of;
+use super::leave_held::{HeldLeave, Left};
 use super::preview::{OverrideError, Stands};
 use super::release::{Asked, bounded};
 use super::run::SizeKey;
 use super::source_at::{Found, Records};
 use super::turn::{Permit, Turn};
 use crate::command::applying::{AfterTry, Purpose};
-use crate::command::handles::SigningHandle;
+use crate::command::handles::{SigningHandle, StoppedHandle};
 use crate::command::touched::in_time;
 use crate::command::witness::{apex_key, apex_shown};
 use crate::command::{By, Command, CommandError, ConfigManager, Locked, Payload};
@@ -43,6 +48,10 @@ impl<'a> NewEnd<'a> {
         (self.command, self.actor, self.apex, OverrideWay::Leave)
     }
 
+    fn is_open(&self) -> OverrideError {
+        OverrideError::NotSettled(format!("the override {}", self.command))
+    }
+
     /// The change of the zone file. Each comment and each other setting of the file stays.
     fn change(&self, id: &ZoneId) -> Command {
         Command {
@@ -60,6 +69,14 @@ impl<'a> NewEnd<'a> {
     }
 }
 
+/// How the signing of a name ends.
+enum Ends {
+    /// With this change of the signed zone at the name.
+    Change(Box<Command>),
+    /// With one write of the serial witness, where no zone at the name asks for a signature.
+    Held(Box<HeldLeave>),
+}
+
 /// What one override keeps from its first turn to its last.
 struct Kept {
     _runs: Runs,
@@ -69,8 +86,8 @@ struct Kept {
 }
 
 impl SigningHandle<'_> {
-    /// End the signing of the zone at `apex`, which then serves with no signature, as command `command`
-    /// of `actor`, who saw the way `ask` of a preview. It gives the answer that the audit keeps, and a
+    /// End the signing of `apex` as command `command` of `actor`, who saw the way `ask` of a preview. A
+    /// zone at the name then serves with no signature. It gives the answer that the audit keeps, and a
     /// repeat of the command gets the same one.
     ///
     /// # Errors
@@ -88,6 +105,34 @@ impl SigningHandle<'_> {
             command,
             actor,
             by,
+            apex,
+            ask,
+        })
+    }
+}
+
+impl StoppedHandle<'_> {
+    /// [`SigningHandle::end_signing`] with the server stopped, by a person who can write the files of
+    /// the server. It ends the hold of a name with no signed zone alone, because the end of the signing
+    /// of a zone changes the zone. The next start serves what stands at the name.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`SigningHandle::end_signing`].
+    pub fn end_signing(
+        &self,
+        command: &CommandId,
+        (actor, by): (&str, &Acting),
+        apex: &Name<'_>,
+        ask: &AskId,
+    ) -> Result<String, OverrideError> {
+        let origin = ChangeOrigin::Api {
+            user: actor.to_owned(),
+        };
+        self.manager.end_signing(&NewEnd {
+            command,
+            actor,
+            by: &(origin, Authority::Socket, by.clone()),
             apex,
             ask,
         })
@@ -151,11 +196,17 @@ impl ConfigManager {
         in_time(&ask.by.1).map_err(refused)?;
         let tried = tried.generation().map_err(|shut| refused(shut.into()))?;
         let locked = tried.locked();
-        let Some((id, stands)) = locked.judge_end(ask.apex, &kept.taken, turn)? else {
+        let Some(stands) = locked.judge_end(ask.apex, &kept.taken, turn)? else {
             return Ok(None);
         };
-        let change = ask.change(&id);
-        self.ask_names(&change).map_err(refused)?;
+        let ends = match &stands.named {
+            Some((id, _)) if stands.is_signed() => {
+                let change = ask.change(id);
+                self.ask_names(&change).map_err(refused)?;
+                Ends::Change(Box::new(change))
+            }
+            _ => Ends::Held(Box::new(locked.ready_to_leave(&stands)?)),
+        };
 
         let now = UnixSeconds::new(self.wall_now());
         let key = apex_key(ask.apex);
@@ -171,11 +222,25 @@ impl ConfigManager {
             said: &said,
         };
         locked.record_release(&row, now)?;
+        let (apex, hold, key) = (stands.apex, stands.noted.hold, stands.noted.key);
+        let change = match ends {
+            Ends::Change(change) => *change,
+            Ends::Held(leave) => {
+                let of = (ask.command, stands.noted.revision);
+                let granted = locked.grant(&apex, of, hold, Permission::asked(kept.audit));
+                let granted = granted.on_key(key);
+                return match locked.leave_held(*leave, granted, now) {
+                    Ok(Left::Done) => locked.answer_of(ask).map(Some),
+                    Ok(Left::NotSettled) => Err(ask.is_open()),
+                    Err(error) => Err(locked.fails(&row, error.to_string(), now)),
+                };
+            }
+        };
         turn.permits(Permit {
             command: ask.command.clone(),
-            apex: ask.apex.clone().into_owned(),
-            hold: stands.noted.hold,
-            key: stands.noted.key,
+            apex,
+            hold,
+            key,
             audit: kept.audit,
         });
         let applied = self.apply_turn(tried, change, Again::Never, now.value(), turn);
@@ -197,21 +262,15 @@ fn refused(error: CommandError) -> OverrideError {
 }
 
 impl Locked<'_> {
-    /// The zone at `apex` and what stands there, where all is what the person of `taken` saw. `None`
-    /// where the turn asks for the digest of the records.
+    /// What stands at `apex`, where all is what the person of `taken` saw. `None` where the turn asks
+    /// for the digest of the records.
     fn judge_end(
         &self,
         apex: &Name<'_>,
         taken: &Ask,
         turn: &Turn<'_>,
-    ) -> Result<Option<(ZoneId, Stands)>, OverrideError> {
-        let (id, stands) = self.judged_again(apex, taken)?;
-        if !stands.is_signed() {
-            return Err(OverrideError::Refused(String::from(
-                "no zone at this name asks for a signature, and this server cannot end the hold of such \
-                 a name yet",
-            )));
-        }
+    ) -> Result<Option<Stands>, OverrideError> {
+        let stands = self.judged_again(apex, taken)?;
         if let (Records::Read { zone, key, .. }, Found::Read(digest)) =
             (&stands.records, &taken.found)
         {
@@ -229,7 +288,12 @@ impl Locked<'_> {
                 Some(_) => {}
             }
         }
-        Ok(Some((id, stands)))
+        Ok(Some(stands))
+    }
+
+    /// The answer to `ask`, whose audit row is there. One with no end has none yet.
+    fn answer_of(&self, ask: &NewEnd<'_>) -> Result<String, OverrideError> {
+        self.answer_to(ask.asked())?.ok_or_else(|| ask.is_open())
     }
 
     /// The answer after the change of `ask` ended with `error` or as asked. Its audit row is there.
@@ -241,9 +305,8 @@ impl Locked<'_> {
         now: UnixSeconds,
     ) -> Result<String, OverrideError> {
         let command = ask.command;
-        let open = || OverrideError::NotSettled(format!("the override {command}"));
         if matches!(error, Some(CommandError::NotSettled { .. })) {
-            return Err(open());
+            return Err(ask.is_open());
         }
         let unknown = |error: StoreError| OverrideError::Unknown(error.to_string());
         let own = self.control.signing_override(command).map_err(unknown)?;
@@ -255,6 +318,6 @@ impl Locked<'_> {
                 _ => self.end_by_receipt(command, now),
             }
         }
-        self.answer_to(ask.asked())?.ok_or_else(open)
+        self.answer_of(ask)
     }
 }

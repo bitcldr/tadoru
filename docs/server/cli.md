@@ -1376,7 +1376,7 @@ the lines of one.
 | Option          | What it does |
 | --------------- | ------------ |
 | `--serve`       | It ends the hold. The zone serves its last signed version, where that one is whole and in its time. If not, the server signs the zone again with the key file |
-| `--leave`       | It ends the signing. The zone then serves with no signature, and its `zone.toml` has `enabled = false` in `[signing]`. This way needs a running server. In this version it does not end the hold of a name whose zone asks for no signature |
+| `--leave`       | It ends the signing. The zone then serves with no signature, and its `zone.toml` has `enabled = false` in `[signing]`. This needs a running server. Where no zone at the held name asks for a signature, it ends the hold and changes no zone. The name then answers with what stands there: a zone with no signature, or nothing. If no zone that is turned on stands at the name and a wider zone of this server is above it, that zone answers for the name |
 | `--delete-zone` | It is for a signed zone whose records do not read. This version shows the lines and does not take this way |
 
 Before you take `--leave`, remove the DS record from the parent zone, and wait until each cache dropped
@@ -1393,10 +1393,11 @@ again. If the answer of the server is lost, the command asks for it again and do
 With the server stopped, the command takes the lock of the state root until it ends. A server that
 you start in that time does not start. As each command that opens the state does, it brings the
 state up to the version of its build, also where you then type no name. The command makes no
-signature then, so it can only serve the last signed version. If the zone needs a new one, or if you
-want `--leave`, start the server and run the command there. The command also reads the [zone clock](glossary.md#zone-clock).
+signature then, so `--serve` can only serve the last signed version. If the zone needs a new one,
+start the server and run the command there. Do the same for `--leave` of a zone that asks for a
+signature, because that changes the zone. `--serve` also reads the [zone clock](glossary.md#zone-clock).
 If that clock is in doubt, or steps while the command runs, the command refuses. Look at the clock
-of the host, then run `tadoru zone clock resume`. The zone answers from the next start of the
+of the host, then run `tadoru zone clock resume`. The name answers from the next start of the
 server.
 
 `zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new

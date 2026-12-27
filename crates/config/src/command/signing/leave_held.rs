@@ -26,7 +26,7 @@ use super::generation::base_of;
 use super::key_look::says_nothing;
 use super::leave::{Granted, KeyEnd};
 use super::lost::KEYS_DIR;
-use super::preview::{OverrideError, Stands, other_stop};
+use super::preview::{OverrideError, Stands, other_stop, zone_of};
 use super::renew::wrote_nothing;
 use super::source::{Again, NoSource};
 use super::walk::Waits;
@@ -44,6 +44,8 @@ pub(super) struct HeldLeave {
     /// The zone whose old files go, and what becomes of its key file. `None` where nothing proves that
     /// a zone of this server has files of this name.
     files: Option<(ZoneId, KeyEnd)>,
+    /// The zones that can have those files: the one that the row names, and the one at the name.
+    from: (Option<ZoneId>, Option<ZoneId>),
 }
 
 /// How far the end of a signing came once its write began.
@@ -77,22 +79,31 @@ impl Locked<'_> {
     /// # Errors
     ///
     /// Why it cannot: a signed zone, a way that is closed, or a file that says nothing sure.
-    // The override that a person asks for calls the two, which comes next.
-    #[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
     pub(super) fn ready_to_leave(&self, stands: &Stands) -> Result<HeldLeave, OverrideError> {
         stands.leaves_unsigned()?;
-        let id = stands.noted.keys_of.clone();
-        let files = id.map(|id| match self.key_end(&id, &stands.apex) {
-            Ok(end) => Ok((id, end)),
-            Err(error) => Err(OverrideError::Refused(error.logged().to_string())),
-        });
+        let files = self.end_of_files(stands.noted.keys_of.clone(), &stands.apex)?;
+        let at_name = stands.named.as_ref().map(|(id, _)| id.clone());
         Ok(HeldLeave {
             apex: stands.apex.clone(),
             hold: stands.noted.hold.clone(),
             active: stands.noted.revision,
             base: stands.noted.row.as_ref().map(base_of),
-            files: files.transpose()?,
+            files,
+            from: (stands.noted.row.as_ref().and_then(zone_of), at_name),
         })
+    }
+
+    /// The zone `id`, whose old files are those of `apex`, with what becomes of its key file.
+    fn end_of_files(
+        &self,
+        id: Option<ZoneId>,
+        apex: &Name<'_>,
+    ) -> Result<Option<(ZoneId, KeyEnd)>, OverrideError> {
+        let files = id.map(|id| match self.key_end(&id, apex) {
+            Ok(end) => Ok((id, end)),
+            Err(error) => Err(OverrideError::Refused(error.logged().to_string())),
+        });
+        files.transpose()
     }
 
     /// End the signing of the name of `leave` with the permission `granted`, whose audit row is written,
@@ -101,7 +112,6 @@ impl Locked<'_> {
     /// # Errors
     ///
     /// The store took nothing for certain, so the caller ends the audit row as failed.
-    #[cfg_attr(not(all(test, debug_assertions)), allow(dead_code))]
     pub(super) fn leave_held(
         &self,
         leave: HeldLeave,
@@ -114,10 +124,11 @@ impl Locked<'_> {
             active,
             base,
             files,
+            from,
         } = leave;
         let refused = |why: String| OverrideError::Refused(why);
         let command = granted.command().clone();
-        let target = granted.leaves_held(&apex, (hold.as_ref(), active), base, files);
+        let target = granted.leaves_held(&apex, (hold.as_ref(), active), base, files.clone());
         let target = target.ok_or(OverrideError::Changed)?;
         if self.live.is_none() {
             let held = self.hold_witness_stopped();
@@ -127,6 +138,13 @@ impl Locked<'_> {
         // not take the pointer back.
         let synced = self.generations.sync_pointer();
         synced.map_err(|error| refused(CommandError::Invalid(error).logged().to_string()))?;
+
+        // A hand can put a key file there at any time, and the lock does not stop that. The decision names
+        // the file that goes, so the look for it comes last.
+        let id = self.zone_with_files(&apex, from)?;
+        if self.end_of_files(id, &apex)? != files {
+            return Err(OverrideError::Changed);
+        }
 
         let apex = apex_key(&apex);
         let decision = NewDecision {

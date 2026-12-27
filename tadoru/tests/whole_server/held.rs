@@ -158,8 +158,10 @@ fn plain_serial(server: &Whole<'_>) -> u32 {
 
 /// `--leave` ends the signing of a zone that serves, once its person typed the name. The zone then
 /// answers with no signature and a later serial, also after a start, and the text of its `zone.toml`
-/// stays but for the one key. A stopped server closes the way and says how to go on.
-/// Breaks: the route takes the way to serve. The stopped command makes the act.
+/// stays but for the one key. With the server stopped the way is closed for such a zone. Where the zone
+/// asks for no signature and its name is held, `--leave` ends the hold, also with the server stopped.
+/// Breaks: the route takes the way to serve. The stopped command makes the act for a signed zone, or
+/// for none.
 #[test]
 fn a_person_ends_the_signing_of_a_zone() {
     let witness = tempfile::NamedTempFile::new().expect("a file");
@@ -190,6 +192,24 @@ fn a_person_ends_the_signing_of_a_zone() {
     server.stop();
     assert_eq!(own_acts(&root), ["applied socket"]);
 
+    // The zone asks for no signature now, and its name is held again.
+    hold(&root);
+    let server = root.start();
+    assert!(refuses(&server));
+    let said = command(&root, &["--leave", "--confirm", APEX]).expect("the end of the hold");
+    assert!(said.contains("the signing ended"), "{said}");
+    assert_eq!(plain_serial(&server), last);
+    server.stop();
+    assert_eq!(own_acts(&root), ["applied socket", "applied socket"]);
+
+    hold(&root);
+    let said = command(&root, &["--leave", "--confirm", APEX]).expect("the stopped act");
+    assert!(
+        said.contains("gives what stands at the name from its next start"),
+        "{said}"
+    );
+    let acts = own_acts(&root);
+    assert_eq!(acts, ["applied socket", "applied socket", "applied cli"]);
     let server = root.start();
     assert_eq!(plain_serial(&server), last);
     server.stop();

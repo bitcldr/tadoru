@@ -390,7 +390,10 @@ impl Locked<'_> {
         taken: &Ask,
         turn: &Turn<'_>,
     ) -> Result<Option<Judged>, OverrideError> {
-        let (id, mut stands) = self.judged_again(apex, taken)?;
+        let mut stands = self.judged_again(apex, taken)?;
+        let Some((id, _)) = stands.named.clone() else {
+            return Err(OverrideError::Changed);
+        };
         let Records::Read {
             zone: source,
             key,
@@ -429,39 +432,40 @@ impl Locked<'_> {
         }))
     }
 
-    /// What stands at `apex` now with the records read again, and its zone, where the person of `taken`
-    /// saw such a zone and their way is still open. The digest of the records is not compared.
+    /// What stands at `apex` now with the records read again, where the person of `taken` saw the same
+    /// zone there, or none, and their way is still open. The digest of the records is not compared.
     pub(super) fn judged_again(
         &self,
         apex: &Name<'_>,
         taken: &Ask,
-    ) -> Result<(ZoneId, Stands), OverrideError> {
+    ) -> Result<Stands, OverrideError> {
         let mut stands = self.stands_again(&apex.clone().into_owned(), taken)?;
         let revision = stands.noted.revision;
         let named = self.named_at(apex, revision);
-        let Some(named) = named.map_err(OverrideError::Unknown)? else {
-            return Err(OverrideError::Changed);
-        };
-        let id = named.0.clone();
-        let records = self.records_of(&named, revision);
-        super::preview::hooks::records_read();
-        if let Records::NotRead(reason) = records {
-            return Err(OverrideError::Unknown(reason));
-        }
-        if stands.noted.files != Some(self.marks_of(&id)) {
+        stands.named = named.map_err(OverrideError::Unknown)?;
+        if !stands.names_the_noted_zone() {
             return Err(OverrideError::Changed);
         }
-        let is_read = matches!(records, Records::Read { .. });
+        if let Some(named) = &stands.named {
+            let records = self.records_of(named, revision);
+            super::preview::hooks::records_read();
+            if let Records::NotRead(reason) = records {
+                return Err(OverrideError::Unknown(reason));
+            }
+            if stands.noted.files != Some(self.marks_of(&named.0)) {
+                return Err(OverrideError::Changed);
+            }
+            stands.records = records;
+        }
+        let is_read = matches!(stands.records, Records::Read { .. });
         if is_read != matches!(taken.found, Found::Read(_)) {
             return Err(OverrideError::Changed);
         }
-        stands.records = records;
-        stands.named = Some(named);
         if self.live.is_none() {
             stands.times = self.served_times(&stands).map_err(OverrideError::Unknown)?;
         }
         stands.judge(taken.way).map_err(OverrideError::Refused)?;
-        Ok((id, stands))
+        Ok(stands)
     }
 
     /// The version that the zone of `judged` serves after its hold: the one of its row, where it is

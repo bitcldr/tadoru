@@ -572,6 +572,47 @@ fn a_wider_zone_answers_only_after_the_end() {
     }
 }
 
+/// A zone that is turned off at the held name answers nothing, so the wider zone answers after the end. The
+/// person hears that first. For a zone that is on, nobody hears it.
+/// Break: each zone at the name counts as one that answers.
+#[test]
+fn a_wider_zone_answers_over_a_zone_that_is_off() {
+    for is_on in [false, true] {
+        let zoned = Zoned::wide_with_a_held_child();
+        let server = zoned.start();
+        let meta = PLAIN.replace(APEX, CHILD);
+        let meta = meta.replace("kind =", &format!("enabled = {is_on}\nkind ="));
+        let zone = Payload::Batch(vec![
+            create("zones/child-wide-test/zone.toml", &meta),
+            create(
+                "zones/child-wide-test/records.zone",
+                &records_at(CHILD, 9, 9),
+            ),
+        ]);
+        server.save("child-zone", zone).unwrap();
+        is_held_back(&server, CHILD, "before the end");
+        let shown = server.manager.zones().signing();
+        let shown = shown.preview_override("a-1", &name(CHILD)).unwrap();
+        let mut ways = shown.ways.into_iter();
+        let way = ways.find(|(way, _)| *way == OverrideWay::Leave).unwrap().1;
+        let OfferedWay::Open { words, .. } = way else {
+            panic!("{is_on}: {way:?}");
+        };
+        let says = words.contains("that zone answers for it from then on");
+        assert_eq!(says, !is_on, "{words}");
+        let left = leave(&server.manager, ("child", CHILD), 50);
+        assert!(matches!(left, Ok(Left::Done)), "{left:?}");
+        assert_eq!(answers(&server.live, CHILD), "serves", "{is_on}");
+        let zones = server.live.snapshot().zones.clone();
+        let answering = zones
+            .covering_query(&name(CHILD))
+            .unwrap()
+            .apex()
+            .to_string();
+        assert_eq!(answering == format!("{CHILD}."), is_on, "{answering}");
+    }
+}
+
 /// With the server stopped the hold ends too, and the next start serves the zone, takes the old files away
 /// and gives the audit row its end.
 /// Break: the end asks for a running server.
