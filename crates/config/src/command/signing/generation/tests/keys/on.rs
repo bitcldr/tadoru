@@ -596,6 +596,25 @@ fn two_calls_of_one_change_get_one_answer() {
     assert_eq!(first.keys.names(), [CURRENT]);
 }
 
+/// Between two turns the zone gets another name. The change ends, and no key file has that name.
+/// Break: the name is no part of what the change does.
+#[test]
+fn turning_on_follows_no_other_name() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let (_hooked, runs) = outside(move |manager, run| {
+        if run == 1 {
+            let renames = command("rename", super::alone::renames(PLAIN));
+            manager.submit(renames, at(20)).unwrap();
+        }
+    });
+    let refused = server.on("k", &on()).unwrap_err();
+    assert!(runs.get() > 0);
+    assert!(matches!(refused, SignOnError::Moved(_)), "{refused:?}");
+    assert!(zone.keys.names().is_empty(), "{:?}", zone.keys.names());
+    assert_eq!(server.state("k"), CommandState::Failed);
+}
+
 /// Have a block list land in the directory of the zone, and a damaged key file in `keys`, while the first
 /// version is signed. Where `is_open` says so, a generation that this build does not end is open then.
 pub(super) fn asks_one_more_right(

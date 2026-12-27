@@ -1,18 +1,22 @@
 //! A key file for a zone with no signing policy: what the zone does while the change is open, what waits
 //! for it, and what each stop leaves.
 
-use signer::SigningAlgorithm;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use signer::{KeyRole, RolloverState, SigningAlgorithm};
 
 use super::super::faults::{let_proofs, stop_proofs};
+use super::super::rounds::new_zone_of;
 use super::super::thaws::{thaw, try_freeze};
-use super::brought::Bare;
+use super::brought::{Bare, a_record_names_the_next};
 use super::imports::{Pem, has_key};
 use super::leaves::{facts, plain_serial};
 use super::on::{ed25519, on, other_file};
 use super::*;
 use crate::command::signing::debt;
-use crate::command::signing::import::KeyImported;
+use crate::command::signing::import::{Brought, KeyImported};
 use crate::command::signing::on::{KeyOutcome, SignOnError};
+use crate::command::signing::preview::OfferedWay;
 use crate::command::{Freeze, ThawSerial};
 
 /// The `zone.toml` of a zone that takes updates.
@@ -22,6 +26,14 @@ const OPEN: &str = "name = \"example.test\"\nkind = \"primary\"\nquery_from = [\
 
 fn new_key() -> Pem {
     Pem::of(&octets_of(&new_file(APEX, 1)))
+}
+
+/// The zone file `meta` of `example.test` with another name, and its records at that name.
+pub(super) fn renames(meta: &str) -> Payload {
+    Payload::Batch(vec![
+        replace(META, &meta.replace(APEX, "renamed.test")),
+        replace(RECORDS, &records_at("renamed.test", 1, 9)),
+    ])
 }
 
 fn says_open<T: std::fmt::Debug>(done: Result<T, CommandError>, case: &str) {
@@ -187,10 +199,7 @@ fn another_zone_never_gets_the_key_file() {
                     path: std::path::PathBuf::from(RECORDS),
                 },
             ]),
-            false => Payload::Batch(vec![
-                replace(META, &PLAIN.replace(APEX, "renamed.test")),
-                replace(RECORDS, &records_at("renamed.test", 1, 9)),
-            ]),
+            false => renames(PLAIN),
         };
         says_open(server.save("change", payload()), &case);
         assert!(plain_serial(&server).is_ok(), "{case}");
@@ -208,11 +217,14 @@ fn another_zone_never_gets_the_key_file() {
 }
 
 /// A start ends the change from each step of it, with the new key file or with the old one, and the
-/// answer of the command says which. A second start changes nothing.
-/// Breaks: a decided change is dropped at a start. A change with no decision keeps its row.
+/// answer of the command says which. A second start changes nothing. At each step the row of the command or
+/// its decision names the prepared key file, or that file is a part of one, so a start takes it away.
+/// Breaks: the file comes before its row. A decided change is dropped at a start. A change with no decision keeps its row.
 #[test]
 fn a_start_ends_a_key_file_alone_from_each_step() {
     for (at, applies) in [
+        ("the row", false),
+        ("a part of the file", false),
         ("no decision", false),
         ("the decision", true),
         ("the retirement", true),
@@ -225,9 +237,14 @@ fn a_start_ends_a_key_file_alone_from_each_step() {
             let zone = Bare::new(has_file);
             let old = zone.keys.octets(CURRENT);
             let server = zone.start();
+            // A name that is served signed lets each start look at the prepared key files.
+            server.save("new", new_zone_of(&zone.disk)).unwrap();
             let serial = server.serves();
             match at {
-                "no decision" => {
+                "the row" => zone
+                    .keys
+                    .before("prepare", || panic!("the crash of the test")),
+                "no decision" | "a part of the file" => {
                     stop_proofs(&zone.disk, None);
                     server.store(state::SerialWitness::fail_next_write);
                 }
@@ -242,11 +259,23 @@ fn a_start_ends_a_key_file_alone_from_each_step() {
                 _ => stop_ledger(&zone.disk),
             }
             let key = new_key();
-            assert!(is_waiting(&server.import("k", &key)), "{case}");
+            let done = catch_unwind(AssertUnwindSafe(|| server.import("k", &key)));
+            assert!(done.is_err() || is_waiting(&done.unwrap()), "{case}");
+            let has_next = zone.keys.octets(NEXT).is_some();
+            if has_next {
+                let is_named = a_record_names_the_next(&server, &zone.disk, &zone.keys);
+                assert!(is_named, "{case}");
+            }
+            let late = ["the row", "the sync of the rename", "the result"];
+            assert_eq!(has_next, !late.contains(&at), "{case}");
             drop(server);
             zone.keys.heal();
+            if at == "a part of the file" {
+                let whole = zone.keys.octets(NEXT).unwrap();
+                zone.keys.put(NEXT, whole[..whole.len() / 2].to_vec());
+            }
             match at {
-                "the decision" | "no decision" => let_proofs(&zone.disk),
+                "the decision" | "no decision" | "a part of the file" => let_proofs(&zone.disk),
                 "the result" => zone.disk.outside("DROP TRIGGER no_end"),
                 _ => {}
             }
@@ -300,6 +329,122 @@ fn another_key_file_in_place_holds_no_free_name() {
     assert!(zone.keys.octets(CURRENT) == Some(other));
     drop(server);
     assert!(plain_serial(&zone.start()).is_ok());
+}
+
+/// Another whole key file at the place of the prepared one ends the change, and it can be the last copy of
+/// its keys. It stays with each octet, after the change and after two starts that sweep the key files of the
+/// signed zones. The next import is refused and names the file.
+/// Breaks: the ended change deletes a file that it did not make. The sweep at a start deletes it.
+#[test]
+fn another_prepared_key_file_of_a_free_name_stays() {
+    for has_file in [false, true] {
+        let zone = Bare::new(has_file);
+        let server = zone.start();
+        server.save("new", new_zone_of(&zone.disk)).unwrap();
+        zone.keys.fail("commit", STEP, usize::MAX);
+        assert!(is_waiting(&server.import("k", &new_key())), "{has_file}");
+        let other = octets_of(&new_file(APEX, 7));
+        zone.keys.heal();
+        zone.keys.put(NEXT, other.clone());
+        assert!(server.settle().is_empty(), "{has_file}");
+        assert_eq!(server.state("k"), CommandState::Failed, "{has_file}");
+        assert!(zone.keys.octets(NEXT) == Some(other.clone()), "{has_file}");
+        let refused = server.import("k2", &new_key()).unwrap_err().to_string();
+        for word in [
+            "secrets/dnssec/example-test/keys.toml.next",
+            "stop the server",
+            "keep it",
+        ] {
+            assert!(refused.contains(word), "{word}: {refused}");
+        }
+        drop(server);
+        for start in ["first", "second"] {
+            let mut server = None;
+            let logs = crate::testing::logged(|| server = Some(zone.start()));
+            assert!(
+                logs.contains("a prepared key file stays"),
+                "{start}: {logs}"
+            );
+            assert!(zone.keys.octets(NEXT) == Some(other.clone()), "{start}");
+            assert!(plain_serial(&server.unwrap()).is_ok(), "{start}");
+        }
+    }
+}
+
+/// The zone gets another name after the look that the right was asked for, and the change looks again. The
+/// key does not go to that name.
+/// Break: the name is no part of what the import does.
+#[test]
+fn an_import_follows_no_other_name() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let key = new_key().import();
+    let algorithm = SigningAlgorithm::EcdsaP256Sha256;
+    let key = key.key(algorithm, KeyRole::Csk, RolloverState::Active);
+    let brought = Brought {
+        public: key.unwrap().key().dnskey().clone(),
+        algorithm,
+        may_replace: true,
+    };
+    let look = || {
+        let _applying = server.manager.hold_plain();
+        let of = Payload::Set {
+            path: std::path::PathBuf::from(META),
+            setting: String::from("signing.enabled"),
+            value: String::from("true"),
+        };
+        server.manager.way_of_import(&id(), &brought, &of)
+    };
+    let still = |way| {
+        let moved = std::cell::RefCell::new(None);
+        let same = server.manager.still(&id(), way, look(), &moved);
+        assert_eq!(same.is_err(), moved.borrow().is_some());
+        moved.into_inner()
+    };
+    let way = look().unwrap();
+    assert!(still(&way).is_none());
+    server.save("rename", renames(PLAIN)).unwrap();
+    let moved = still(&way);
+    assert!(matches!(moved, Some(SignOnError::Moved(_))), "{moved:?}");
+}
+
+/// A restore that did not finish can hold a name that was never served signed, because its key file can be
+/// of the archive. The way out: the zone asks for signing, and then a person ends the hold.
+/// Break: a hold with no last version never ends.
+#[test]
+fn a_held_name_with_no_table_has_a_way_out() {
+    let zone = Bare::new(true);
+    drop(zone.start());
+    hold(&zone.disk.dir, APEX);
+    let server = zone.start();
+    let apex = Name::from_text(APEX).unwrap();
+    let serve = || {
+        let shown = server
+            .manager
+            .zones()
+            .signing()
+            .preview_override("a", &apex);
+        let mut ways = shown.unwrap().ways.into_iter();
+        ways.find(|(way, _)| *way == state::OverrideWay::Serve)
+            .unwrap()
+            .1
+    };
+    let closed = serve();
+    assert!(matches!(closed, OfferedWay::Closed { .. }), "{closed:?}");
+    server
+        .save("policy", replace(META, &signed_for(14)))
+        .unwrap();
+    let OfferedWay::Open { ask, .. } = serve() else {
+        panic!("{:?}", serve());
+    };
+    let name = CommandId::new("serve").unwrap();
+    let by = tadoru_core::Acting::server();
+    let signing = server.manager.zones().signing();
+    signing
+        .release_hold(&name, ("a", &by), &apex, &ask)
+        .unwrap();
+    assert!(facts(&zone.disk).holds.is_empty());
+    assert!(server.zone().signed().is_some());
 }
 
 /// A restore ends the open step between the two renames. The name is not held, the old key file has its

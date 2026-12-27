@@ -4,7 +4,8 @@
 //! on its name, and where the key file in place is on the disk and is one that the zone goes on with,
 //! or where no parent can name a key of the zone. Each doubt keeps it. The file of a change that
 //! ended before its keys came into place was in no use, so it goes from a held name too. The file with
-//! which the name was last served signed never goes.
+//! which the name was last served signed never goes. At a name that is neither served signed nor held
+//! only the file of the change that just ended goes. Nothing says whose any other one is.
 //!
 //! That a file was in no use is a fact of a key that this server made. An imported key can be one that
 //! the parent names, and with another revision its file has another identity, which no store knows. The
@@ -144,6 +145,12 @@ fn judged(
     if !facts.is_settled(apex) {
         return Ok(NextFile::Stays(
             "its name is held, or a change of its signing did not end",
+        ));
+    }
+    // No key file in place vouches for it here, as one does at a name that is served signed.
+    if !facts.protects(apex) && ended.and_then(|ended| ended.to) != Some(next.identity()) {
+        return Ok(NextFile::Stays(
+            "no change of this server that ended names it",
         ));
     }
     let current = match files.read(id, apex) {

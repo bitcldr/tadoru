@@ -193,6 +193,7 @@ impl KeyFiles for Store {
         if *zone != id() {
             return self.1.read_next(zone);
         }
+        self.call("read_next")?;
         let Some(octets) = self.octets(NEXT) else {
             return Ok(None);
         };

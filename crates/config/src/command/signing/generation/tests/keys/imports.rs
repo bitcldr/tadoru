@@ -32,7 +32,7 @@ impl Pem {
         ))
     }
 
-    fn import(&self) -> Import {
+    pub(super) fn import(&self) -> Import {
         Import::read_from(&mut self.0.as_bytes()).unwrap()
     }
 

@@ -118,6 +118,32 @@ fn a_restore_puts_no_hold_on_a_name_with_a_key_file_alone() {
     }
 }
 
+/// The mark under a decision of another kind stops the read, while the target is owed and where only its
+/// old files are left. Each word of it is one that a build writes.
+/// Break: the kind of the decision is not asked.
+#[test]
+fn a_key_file_alone_under_another_kind_stops_the_read() {
+    for left in ["state = 'owed'", "state = 'done', cleanup = 'left'"] {
+        let (dir, store) = super::store();
+        serve(&store, "a.test", 1, 5);
+        let change = decision(
+            "k",
+            DecisionKind::Keys,
+            vec![brings("a.test", Some(base(5)))],
+        );
+        store.decides(&change, AT).unwrap();
+        assert!(store.read_all().is_ok(), "{left}");
+        let sql = format!(
+            "PRAGMA ignore_check_constraints = ON;
+             UPDATE signing_decisions SET kind = 'generation', revision = 1;
+             UPDATE signing_targets SET {left}"
+        );
+        by_hand(&dir).execute_batch(&sql).unwrap();
+        let refused = store.read_all().unwrap_err().to_string();
+        assert!(refused.contains("no change of keys"), "{left}: {refused}");
+    }
+}
+
 /// A row or a fact with a word that no build writes stops the read. It does not say that the zone is
 /// free.
 /// Break: another word is one of a zone that waits.

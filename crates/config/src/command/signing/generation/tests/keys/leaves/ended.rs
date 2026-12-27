@@ -607,22 +607,45 @@ fn a_look_that_fails_for_good_names_no_key_file() {
     assert_eq!(kept.targets[0].target.key_before, None);
 }
 
-/// A zone whose key file is gone ends its signing. The prepared key file beside it goes with the
-/// clean-up, by the same guard as with a key file in place.
-/// Break: the clean-up looks at the prepared file only where a key file is there to retire.
+/// A zone ends its signing, with a key file in place and with none. No record names the prepared key file
+/// beside it, so it can be the last copy of a key, and it stays with each octet. The clean-up ends all the
+/// same. It says the file once, and no later pass says it again.
+/// Breaks: the clean-up deletes the file. It waits for the file. It looks at the file only where a key file
+/// is there to retire.
 #[test]
-fn a_prepared_file_goes_also_where_no_key_file_is_in_place() {
-    let zoned = Zoned::new();
-    let server = zoned.start();
-    zoned.keys.take(CURRENT);
-    zoned.keys.put(NEXT, octets_of(&new_file(APEX, 2)));
-    let permitted = Permitted::new();
-    server.save("leave", replace(META, PLAIN)).unwrap();
-    drop(permitted);
-    let said = "zone example-test ended its signing. It had no key file";
-    assert_eq!(server.row("leave").problem.as_deref(), Some(said));
-    assert!(zoned.keys.names().is_empty(), "{:?}", zoned.keys.names());
-    assert!(!zoned.disk.is_open());
+fn a_prepared_file_of_no_record_stays_after_the_end_of_a_signing() {
+    for has_file in [true, false] {
+        let zoned = Zoned::new();
+        let server = zoned.start();
+        if !has_file {
+            zoned.keys.take(CURRENT);
+        }
+        let next = octets_of(&new_file(APEX, 2));
+        zoned.keys.put(NEXT, next.clone());
+        let permitted = Permitted::new();
+        let line = "a prepared key file stays";
+        let logs = crate::testing::logged(|| {
+            server.save("leave", replace(META, PLAIN)).unwrap();
+        });
+        drop(permitted);
+        assert_eq!(logs.matches(line).count(), 1, "{has_file}: {logs}");
+        let said = match has_file {
+            true => sentence(),
+            false => String::from("zone example-test ended its signing. It had no key file"),
+        };
+        zoned.has_left(&server, ("leave", &said), "made");
+        let logs = crate::testing::logged(|| {
+            server.manager.settle_signing(at(90));
+            server.manager.settle_signing(at(95));
+        });
+        assert!(!logs.contains(line), "{has_file}: {logs}");
+        drop(server);
+        let server = zoned.start();
+        zoned.has_left(&server, ("leave", &said), "a start");
+        let names: &[&str] = if has_file { &[RETIRED, NEXT] } else { &[NEXT] };
+        assert_eq!(zoned.keys.names(), names);
+        assert!(zoned.keys.octets(NEXT) == Some(next));
+    }
 }
 
 /// A start puts a retired key file back after its look at the record of an ended signing. The next sweep
@@ -768,8 +791,8 @@ fn a_clean_up_waits_for_a_signature_at_another_name() {
 }
 
 /// The directory of the key files does not work after the change is made. The change is at its end for
-/// each other writer, and the clean-up alone waits, with the prepared key file. A later try takes both
-/// away.
+/// each other writer, and the clean-up alone waits, because it cannot look at the prepared key file. A
+/// later try ends it, and that file stays.
 /// Breaks: the end of the change waits for the prepared file. The clean-up leaves it out.
 #[test]
 fn a_fault_of_the_key_files_after_the_end_bars_no_generation() {
@@ -777,7 +800,7 @@ fn a_fault_of_the_key_files_after_the_end_bars_no_generation() {
         let zoned = Zoned::new();
         let mut server = zoned.start();
         zoned.keys.put(NEXT, octets_of(&new_file(APEX, 2)));
-        zoned.keys.fail("discard", STEP, usize::MAX);
+        zoned.keys.fail("read_next", STEP, usize::MAX);
         let permitted = Permitted::new();
         server.save("leave", replace(META, PLAIN)).unwrap();
         drop(permitted);
@@ -800,7 +823,7 @@ fn a_fault_of_the_key_files_after_the_end_bars_no_generation() {
             server.manager.settle_signing(at(95));
         }
         zoned.has_left(&server, ("leave", &sentence()), "healed");
-        assert_eq!(zoned.keys.names(), [RETIRED], "{start}");
+        assert_eq!(zoned.keys.names(), [RETIRED, NEXT], "{start}");
     }
 }
 

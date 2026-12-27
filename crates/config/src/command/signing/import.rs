@@ -6,7 +6,7 @@
 
 use std::cell::RefCell;
 
-use dns_proto::Dnskey;
+use dns_proto::{Dnskey, Name};
 use sha2::{Digest, Sha256};
 use signer::{
     Import, ImportError, KeyFile, KeyFileId, KeyMode, KeyRole, RolloverState, SigningAlgorithm,
@@ -48,22 +48,24 @@ pub struct KeyImported {
 }
 
 /// What an import does, by what stands at the zone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Way {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Way {
     /// The key is in place already, in this file.
     Nothing { file: Option<KeyFileId> },
-    /// The key comes, and this key file leaves. It waits for a policy where `is_alone` says so.
+    /// The key comes for the name `apex`, and this key file leaves. It waits for a policy where `is_alone`
+    /// says so.
     Comes {
+        apex: Name<'static>,
         retires: Option<KeyFileId>,
         is_alone: bool,
     },
 }
 
 /// The public half of an import.
-struct Brought {
-    public: Dnskey<'static>,
-    algorithm: SigningAlgorithm,
-    may_replace: bool,
+pub(super) struct Brought {
+    pub(super) public: Dnskey<'static>,
+    pub(super) algorithm: SigningAlgorithm,
+    pub(super) may_replace: bool,
 }
 
 impl SigningHandle<'_> {
@@ -157,7 +159,10 @@ impl ConfigManager {
             Start::Answered(answer) => return answer,
             Start::Goes(way) => way,
         };
-        let Way::Comes { retires, is_alone } = way else {
+        let &Way::Comes {
+            retires, is_alone, ..
+        } = &way
+        else {
             return Ok(TurnedOn {
                 revision: None,
                 key: KeyOutcome::InPlaceBefore,
@@ -243,7 +248,7 @@ impl ConfigManager {
     /// What the import of `brought` into the zone `id` is now. `payload` names the file of the zone.
     ///
     /// The caller holds the lock of the applier.
-    fn way_of_import(
+    pub(super) fn way_of_import(
         &self,
         id: &ZoneId,
         brought: &Brought,
@@ -309,6 +314,7 @@ impl ConfigManager {
             return Err(SignOnError::NeedsAdmin(id.clone()));
         }
         Ok(Way::Comes {
+            apex: apex.clone(),
             retires: in_place,
             is_alone: policy.is_none(),
         })

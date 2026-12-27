@@ -708,8 +708,9 @@ impl Locked<'_> {
                 next_keys::drop_next(files, protected, id, None).map_err(fault_of)?
         {
             return refused(NotRenewed::File(format!(
-                "a prepared key file of another change is there and stays: {why}. If nothing needs \
-                 it, stop the server and move {}/{id}/{} out of the state directory",
+                "a prepared key file of another change is there and stays: {why}. It can be the \
+                 only copy of a key. If nothing needs it, stop the server, move {}/{id}/{} out of the \
+                 state directory, keep it, and start again",
                 super::lost::KEYS_DIR,
                 next_keys::NEXT,
             )));

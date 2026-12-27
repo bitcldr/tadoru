@@ -74,6 +74,25 @@ impl Bare {
     }
 }
 
+/// Whether the row of the command `k`, or its decision, names the prepared key file that is there. The row
+/// counts only while it is open, because its end is the one look that asks it.
+pub(super) fn a_record_names_the_next(server: &Server, disk: &Disk, keys: &Store) -> bool {
+    let next = keys.identity(NEXT).unwrap();
+    let row = server.row("k");
+    let is_open = matches!(row.state, CommandState::Received | CommandState::Staged);
+    let of_row = KeysRow::of(&row).is_some_and(|keys| keys.key == *next.octets());
+    let file = state_root(&disk.dir).join(state::STATE_FILE);
+    let store = rusqlite::Connection::open(file).unwrap();
+    let of_target: bool = store
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM signing_targets WHERE command = 'k' AND key_after = ?1)",
+            [next.octets().as_slice()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    is_open && of_row || of_target
+}
+
 fn policy() -> Payload {
     replace(META, &signed_for(14))
 }
@@ -409,7 +428,8 @@ fn a_stop_before_the_decision_leaves_no_key_file() {
             let done = catch_unwind(AssertUnwindSafe(|| server.save_keys("k", policy())));
             CRASH_BEFORE.with(|at| at.set(None));
             assert_eq!(done.is_err(), crash.is_some(), "{case}");
-            assert!(zone.keys.octets(NEXT).is_some(), "{case}");
+            let is_named = a_record_names_the_next(&server, &zone.disk, &zone.keys);
+            assert!(is_named, "{case}");
             assert_eq!(zone.disk.files(), (false, true), "{case}");
             let left = (step == "a pass").then_some(server);
             if crash.is_none() {
@@ -492,6 +512,10 @@ fn a_start_ends_a_save_with_keys_from_each_step() {
             if let Ok(done) = done {
                 let is_open = matches!(done, Err(CommandError::NotSettled { .. }));
                 assert!(is_open, "{case}: {done:?}");
+            }
+            if zone.keys.octets(NEXT).is_some() {
+                let is_named = a_record_names_the_next(&server, &zone.disk, &zone.keys);
+                assert!(is_named, "{case}");
             }
             drop(server);
             zone.keys.heal();

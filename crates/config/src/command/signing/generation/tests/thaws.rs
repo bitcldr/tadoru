@@ -232,6 +232,33 @@ fn a_thaw_of_a_signed_zone_is_a_decision() {
     }
 }
 
+/// The thaw of a held zone is the one generation that leaves its row and its facts as they are. Its target
+/// names the source, so no read takes it for the change of a key file alone.
+/// Break: a generation names no source for a held zone.
+#[test]
+fn a_thaw_of_a_held_zone_names_its_source() {
+    let frozen = Frozen::new(Is::Held);
+    let server = frozen.start();
+    stop_proofs(&frozen.disk, None);
+    server.store(state::SerialWitness::fail_next_write_after_commit);
+    let done = thaw(&server, "thaw", ThawSerial::AsWritten);
+    let is_open = matches!(done, Err(CommandError::NotSettled { .. }));
+    assert!(is_open, "{done:?}");
+    let file = state_root(&frozen.disk.dir).join(state::STATE_FILE);
+    let store = rusqlite::Connection::open(file).unwrap();
+    let target: (String, String, String, bool) = store
+        .query_row(
+            "SELECT d.kind, t.row, t.fact, t.source IS NOT NULL FROM signing_targets AS t
+             JOIN signing_decisions AS d ON d.command = t.command WHERE d.command = 'thaw'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    let is = ["generation", "stays", "keep"].map(String::from);
+    let [kind, row, fact] = is;
+    assert_eq!(target, (kind, row, fact, true));
+}
+
 /// A stop at each step from the decision to the last row leaves the thaw open with the clients as
 /// they were, and the row of the zone moves only after the frame is synced. The next pass or the next
 /// start ends it.

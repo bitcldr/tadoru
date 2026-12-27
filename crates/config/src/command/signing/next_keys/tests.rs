@@ -211,8 +211,9 @@ fn the_file_of_a_change_with_no_decision_goes_by_its_identity_alone() {
 }
 
 /// Each thing that can stand at `keys.toml`, against what the store says of the apex in the prepared
-/// file. Only a file that the change knows, or a name that no parent can know, lets the prepared one
-/// go. A name that is held or changes keeps it, also beside a file that an old receipt names. Breaks:
+/// file. Only a file that the change knows lets the prepared one go. At a name that is neither served nor
+/// held, the prepared one is itself the file of the change. A name that is held or changes keeps it, also
+/// beside a file that an old receipt names. Breaks: at a free name each prepared file goes;
 /// each doubt deletes; a missing file counts as one that does not read; the served key is not asked;
 /// the files of the change are not asked; the look at the hold or at the open change is left out.
 #[test]
@@ -252,13 +253,17 @@ fn the_prepared_file_goes_only_where_nothing_can_need_it() {
             }
         }
     }
-    // No resolver saw a key of this name, so only a file that does not read as one of it keeps it.
+    // An import can bring the one copy of a key to this name, and a wrong delete loses it. So only the file
+    // that a record of this server names goes. One that stays costs a person one step.
+    let other = ended(Some(from_id), Some(from_id));
     for (case, current, _, _) in protected {
-        let goes = !case.contains("another zone") && !case.contains("damaged");
-        let files = slot(current, Some(&to));
-        let end = drop_next(&files, &free().of(), &id("example"), None).unwrap();
-        assert_eq!(end == NextFile::Gone, goes, "{case}: {end:?}");
-        assert_eq!(is_there(&files, "example"), !goes, "{case}");
+        let reads = !case.contains("another zone") && !case.contains("damaged");
+        for (expected, goes) in [(None, false), (other, false), (known, reads)] {
+            let files = slot(current, Some(&to));
+            let end = drop_next(&files, &free().of(), &id("example"), expected).unwrap();
+            assert_eq!(end == NextFile::Gone, goes, "{case}: {end:?}");
+            assert_eq!(is_there(&files, "example"), !goes, "{case}");
+        }
     }
     // Nothing is known of any name.
     let files = slot(Some(&from), Some(&to));
@@ -338,10 +343,11 @@ fn a_step_that_failed_is_asked_again() {
     }
 }
 
-/// The start deletes the prepared file of a name that is served signed with the file in place, and
-/// that of a name that nobody can know. It keeps each one of a name that is held or changes, also
-/// beside its served key, and the fault of one zone leaves the next one its turn. Breaks: leave out
-/// the look at the hold or at the open change; end at the first fault.
+/// The start deletes the prepared file of a name that is served signed with the file in place. It keeps
+/// each one of a name that is held or changes, also beside its served key. It keeps the one of a free name
+/// too: no record names it, so it can be the last copy of a key that a person brought. The fault of one
+/// zone leaves the next one its turn. Breaks: leave out the look at the hold, at the open change or at the
+/// free name; end at the first fault.
 #[test]
 fn a_start_sweeps_each_settled_name() {
     let (from, from_id) = key(APEX);
@@ -358,7 +364,7 @@ fn a_start_sweeps_each_settled_name() {
     };
     assert_eq!(
         left(Facts::default().served(APEX, Some(from_id)), files),
-        [true, false, false]
+        [true, true, false]
     );
     let served = || Facts::default().served(APEX, Some(from_id));
     for facts in [served().held(APEX), served().changing(APEX)] {

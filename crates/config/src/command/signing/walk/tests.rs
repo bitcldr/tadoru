@@ -18,7 +18,7 @@ use super::*;
 use crate::command::applying::owner::State;
 use crate::command::signing::end::tests::prepare_version;
 use crate::command::signing::key_look::tests::{
-    Answers, DISCARD, IS_FREE_THERE, RETIRE, another, answers, disk_fault,
+    Answers, DISCARD, FREE, IS_FREE_THERE, RETIRE, another, answers, disk_fault,
 };
 use crate::command::tests::roots_of;
 use crate::command::witness::tests::generation::{crashed_at, records_at, replaced, running};
@@ -533,14 +533,21 @@ fn a_change_that_failed_asks_for_its_prepared_key_file() {
 }
 
 /// The start looks at each prepared key file after it tried the changes of the last run, by the facts
-/// that they left: here the change is the one that makes the first name served signed. Breaks: no look
+/// that they left: here the change is the one that makes the first name served signed. Before it the look
+/// opens nothing, so the line of the file that stays says that the look came after it. Breaks: no look
 /// at a start; the look before the changes; the look by the facts from before them.
 #[test]
 fn a_start_sweeps_after_the_changes_it_ends() {
     let left = Left::decided();
     IS_FREE_THERE.set(true);
-    left.is_made(&left.start(there), "beside another prepared file");
-    assert!(!IS_FREE_THERE.get());
+    let mut manager = None;
+    let logs = crate::testing::logged(|| manager = Some(left.start(there)));
+    left.is_made(&manager.unwrap(), "beside another prepared file");
+    assert!(IS_FREE_THERE.replace(false));
+    let line = logs
+        .lines()
+        .find(|line| line.contains("a prepared key file stays"));
+    assert!(line.is_some_and(|line| line.contains(FREE)), "{logs}");
 }
 
 /// After the pointer a signed zone that is proven wrong fails alone: the other one is done, and the

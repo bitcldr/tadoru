@@ -417,6 +417,19 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
             problem,
         ));
     }
+    // The mark takes a cause away, so it counts only in the one kind of decision that a write gives it.
+    let marked = targets.iter().filter(|line| line.is_key_alone);
+    for line in marked {
+        let of =
+            decisions.binary_search_by(|head| head.command.as_str().cmp(line.command.as_str()));
+        if of.is_ok_and(|at| decisions[at].kind != DecisionKind::Keys) {
+            return Err(StoreError::unreadable(
+                "signing_targets",
+                line.command.as_str(),
+                "a key file alone in a decision that is no change of keys",
+            ));
+        }
+    }
     let orphaned = left.into_iter().next().map(str::to_owned);
     match orphaned {
         Some(command) => Err(orphan(command)),

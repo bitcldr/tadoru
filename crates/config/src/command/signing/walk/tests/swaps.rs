@@ -21,12 +21,12 @@ fn retires(target: &mut SigningTarget) {
     target.retired_name = Some(String::from(RETIRED));
 }
 
-/// The same for a zone that is held: its row stays, and it has no version.
+/// The same for a zone that is held: its row stays, and it has no version. It names its source, as each
+/// change of a held zone does.
 fn stays_and_retires(target: &mut SigningTarget) {
     retires(target);
     target.row = TargetRow::Stays;
     target.fact = SignedFact::Keep;
-    target.source = None;
 }
 
 /// What makes an input of the change wrong.

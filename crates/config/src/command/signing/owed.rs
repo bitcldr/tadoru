@@ -478,7 +478,8 @@ impl Locked<'_> {
     ///
     /// Each zone has its turn, and then the first step that failed is the answer. Only the decision
     /// has the pair of key files that lets the file of a held name go, so it stays until each step
-    /// worked. The file beside a key whose signing ended goes with that key, and holds no other change.
+    /// worked. An end of signing brings no key file, so it is none of these. The clean-up of that end looks
+    /// at the file beside its key, which stays where no record names it.
     pub(super) fn drop_next_keys(&self, decision: &SigningDecision) -> Result<(), Waits> {
         let changes = |StoredTarget { target, .. }: &&StoredTarget| {
             target.key_before != target.key_after && target.fact != SignedFact::End

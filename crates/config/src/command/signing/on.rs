@@ -252,7 +252,7 @@ pub(super) enum Start<W> {
 }
 
 /// The change that turns signing on, by what stands at the zone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Way {
     /// The zone has the settings and the key.
     Nothing,
@@ -265,8 +265,10 @@ enum Way {
 }
 
 /// A key that the change makes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct NewKey {
+    /// The name that the key is for.
+    apex: Name<'static>,
     algorithm: NewKeyAlgorithm,
     /// The key file in place, which leaves.
     retires: Option<KeyFileId>,
@@ -415,7 +417,7 @@ impl ConfigManager {
         };
         let moved = RefCell::new(None);
         let same = || self.still(zone, &way, look(), &moved);
-        let done = match way {
+        let done = match &way {
             Way::Nothing => {
                 return Ok(TurnedOn {
                     revision: None,
@@ -678,7 +680,7 @@ impl ConfigManager {
             if !has_settings {
                 return Err(SignOnError::HeldTable(id.clone()));
             }
-            return on.makes(&policy, &place, true).map(Way::KeyAlone);
+            return on.makes((apex, &policy), &place, true).map(Way::KeyAlone);
         }
         if self.protected().was_served_signed(apex) {
             let InPlace::Reads(reads, _) = place else {
@@ -725,7 +727,7 @@ impl ConfigManager {
             }
             _ => {}
         }
-        let key = on.makes(&policy, &place, false)?;
+        let key = on.makes((apex, &policy), &place, false)?;
         Ok(match has_settings {
             true => Way::KeyAlone(key),
             false => Way::Both(key),
@@ -737,7 +739,7 @@ impl SignOn {
     /// The key to make for `policy`, where `place` leaves.
     fn makes(
         &self,
-        policy: &SigningPolicy,
+        (apex, policy): (&Name<'static>, &SigningPolicy),
         place: &InPlace,
         is_held: bool,
     ) -> Result<NewKey, SignOnError> {
@@ -757,7 +759,11 @@ impl SignOn {
         if (is_held || retires.is_some()) && !self.may_replace {
             return Err(SignOnError::NeedsAdmin(zone()));
         }
-        Ok(NewKey { algorithm, retires })
+        Ok(NewKey {
+            apex: apex.clone(),
+            algorithm,
+            retires,
+        })
     }
 }
 

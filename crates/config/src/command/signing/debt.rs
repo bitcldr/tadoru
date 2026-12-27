@@ -287,8 +287,8 @@ impl Locked<'_> {
         }
     }
 
-    /// Give the key file of `target` its retired name, and say what became of it. The prepared file
-    /// beside it goes first, while the file in place still says whose it is.
+    /// Give the key file of `target` its retired name, and say what became of it. A look at
+    /// the prepared file beside it comes first. No record names that file, so it stays, and the log says it.
     fn key_debt(&self, id: &ZoneId, target: &SigningTarget) -> Result<DebtEnd, Waits> {
         if let Some(why) = &target.key_note {
             return Ok(DebtEnd::Stays(why.clone()));
