@@ -196,6 +196,7 @@ fn name_of(text: &str) -> Result<Name<'static>, Problem> {
 #[utoipa::path(
     post,
     path = "/api/zone-signing/override/check",
+    operation_id = "check_signing_override",
     tag = "zones",
     request_body = OverrideCheckAsked,
     params(
@@ -278,6 +279,7 @@ pub async fn check(
 #[utoipa::path(
     post,
     path = "/api/zone-signing/override",
+    operation_id = "decide_signing_override",
     tag = "zones",
     request_body = OverrideAsked,
     params(
