@@ -386,6 +386,7 @@ fn session_of_tester(state: &ApiState, ends: i64) -> String {
                 None
             )
             .unwrap()
+            .is_done()
     );
     whole.expose().to_string()
 }

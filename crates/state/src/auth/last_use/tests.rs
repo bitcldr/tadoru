@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use tadoru_core::{Acting, Role, UnixSeconds};
 
 use super::KEPT;
-use crate::auth::{AccountCredential, AuthStore, Session, Token, TokenKind};
+use crate::auth::{AccountCredential, AuthStore, PasswordWrite, Session, Token, TokenKind};
 use crate::state_file::STATE_FILE as FILE;
 
 const NOW: UnixSeconds = UnixSeconds::new(1_000);
@@ -38,7 +38,10 @@ fn store() -> (tempfile::TempDir, AuthStore) {
         created_at: NOW,
         expires_at: at(2_000),
     };
-    assert!(store.start_session(&session, &account.mark, None).unwrap());
+    assert_eq!(
+        store.start_session(&session, &account.mark, None).unwrap(),
+        PasswordWrite::Done
+    );
     (dir, store)
 }
 

@@ -183,9 +183,14 @@ pub(super) fn check(connection: &Connection, spec: &Spec) -> Result<(), String> 
         return Ok(());
     }
     match crate::auth::groups::not_of_this_store(connection, "out") {
+        Ok(None) => {}
+        Ok(Some(problem)) => return Err(problem),
+        Err(error) => return Err(format!("reading the groups of accounts: {error}")),
+    }
+    match crate::auth::second_factor::not_of_this_store(connection, "out") {
         Ok(None) => Ok(()),
         Ok(Some(problem)) => Err(problem),
-        Err(error) => Err(format!("reading the groups of accounts: {error}")),
+        Err(error) => Err(format!("reading the second factors of accounts: {error}")),
     }
 }
 

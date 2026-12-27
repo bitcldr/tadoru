@@ -100,6 +100,7 @@ fn the_old_acts_of_the_sessions_go_with_a_row() {
                 None
             )
             .unwrap()
+            .is_done()
         );
     }
     assert_eq!(auth.session_acts(10).unwrap().len(), 2);

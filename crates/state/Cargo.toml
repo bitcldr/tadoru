@@ -28,6 +28,9 @@ argon2.workspace = true
 ring.workspace = true
 # The output of argon2 and the keys that HKDF makes from it are wiped when they drop.
 zeroize.workspace = true
+thiserror.workspace = true
+# The comparison of two seal keys, in the same time for each pair.
+subtle.workspace = true
 rand.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

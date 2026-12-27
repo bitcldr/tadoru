@@ -158,6 +158,15 @@ fn rows_for(connection: &Connection, table: &str) {
         fill_signing(connection);
         return;
     }
+    // The check of a verifier refuses a text of any other form.
+    if table == "recovery_codes" {
+        connection
+            .execute_batch(
+                "INSERT INTO recovery_codes SELECT id, printf('%064d', 1), 1 FROM accounts",
+            )
+            .expect("a recovery code");
+        return;
+    }
     let Ok(mut info) = connection.prepare(&format!("PRAGMA table_info(\"{table}\")")) else {
         return;
     };

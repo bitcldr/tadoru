@@ -786,6 +786,7 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
                     None
                 )
                 .unwrap()
+                .is_done()
             );
         }
         let archive = dir.path().join("a.tar.gz");

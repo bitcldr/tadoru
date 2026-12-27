@@ -18,6 +18,29 @@ pub(super) enum Changed {
     /// A change of one's own password named no current password, or the account has none to compare,
     /// for example because it is off by now.
     NoCurrent,
+    /// The current password was right, and the second factor of the account is on. The caller learns only that it
+    /// did not count.
+    FactorOn,
+}
+
+/// Whether the second factor of the account `id` is on, so its password alone proves nobody. Where the store does
+/// not say, it counts as on. An empty id is a name with no account.
+///
+/// Every caller asks before it knows whether the password is right, so the time of the answer says nothing.
+pub(super) fn factor_on(store: &state::AuthStore, id: &str) -> bool {
+    store.factor_is_on(id).unwrap_or_else(|error| {
+        tracing::error!(target: "api::routes", %error, "whether a second factor is on could not be read, so it counts as on");
+        true
+    })
+}
+
+/// Why a right password was refused, for the log.
+pub(super) const FACTOR_ON: &str = "a second factor is on, and this build cannot check it";
+
+/// The log line of a right password that was refused for the second factor of the account `name`. The answer is the
+/// one of a wrong password, so only the log says why.
+pub(super) fn factor_refused(name: &str) {
+    tracing::warn!(target: "api::routes", user = name, reason = FACTOR_ON, "a password was refused");
 }
 
 /// A 500 of `POST /api/session`, with no cause in it. The same answer whether the name has an

@@ -83,7 +83,8 @@ pub(super) fn session(state: &crate::ApiState) -> String {
             &tester.mark,
             None,
         )
-        .unwrap();
+        .unwrap()
+        .is_done();
     assert!(started);
     let value = whole.expose();
     format!(

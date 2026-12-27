@@ -641,6 +641,7 @@ fn act_and_login(root: &Path, account: &str, session: &str) {
             None
         )
         .unwrap()
+        .is_done()
     );
 }
 

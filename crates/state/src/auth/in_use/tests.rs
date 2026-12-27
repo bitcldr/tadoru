@@ -68,6 +68,7 @@ fn open(store: &AuthStore, id: &str, account: &Account) {
         store
             .start_session(&session(id, account), &mark, None)
             .unwrap()
+            .is_done()
     );
 }
 
@@ -230,6 +231,7 @@ fn a_login_does_not_outlive_a_change_that_was_taken_back() {
         store
             .start_session(&session(id, &alice), mark, None)
             .unwrap()
+            .is_done()
     };
 
     let read = now(&store, &alice);
@@ -386,6 +388,7 @@ fn no_new_token_for_an_account_that_is_off() {
         !store
             .put_api_token(&token("t-1", &alice), &proved, &by(), || NOW)
             .unwrap()
+            .is_done()
     );
     store
         .put_token(&token("t-2", &alice), &by(), NOW)
@@ -419,6 +422,7 @@ fn a_slow_change_does_not_outlive_off_and_on() {
                 || NOW,
             )
             .unwrap()
+            .is_done()
     };
     assert!(!mint(&alice));
     let alice = now(&store, &alice);
@@ -582,6 +586,7 @@ fn a_write_asks_again_for_all_that_the_check_stood_on() {
                     store
                         .put_api_token(&token("t-2", &alice), &proved, &by(), clock)
                         .unwrap()
+                        .is_done()
                 } else {
                     let checked = checked(&alice);
                     let stood = Stood::Checked(&checked, &clock);

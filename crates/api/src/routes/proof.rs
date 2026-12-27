@@ -10,7 +10,7 @@ use axum::http::StatusCode;
 
 use super::Held;
 use super::first_admin::Refusal;
-use super::login::{busy_hashing, waiting_to_hash};
+use super::login::{busy_hashing, factor_on, factor_refused, waiting_to_hash};
 use crate::ApiState;
 use crate::auth::{self, Caller, How, Reservation};
 use crate::guard::{Charge, Client};
@@ -26,9 +26,31 @@ pub(super) enum Proof {
 pub(super) struct Person<'a> {
     /// What the write takes.
     pub(super) proved: state::PersonProved,
-    /// The place of the try in the counts. The route settles it as a success where the write lands, and drops
-    /// it where not, so a try that made nothing clears no failure of before.
-    pub(super) attempt: Reservation<'a>,
+    /// The place of the try in the counts. The route settles it by what the write found, and drops it where
+    /// nothing says, so a try that made nothing clears no failure of before.
+    pub(super) attempt: Attempt<'a>,
+}
+
+/// The try of a person whose password was right, until the write says what became of it.
+pub(super) struct Attempt<'a> {
+    place: Reservation<'a>,
+    /// The id and the name of the account.
+    account: (String, String),
+}
+
+impl Attempt<'_> {
+    /// The write is done.
+    pub(super) fn succeeded(self) {
+        self.place.succeeded();
+    }
+
+    /// The write found the second factor of the account on. The answer and the count are those of a wrong
+    /// password.
+    pub(super) fn factor_on(self, state: &ApiState) -> Problem {
+        let (id, name) = &self.account;
+        factor_refused(name);
+        wrong(state, self.place, (id, name))
+    }
 }
 
 /// Refuse a caller that is no session, before anything of the body is read. A bearer token proves a
@@ -69,8 +91,11 @@ pub(super) async fn proved<'a>(
     );
     state.attempts.check(&keys)?;
     let owner = caller.id.clone();
-    let account = match auth::read(state, move |store| store.account(&owner)).await? {
-        Ok(account) => account,
+    let read = auth::read(state, move |store| {
+        Ok::<_, state::StoreError>((store.account(&owner)?, factor_on(store, &owner)))
+    });
+    let (account, factor) = match read.await? {
+        Ok(read) => read,
         Err(error) => return Err(Problem::storage("The account could not be read", error)),
     };
     // The caller proved the account a moment ago, so an account that is gone, or that has no
@@ -92,16 +117,21 @@ pub(super) async fn proved<'a>(
     })
     .await;
     match checked {
+        Ok(Ok(Some(_))) if factor => {
+            factor_refused(&name);
+            Err(wrong(state, attempt, (&id, &name)))
+        }
         Ok(Ok(Some(checked))) => match state::PersonProved::of(checked) {
-            Some(proved) => Ok(Person { proved, attempt }),
+            Some(proved) => Ok(Person {
+                proved,
+                attempt: Attempt {
+                    place: attempt,
+                    account: (id, name),
+                },
+            }),
             None => Err(moved()),
         },
-        // A guess at the password, which the count of the account reads as a failed login.
-        Ok(Ok(None)) => {
-            attempt.failed();
-            auth::login_failed(state, Some((id.as_str(), name.as_str())));
-            Err(not_your_password())
-        }
+        Ok(Ok(None)) => Err(wrong(state, attempt, (&id, &name))),
         // A verifier this build cannot read is damage and not a wrong password, the same as it is at login.
         Ok(Err(problem)) => Err(Refusal::Damaged(problem.to_string()).into_problem()),
         Err(error) => Err(Problem::storage(
@@ -109,6 +139,14 @@ pub(super) async fn proved<'a>(
             crate::problem::ended(&error),
         )),
     }
+}
+
+/// The refusal of a guess at the password of `account`, its id and its name. The count of the account reads it as a
+/// failed login.
+fn wrong(state: &ApiState, attempt: Reservation<'_>, account: (&str, &str)) -> Problem {
+    attempt.failed();
+    auth::login_failed(state, Some(account));
+    not_your_password()
 }
 
 /// The field of the body that the refusals of a password name in `setting`, so a form shows the answer

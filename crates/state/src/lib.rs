@@ -67,8 +67,9 @@ pub use auth::groups::{
 };
 pub use auth::{
     Account, AccountAction, AccountChange, AccountCredential, AccountMark, AuthStore, Change,
-    Changed, LogCut, PasswordChecked, PersonProved, Removed, Replaced, SESSION_ACTS_OF_AN_ACCOUNT,
-    Session, SessionAct, SessionAction, SetUp, Stood, Token, TokenKind,
+    Changed, FactorId, LogCut, NoRandom, NotOpened, NotSealed, PasswordChecked, PasswordWrite,
+    PersonProved, Removed, Replaced, SESSION_ACTS_OF_AN_ACCOUNT, SealKey, SealedSeed, SealingKey,
+    SecondFactor, Session, SessionAct, SessionAction, SetUp, Stood, Token, TokenKind,
 };
 /// The guards of the hooks of a test build that damage the ledger.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

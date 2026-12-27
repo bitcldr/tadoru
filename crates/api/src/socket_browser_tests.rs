@@ -135,6 +135,7 @@ fn session(state: &ApiState) -> String {
                 None
             )
             .unwrap()
+            .is_done()
     );
     format!("{}={}", crate::auth::COOKIE, whole.expose())
 }

@@ -504,6 +504,12 @@ fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Resu
                  written. Run it again"
             ));
         }
+        // Only a change that stands on the current password meets this one, and the command stands on none.
+        state::Replaced::FactorOn => {
+            return Err(format!(
+                "the second factor of the account {name} is on, so nothing was written"
+            ));
+        }
     }
     Ok(())
 }

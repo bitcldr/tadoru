@@ -74,6 +74,7 @@ fn session(store: &AuthStore, id: &str, account: &Account, expires_at: i64) -> S
                 None
             )
             .unwrap()
+            .is_done()
     );
     session
 }
@@ -100,7 +101,7 @@ fn token(store: &AuthStore, id: &str, kind: TokenKind, account: Option<&Account>
 
 /// The octets of the state file under `dir` (`file`), of its write-ahead log (`log`), and of a
 /// backup taken now (`backup`), read while the store stays open.
-fn places(dir: &Path) -> [(&'static str, Vec<u8>); 3] {
+pub(super) fn places(dir: &Path) -> [(&'static str, Vec<u8>); 3] {
     let path = dir.join(sqlite_base::part::FILE);
     let copies = tempfile::tempdir().unwrap();
     let copy = copies.path().join(sqlite_base::part::FILE);
@@ -457,7 +458,7 @@ fn the_state_of_the_cut_shows_on_a_later_recorder() {
 
 /// The log of this thread from here on, at the info level and above, kept in memory, until the
 /// guard drops.
-fn captured() -> (
+pub(super) fn captured() -> (
     tracing::subscriber::DefaultGuard,
     std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
 ) {

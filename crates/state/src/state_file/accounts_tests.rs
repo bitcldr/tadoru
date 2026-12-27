@@ -44,6 +44,7 @@ pub(super) fn with_a_session(root: &Path, name: &str) {
                 None
             )
             .unwrap()
+            .is_done()
     );
 }
 
@@ -220,8 +221,20 @@ fn an_account_that_is_off_stays_off_in_a_copy() {
     same(root.path(), "a salvage");
 }
 
+/// Take the tables of the second factors out of the state file of `root`, which leaves the one of version 8.
+pub(super) fn as_version_8(root: &Path) {
+    Connection::open(root.join(FILE))
+        .unwrap()
+        .execute_batch(
+            "DROP TABLE recovery_codes; DROP TABLE second_factors;
+             UPDATE schema_parts SET version = 8 WHERE part = 'auth';",
+        )
+        .unwrap();
+}
+
 /// Make the state file of `root` the one of a build of version 7: its sessions have no time of a last use.
 fn as_version_7(root: &Path) {
+    as_version_8(root);
     Connection::open(root.join(FILE))
         .unwrap()
         .execute_batch(
@@ -562,7 +575,8 @@ fn a_snapshot_of_a_file_with_no_part_auth_carries_none() {
     Connection::open(root.path().join(FILE))
         .unwrap()
         .execute_batch(
-            "DROP TABLE session_acts; DROP TABLE zone_rights; DROP TABLE section_rights; \
+            "DROP TABLE recovery_codes; DROP TABLE second_factors; \
+             DROP TABLE session_acts; DROP TABLE zone_rights; DROP TABLE section_rights; \
              DROP TABLE group_members; \
              DROP TABLE account_groups; DROP TABLE account_changes; DROP TABLE sessions; \
              DROP TABLE tokens; DROP TABLE accounts; DELETE FROM schema_parts WHERE part = 'auth';",

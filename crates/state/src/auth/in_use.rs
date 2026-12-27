@@ -7,7 +7,7 @@
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use tadoru_core::UnixSeconds;
 
-use super::{Account, AuthStore, Session, Token, read_session, read_token};
+use super::{Account, AuthStore, Session, Token, read_session, read_token, second_factor};
 use crate::error::StoreError;
 
 #[cfg(test)]
@@ -136,6 +136,28 @@ pub(super) fn stands(
         .map_err(|error| StoreError::failed("reading a credential again", &error))
 }
 
+/// What became of a write that the password of an account proves.
+///
+/// The caller must not take the last two for one. It answers a write that found the factor on as a wrong
+/// password, so the answer does not say that the password was right.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[must_use]
+pub enum PasswordWrite {
+    /// All that the check stood on holds, and the write is done.
+    Done,
+    /// Something that the check stood on changed, and nothing is written.
+    Moved,
+    /// The second factor of the account is on, so the password alone is no proof, and nothing is written.
+    FactorOn,
+}
+
+impl PasswordWrite {
+    /// Whether the write is done.
+    pub fn is_done(self) -> bool {
+        self == Self::Done
+    }
+}
+
 /// What a slow check of a password stood on: the credential that asked, its account, and the mark that the
 /// account had. The write that follows asks for each of them again.
 ///
@@ -175,12 +197,15 @@ impl PasswordChecked {
     }
 
     /// Whether all of it still holds at `now`, in the transaction of the write: the credential is there and did
-    /// not end, and its account is on and has the same mark.
+    /// not end, its account is on and has the same mark, and no second factor of it is on.
     pub(super) fn still(
         &self,
         transaction: &Transaction<'_>,
         now: UnixSeconds,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<PasswordWrite, StoreError> {
+        if second_factor::is_on(transaction, &self.account)? {
+            return Ok(PasswordWrite::FactorOn);
+        }
         let (from, id) = match &self.credential {
             AccountCredential::Token(id) => ("tokens AS held", id),
             AccountCredential::Session(id) => ("sessions AS held", id),
@@ -200,6 +225,13 @@ impl PasswordChecked {
                 params![id, self.account, self.mark.bytes(), now.value()],
                 |row| row.get(0),
             )
+            .map(|stands| {
+                if stands {
+                    PasswordWrite::Done
+                } else {
+                    PasswordWrite::Moved
+                }
+            })
             .map_err(|error| StoreError::failed("reading what a check stood on", &error))
     }
 }
@@ -221,14 +253,14 @@ impl PersonProved {
         &self.0.account
     }
 
-    /// Use the proof in the transaction of the write that it is for. `false` where something that it stood on
-    /// changed, and then the write must do nothing. A password is not used up. A proof that is good for one use
+    /// Use the proof in the transaction of the write that it is for. Where the answer is not
+    /// [`PasswordWrite::Done`], the write must do nothing. A password is not used up. A proof that is good for one use
     /// ends here, so it ends with the write and never without it.
     pub(super) fn spend(
         &self,
         transaction: &Transaction<'_>,
         now: UnixSeconds,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<PasswordWrite, StoreError> {
         self.0.still(transaction, now)
     }
 }
@@ -248,12 +280,13 @@ impl Stood<'_> {
         self,
         transaction: &Transaction<'_>,
         account: &Account,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<PasswordWrite, StoreError> {
         match self {
-            Self::Mark(mark) => Ok(account.mark == *mark),
-            Self::Checked(checked, clock) => {
-                Ok(checked.account == account.id && checked.still(transaction, clock())?)
+            Self::Mark(mark) if account.mark == *mark => Ok(PasswordWrite::Done),
+            Self::Checked(checked, clock) if checked.account == account.id => {
+                checked.still(transaction, clock())
             }
+            Self::Mark(_) | Self::Checked(..) => Ok(PasswordWrite::Moved),
         }
     }
 }

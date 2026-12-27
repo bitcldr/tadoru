@@ -139,9 +139,13 @@ pub(super) fn copied_into(
         if version < 2 {
             return Ok(());
         }
-        match crate::auth::groups::not_of_this_store(connection, into)
-            .map_err(CheckError::Sqlite)?
-        {
+        let mut problem =
+            crate::auth::groups::not_of_this_store(connection, into).map_err(CheckError::Sqlite)?;
+        if problem.is_none() && version >= crate::auth::second_factor::SINCE {
+            problem = crate::auth::second_factor::not_of_this_store(connection, into)
+                .map_err(CheckError::Sqlite)?;
+        }
+        match problem {
             None => Ok(()),
             Some(problem) => Err(CheckError::Damage { problem }),
         }

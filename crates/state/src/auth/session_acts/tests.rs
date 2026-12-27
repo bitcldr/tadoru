@@ -81,6 +81,7 @@ fn a_login_has_its_row() {
                 client
             )
             .unwrap()
+            .is_done()
     );
     let read = store.session_acts(10).unwrap();
     assert_eq!(
@@ -115,6 +116,7 @@ fn a_login_that_did_not_happen_has_no_row() {
                 None
             )
             .unwrap()
+            .is_done()
     );
     assert!(rows(&store).is_empty());
 }
@@ -134,6 +136,7 @@ fn an_act_with_no_row_does_not_happen() {
                 None
             )
             .unwrap()
+            .is_done()
     );
     refuse_rows(dir.path());
 
@@ -174,6 +177,7 @@ fn a_session_ends_once() {
                     None
                 )
                 .unwrap()
+                .is_done()
         );
         let logout = || store.forget_session("s-1", None, NOW).unwrap();
         if logout_first {
@@ -221,6 +225,7 @@ fn a_removal_records_each_session_that_it_ends() {
                     None
                 )
                 .unwrap()
+                .is_done()
         );
     }
     let later = UnixSeconds::new(2_000);
@@ -253,6 +258,7 @@ fn an_end_that_nobody_asked_for_has_no_row() {
                     None
                 )
                 .unwrap()
+                .is_done()
         );
     }
     assert_eq!(store.prune_sessions(UnixSeconds::new(2_000)).unwrap(), 1);
@@ -281,6 +287,7 @@ fn a_long_old_name_does_not_stop_a_login() {
                 None
             )
             .unwrap()
+            .is_done()
     );
     assert!(store.forget_session("s-1", None, NOW).unwrap());
     for row in store.session_acts(10).unwrap() {

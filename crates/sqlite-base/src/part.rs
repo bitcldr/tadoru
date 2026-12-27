@@ -104,6 +104,8 @@ impl Part {
                 "section_rights",
                 "zone_rights",
                 "session_acts",
+                "second_factors",
+                "recovery_codes",
             ],
             Self::Control => &[
                 "commands",

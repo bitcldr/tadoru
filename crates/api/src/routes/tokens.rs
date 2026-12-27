@@ -237,21 +237,23 @@ pub(super) async fn create_token(
         // Only while all that the proof stood on holds, so a token made with a password that changed
         // during the hash, or for a session that ended, does not outlive the change.
         let written = auth.put_api_token(&token, &proved, &by, clock)?;
-        Ok::<_, state::StoreError>(written.then(|| Created {
+        let created = Created {
             id: presented.id,
             token: whole.expose().to_string(),
-        }))
+        };
+        Ok::<_, state::StoreError>((written, created))
     })
     .await;
 
     match made {
-        Ok(Ok(Some(created))) => {
+        Ok(Ok((state::PasswordWrite::Done, created))) => {
             attempt.succeeded();
             tracing::info!(target: "api::routes", user = %caller.name, id = %created.id, "an API token was created");
             Json(created).into_response()
         }
         // The password was right for the verifier it was checked against, so this is no guess.
-        Ok(Ok(None)) => proof::moved().into_response(),
+        Ok(Ok((state::PasswordWrite::Moved, _))) => proof::moved().into_response(),
+        Ok(Ok((state::PasswordWrite::FactorOn, _))) => attempt.factor_on(&state).into_response(),
         Ok(Err(error)) => Problem::store("Writing the token failed", &error).into_response(),
         Err(error) => Problem::storage("Writing the token failed", crate::problem::ended(&error))
             .into_response(),

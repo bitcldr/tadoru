@@ -2217,6 +2217,7 @@ mod tests {
                     None
                 )
                 .unwrap()
+                .is_done()
         );
         let cookie = format!("{COOKIE}={}", whole.expose());
         let headers = headers(&[("cookie", &cookie)]);

@@ -209,7 +209,8 @@ fn open_session(store: &AuthStore, id: &str, account: &Account, expires_at: i64)
                 &store.account(&opened.account).unwrap().unwrap().mark,
                 None
             )
-            .unwrap(),
+            .unwrap()
+            .is_done(),
         "the account is on, and the mark is its own"
     );
     opened
@@ -510,6 +511,7 @@ fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
                 UnixSeconds::new(150)
             })
             .unwrap()
+            .is_done()
     );
     assert!(store.token("first").unwrap().is_some());
     let made = &store.account_changes(1).unwrap()[0];
@@ -529,7 +531,8 @@ fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
             .put_api_token(&api_token("late", &alice), &proved, &keeper, || {
                 UnixSeconds::new(210)
             })
-            .unwrap(),
+            .unwrap()
+            .is_done(),
         "a token checked against the old password went in"
     );
     assert_eq!(store.token("late").unwrap(), None);
@@ -550,6 +553,7 @@ fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
                 UnixSeconds::new(310)
             })
             .unwrap()
+            .is_done()
     );
 }
 
@@ -1256,7 +1260,8 @@ fn a_session_goes_when_the_account_does() {
                 &made.mark,
                 None
             )
-            .unwrap(),
+            .unwrap()
+            .is_done(),
         "it started a session for an account that does not exist"
     );
 
@@ -1832,7 +1837,8 @@ fn a_password_change_fences_a_login_that_was_in_flight() {
     assert!(
         !store
             .start_session(&session("late", &alice, 500), &alice.mark, None)
-            .unwrap(),
+            .unwrap()
+            .is_done(),
         "a session was started with the password that was replaced"
     );
     assert!(store.session("late").unwrap().is_none());
@@ -1846,6 +1852,7 @@ fn a_password_change_fences_a_login_that_was_in_flight() {
                 None
             )
             .unwrap()
+            .is_done()
     );
 }
 

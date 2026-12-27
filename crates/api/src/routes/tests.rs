@@ -67,7 +67,11 @@ pub(super) fn person_until(auth: &state::AuthStore, ends: i64) -> axum::http::re
         created_at: UnixSeconds::new(now_seconds()),
         expires_at: UnixSeconds::new(ends),
     };
-    assert!(auth.start_session(&session, &tester.mark, None).unwrap());
+    assert!(
+        auth.start_session(&session, &tester.mark, None)
+            .unwrap()
+            .is_done()
+    );
     Request::builder()
         .header("cookie", format!("tadoru_session={}", whole.expose()))
         .header("x-csrf-token", "the-forgery-token")
@@ -1927,6 +1931,7 @@ async fn a_session_is_refused_when_anything_about_it_is_wrong() {
             None
         )
         .unwrap()
+        .is_done()
     );
     let router = crate::testing::router(state, crate::Door::Socket);
 
@@ -1974,6 +1979,7 @@ async fn a_session_is_refused_when_anything_about_it_is_wrong() {
             None
         )
         .unwrap()
+        .is_done()
     );
     let (status, body) = call(&router, with(good, Some("the-right-one"))).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");

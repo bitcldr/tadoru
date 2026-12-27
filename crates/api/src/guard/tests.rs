@@ -553,6 +553,7 @@ fn session(state: &crate::ApiState) -> String {
                 None
             )
             .unwrap()
+            .is_done()
     );
     format!("tadoru_session={}", whole.expose())
 }

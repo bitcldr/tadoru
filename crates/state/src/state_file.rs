@@ -69,6 +69,9 @@ pub(crate) mod query_log;
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod query_log_tests;
 mod restore_check;
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod second_factor_tests;
 mod serials;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;

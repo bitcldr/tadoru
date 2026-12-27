@@ -554,6 +554,7 @@ async fn the_read_of_the_session_checks_its_row() {
                 None
             )
             .unwrap()
+            .is_done()
     );
     let router = crate::testing::router(state, Door::Api);
     let cookie = format!("{}={}", crate::auth::cookie_name(Door::Api), whole.expose());

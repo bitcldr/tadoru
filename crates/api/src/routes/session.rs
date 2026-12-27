@@ -8,7 +8,10 @@ use axum::response::{AppendHeaders, IntoResponse};
 use tadoru_core::UnixSeconds;
 
 use super::accounts::forgetting;
-use super::login::{ABSENT_VERIFIER, busy_hashing, failed_login, waiting_to_hash};
+use super::login::{
+    ABSENT_VERIFIER, FACTOR_ON, busy_hashing, factor_on, factor_refused, failed_login,
+    waiting_to_hash,
+};
 use super::{AccountRole, Identity, now_seconds};
 use crate::problem::Problem;
 use crate::{ApiState, auth};
@@ -98,8 +101,14 @@ pub(super) async fn log_in(
     // places of the reads before the permit of the hash, so a stalled store answers 503 and
     // holds no permit of the hash. Every name is read, so the time tells nothing.
     let user = name.clone();
-    let account = match auth::read(&state, move |store| store.account_named(&user)).await {
-        Ok(Ok(account)) => account,
+    let read = auth::read(&state, move |store| {
+        let account = store.account_named(&user)?;
+        let id = account.as_ref().map_or("", |account| account.id.as_str());
+        let factor = factor_on(store, id);
+        Ok::<_, state::StoreError>((account, factor))
+    });
+    let (account, factor) = match read.await {
+        Ok(Ok(read)) => read,
         // A stranger reads these answers, so the cause goes to the log.
         Ok(Err(error)) => {
             tracing::error!(target: "api::routes", %error, "the account of a login could not be read");
@@ -182,7 +191,9 @@ pub(super) async fn log_in(
         }
     };
 
-    let Some(account) = account.filter(|account| account.can_log_in()) else {
+    // The one refusal of a login that proves nobody: the count, the line and the answer. The try stays open until
+    // the write of the session, because the write can still find a second factor that came on after the read.
+    let refuse = |attempt: auth::Reservation<'_>, reason: Option<&str>| {
         attempt.failed();
         let stored = stored
             .as_ref()
@@ -191,7 +202,6 @@ pub(super) async fn log_in(
         if stored.is_none() {
             state.attempts.name_failed(&name);
         }
-        drop(permit);
         // The client on a TCP door, and the uid on the socket. Never the password, and never
         // the typed name: the name of the stored account where the login found one, and "an
         // unknown name" where it found none.
@@ -202,12 +212,22 @@ pub(super) async fn log_in(
             client = address.map(tracing::field::display),
             uid,
             user = stored.map_or("an unknown name", |(_, name)| name),
-            reason = off.then_some("the account is off"),
+            reason,
             "a login failed"
         );
-        return refused_login().into_response();
+        refused_login().into_response()
     };
-    attempt.succeeded();
+    let Some(account) = account.filter(|account| account.can_log_in()) else {
+        let answer = refuse(attempt, off.then_some("the account is off"));
+        drop(permit);
+        return answer;
+    };
+    if factor {
+        factor_refused(&account.name);
+        let answer = refuse(attempt, Some(FACTOR_ON));
+        drop(permit);
+        return answer;
+    }
     drop(permit);
 
     // Before the session is made, so rights that do not read leave no session that nobody holds.
@@ -268,10 +288,17 @@ pub(super) async fn log_in(
     match started {
         // The prefix counts as one that logged in only once the session is there: a password
         // changed meanwhile, or a store that failed, gives it nothing.
-        Ok(Ok(true)) => state
-            .attempts
-            .account_succeeded(&account.id, verifier, address),
-        Ok(Ok(false)) => {
+        Ok(Ok(state::PasswordWrite::Done)) => {
+            attempt.succeeded();
+            state
+                .attempts
+                .account_succeeded(&account.id, verifier, address);
+        }
+        Ok(Ok(state::PasswordWrite::FactorOn)) => {
+            factor_refused(&account.name);
+            return refuse(attempt, Some(FACTOR_ON));
+        }
+        Ok(Ok(state::PasswordWrite::Moved)) => {
             // One that is off answers as at the check of the password, so the answer tells nothing.
             let id = account.id.clone();
             let read = auth::read(&state, move |store| store.account(&id)).await;

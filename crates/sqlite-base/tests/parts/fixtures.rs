@@ -23,6 +23,8 @@ pub const TABLES: [(Part, &[&str]); 5] = [
             "section_rights",
             "zone_rights",
             "session_acts",
+            "second_factors",
+            "recovery_codes",
         ],
     ),
     (

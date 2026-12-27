@@ -44,6 +44,7 @@ fn a_restore_leaves_no_session_of_its_archive_in_the_file() {
                         None
                     )
                     .unwrap()
+                    .is_done()
             );
         }
     }

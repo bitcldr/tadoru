@@ -304,6 +304,7 @@ async fn the_session_read_takes_a_live_session_cookie_alone() {
                 None
             )
             .unwrap()
+            .is_done()
     );
     let bearer = format!("Bearer {}", crate::testing::TOKEN);
     for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
@@ -481,6 +482,7 @@ async fn a_viewer_can_log_out_and_keep_their_own_tokens() {
             None
         )
         .unwrap()
+        .is_done()
     );
     let router = crate::testing::router(state, crate::Door::Socket);
 

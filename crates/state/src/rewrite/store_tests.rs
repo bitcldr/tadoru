@@ -40,7 +40,7 @@ fn marked(store: Store) -> (&'static str, &'static str) {
 /// kind, two acts of a session, two commands and two acts of the ledger and two rows of the serial
 /// witness. Each is written by its own statement here, so the test of the rewrite counts them
 /// by what it wrote, and not by what a dump finds.
-const MOVED_PARTS: [(&str, &str, i64); 12] = [
+const MOVED_PARTS: [(&str, &str, i64); 14] = [
     (
         "account_changes",
         "INSERT INTO account_changes (at, actor, actor_name, action, account, name, detail,
@@ -100,6 +100,17 @@ const MOVED_PARTS: [(&str, &str, i64); 12] = [
         "session_acts",
         "INSERT INTO session_acts (at, action, object, detail, actor, actor_name, how)
          VALUES (?1, 'login', 'kept-1', 's-1', 'kept-1', 'kept-1', 'session')",
+        2,
+    ),
+    (
+        "second_factors",
+        "INSERT INTO second_factors (account, id, sealed, confirmed_at, last_step, created_at)
+         VALUES ('kept-' || ?1, zeroblob(16), zeroblob(61), 2, 3, 1)",
+        2,
+    ),
+    (
+        "recovery_codes",
+        "INSERT INTO recovery_codes (account, verifier) VALUES ('kept-1', printf('%064d', ?1))",
         2,
     ),
     (
@@ -241,8 +252,8 @@ fn left_of(result: &Result<Rewritten, StoreError>) -> Option<Left> {
     }
 }
 
-/// A file whose groups or rights no write of the store made is not rewritten, and stays as it is: a
-/// member of a group that is not there, and one group too many. Break: hold the copy to its source
+/// A file whose groups, rights or second factors no write of the store made is not rewritten, and stays as it
+/// is: a row whose group or account is not there, one group too many, and one recovery code too many. Break: hold the copy to its source
 /// alone.
 #[test]
 fn a_file_with_broken_groups_is_not_rewritten() {
@@ -256,6 +267,22 @@ fn a_file_with_broken_groups_is_not_rewritten() {
             "WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 255)
              INSERT INTO account_groups SELECT 'x' || i, 'x' || i, 'limited', 1, 1 FROM n",
             "257 groups",
+        ),
+        (
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO second_factors (account, id, sealed, created_at)
+             VALUES ('gone', zeroblob(16), zeroblob(61), 1)",
+            "a row of second_factors names",
+        ),
+        (
+            "PRAGMA foreign_keys = OFF;
+             INSERT INTO recovery_codes (account, verifier) VALUES ('gone', printf('%064d', 1))",
+            "a row of recovery_codes names",
+        ),
+        (
+            "WITH RECURSIVE n (i) AS (SELECT 11 UNION ALL SELECT i + 1 FROM n WHERE i < 21)
+             INSERT INTO recovery_codes SELECT 'kept-2', printf('%064d', i), NULL FROM n",
+            "11 recovery codes",
         ),
     ] {
         let dir = tempfile::tempdir().unwrap();
@@ -315,6 +342,8 @@ fn each_store_keeps_its_rows_and_loses_what_it_dropped() {
                     ("command_values", 2),
                     ("audit_clock", 1),
                     ("session_acts", 2),
+                    ("second_factors", 2),
+                    ("recovery_codes", 2),
                     ("acts", 2),
                     ("witness", 2)
                 ]

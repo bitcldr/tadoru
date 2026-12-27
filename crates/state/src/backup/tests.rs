@@ -1927,6 +1927,7 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
                         None
                     )
                     .unwrap()
+                    .is_done()
             );
         }
     }

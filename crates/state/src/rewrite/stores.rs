@@ -70,6 +70,8 @@ impl Store {
                     "section_rights",
                     "zone_rights",
                     "session_acts",
+                    "second_factors",
+                    "recovery_codes",
                     "points",
                     "times",
                     "witness",

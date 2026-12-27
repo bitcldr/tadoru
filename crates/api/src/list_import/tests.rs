@@ -763,6 +763,7 @@ fn session_until(state: &crate::ApiState, ends: i64, door: crate::Door) -> Strin
                 None
             )
             .unwrap()
+            .is_done()
     );
     format!("{}={}", crate::auth::cookie_name(door), whole.expose())
 }

@@ -12,7 +12,7 @@ use serde::Serialize;
 use tadoru_core::{Role, UnixSeconds};
 
 use super::first_admin::Refusal;
-use super::login::{Changed, busy_hashing, waiting_to_hash};
+use super::login::{Changed, busy_hashing, factor_on, factor_refused, waiting_to_hash};
 use super::{AccountChangeAction, AccountRole, Held, PASSWORD_LENGTH, RevisionPage, now_seconds};
 use crate::guard::Charge;
 use crate::problem::Problem;
@@ -783,6 +783,19 @@ pub(super) async fn set_password(
     if own && let Err(problem) = state.attempts.check(&keys) {
         return problem.into_response();
     }
+    // Read before the hash and through the places of the reads, as a login does.
+    let factor = if own {
+        let owner = account.id.clone();
+        let read = auth::read(&state, move |store| {
+            Ok::<_, state::StoreError>(factor_on(store, &owner))
+        });
+        match read.await {
+            Ok(factor) => factor.unwrap_or(true),
+            Err(problem) => return problem.into_response(),
+        }
+    } else {
+        false
+    };
 
     let auth = std::sync::Arc::clone(&state.auth);
     let secret = tadoru_core::Secret::new(asked.password);
@@ -822,6 +835,7 @@ pub(super) async fn set_password(
             // for it sends somebody to check a password that was never the problem.
             // Found by review.
             match state::PasswordChecked::by_password(credential, &target, &current) {
+                Ok(Some(_)) if factor => return Ok((Changed::FactorOn, None)),
                 Ok(Some(checked)) => Some(checked),
                 Ok(None) => return Ok((Changed::WrongCurrent, None)),
                 Err(problem) => return Err(Refusal::Damaged(problem.to_string())),
@@ -886,8 +900,16 @@ pub(super) async fn set_password(
             }
             not_the_password_being_replaced().into_response()
         }
-        // A guess at the password, which the count of the account reads as a failed login.
-        Ok(Ok(Changed::WrongCurrent)) => {
+        // A guess at the password, which the count of the account reads as a failed login. A factor that is on
+        // gets the same answer and the same count, so neither says that the password was right.
+        Ok(Ok(
+            refused @ (Changed::WrongCurrent
+            | Changed::FactorOn
+            | Changed::Stored(state::Replaced::FactorOn)),
+        )) => {
+            if !matches!(refused, Changed::WrongCurrent) {
+                factor_refused(&account.name);
+            }
             if let Some(attempt) = attempt {
                 attempt.failed();
             }

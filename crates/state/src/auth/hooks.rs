@@ -85,10 +85,47 @@ pub(super) fn unwatch_busy(connection: &mut Connection, watched: bool, wait: Dur
     crate::state_file::testing::hooks::unwatch_busy(connection, watched, wait);
 }
 
+/// Store `factor` for the account `account` in place of the one that it has. No command of this build does
+/// it, so only a test has an account whose second factor is on.
+///
+/// # Errors
+///
+/// The errors of the store.
+pub fn put_second_factor(
+    store: &super::AuthStore,
+    account: &str,
+    factor: &super::SecondFactor,
+) -> Result<(), crate::StoreError> {
+    store.write(
+        |transaction| {
+            transaction
+                .execute(
+                    "INSERT OR REPLACE INTO second_factors
+                         (account, id, sealed, confirmed_at, last_step, created_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    rusqlite::params![
+                        account,
+                        factor.id.0,
+                        factor.sealed.0,
+                        factor.confirmed_at.map(tadoru_core::UnixSeconds::value),
+                        factor.last_step.value(),
+                        factor.created_at.value(),
+                    ],
+                )
+                .map(drop)
+                .map_err(|error| {
+                    crate::StoreError::failed("writing a second factor of a test", &error)
+                })
+        },
+        |()| false,
+    )
+}
+
 /// What the tests of another crate need of the account store. Only the feature `test-support`
 /// builds it, and only in a build with debug assertions.
 #[cfg(all(debug_assertions, feature = "test-support"))]
 pub mod testing {
+    pub use super::put_second_factor;
     // The two that open the state file with a connection of their own are with the open of the
     // state file, the one module that names the file.
     pub use crate::state_file::testing::{WriteHeld, break_table, hold_writes};

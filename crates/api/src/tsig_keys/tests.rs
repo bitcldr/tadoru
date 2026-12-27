@@ -292,6 +292,7 @@ fn session(state: &ApiState, door: crate::Door) -> String {
                 None
             )
             .unwrap()
+            .is_done()
     );
     format!("{}={}", crate::auth::cookie_name(door), whole.expose())
 }

@@ -46,10 +46,6 @@ use crate::part_lock::{PartLock, Taken};
 /// deadline of a write of the server.
 pub const COMMAND_WAIT: Duration = Duration::from_secs(30);
 
-// There is no `totp_seed` column here. No two-factor login is built, and a column nothing reads or
-// writes is a shape that the login would have to guess right without a single caller to check it
-// against. It arrives with the code that uses it. Found by review.
-
 /// How many bytes of randomness an account identifier carries.
 ///
 /// Eight, in hexadecimal, so sixteen characters. It is not a secret: it names a row
@@ -334,6 +330,10 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 8,
         statements: "ALTER TABLE sessions ADD COLUMN last_used_at INTEGER;",
     },
+    Migration {
+        version: second_factor::SINCE,
+        statements: second_factor::MIGRATION,
+    },
 ];
 
 /// The version of the part that this build writes.
@@ -557,6 +557,8 @@ pub enum Replaced {
     /// The verifier is not the one the caller checked against, so somebody else
     /// changed the password first.
     Moved,
+    /// The second factor of the account is on, so its current password alone changes nothing.
+    FactorOn,
 }
 
 /// What was done to an account: the words of the column `action` that this build knows.
@@ -1156,10 +1158,12 @@ impl AuthStore {
                 let Some(account) = one_account(transaction, id)? else {
                     return Ok(Replaced::Missing);
                 };
-                if let Some(expected) = expected
-                    && !expected.holds(transaction, &account)?
-                {
-                    return Ok(Replaced::Moved);
+                if let Some(expected) = expected {
+                    match expected.holds(transaction, &account)? {
+                        PasswordWrite::Done => {}
+                        PasswordWrite::Moved => return Ok(Replaced::Moved),
+                        PasswordWrite::FactorOn => return Ok(Replaced::FactorOn),
+                    }
                 }
 
                 transaction
@@ -1192,6 +1196,9 @@ impl AuthStore {
     /// then writes one made with the password the reset replaced. Found by review. The same holds for an
     /// account that goes off, and for one that is on again by then: only the mark tells that one.
     ///
+    /// A second factor that is on refuses the session, whatever the mark is: the password alone proves nobody then.
+    /// The write asks for itself, so a factor that came on during the hash refuses it too.
+    ///
     /// The login is in the ledger of the sessions, in the same write, from `client`. The name is the
     /// one that the account has in that write.
     pub fn start_session(
@@ -1199,7 +1206,7 @@ impl AuthStore {
         session: &Session,
         expected: &AccountMark,
         client: Option<IpAddr>,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<PasswordWrite, StoreError> {
         short_enough("session", &session.id)?;
         short_enough("verifier", &session.verifier)?;
         short_enough("account", &session.account)?;
@@ -1207,6 +1214,9 @@ impl AuthStore {
 
         self.write(
             |transaction| {
+                if second_factor::is_on(transaction, &session.account)? {
+                    return Ok(PasswordWrite::FactorOn);
+                }
                 let started = transaction
                     .execute(
                         "INSERT INTO sessions (id, verifier, account, csrf, created_at, expires_at)
@@ -1224,7 +1234,7 @@ impl AuthStore {
                     )
                     .map_err(|error| StoreError::failed("starting a session", &error))?;
                 if started == 0 {
-                    return Ok(false);
+                    return Ok(PasswordWrite::Moved);
                 }
                 let name: String = transaction
                     .query_row(
@@ -1242,7 +1252,7 @@ impl AuthStore {
                     &session.account,
                     &session.id,
                 )?;
-                Ok(true)
+                Ok(PasswordWrite::Done)
             },
             |_| false,
         )
@@ -1288,7 +1298,7 @@ impl AuthStore {
     }
 
     /// Store an API token that acts as its account, for the person that `proved` names, but only while all that
-    /// the proof stood on holds. `false` means that something changed while the caller was hashing: the
+    /// the proof stood on holds. [`PasswordWrite::Moved`] means that something changed while the caller was hashing: the
     /// password or the role changed, the account went or was turned off, or the session ended.
     ///
     /// A new password ends every API token of the account. Without this check a token made with
@@ -1301,7 +1311,7 @@ impl AuthStore {
         proved: &PersonProved,
         by: &Acting,
         clock: impl Fn() -> UnixSeconds,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<PasswordWrite, StoreError> {
         let Some(account) = token
             .account
             .as_deref()
@@ -1318,12 +1328,12 @@ impl AuthStore {
         self.write(
             |transaction| {
                 let now = clock();
-                if !proved.spend(transaction, now)? {
-                    return Ok(false);
+                let stands = proved.spend(transaction, now)?;
+                if stands.is_done() {
+                    insert_token(transaction, token)?;
+                    record_token(transaction, token, by, now)?;
                 }
-                insert_token(transaction, token)?;
-                record_token(transaction, token, by, now)?;
-                Ok(true)
+                Ok(stands)
             },
             |_| false,
         )
@@ -1798,7 +1808,7 @@ fn busy_or_failed(operation: &'static str, wait: Duration, error: &rusqlite::Err
 
 /// The tables of the part, each of which its open checks. The first [`TABLES_AT_1`] are those of
 /// version 1.
-pub(crate) const TABLES: [&str; 9] = [
+pub(crate) const TABLES: [&str; 11] = [
     "accounts",
     "tokens",
     "sessions",
@@ -1808,6 +1818,8 @@ pub(crate) const TABLES: [&str; 9] = [
     "section_rights",
     "zone_rights",
     "session_acts",
+    "second_factors",
+    "recovery_codes",
 ];
 
 /// How many of [`TABLES`] the part has at version 1, which an archive of an older build holds.
@@ -1815,6 +1827,9 @@ const TABLES_AT_1: usize = 4;
 
 /// How many of [`TABLES`] the part has at the versions 2 and 3.
 const TABLES_AT_2: usize = 8;
+
+/// How many of [`TABLES`] the part has from version 4 until the second factors.
+const TABLES_AT_4: usize = 9;
 
 /// Refuse a part of the state file at `path` that lacks one of [`TABLES`], read on `connection`.
 pub(crate) fn tables_stand(connection: &Connection, path: &Path) -> Result<(), StoreError> {
@@ -1843,6 +1858,7 @@ pub(crate) fn missing_table(
     let tables = match version {
         0 | 1 => TABLES_AT_1,
         2 | 3 => TABLES_AT_2,
+        4..second_factor::SINCE => TABLES_AT_4,
         _ => TABLES.len(),
     };
     for table in TABLES.into_iter().take(tables) {
@@ -2369,7 +2385,13 @@ fn allowed_display(display: &str) -> Result<(), StoreError> {
 pub(crate) mod groups;
 mod in_use;
 mod last_use;
-pub use in_use::{AccountCredential, AccountMark, PasswordChecked, PersonProved, Stood};
+pub use in_use::{
+    AccountCredential, AccountMark, PasswordChecked, PasswordWrite, PersonProved, Stood,
+};
+pub(crate) mod second_factor;
+pub use second_factor::{
+    FactorId, NoRandom, NotOpened, NotSealed, SealKey, SealedSeed, SealingKey, SecondFactor,
+};
 mod session_acts;
 pub use session_acts::{SESSION_ACTS_OF_AN_ACCOUNT, SessionAct, SessionAction};
 

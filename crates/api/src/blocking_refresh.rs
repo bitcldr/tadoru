@@ -501,6 +501,7 @@ pub(crate) mod tests {
                     None
                 )
                 .unwrap()
+                .is_done()
         );
         let mut headers = HeaderMap::new();
         let cookie = format!("tadoru_session={}", whole.expose());
