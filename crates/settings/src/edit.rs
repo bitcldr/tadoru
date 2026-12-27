@@ -154,6 +154,11 @@ fn edited(file: &Path, text: &str, edit: &Edit<'_>) -> Result<String, ConfigErro
         } => match blocks::array_of(path, setting) {
             // A list of tables replaces every block of an array of tables.
             Some(array) => blocks::replace_blocks(file, text, array, Some(value)),
+            None if starts_signing(path, setting, text) => {
+                // A commented table of the file comes to life in its place.
+                set_in_text(file, text, setting, value)
+                    .or_else(|_| set_in_text(file, &with_signing(text), setting, value))
+            }
             // A notify list that checks to the one of the file keeps the text.
             None => set_in_text(file, text, setting, value)
                 .map(|changed| crate::notify::kept(file, path, setting, text, changed)),
@@ -1072,6 +1077,29 @@ fn names_aging(path: &Path, setting: &str) -> bool {
     path.file_name().and_then(std::ffi::OsStr::to_str) == Some(crate::zones::META)
         && toml_edit::Key::parse(setting)
             .is_ok_and(|keys| keys.iter().map(toml_edit::Key::get).eq(["update", "aging"]))
+}
+
+/// Whether `setting` is a key of `[signing]` of `zone.toml` and `text` has no such table. That table
+/// starts empty and each value in it has a default, so the first key of it can bring it. No other
+/// table comes with a key, because its other keys can be ones that a zone needs.
+fn starts_signing(path: &Path, setting: &str, text: &str) -> bool {
+    let table = crate::zones::signing::TABLE;
+    let is_a_key = toml_edit::Key::parse(setting)
+        .is_ok_and(|keys| matches!(&*keys, [parent, _] if parent.get() == table));
+    is_a_key
+        && path.file_name().and_then(std::ffi::OsStr::to_str) == Some(crate::zones::META)
+        && crate::toml_text::editable(text).is_ok_and(|document| document.get(table).is_none())
+}
+
+/// `text` with an empty `[signing]` at its end, after each other table.
+fn with_signing(text: &str) -> String {
+    let line_end = line_end_of(&lines_of(text));
+    let last = match text.is_empty() || text.ends_with('\n') {
+        true => "",
+        false => line_end,
+    };
+    let table = crate::zones::signing::TABLE;
+    format!("{text}{last}{line_end}[{table}]{line_end}")
 }
 
 /// The text with `[update.aging]` taken out whole, in any layout: a header, an inline table or

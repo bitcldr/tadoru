@@ -1,0 +1,775 @@
+//! Turning signing on: which change it is by what stands at the zone and at its key file, what a
+//! repeat answers, and what each refusal leaves.
+
+use signer::SigningAlgorithm;
+use state::{NewOverride, OverrideEnd, OverrideWay};
+use tadoru_core::rights::{Authority, Level, Rights, Section};
+use zone::PolicyAlgorithm;
+use zone::signed_file::Denial;
+
+use super::super::turns::outside;
+use super::brought::Bare;
+use super::doubts::new_pair;
+use super::firsts::First;
+use super::*;
+use crate::command::signing::on::{KeyOutcome, SignChoice, SignOn, SignOnError, TurnedOn};
+
+type On = Result<TurnedOn, SignOnError>;
+
+const NOTE: &str = "# a note of a person\n";
+
+fn on() -> SignOn {
+    SignOn {
+        zone: id(),
+        algorithm: SignChoice::Keep,
+        denial: SignChoice::Keep,
+        signature_days: SignChoice::Keep,
+        new_key: false,
+        may_replace: true,
+    }
+}
+
+fn with_new_key() -> SignOn {
+    SignOn {
+        new_key: true,
+        ..on()
+    }
+}
+
+fn ed25519() -> SignOn {
+    SignOn {
+        algorithm: SignChoice::Is(PolicyAlgorithm::Ed25519),
+        ..on()
+    }
+}
+
+impl Server {
+    fn on(&self, name: &str, ask: &SignOn) -> On {
+        self.on_by(name, ask, Authority::Socket)
+    }
+
+    fn on_by(&self, name: &str, ask: &SignOn, authority: Authority) -> On {
+        let by = (
+            ChangeOrigin::Api {
+                user: String::from("a"),
+            },
+            authority,
+            tadoru_core::Acting::server(),
+        );
+        let name = CommandId::new(name).unwrap();
+        let signing = self.manager.zones().signing();
+        signing.turn_on(&name, &by, ask, at(20))
+    }
+
+    fn meta(&self) -> String {
+        let running = self.manager.generations.current().unwrap().unwrap();
+        let meta = std::path::Path::new(META);
+        self.manager.running_text(running, meta).unwrap()
+    }
+
+    /// A refusal of `ask` that leaves the zone, its settings, its key files and the ledger as they
+    /// were.
+    fn refuses(&self, keys: &Store, ask: &SignOn, case: &str) -> SignOnError {
+        let state = || {
+            let names: Vec<_> = keys
+                .names()
+                .into_iter()
+                .map(|name| (keys.octets(&name), name))
+                .collect();
+            (self.serves(), self.meta(), self.live.revision(), names)
+        };
+        let before = state();
+        let refused = self.on("refused", ask).expect_err(case);
+        assert!(state() == before, "{case}: {refused}");
+        let id = CommandId::new("refused").unwrap();
+        assert!(self.manager.control.get(&id).unwrap().is_none(), "{case}");
+        refused
+    }
+}
+
+/// A key file of `example.test` in the format of a rollover or of two keys, or with another algorithm.
+fn other_file(algorithm: NewKeyAlgorithm) -> Vec<u8> {
+    let key = StoredKey::generate(algorithm, KeyRole::Csk, RolloverState::Active).unwrap();
+    let apex = Name::from_text(APEX).unwrap();
+    let file = KeyFile::new(4, &apex, algorithm.into(), KeyMode::Csk, vec![key]);
+    octets_of(&file.unwrap())
+}
+
+fn split_file() -> Vec<u8> {
+    let algorithm = NewKeyAlgorithm::EcdsaP256Sha256;
+    let made = |role| StoredKey::generate(algorithm, role, RolloverState::Active).unwrap();
+    let apex = Name::from_text(APEX).unwrap();
+    let keys = vec![made(KeyRole::Ksk), made(KeyRole::Zsk)];
+    let file = KeyFile::new(4, &apex, algorithm.into(), KeyMode::KskZsk, keys);
+    octets_of(&file.unwrap())
+}
+
+/// A zone with no key gets one, and a zone with a key that agrees uses it. Each other line of its
+/// `zone.toml` stays. A repeat with the same id gets the same answer, and one with a new id changes
+/// nothing, also after an edit and a start.
+/// Breaks: a key is always made. The repeat makes a second key. The file is written from its values.
+#[test]
+fn a_zone_is_turned_on_once() {
+    for has_key in [false, true] {
+        let case = format!("{has_key}");
+        let zone = Bare::new(has_key);
+        let server = zone.start();
+        let noted =
+            format!("{NOTE}{PLAIN}[signing] # mine\nenabled = false\nsignature_days = 20\n");
+        server.save("note", replace(META, &noted)).unwrap();
+        let ask = SignOn {
+            denial: SignChoice::Is(Denial::Nsec3),
+            ..on()
+        };
+        let done = server.on("k", &ask).unwrap();
+        assert_eq!(done.problem, None, "{case}");
+        assert_eq!(done.revision, Some(server.live.revision()), "{case}");
+        assert_eq!(
+            done.key == KeyOutcome::InPlaceBefore,
+            has_key,
+            "{case}: {done:?}"
+        );
+        let text = noted.replace("false", "true") + "denial = \"nsec3\"\n";
+        assert_eq!(server.meta(), text, "{case}");
+        let key = zone.keys.identity(CURRENT).unwrap();
+        assert!(zone.from.is_none_or(|from| from == key), "{case}");
+        assert_eq!(served_key_of(&zone.disk), Some(key), "{case}");
+        assert!(server.zone().signed().is_some(), "{case}");
+        if let KeyOutcome::Made {
+            tag,
+            algorithm,
+            retired,
+        } = &done.key
+        {
+            let apex = Name::from_text(APEX).unwrap();
+            let octets = zone.keys.octets(CURRENT).unwrap();
+            let file = KeyFile::read_from(&apex, &mut octets.as_slice()).unwrap();
+            assert_eq!(file.keys()[0].key().dnskey().key_tag(), *tag);
+            assert_eq!(*algorithm, SigningAlgorithm::EcdsaP256Sha256.algorithm());
+            assert_eq!((retired, file.revision()), (&None, 1));
+        }
+        server.edit("edit", 5, 9).unwrap();
+        let is_same = |server: &Server| {
+            assert_eq!(server.on("k", &ask).unwrap(), done, "{case}");
+            let nothing = server.on("k2", &on()).unwrap();
+            assert_eq!(
+                (nothing.revision, nothing.key),
+                (None, KeyOutcome::InPlaceBefore)
+            );
+            assert_eq!(zone.keys.names(), [CURRENT], "{case}");
+            assert_eq!(zone.keys.identity(CURRENT), Some(key), "{case}");
+            let other = server.on("k", &with_new_key()).unwrap_err().to_string();
+            assert!(other.contains("names another command"), "{case}: {other}");
+            let other = server.on("edit", &on()).unwrap_err().to_string();
+            assert!(other.contains("names another command"), "{case}: {other}");
+        };
+        is_same(&server);
+        drop(server);
+        is_same(&zone.start());
+    }
+}
+
+/// A zone with the settings and no version gets a new key by a change of its keys, and it gets the
+/// settings with the key where they differ too. With a key that agrees nothing is to do.
+/// Breaks: the same settings are "nothing to do". The other settings are dropped with no word.
+#[test]
+fn a_zone_that_waits_for_its_key_gets_one() {
+    for (has_key, denial) in [(false, false), (false, true), (true, false), (true, true)] {
+        let case = format!("{has_key}, {denial}");
+        let first = First::new((true, has_key));
+        let server = first.start();
+        let revision = server.live.revision();
+        let ask = SignOn {
+            denial: if denial {
+                SignChoice::Is(Denial::Nsec3)
+            } else {
+                SignChoice::Keep
+            },
+            ..on()
+        };
+        let done = server.on("k", &ask).unwrap();
+        assert_eq!(done.revision.is_some(), denial, "{case}");
+        assert_eq!(server.live.revision() > revision, denial, "{case}");
+        assert_eq!(done.key == KeyOutcome::InPlaceBefore, has_key, "{case}");
+        assert_eq!(server.meta().contains("nsec3"), denial, "{case}");
+        let is_signed = server.zone().signed().is_some();
+        assert_eq!(is_signed, denial || !has_key, "{case}");
+        assert_eq!(server.on("k", &ask).unwrap(), done, "{case}");
+
+        let new = server.on("k2", &with_new_key());
+        match is_signed {
+            true => assert!(
+                matches!(new, Err(SignOnError::IsSigned(_))),
+                "{case}: {new:?}"
+            ),
+            false => {
+                let KeyOutcome::Made {
+                    retired: Some(name),
+                    ..
+                } = new.unwrap().key
+                else {
+                    panic!("{case}: no file has a retired name");
+                };
+                assert_eq!(zone_identity(&first, &name), first.from, "{case}");
+            }
+        }
+    }
+}
+
+fn zone_identity(first: &First, name: &str) -> Option<KeyFileId> {
+    first.keys.identity(name)
+}
+
+/// A key file that the settings do not fit, or that is damaged, stays until the caller asks for a new
+/// key. Then it has a retired name with each octet, and that needs an admin. A file that can be a good
+/// one stays in each case.
+/// Breaks: each file that does not fit leaves. A file of a later form does. The right is not asked.
+#[test]
+fn a_key_file_in_place_leaves_only_where_it_is_asked() {
+    let of_apex = |apex: &str| octets_of(&new_file(apex, 3));
+    let mut later = of_apex(APEX);
+    let at = later
+        .windows(9)
+        .position(|part| part == b"version =")
+        .unwrap();
+    later[at + 10] = b'9';
+    let own = octets_of(&new_pair(3));
+    for (case, octets, says, leaves) in [
+        (
+            "another algorithm",
+            other_file(NewKeyAlgorithm::Ed25519),
+            "--algorithm ed25519",
+            true,
+        ),
+        (
+            "two keys",
+            split_file(),
+            "two keys of ecdsap256sha256",
+            true,
+        ),
+        ("empty", Vec::new(), "damaged", true),
+        ("cut", own[..own.len() / 2].to_vec(), "damaged", true),
+        (
+            "another zone",
+            of_apex("other.test"),
+            "cannot be used",
+            false,
+        ),
+        ("a later form", later, "cannot be used", false),
+    ] {
+        for waits in [false, true] {
+            let case = format!("{case}, {waits}");
+            let (disk, keys, server);
+            if waits {
+                let first = First::new((true, true));
+                (disk, keys) = (first.disk, first.keys);
+            } else {
+                let bare = Bare::new(true);
+                (disk, keys) = (bare.disk, bare.keys);
+            }
+            keys.put(CURRENT, octets.clone());
+            server = disk.start_with(Clock::Synchronized, T0, keys.clone());
+            let refused = server.refuses(&keys, &on(), &case).to_string();
+            assert!(refused.contains(says), "{case}: {refused}");
+            assert_eq!(refused.contains("--new-key"), leaves, "{case}: {refused}");
+            let no_admin = SignOn {
+                may_replace: false,
+                ..with_new_key()
+            };
+            let refused = server.refuses(&keys, &no_admin, &case);
+            let needs = matches!(refused, SignOnError::NeedsAdmin(_));
+            assert_eq!(needs, leaves, "{case}: {refused}");
+            if !leaves {
+                server.refuses(&keys, &with_new_key(), &case);
+                continue;
+            }
+            let done = server.on("k", &with_new_key()).unwrap();
+            let KeyOutcome::Made {
+                retired: Some(name),
+                ..
+            } = &done.key
+            else {
+                panic!("{case}: {done:?}");
+            };
+            assert!(keys.octets(name).as_ref() == Some(&octets), "{case}");
+            assert!(server.zone().signed().is_some(), "{case}");
+            assert_eq!(server.on("k", &with_new_key()).unwrap(), done, "{case}");
+        }
+    }
+    let zone = Bare::new(true);
+    zone.keys.fail("read", STEP, usize::MAX);
+    let server = zone.start();
+    for ask in [on(), with_new_key()] {
+        let refused = server.refuses(&zone.keys, &ask, "a read that fails");
+        assert!(
+            matches!(refused, SignOnError::KeyRefused { .. }),
+            "{refused}"
+        );
+    }
+}
+
+/// The algorithm of the question is the one of the key, and a file with that algorithm is used. RSA
+/// needs a key that a person brings.
+/// Break: the file of before gives the algorithm.
+#[test]
+fn the_key_has_the_algorithm_that_is_asked() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let rsa = SignOn {
+        algorithm: SignChoice::Is(PolicyAlgorithm::RsaSha256),
+        ..on()
+    };
+    let refused = server.refuses(&zone.keys, &rsa, "RSA");
+    assert!(matches!(refused, SignOnError::NoRsaKey(_)), "{refused}");
+    let done = server.on("k", &ed25519()).unwrap();
+    let KeyOutcome::Made { algorithm, .. } = done.key else {
+        panic!("{done:?}");
+    };
+    assert_eq!(algorithm, SigningAlgorithm::Ed25519.algorithm());
+    assert!(server.meta().contains("algorithm = \"ed25519\""));
+
+    let zone = Bare::new(true);
+    zone.keys.put(CURRENT, other_file(NewKeyAlgorithm::Ed25519));
+    let server = zone.start();
+    let done = server.on("k", &ed25519()).unwrap();
+    assert_eq!(done.key, KeyOutcome::InPlaceBefore);
+    assert!(server.zone().signed().is_some());
+}
+
+/// A zone that is off, that is of another kind, that is not there, or that asks for two keys is not
+/// turned on, and nothing of it changes.
+/// Breaks: each of the looks left out.
+#[test]
+fn a_zone_that_cannot_be_signed_is_refused() {
+    let off = format!("{PLAIN}enabled = false\n");
+    let split = format!("{PLAIN}[signing]\nenabled = false\nsplit_keys = true\n");
+    let secondary = "name = \"example.test\"\nkind = \"secondary\"\nprimaries = [\"192.0.2.9\"]\n";
+    for (case, meta, says) in [
+        ("off", &*off, "turned off"),
+        ("two keys", &split, "split_keys"),
+        ("a secondary", secondary, "no primary zone"),
+    ] {
+        let zone = Bare::new(false);
+        let server = zone.start();
+        let mut files = vec![replace(META, meta)];
+        if case == "a secondary" {
+            files.push(Payload::DeleteFile {
+                path: std::path::PathBuf::from(RECORDS),
+            });
+        }
+        server.save("note", Payload::Batch(files)).unwrap();
+        let refused = server.refuses(&zone.keys, &on(), case).to_string();
+        assert!(refused.contains(says), "{case}: {refused}");
+    }
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let nothing = SignOn {
+        zone: ZoneId::new("no-such-zone").unwrap(),
+        ..on()
+    };
+    let refused = server.refuses(&zone.keys, &nothing, "no zone");
+    assert!(matches!(refused, SignOnError::NoZone { .. }), "{refused}");
+}
+
+/// A zone that serves signed with the key file in place takes other days and no new key. With another
+/// key file in place it takes nothing.
+/// Breaks: a new key goes into a signed zone. The file in place is not compared with the one that
+/// signed last.
+#[test]
+fn a_signed_zone_gets_no_new_key() {
+    let zone = Zoned::new();
+    let server = zone.start();
+    let refused = server.refuses(&zone.keys, &with_new_key(), "a new key");
+    assert!(matches!(refused, SignOnError::IsSigned(_)), "{refused}");
+    let days = SignOn {
+        signature_days: SignChoice::Is(40),
+        may_replace: false,
+        ..on()
+    };
+    let done = server.on("days", &days).unwrap();
+    assert_eq!(done.key, KeyOutcome::InPlaceBefore);
+    assert!(done.revision.is_some() && server.meta().contains("signature_days = 40"));
+    let default = SignOn {
+        signature_days: SignChoice::Default,
+        ..on()
+    };
+    server.on("default", &default).unwrap();
+    assert!(
+        !server.meta().contains("signature_days"),
+        "{}",
+        server.meta()
+    );
+    assert_eq!(zone.keys.identity(CURRENT), Some(zone.from));
+
+    let other = octets_of(&new_file(APEX, 9));
+    for octets in [Some(other), Some(Vec::new()), None] {
+        match octets {
+            Some(octets) => zone.keys.put(CURRENT, octets),
+            None => drop(zone.keys.take(CURRENT)),
+        }
+        for ask in [on(), with_new_key(), days.clone()] {
+            let refused = server.refuses(&zone.keys, &ask, "another file");
+            assert!(matches!(refused, SignOnError::OtherKeyFile(_)), "{refused}");
+        }
+    }
+}
+
+/// A held name gets a new key only where it is asked, by an admin, with its settings there and with
+/// another file in place than the one that signed it last. The hold stays, and the key is there.
+/// Breaks: the hold alone is asked. Other settings are dropped with no word. The refusal names one step.
+#[test]
+fn a_held_name_gets_a_key_alone() {
+    let zone = Zoned::new();
+    drop(zone.start());
+    hold(&zone.disk.dir, APEX);
+    let server = zone.start();
+    let refused = server.refuses(&zone.keys, &on(), "no new key");
+    assert!(matches!(refused, SignOnError::IsHeld { .. }), "{refused}");
+    let refused = server
+        .refuses(&zone.keys, &with_new_key(), "its own key")
+        .to_string();
+    assert!(refused.contains("--serve"), "{refused}");
+
+    let left = zone.keys.take(CURRENT).unwrap();
+    let foreign = octets_of(&new_file(APEX, 9));
+    for (name, place) in [
+        ("k1", None),
+        ("k2", Some(foreign)),
+        ("k3", Some(Vec::new())),
+    ] {
+        zone.keys.take(CURRENT);
+        if let Some(octets) = place.clone() {
+            zone.keys.put(CURRENT, octets);
+        }
+        let other = SignOn {
+            new_key: true,
+            ..ed25519()
+        };
+        let refused = server.refuses(&zone.keys, &other, name).to_string();
+        let edit = refused.find("tadoru config edit zones/example-test/zone.toml");
+        let new = refused.find("tadoru zone signing on example-test --new-key");
+        assert!(edit.is_some() && edit < new, "{refused}");
+        let no_admin = SignOn {
+            may_replace: false,
+            ..with_new_key()
+        };
+        let refused = server.refuses(&zone.keys, &no_admin, name);
+        assert!(matches!(refused, SignOnError::NeedsAdmin(_)), "{refused}");
+        let done = server.on(name, &with_new_key()).unwrap();
+        let KeyOutcome::Made { retired, .. } = &done.key else {
+            panic!("{name}: {done:?}");
+        };
+        let kept = retired.as_ref().map(|name| zone.keys.octets(name).unwrap());
+        assert!(kept == place, "{name}");
+        assert_eq!(done.revision, None, "{name}");
+        assert!(
+            doubts::is_held(&server) && server.serves().is_err(),
+            "{name}"
+        );
+        assert_eq!(server.on(name, &with_new_key()).unwrap(), done, "{name}");
+    }
+    assert!(!left.is_empty());
+}
+
+/// Another key file or another policy that comes while the first version is signed ends the change, and
+/// what came stays.
+/// Breaks: the way is chosen once.
+#[test]
+fn a_change_of_another_writer_ends_it() {
+    for case in ["a key file", "the settings", "the key file goes"] {
+        let is_there = case == "the key file goes";
+        let zone = Bare::new(is_there);
+        let server = zone.start();
+        let keys = zone.keys.clone();
+        let came = octets_of(&new_file(APEX, 7));
+        let other = came.clone();
+        let (_hooked, runs) = outside(move |manager, run| {
+            if run > 1 {
+                return;
+            }
+            match case {
+                "a key file" => keys.put(CURRENT, other.clone()),
+                "the settings" => {
+                    let ended = format!("{PLAIN}[signing]\nenabled = false\nsplit_keys = true\n");
+                    let note = command("note", replace(META, &ended));
+                    manager.submit(note, at(20)).unwrap();
+                }
+                _ => drop(keys.take(CURRENT)),
+            }
+        });
+        let refused = server.on("k", &on()).unwrap_err();
+        assert!(runs.get() > 0, "{case}");
+        let is_expected = match case {
+            "the settings" => matches!(refused, SignOnError::SplitKeys(_)),
+            _ => matches!(refused, SignOnError::Moved(_)),
+        };
+        assert!(is_expected, "{case}: {refused}");
+        let left = (case == "a key file").then_some(came);
+        assert!(zone.keys.octets(CURRENT) == left, "{case}");
+        assert!(zone.keys.octets(NEXT).is_none(), "{case}");
+        assert!(server.zone().signed().is_none(), "{case}");
+        assert_eq!(served_key_of(&zone.disk), None, "{case}");
+    }
+}
+
+/// A key that did not come into place is told apart from one that was there before, with the reason.
+/// Break: both have one answer.
+#[test]
+fn a_key_that_did_not_come_is_named_as_such() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let keys = zone.keys.clone();
+    let came = octets_of(&new_file(APEX, 7));
+    crate::generation::BEFORE_POINTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| keys.put(CURRENT, came.clone())));
+    });
+    let done = server.on("k", &on());
+    crate::generation::BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+    let done = done.unwrap();
+    assert_eq!(done.key, KeyOutcome::NotInPlace);
+    assert!(done.problem.as_ref().unwrap().contains("example-test"));
+    assert_eq!(server.on("k", &on()).unwrap(), done);
+}
+
+/// Each way to a first signature of a name whose signing ended asks whether the old DS record left:
+/// signing on, a save, a dry run, a change of keys and a renewal. No key is made, and nothing of the
+/// disk changes. An end that failed asks nothing.
+/// Breaks: the question at one of the ways left out. An end that failed counts.
+#[test]
+fn a_name_whose_signing_ended_gets_no_first_signature() {
+    let end = |server: &Server, name: &str, end: OverrideEnd<'_>| {
+        let command = CommandId::new(name).unwrap();
+        let apex = wire(APEX);
+        let new = NewOverride {
+            audit: [name.len() as u8; 16],
+            command: &command,
+            apex: &apex,
+            asked: OverrideWay::Leave,
+            actor: "a person",
+            by: &tadoru_core::Acting::socket("a person"),
+            shown: "the state",
+            said: "the words",
+        };
+        server
+            .manager
+            .control
+            .end_override(&new, end, at(20))
+            .unwrap();
+    };
+    for has_key in [false, true] {
+        let zone = Bare::new(has_key);
+        let server = zone.start();
+        end(&server, "failed", OverrideEnd::Failed("no"));
+        end(&server, "applied", OverrideEnd::Applied("yes"));
+        for ask in [on(), with_new_key()] {
+            let refused = server.refuses(&zone.keys, &ask, "on").to_string();
+            assert!(
+                refused.contains("old DS record") && refused.contains("applied"),
+                "{refused}"
+            );
+            let ends = server
+                .manager
+                .control
+                .open_ends(&wire(APEX))
+                .unwrap()
+                .unwrap();
+            assert!(refused.contains(&ends.mark.to_string()), "{refused}");
+        }
+        let policy = || replace(META, &signed_for(14));
+        for refused in [
+            server.save("save", policy()).map(drop),
+            server
+                .manager
+                .check(&command("dry", policy()), false, at(20))
+                .outcome
+                .map(drop),
+        ] {
+            let refused = refused.unwrap_err().to_string();
+            assert!(refused.contains("old DS record"), "{refused}");
+        }
+        assert_eq!(zone.keys.octets(NEXT), None);
+
+        let first = First::new((true, has_key));
+        let server = first.start();
+        end(&server, "applied", OverrideEnd::Unknown);
+        let refused = server.change("k").unwrap_err().to_string();
+        assert!(refused.contains("old DS record"), "{refused}");
+        let renewed = server.renew(T0);
+        assert!(format!("{renewed:?}").contains("OldDs"), "{renewed:?}");
+        first.waits(&server, first.from, "a renewal");
+    }
+    let zone = Bare::new(false);
+    let server = zone.start();
+    end(&server, "failed", OverrideEnd::Failed("no"));
+    assert!(server.on("k", &on()).is_ok());
+}
+
+/// An edit that asks for the signing of a zone with no key, or with keys of another algorithm, is
+/// refused with the command that makes the key. The same edit with a key that agrees passes.
+/// Break: the refusal names the missing file alone.
+#[test]
+fn an_edit_with_no_key_names_the_command() {
+    for octets in [
+        None,
+        Some(other_file(NewKeyAlgorithm::Ed25519)),
+        Some(split_file()),
+    ] {
+        let zone = Bare::new(false);
+        if let Some(octets) = octets {
+            zone.keys.put(CURRENT, octets);
+        }
+        let server = zone.start();
+        let refused = server.save("k", replace(META, &signed_for(14)));
+        let refused = refused.unwrap_err().to_string();
+        assert!(
+            refused.contains("tadoru zone signing on example-test"),
+            "{refused}"
+        );
+    }
+}
+
+/// A place that takes no signed version ends the change before a key is made. A second turn does not
+/// ask again.
+/// Breaks: the key is made first. A dry run asks the place.
+#[test]
+fn a_place_that_takes_no_version_gets_no_key() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let place = zone.disk.path(Which::Next);
+    let directory = place.parent().unwrap().to_owned();
+    std::fs::create_dir_all(directory.parent().unwrap()).unwrap();
+    std::fs::write(&directory, "no directory").unwrap();
+    let mut made = 0;
+    let refused = server.save_keys_by(
+        "k",
+        replace(META, &signed_for(14)),
+        ("w", None),
+        &mut |base| {
+            made += 1;
+            Ok(new_file(APEX, base.revision))
+        },
+    );
+    assert!(refused.is_err() && made == 0, "{made}, {refused:?}");
+    assert!(server.on("k2", &on()).is_err());
+    assert!(zone.keys.names().is_empty());
+    std::fs::remove_file(&directory).unwrap();
+    assert!(server.on("k3", &on()).is_ok());
+}
+
+fn account(rights: Rights, age: u64) -> Authority {
+    let now = std::time::Instant::now();
+    Authority::Account {
+        rights,
+        proved: false,
+        read: now
+            .checked_sub(std::time::Duration::from_secs(age))
+            .unwrap(),
+    }
+}
+
+fn on_all_zones() -> Rights {
+    Rights::on_section(Section::Zones, Level::Modify).unwrap()
+}
+
+/// An account needs the right to change each zone, as for each edit of a `zone.toml`, also where a key
+/// alone is made and for the answer of a repeat.
+/// Breaks: the right is asked by the save alone. The answer goes out before the look.
+#[test]
+fn turning_on_needs_the_right_on_the_zones() {
+    let one_zone = || Rights::on_zone(Name::from_text(APEX).unwrap(), Level::Modify);
+    let (bare, first) = (Bare::new(false), First::new((true, false)));
+    let zones = [
+        (bare.start(), &bare.keys, false),
+        (first.start(), &first.keys, true),
+    ];
+    for (server, keys, has_settings) in zones {
+        let refused = || {
+            let refused = server
+                .on_by("k", &on(), account(one_zone(), 0))
+                .unwrap_err();
+            let is_right = matches!(
+                refused,
+                SignOnError::Command(CommandError::NotAllowed { .. })
+            );
+            assert!(is_right, "{has_settings}: {refused:?}");
+            assert!(!refused.to_string().contains(APEX), "{refused}");
+        };
+        refused();
+        assert!(keys.names().is_empty(), "{has_settings}");
+        let done = server
+            .on_by("k", &on(), account(on_all_zones(), 0))
+            .unwrap();
+        assert!(matches!(done.key, KeyOutcome::Made { .. }), "{done:?}");
+        assert_eq!(done.revision.is_none(), has_settings);
+        refused();
+        let again = server.on_by("k", &on(), account(on_all_zones(), 0));
+        assert_eq!(again.unwrap(), done);
+    }
+}
+
+/// Rights that were read too long ago change nothing, and the same id is free. They still get the answer
+/// of a change that is done.
+/// Breaks: a change of a key alone does not ask for the age. The refusal is kept.
+#[test]
+fn turning_on_with_old_rights_is_refused() {
+    let (bare, first) = (Bare::new(false), First::new((true, false)));
+    let zones = [
+        (bare.start(), &bare.keys, false),
+        (first.start(), &first.keys, true),
+    ];
+    for (server, keys, has_settings) in zones {
+        let refused = server.on_by("k", &on(), account(on_all_zones(), 21));
+        let is_late = matches!(refused, Err(SignOnError::Command(CommandError::TooLate)));
+        assert!(is_late, "{has_settings}: {refused:?}");
+        assert!(keys.names().is_empty(), "{has_settings}");
+        let done = server
+            .on_by("k", &on(), account(on_all_zones(), 0))
+            .unwrap();
+        let again = server.on_by("k", &on(), account(on_all_zones(), 21));
+        assert_eq!(again.unwrap(), done, "{has_settings}");
+    }
+}
+
+/// A zone that is frozen, and one beside a change that is not settled, are not turned on. No key is
+/// made.
+/// Breaks: each of the two looks left out.
+#[test]
+fn a_zone_that_waits_for_another_step_is_refused() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let lab = SignOn {
+        zone: ZoneId::new("lab-test").unwrap(),
+        ..on()
+    };
+    let by = (
+        ChangeOrigin::Api {
+            user: String::from("a"),
+        },
+        Authority::Socket,
+        tadoru_core::Acting::server(),
+    );
+    let freeze = CommandId::new("freeze").unwrap();
+    let zones = server.manager.zones();
+    zones.freeze(&lab.zone, freeze, by, at(5)).unwrap();
+    let refused = server.on("k", &lab).unwrap_err();
+    let is_frozen = matches!(refused, SignOnError::Command(CommandError::Frozen(_)));
+    assert!(is_frozen, "{refused:?}");
+
+    let zone = Zoned::new();
+    let server = zone.start();
+    stop_proofs(&zone.disk, None);
+    server.store(state::SerialWitness::fail_next_write_after_commit);
+    assert!(server.edit("open", 5, 9).is_err());
+    let days = SignOn {
+        signature_days: SignChoice::Is(40),
+        ..on()
+    };
+    let refused = server.on("k", &days).unwrap_err();
+    let waits = matches!(
+        refused,
+        SignOnError::NotSettled(_) | SignOnError::Command(CommandError::NotSettled { .. })
+    );
+    assert!(waits, "{refused:?}");
+    let_proofs(&zone.disk);
+    assert!(server.on("k", &days).is_ok());
+}

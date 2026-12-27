@@ -684,11 +684,32 @@ impl Locked<'_> {
         turn: &Turn<'_>,
     ) -> Result<Vec<ZoneId>, CommandError> {
         self.needs_a_server(changing)?;
+        self.first_ones(changing, snapshot, |_, _| Ok(()))?;
         match self.sized(changing, snapshot, current, turn) {
             Ok(_) => Ok(changing.signed().map(|one| one.id.clone()).collect()),
             Err(Short::Ends(error) | Short::Refused(error)) => Err(error),
             Err(Short::Asks) => Err(CommandError::Busy),
         }
+    }
+
+    /// Refuse the zones of `changing` that must not get a first signature now, and ask `place` for each
+    /// one that gets a version.
+    fn first_ones(
+        &self,
+        changing: &Changing,
+        snapshot: &Snapshot,
+        place: impl Fn(&ZoneId, &dns_proto::Name<'_>) -> Result<(), End>,
+    ) -> Result<(), CommandError> {
+        for one in changing.signed() {
+            let Some(zone) = shared(snapshot, &one.id) else {
+                continue;
+            };
+            let first = self.may_sign_first(zone.apex());
+            first
+                .and_then(|()| place(&one.id, zone.apex()))
+                .map_err(|end| self.unsigned(&one.id, end))?;
+        }
+        Ok(())
     }
 
     /// Refuse a change of a signed zone by a command that has no store of the serial witness, such as
@@ -798,7 +819,10 @@ impl Locked<'_> {
         };
         let keys = match &brought {
             Some(brought) => Arc::clone(brought.file()),
-            None => Arc::new(self.keys_of(&read)?),
+            None => {
+                let keys = self.keys_of(&read);
+                Arc::new(keys.map_err(|end| self.names_the_command(&read.zone, end))?)
+            }
         };
         let own = zone.overrides().serial();
         let scheme = own.unwrap_or_else(|| snapshot.server.zone_defaults().serial());
@@ -811,7 +835,8 @@ impl Locked<'_> {
             return Ok(None);
         };
         let now = served.as_ref().map_or(0, |served| served.served_count());
-        Sources::takes(&keys, &read.policy, &sizes.size, now).map_err(not_made)?;
+        Sources::takes(&keys, &read.policy, &sizes.size, now)
+            .map_err(|error| self.names_the_command(&read.zone, not_made(error)))?;
         sizes
             .takes
             .clone()
@@ -868,6 +893,10 @@ impl Locked<'_> {
     ) -> Result<(Vec<Found>, Option<Time>), Short> {
         let unused = self.refuse_unused_keys(changing, turn);
         unused.map_err(Short::Refused)?;
+        // Before the change makes a key.
+        let place = |id: &ZoneId, apex: &dns_proto::Name<'_>| self.prove_the_place(id, apex, turn);
+        let firsts = self.first_ones(changing, snapshot, place);
+        firsts.map_err(Short::Refused)?;
         let sized = self.sized(changing, snapshot, current, turn)?;
         let Some(first) = sized.first() else {
             return Ok((Vec::new(), None));

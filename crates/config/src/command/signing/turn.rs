@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use sha2::{Digest as _, Sha256};
-use zone::Zone;
+use zone::{Zone, ZoneId};
 use zone_store::zone_clock::{Ask, SharedClock, SigningTime};
 
 use super::admission::{Asker, NoPass};
@@ -121,6 +121,15 @@ impl<'h> Turn<'h> {
             return Ok(None);
         }
         Ok(Some(*run))
+    }
+
+    /// Whether an earlier turn proved that the directory of the zone `id` takes a signed version.
+    pub(super) fn has_place(&self, id: &ZoneId) -> bool {
+        self.hands.borrow().has_place(id)
+    }
+
+    pub(super) fn found_place(&self, id: &ZoneId) {
+        self.hands.borrow_mut().found_place(id);
     }
 
     /// Give `run` back for the next look of this turn.

@@ -12,16 +12,16 @@ type Starts = (bool, bool);
 const STARTS: [Starts; 4] = [(false, false), (false, true), (true, false), (true, true)];
 
 /// A zone with a policy that no version was made of.
-struct First {
-    disk: Disk,
-    keys: Store,
-    from: Option<KeyFileId>,
+pub(super) struct First {
+    pub(super) disk: Disk,
+    pub(super) keys: Store,
+    pub(super) from: Option<KeyFileId>,
     /// The serial of its row.
     serial: Option<u32>,
 }
 
 impl First {
-    fn new((has_row, has_key): Starts) -> Self {
+    pub(super) fn new((has_row, has_key): Starts) -> Self {
         let disk = Disk::new();
         offline(&disk.dir, NOW + 2, |manager| {
             let edit = command("policy", replace(META, &signed_for(14)));
@@ -55,7 +55,7 @@ impl First {
         served_key_of(&self.disk)
     }
 
-    fn start(&self) -> Server {
+    pub(super) fn start(&self) -> Server {
         self.disk
             .start_with(Clock::Synchronized, T0, self.keys.clone())
     }
@@ -73,7 +73,7 @@ impl First {
     }
 
     /// The zone waits for its first signature with the key file `key`, and it has no version.
-    fn waits(&self, server: &Server, key: Option<KeyFileId>, case: &str) {
+    pub(super) fn waits(&self, server: &Server, key: Option<KeyFileId>, case: &str) {
         let waits = Err(String::from(Zone::WAITS_FOR_SIGNATURE));
         assert_eq!(server.serves(), waits, "{case}");
         assert_eq!(server.zone().explicit_stop(), None, "{case}");

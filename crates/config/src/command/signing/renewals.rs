@@ -172,6 +172,7 @@ impl NotRenewed {
             Self::NotSigned
             | Self::Stopped(_)
             | Self::Store(_)
+            | Self::OldDs(_)
             | Self::NotMade(
                 NotMade::OtherAlgorithm
                 | NotMade::OtherMode
@@ -197,6 +198,7 @@ impl NotRenewed {
             | Self::Stopped(_)
             | Self::NotSettled
             | Self::NoKeys
+            | Self::OldDs(_)
             | Self::Keys(_)
             | Self::KeyChanged
             | Self::NotTaken(_)

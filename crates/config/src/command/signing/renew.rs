@@ -106,6 +106,9 @@ pub enum NotRenewed {
     NotMade(#[from] NotMade),
     #[error("the signed zone does not fit into the set of zones: {0}")]
     NotTaken(String),
+    /// The parent zone can have a DS record of an earlier signing.
+    #[error("{0}")]
+    OldDs(String),
     #[error("{0}")]
     File(String),
     /// The store holds something of the zone that does not allow the version. It wrote nothing.
@@ -283,6 +286,7 @@ impl Locked<'_> {
         self.settle_open(id)?;
         self.end_again();
         let read = self.read_signed(live, id)?;
+        self.may_sign_first(read.zone.apex())?;
         let is_filed = self.settle_next(&read)?;
         let keys = self.keys_of(&read)?;
 

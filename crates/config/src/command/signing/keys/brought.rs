@@ -102,7 +102,7 @@ impl Brought {
 }
 
 /// Whether `error` is the answer that the ledger holds for `command`.
-fn is_answer_of(error: &CommandError, command: &CommandId) -> bool {
+pub(in crate::command::signing) fn is_answer_of(error: &CommandError, command: &CommandId) -> bool {
     match error {
         CommandError::AlreadyApplied(applied) => applied.id == *command,
         CommandError::AlreadyFailed { id, .. }
@@ -250,6 +250,7 @@ impl Locked<'_> {
             .next_revision(id, apex, leaves)
             .map_err(|fault| refused(fault_of(fault)))?;
         let file = brings.file(&KeyBase {
+            apex,
             revision,
             from: place.from,
             current: place.current.as_ref(),

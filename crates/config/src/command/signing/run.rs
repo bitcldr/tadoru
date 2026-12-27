@@ -401,6 +401,8 @@ pub(crate) struct Hands {
     pub(super) budget: TurnBudget,
     made: Vec<MadeRun>,
     sizes: Vec<(SizeKey, Sizes)>,
+    /// The zones whose directory was proven to take a signed version.
+    places: Vec<ZoneId>,
 }
 
 impl Hands {
@@ -419,7 +421,16 @@ impl Hands {
             budget,
             made: Vec::new(),
             sizes: Vec::new(),
+            places: Vec::new(),
         }
+    }
+
+    pub(super) fn has_place(&self, id: &ZoneId) -> bool {
+        self.places.contains(id)
+    }
+
+    pub(super) fn found_place(&mut self, id: &ZoneId) {
+        self.places.push(id.clone());
     }
 
     /// The finished run that was made from exactly `basis`, for the turn that writes it. A turn that

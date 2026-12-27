@@ -87,6 +87,7 @@ enum Receipt {
 
 /// What a new key file starts from.
 pub(in crate::command) struct KeyBase<'k> {
+    pub(in crate::command) apex: &'k dns_proto::Name<'k>,
     /// The revision that the new file must have.
     pub(in crate::command) revision: u64,
     /// The identity of the key file in place, also of one that does not read.
@@ -391,8 +392,11 @@ impl Locked<'_> {
             && retires.is_some()
             && let Ok(from) = files.current(&id)
             && from != retires
+            && let Some(published) = self.live.as_ref().map(|live| live.snapshot())
+            && let Some(zone) = shared(&published, &id)
         {
             (ask.judge)(&KeyBase {
+                apex: zone.apex(),
                 revision: 0,
                 from,
                 current: None,
@@ -404,11 +408,18 @@ impl Locked<'_> {
             .next_revision(&id, apex, before.retired.as_ref().and(from))
             .map_err(|fault| refused(fault_of(fault)))?;
         let base = KeyBase {
+            apex,
             revision,
             from,
             current: before.current.as_ref(),
         };
         (ask.judge)(&base)?;
+        if !before.is_held {
+            let first = self.may_sign_first(apex);
+            first
+                .and_then(|()| self.prove_the_place(&id, apex, turn))
+                .map_err(refused)?;
+        }
         let file = kept.of(&base, &mut *ask.make)?;
         if file.apex() != apex || file.revision() != revision {
             return Err(self.keys_refused(&id, "the new key file is not one of this change"));
@@ -541,7 +552,7 @@ impl Locked<'_> {
     }
 
     /// End what the zone `id` owes from an earlier call, before another change of it.
-    fn settle_zone(&self, id: &ZoneId) -> Result<(), CommandError> {
+    pub(super) fn settle_zone(&self, id: &ZoneId) -> Result<(), CommandError> {
         match self.settle_open(id) {
             Ok(()) | Err(End::Refused(_)) => Ok(()),
             Err(end) => Err(match self.unsettled().command_of(id) {

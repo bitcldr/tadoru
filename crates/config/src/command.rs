@@ -618,15 +618,15 @@ pub use set_names::check_set_names;
 use settings::live::ZonesCommitted;
 pub use signing::ask::{AskId, HostClock};
 pub use signing::looks::{LookKeyFault, LookNotWritten, LookRead, LookUnread, SignedZone};
+pub use signing::on::{KeyOutcome, SignChoice, SignOn, SignOnError, TurnedOn};
 pub use signing::preview::{OfferedWay, OverrideError, Preview};
-pub use signing::renew::{NotRenewed, Renewed};
 pub use signing::renewals::{Renewal, RenewalDue, RenewalState, SeenVersions, TryAgain};
 pub use signing::rollover::{NotRolled, StepAsk, seen::OldMark};
 pub use signing::show::{
     DsState, KeyFaultKind, LongExpire, PublicKey, ShowError, ShownState, SignWarning, SigningShown,
     SigningStop, shown_with_no_server,
 };
-pub use signing::{version::NotMade, write::Client};
+pub use signing::{renew::NotRenewed, renew::Renewed, version::NotMade, write::Client};
 pub use state::LookWrite;
 pub use stopped::cut::{Cut, CutDecision};
 pub use stopped::export;

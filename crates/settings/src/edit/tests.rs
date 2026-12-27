@@ -1407,3 +1407,72 @@ fn an_unset_of_a_dotted_key_keeps_the_lines_above_it() {
         "# why\nzones = {}\n"
     );
 }
+
+/// The first key of `[signing]` brings the table to the end of a `zone.toml` that has none, with each
+/// other octet as it was, and the next key goes into that table. A file with the table in any form
+/// keeps it, and no other table comes with a key.
+/// Breaks: the table comes to each file. A second table is written. The line end is always a bare one.
+#[test]
+fn the_first_key_of_signing_brings_its_table() {
+    let path = Path::new("zones/home/zone.toml");
+    let set = |text: &str, setting: &str, value: &str| {
+        let edit = Edit::Set {
+            path,
+            setting,
+            value,
+        };
+        edit_text(path, text, &edit)
+    };
+    let head = "name = \"home.arpa\" # mine\n";
+    let rule =
+        "\n[[update.allow]]\nfrom = [\"192.0.2.1\"]\nnames = [\"home.arpa\"]\ntypes = [\"*\"]\n";
+    for text in [
+        String::from(head),
+        format!("{head}{rule}"),
+        format!("{head}{rule}").replace('\n', "\r\n"),
+    ] {
+        let end = if text.contains('\r') { "\r\n" } else { "\n" };
+        let first = set(&text, "signing.enabled", "false").unwrap();
+        assert_eq!(
+            first,
+            format!("{text}{end}[signing]{end}enabled = false{end}")
+        );
+        crate::check_file(path, &first).unwrap();
+        let next = set(&first, "signing.denial", "\"nsec3\"").unwrap();
+        assert_eq!(next, format!("{first}denial = \"nsec3\"{end}"));
+        crate::check_file(path, &next).unwrap();
+    }
+    let no_end = set(head.trim_end(), "signing.enabled", "false").unwrap();
+    assert_eq!(no_end, format!("{head}\n[signing]\nenabled = false\n"));
+    let commented = format!("{head}\n# [signing]\n# enabled = false\n");
+    for held in [
+        "signing.denial = \"nsec\"\n",
+        "signing = { denial = \"nsec\" }\n",
+        "\n[signing]\n",
+        "\n# [signing]\n# enabled = false\n",
+    ] {
+        let text = set(&format!("{head}{held}"), "signing.enabled", "false").unwrap();
+        crate::check_file(path, &text).unwrap();
+        assert_eq!(
+            text.matches("signing]").count(),
+            held.matches("signing]").count(),
+            "{text}"
+        );
+        assert!(!text.contains("# [signing]"), "{text}");
+    }
+    assert!(set(&commented, "signing.other", "[").is_err());
+    // The refusal is about the value or the table of the file, and not about a second table.
+    for (held, value) in [("signing = 5\n", "false"), ("\n[signing]\n", "[")] {
+        let refused = set(&format!("{head}{held}"), "signing.enabled", value).unwrap_err();
+        assert!(!refused.to_string().contains("duplicate"), "{refused}");
+    }
+    let server = Path::new("server.toml");
+    for (path, setting) in [(path, "update.other"), (server, "signing.enabled")] {
+        let edit = Edit::Set {
+            path,
+            setting,
+            value: "false",
+        };
+        assert!(edit_text(path, head, &edit).is_err(), "{setting}");
+    }
+}

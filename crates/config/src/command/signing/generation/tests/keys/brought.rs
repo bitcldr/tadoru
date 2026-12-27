@@ -17,15 +17,15 @@ type Saved = Result<KeysSaved, CommandError>;
 type Makes<'a> = &'a mut dyn FnMut(&KeyBase<'_>) -> Result<KeyFile, CommandError>;
 
 /// A zone that no policy signs, with its serial and the key file that it has.
-struct Bare {
-    disk: Disk,
-    keys: Store,
+pub(super) struct Bare {
+    pub(super) disk: Disk,
+    pub(super) keys: Store,
     serial: u32,
-    from: Option<KeyFileId>,
+    pub(super) from: Option<KeyFileId>,
 }
 
 impl Bare {
-    fn new(has_key: bool) -> Self {
+    pub(super) fn new(has_key: bool) -> Self {
         let disk = Disk::new();
         drop(disk.start(T0));
         let keys = Store::of(&disk);
@@ -40,7 +40,7 @@ impl Bare {
         }
     }
 
-    fn start(&self) -> Server {
+    pub(super) fn start(&self) -> Server {
         self.disk
             .start_with(Clock::Synchronized, T0, self.keys.clone())
     }
@@ -87,7 +87,7 @@ impl Server {
         self.save_keys_by(name, payload, ("a first key", None), &mut keep_file)
     }
 
-    fn save_keys_by(
+    pub(super) fn save_keys_by(
         &self,
         name: &str,
         payload: Payload,

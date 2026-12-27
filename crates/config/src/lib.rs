@@ -87,7 +87,7 @@ pub use command::{
     snapshot_in, stated_from_flags, statement_finished_line, with_key_files, withheld_summary,
     witness_list,
 };
-pub use command::{Client, DoubtShare};
+pub use command::{Client, DoubtShare, KeyOutcome, SignChoice, SignOn, SignOnError, TurnedOn};
 pub use command::{
     ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepFinished, SweepRecorded,
 };
