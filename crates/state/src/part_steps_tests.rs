@@ -246,6 +246,22 @@ fn stays_inside(part: Part, steps: &[Migration]) -> Result<(), String> {
     Ok(())
 }
 
+/// The steps of a part that no build has, by part and version. None: a file that is past a missing step
+/// never gets it, because a start runs only the steps after the version of the file. So a step comes in
+/// at the end, and one that is taken away for good is named here.
+const GAPS: [(Part, u32); 0] = [];
+
+/// Break: take a step out of the middle of a list.
+#[test]
+fn each_step_of_a_part_is_the_next_one() {
+    for (part, steps) in stores() {
+        let last = steps.last().map_or(0, |step| step.version);
+        let numbers = (1..=last).filter(|&version| !GAPS.contains(&(part, version)));
+        let own: Vec<u32> = steps.iter().map(|step| step.version).collect();
+        assert_eq!(own, numbers.collect::<Vec<_>>(), "{part}");
+    }
+}
+
 /// Each step of each store, run as a step of its part on a file that holds every other part with a
 /// row in its tables, changes only its own part.
 #[test]

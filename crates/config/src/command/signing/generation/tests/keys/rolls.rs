@@ -17,7 +17,7 @@ use super::super::turns::outside;
 use super::turns::hold_now;
 use super::*;
 use crate::command::signing::guard::hooks::with_later_build;
-use crate::command::signing::rollover::hooks::{BEFORE_WRITE, OLD_AT};
+use crate::command::signing::rollover::hooks::{IN_WRITE, OLD_AT};
 use crate::command::signing::rollover::{NotRolled, StepAsk};
 use crate::command::signing::version::hooks::with_most;
 
@@ -543,10 +543,12 @@ fn a_step_that_was_judged_on_something_else_needs_another_look() {
 /// What comes between the check of a step and its decision stops the step: a mark, another write of the
 /// wait, and the hour of the look. Its file goes, and the row says that it failed. The keys and the
 /// version stay, and a later look gives the step.
-/// Breaks: the decision asks for no mark. It asks for no wait. It asks for no age.
+/// The look can also get too old while the decision waits for its turn to write.
+/// Breaks: the decision asks for no mark. It asks for no wait. It asks for no age. The transaction asks
+/// for no age.
 #[test]
 fn a_step_is_not_decided_once_a_look_takes_it_back() {
-    for case in ["mark", "wait", "age"] {
+    for case in ["mark", "wait", "age", "age in the queue"] {
         let (zone, server) = begun();
         let server = Arc::new(server);
         let (file, serial) = (zone.file(), server.serves());
@@ -555,7 +557,9 @@ fn a_step_is_not_decided_once_a_look_takes_it_back() {
         zone.keys.before("prepare", move || match case {
             "mark" => drop(own.manager.zones().signing().saw_old(&wait)),
             "wait" => drop(own.put(&wait, Some(&wait))),
-            _ => OLD_AT.set(1),
+            // The first question comes before the write, and the second one in it.
+            "age" => OLD_AT.set(1),
+            _ => OLD_AT.set(2),
         });
         let refused = server.step(&look).unwrap_err();
         assert!(matches!(refused, NotRolled::Keys(_)), "{case}: {refused:?}");
@@ -584,28 +588,51 @@ fn a_step_is_not_decided_once_a_look_takes_it_back() {
 #[test]
 fn a_look_waits_for_the_decision_that_is_on_its_way() {
     let (zone, server) = begun();
+    let server = Arc::new(server);
     let look = server.look(&zone.file());
-    let (own, wait) = (Arc::clone(&server.manager), look.wait.clone());
+    let (own, wait) = (Arc::clone(&server), look.wait.clone());
     let (tells, told) = std::sync::mpsc::channel();
-    BEFORE_WRITE.set(Some(Box::new(move || {
+    IN_WRITE.set(Some(Box::new(move || {
+        let is_held = own.manager.renewal_marks.old_seen.is_held();
+        assert!(is_held, "a mark can come before the decision");
         let sees = std::thread::spawn(move || {
-            drop(own.zones().signing().saw_old(&wait));
-            // The step can be at its end, and then nobody listens.
-            tells.send(()).ok();
+            drop(own.manager.zones().signing().saw_old(&wait));
+            own.on_basis(|store, _| store.read_all()).signing.decisions
         });
-        let slow = Duration::from_millis(200);
-        BEFORE_WRITE.set(Some(Box::new(move || sees.join().unwrap())));
-        let is_there = told.recv_timeout(slow);
-        assert!(is_there.is_err(), "the mark came before the decision");
+        tells.send(sees).unwrap();
     })));
     server.step(&look).unwrap();
-    BEFORE_WRITE.take().unwrap()();
+    let sees = told.try_recv().expect("no look came in the write");
+    let decisions = sees.join().unwrap();
+    let (command, _) = zone.steps().pop().unwrap();
+    let is_there = decisions.iter().any(|one| one.command.as_str() == command);
+    assert!(is_there, "the mark came before the decision");
     assert_eq!(zone.stage(), RolloverStage::ZskReplaced);
     let signing = server.manager.zones().signing();
     let next = server.look(&zone.file());
     server.step(&next).unwrap();
     assert_eq!(zone.stage(), RolloverStage::Idle);
     assert_eq!(signing.old_marks(&wire(APEX), &server.waits()), []);
+}
+
+/// The last step comes again after the zone has other keys, also while a prepared key file of a change
+/// that nothing names is there. It needs another look, and the ledger and the files stay as they are.
+/// Break: only the check of the key files refuses it.
+#[test]
+fn a_step_that_was_taken_already_needs_another_look() {
+    let (zone, server) = begun();
+    server.step(&server.look(&zone.file())).unwrap();
+    let last = server.look(&zone.file());
+    server.step(&last).unwrap();
+    assert_eq!(zone.stage(), RolloverStage::Idle);
+    let serial = server.serves();
+    zone.keys.put(NEXT, octets_of(&zone.file()));
+    let (rows, names) = (zone.steps(), zone.keys.names());
+    let refused = server.step(&last).unwrap_err();
+    assert!(matches!(refused, NotRolled::LookAgain(_)), "{refused:?}");
+    assert_eq!(zone.steps(), rows);
+    assert_eq!(zone.keys.names(), names);
+    assert_eq!(server.serves(), serial);
 }
 
 /// A look sees the old keys while the signatures of a step are made with no lock. The next turn asks

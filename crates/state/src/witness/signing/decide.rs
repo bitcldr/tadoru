@@ -94,33 +94,43 @@ impl SerialWitness {
     /// decision reads that fact again, so a look that takes it back is before the decision, and then
     /// there is none, or after it.
     ///
+    /// `is_good` says whether what the caller judged apart from the store still stands, such as the age
+    /// of its look. It runs in the transaction, so no wait for the turn of this write comes after it.
+    /// It calls nothing of this store.
+    ///
     /// # Errors
     ///
-    /// Those of [`Self::decide`]. [`StoreError::SigningStale`] where the fact does not stand any more,
-    /// and [`StoreError::SigningRefused`] where it is about another apex or `new` is no change of
+    /// Those of [`Self::decide`]. [`StoreError::SigningStale`] where the fact or `is_good` does not
+    /// stand any more, and [`StoreError::SigningRefused`] where it is about another apex or `new` is no change of
     /// keys. Each writes nothing.
     pub fn decide_resting(
         &self,
         new: &NewDecision,
         rests_on: RestsOn<'_>,
+        is_good: &dyn Fn() -> bool,
         basis: &SigningBasis,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
-        self.decide_on(new, Some(rests_on), basis, now)
+        self.decide_on(new, Some((rests_on, is_good)), basis, now)
     }
 
     fn decide_on(
         &self,
         new: &NewDecision,
-        rests_on: Option<RestsOn<'_>>,
+        rests_on: Option<(RestsOn<'_>, &dyn Fn() -> bool)>,
         basis: &SigningBasis,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
         whole(new)?;
         self.signing_write(length_of(new.targets.len()), |transaction| {
             stands(transaction, basis)?;
-            if let Some(fact) = rests_on {
+            if let Some((fact, is_good)) = rests_on {
                 fact.stands(transaction, new, basis)?;
+                if !is_good() {
+                    return Err(StoreError::SigningStale {
+                        what: "look at the servers",
+                    });
+                }
             }
             if let DecisionKind::Generation { before, .. } = new.kind
                 && basis.active != before

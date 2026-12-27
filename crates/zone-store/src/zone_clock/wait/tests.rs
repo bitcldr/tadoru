@@ -42,6 +42,20 @@ fn an_interval_counts_less_one_part_in_a_thousand() {
     }
 }
 
+/// An age is the whole raw time, also where a wait gets less for it. Another boot and a look that came
+/// later have none, and so has a boot with no id.
+/// Breaks: the age is the credit of a wait. The boot is not compared.
+#[test]
+fn the_age_of_a_look_is_the_raw_time_of_its_boot() {
+    let before = look(1, HOUR);
+    for passed in [Duration::ZERO, Duration::from_nanos(1), HOUR, 9 * DAY] {
+        assert_eq!(look(1, HOUR + passed).since(&before), Some(passed));
+    }
+    assert_eq!(look(2, 2 * HOUR).since(&before), None);
+    assert_eq!(before.since(&look(1, 2 * HOUR)), None);
+    assert_eq!(look(0, HOUR).since(&look(0, HOUR)), None);
+}
+
 /// What comes off rounds up. A crystal that is fast by one part in a thousand reads two true
 /// intervals of 500 ns as 500 and 501, and the wait has no more than the 1,000 ns that passed.
 #[test]

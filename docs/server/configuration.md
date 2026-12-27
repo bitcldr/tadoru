@@ -4578,8 +4578,8 @@ the parent stays the same.
 
 - Do not add a name server while such a change runs. If you must, let it take the zone from this server before
   you list it.
-- The server does not start while the first DS record of the zone is not ready, while the zone is frozen or
-  stopped, or where the zone has no room for one more key.
+- The server does not begin this change while the first DS record of the zone is not ready, while the zone is
+  frozen or stopped, or where the zone has no room for one more key.
 - The server makes no RSA key. A zone with `rsasha256` keeps its ZSK until you import a new one.
 - A private zone gets this change too, where its name is reserved for local use. Such names are `internal`,
   `home.arpa`, `test`, `local`, and the reverse zones of private and link-local addresses. The server then asks
@@ -4589,7 +4589,7 @@ the parent stays the same.
 - If the name is not reserved, such as `corp.lan`, the change waits, and both keys stay. The same is true where
   a forward or a stub covers the zone above. Use one key there, or set `zsk_days = 0`.
 
-The audit log names each step as a change of the keys by the server, with the origin `signing`.
+The audit log shows each step with the action `keys`, and with `server` in the field `how`.
 
 The server does not sign with a clock that it cannot trust, for example right after a start. A save is
 then refused. An edit by hand of a signed zone waits, and the watcher takes it once the clock is good.

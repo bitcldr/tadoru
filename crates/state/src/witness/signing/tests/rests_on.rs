@@ -44,7 +44,7 @@ fn waits_for(store: &SerialWitness, kind: WaitKind, restore: Option<RestoreId>) 
 
 fn is_stale(store: &SerialWitness, fact: RestsOn<'_>) -> bool {
     let before = dump(&store.lock());
-    let done = store.decide_resting(&step("a.test"), fact, &basis(store, AFTER), AT);
+    let done = store.decide_resting(&step("a.test"), fact, &|| true, &basis(store, AFTER), AT);
     let written = dump(&store.lock()) != before;
     assert!(!written || done.is_ok(), "a refusal writes nothing");
     matches!(done, Err(StoreError::SigningStale { .. }))
@@ -75,7 +75,7 @@ fn a_step_rests_on_the_wait_that_was_read() {
         assert!(is_stale(&store, RestsOn::Wait(&read)));
         let again = SigningWait { revision, ..read };
         store
-            .decide_resting(&step("a.test"), RestsOn::Wait(&again), &now, AT)
+            .decide_resting(&step("a.test"), RestsOn::Wait(&again), &|| true, &now, AT)
             .unwrap();
         assert_eq!(states(&store, "step").0.len(), 1);
 
@@ -118,7 +118,7 @@ fn a_start_rests_on_the_end_of_the_first_ds_wait() {
     assert!(is_stale(&store, ready(READY)));
     ends();
     store
-        .decide_resting(&step("a.test"), ready(READY), &now, AT)
+        .decide_resting(&step("a.test"), ready(READY), &|| true, &now, AT)
         .unwrap();
 }
 
@@ -137,8 +137,41 @@ fn a_fact_carries_no_other_change() {
     let before = dump(&store.lock());
     for (new, active) in [(step("b.test"), AFTER), (as_generation, BEFORE)] {
         let now = basis(&store, active);
-        let done = store.decide_resting(&new, RestsOn::Wait(&read), &now, AT);
+        let done = store.decide_resting(&new, RestsOn::Wait(&read), &|| true, &now, AT);
         assert!(matches!(done, Err(StoreError::SigningRefused { .. })));
     }
     assert_eq!(dump(&store.lock()), before);
+}
+
+/// What the caller judged apart from the store is asked inside the transaction, where no other write
+/// comes before the decision. Where it does not stand, nothing is written.
+/// Breaks: ask it before the turn of the write. Leave it out.
+#[test]
+fn a_step_asks_for_the_look_of_its_caller_in_its_own_transaction() {
+    let (dir, store) = store();
+    sign(&store, "a.test");
+    let read = waits_for(&store, WaitKind::Dnskey, None);
+    let now = basis(&store, AFTER);
+    let other = rusqlite::Connection::open(dir.path().join(crate::STATE_FILE)).unwrap();
+    other.busy_timeout(std::time::Duration::ZERO).unwrap();
+    let before = dump(&store.lock());
+    for is_good in [false, true] {
+        let asked = std::cell::Cell::new(0);
+        let ask = || {
+            asked.set(asked.get() + 1);
+            let begun = other.execute_batch("BEGIN IMMEDIATE");
+            assert!(begun.is_err(), "another write can come before the decision");
+            is_good
+        };
+        let done = store.decide_resting(&step("a.test"), RestsOn::Wait(&read), &ask, &now, AT);
+        assert_eq!(asked.get(), 1);
+        match is_good {
+            true => done.unwrap(),
+            false => {
+                assert!(matches!(done, Err(StoreError::SigningStale { .. })));
+                assert_eq!(dump(&store.lock()), before);
+            }
+        }
+    }
+    assert_eq!(states(&store, "step").0.len(), 1);
 }

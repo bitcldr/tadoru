@@ -37,6 +37,19 @@ impl WaitLook {
     pub fn end(&self) -> Result<(), WaitBlocked> {
         self.end
     }
+
+    /// The raw time from `before` to this look, with nothing taken off. `None` for a look of another
+    /// boot, and for one after this look. An age is judged by it, because the credit of a wait is
+    /// less than the time that passed.
+    pub fn since(&self, before: &WaitLook) -> Option<Duration> {
+        before.age_at(self.boot_id, self.raw)
+    }
+
+    /// How old this look is at the raw time `raw` of the boot `boot_id`.
+    pub(super) fn age_at(&self, boot_id: BootId, raw: Duration) -> Option<Duration> {
+        let is_same = self.boot_id == boot_id && boot_id != BootId::NONE;
+        raw.checked_sub(self.raw).filter(|_| is_same)
+    }
 }
 
 /// What the look at the outside world found that goes with a look at the clock.

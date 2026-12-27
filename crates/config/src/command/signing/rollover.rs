@@ -18,7 +18,7 @@ use signer::{
 use state::{KeysKind, RestsOn, ServedSigned, SigningWait, WaitKind};
 use tadoru_core::{Acting, ChangeOrigin, CommandId, UnixSeconds};
 use zone::{Zone, ZoneId};
-use zone_store::zone_clock::{Ask, Evidence, Looked, Wait, WaitLook};
+use zone_store::zone_clock::{Ask, SharedClock, WaitLook};
 
 use self::seen::{HeldMarks, OldSeen};
 use super::guard::meta_of;
@@ -111,7 +111,7 @@ impl Rests {
             return Ok(None);
         };
         now.end().map_err(|blocked| blocked.to_string())?;
-        if age_of(look, now).is_none_or(|age| age > hooks::look_lasts(LOOK_LASTS)) {
+        if !is_fresh(now.since(look)) {
             return Err(String::from("the last look is too old, or of another boot"));
         }
         let marks = seen.hold();
@@ -120,15 +120,22 @@ impl Rests {
             false => Ok(Some(marks)),
         }
     }
+
+    /// Whether the look is still young enough by `clock`. The transaction of the decision asks it, after
+    /// the wait for the turn of its write. A start has no look.
+    pub(super) fn is_good(&self, clock: &SharedClock) -> bool {
+        hooks::in_write();
+        match self {
+            Self::Ready => true,
+            Self::Waited { look, .. } => is_fresh(clock.age_of(look)),
+        }
+    }
 }
 
-/// How long `look` was before `now`, by the clock of the waits, which no step of the wall clock moves.
-/// `None` for a look of another boot, and for one after `now`.
-fn age_of(look: &WaitLook, now: &WaitLook) -> Option<Duration> {
-    match Wait::begin(None, look).look(None, now, Evidence::Confirms) {
-        Looked::Counted(passed) => Some(passed),
-        Looked::Nothing(_) | Looked::StartedAgain => None,
-    }
+/// Whether a step can rest on a look of the age `age`, the raw time since it in the same boot. `None`
+/// is a look of another boot.
+fn is_fresh(age: Option<Duration>) -> bool {
+    age.is_some_and(|age| age <= hooks::look_lasts(LOOK_LASTS))
 }
 
 impl SigningHandle<'_> {
@@ -210,7 +217,13 @@ impl ConfigManager {
             what,
             retires,
             rests_on: Some(rests_on),
-            judge: &mut |base| judge(base.current.ok_or_else(no_file)?).map_err(stop),
+            judge: &mut |base| {
+                if retires.is_some() && base.from != retires {
+                    let why = String::from("the key file is another one");
+                    return Err(stop(NotRolled::LookAgain(why)));
+                }
+                judge(base.current.ok_or_else(no_file)?).map_err(stop)
+            },
             make: &mut |base| {
                 make(base.current.ok_or_else(no_file)?, base.revision)
                     .map_err(|NotMade(why)| self.keys_refused(id, &why))
@@ -459,13 +472,13 @@ pub(super) mod hooks {
     thread_local! {
         /// At which of the next questions a look is too old. 0 is none.
         pub(in crate::command::signing) static OLD_AT: Cell<usize> = const { Cell::new(0) };
-        /// What runs once between the last look at what a step rests on and the write of its decision.
-        pub(in crate::command::signing) static BEFORE_WRITE: RefCell<Option<Box<dyn FnOnce()>>> =
+        /// What runs once in the transaction that writes the decision of a step.
+        pub(in crate::command::signing) static IN_WRITE: RefCell<Option<Box<dyn FnOnce()>>> =
             const { RefCell::new(None) };
     }
 
-    pub(in crate::command::signing) fn before_write() {
-        if let Some(f) = BEFORE_WRITE.take() {
+    pub(super) fn in_write() {
+        if let Some(f) = IN_WRITE.take() {
             f();
         }
     }
@@ -486,7 +499,7 @@ pub(super) mod hooks {
     use std::time::Duration;
 
     #[inline(always)]
-    pub(in crate::command::signing) fn before_write() {}
+    pub(super) fn in_write() {}
 
     #[inline(always)]
     pub(super) fn look_lasts(real: Duration) -> Duration {

@@ -13,7 +13,7 @@ use tadoru_core::Clock;
 
 use super::{
     Ask, Blocked, BootId, Causes, Failed, HoldEnd, Limit, Moment, Reading, Reliance, ResumeRefused,
-    Resumed, Sample, SigningGate, Tick, Unwritten, ZoneClock, boot,
+    Resumed, Sample, SigningGate, Tick, Unwritten, WaitLook, ZoneClock, boot,
 };
 
 /// The word of the health report for a host where no time client set the clock.
@@ -229,6 +229,12 @@ impl SharedClock {
             },
             f,
         )
+    }
+
+    /// How old `look` is now, by the raw clock of its boot. `None` for a look of another boot. It takes
+    /// no lock and reads no wall clock, so the body of [`Self::with_signing_time`] can call it.
+    pub fn age_of(&self, look: &WaitLook) -> Option<std::time::Duration> {
+        look.age_at(self.boot_id, (self.raw)())
     }
 
     /// A sample between two equal verdicts of the gate. The time client sets the clock before its

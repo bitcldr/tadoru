@@ -28,7 +28,7 @@ use super::end::{self, Prepared};
 use super::guard::{Candidate, Protected, meta_of};
 use super::next_keys::{self, Ended, NextFile};
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
-use super::rollover::{self, Rests};
+use super::rollover::Rests;
 use super::run::{self, RunInput, Same, SizeKey, SourceKey};
 use super::turn::Turn;
 use super::unsettled::Open;
@@ -385,6 +385,19 @@ impl Locked<'_> {
         self.settle_zone(&id)?;
         let files = self.key_files_open().map_err(refused)?;
         let files = &*files;
+        // A step of a rollover learns here that the file which it retires is another one, before
+        // anything of the zone is touched. It then needs another look, and it is no fault of the zone.
+        if rests_on.is_some()
+            && retires.is_some()
+            && let Ok(from) = files.current(&id)
+            && from != retires
+        {
+            (ask.judge)(&KeyBase {
+                revision: 0,
+                from,
+                current: None,
+            })?;
+        }
         let before = self.before_keys(&id, files, retires).map_err(refused)?;
         let (apex, from) = (before.read.zone.apex(), before.from);
         let revision = files
@@ -836,9 +849,9 @@ impl Locked<'_> {
             Some(rests) => Some(rests.fact(&apex, file)?),
             None => None,
         };
-        let write = || {
+        let write = |is_good: &dyn Fn() -> bool| {
             self.on_store(before.read.active, |store, basis| match fact {
-                Some(fact) => store.decide_resting(decision, fact, basis, now),
+                Some(fact) => store.decide_resting(decision, fact, is_good, basis, now),
                 None => store.decide(decision, basis, now),
             })
         };
@@ -846,7 +859,7 @@ impl Locked<'_> {
             return match rests_on {
                 // A zone in a hold takes no step of a rollover.
                 Some(_) => refused(NotRenewed::NotSettled),
-                None => Ok(write()),
+                None => Ok(write(&|| true)),
             };
         };
         let Some(clock) = self.signing_clock.get() else {
@@ -863,8 +876,11 @@ impl Locked<'_> {
                     .or_else(waits)?,
                 None => None,
             };
-            rollover::hooks::before_write();
-            let written = write();
+            let is_good = || rests_on.as_ref().is_none_or(|rests| rests.is_good(clock));
+            let written = write(&is_good);
+            // The write is the point of the decision, also where it gives an error with no known end.
+            // The proof after such an error only syncs and reads what this write left. So a mark that
+            // comes from here on is of a look after the decision.
             drop(marks);
             Ok(written)
         })
