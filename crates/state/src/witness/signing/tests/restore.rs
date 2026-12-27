@@ -106,7 +106,7 @@ pub(super) fn merged_with(
 }
 
 /// [`merged`] for an archive with no copy.
-fn alone(local: &SerialWitness, restore: &RestoreSigning<'_>) -> RestoredSigning {
+pub(super) fn alone(local: &SerialWitness, restore: &RestoreSigning<'_>) -> RestoredSigning {
     let before = dump(&local.lock());
     let preview = local.preview_restore_signing(restore, LATER).unwrap();
     assert_eq!(dump(&local.lock()), before, "a preview keeps nothing");

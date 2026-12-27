@@ -19,11 +19,11 @@ use crate::command::signing::on::{KeyOutcome, SignOnError};
 type Done = Result<KeyImported, SignOnError>;
 
 /// A key that a person brings, as the text of its file. It has no `Debug`.
-struct Pem(String);
+pub(super) struct Pem(String);
 
 impl Pem {
     /// The one key of the key file `octets`.
-    fn of(octets: &[u8]) -> Self {
+    pub(super) fn of(octets: &[u8]) -> Self {
         let text = std::str::from_utf8(octets).unwrap();
         let (_, rest) = text.split_once("private = \"").unwrap();
         let (private, _) = rest.split_once('"').unwrap();
@@ -77,7 +77,20 @@ fn import_by(manager: &ConfigManager, name: &str, key: &Pem, how: &How) -> Done 
 }
 
 impl Server {
-    fn import(&self, name: &str, key: &Pem) -> Done {
+    pub(super) fn import_with(
+        &self,
+        name: &str,
+        key: &Pem,
+        algorithm: Option<SigningAlgorithm>,
+    ) -> Done {
+        let how = How {
+            algorithm,
+            ..asked()
+        };
+        self.import_as(name, key, &how)
+    }
+
+    pub(super) fn import(&self, name: &str, key: &Pem) -> Done {
         self.import_as(name, key, &asked())
     }
 
@@ -111,7 +124,7 @@ impl Server {
 }
 
 /// Whether the key file `name` of `keys` has the key `key` alone.
-fn has_key(keys: &Store, name: &str, key: &Pem) -> bool {
+pub(super) fn has_key(keys: &Store, name: &str, key: &Pem) -> bool {
     keys.octets(name)
         .is_some_and(|octets| Pem::of(&octets).0 == key.0)
 }
@@ -230,7 +243,7 @@ fn a_held_name_gets_the_key_file_alone() {
     }
 }
 
-/// What an import does not take: a zone that asks for no signing, a key of another algorithm than the
+/// What an import does not take: a key of another algorithm than the
 /// one of the zone or than the one that is named, a file that can be a good one, a name whose signing
 /// ended, and a signed zone. Nothing changes.
 /// Breaks: each look left out.
@@ -244,10 +257,6 @@ fn what_an_import_does_not_take() {
     };
 
     let bare = Bare::new(false);
-    let server = bare.start();
-    let refused = server.refuses_import(&bare.keys, &key, &asked(), "no table");
-    assert!(matches!(refused, SignOnError::NotAsked(_)), "{refused}");
-    drop(server);
     // The refusal of the table comes before the one of a key that does not load as the default algorithm.
     hold(&bare.disk.dir, APEX);
     let server = bare.start();

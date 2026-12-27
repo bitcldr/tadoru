@@ -688,6 +688,9 @@ pub(super) fn parts_fit(kind: DecisionKind, target: &SigningTarget) -> Result<()
     if matches!(target.row, TargetRow::Signed(_)) && target.source.is_none() {
         return Err("a signed target names the digest of its source");
     }
+    if target.is_key_alone() && kind != DecisionKind::Keys {
+        return Err("only a change of keys brings a key file alone");
+    }
     if target.ends_hold.is_some() && target.fact != SignedFact::End {
         return Err("a hold ends with the end of signing alone");
     }
@@ -824,6 +827,16 @@ fn decided(
                 &new.command,
                 &target.apex,
                 "the apex is held, and the target does not end the hold",
+            ));
+        }
+        if target.is_key_alone()
+            && (read::hold(transaction, &target.apex)?.is_some()
+                || read::served_signed_with(transaction, &target.apex)?.is_some())
+        {
+            return Err(refusal(
+                &new.command,
+                &target.apex,
+                "the name is signed or held, and a key file comes there with its source alone",
             ));
         }
         allowed(transaction, target, old, lost, now)
@@ -1097,9 +1110,10 @@ fn settled(
     ))
 }
 
-/// Whether `row`, the one that stands, is the base of `target` or has its value already.
+/// Whether `row`, the one that stands, is the base of `target` or has its value already. A zone that
+/// gets a key file alone takes updates meanwhile, so each row fits there.
 fn row_fits(target: &SigningTarget, row: Option<&WitnessRow>) -> bool {
-    is_base_or_new(row, target.base, target.row.new_row())
+    target.is_key_alone() || is_base_or_new(row, target.base, target.row.new_row())
 }
 
 /// Whether `row`, the one that stands, is `base` or has the value `new` already.

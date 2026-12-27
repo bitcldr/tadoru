@@ -298,6 +298,10 @@ impl Locked<'_> {
             )));
         }
         if hold.is_none() && served == ServedKey::NotServed {
+            // A key file can be on its way to such a zone, and the command of it is the next to ask for.
+            if let Some(command) = id.and_then(|id| self.unsettled().keys_of(id)) {
+                return Err(OverrideError::NotSettled(format!("the command {command}")));
+            }
             return Err(OverrideError::NothingToEnd { apex: apex.clone() });
         }
         let of_row = || ZoneId::new(row.as_ref()?.zone_id.as_deref()?).ok();

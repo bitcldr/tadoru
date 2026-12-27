@@ -1,4 +1,5 @@
-//! The import of a key that a person brings, into a zone that asks for signing or whose name is held.
+//! The import of a key that a person brings. A zone that asks for signing is signed with it, a held name
+//! gets the key file alone, and in a zone with no signing policy the key file waits for one.
 //!
 //! The key comes in its own type, which gives its private octets to the key file alone. No refusal, row
 //! or log line has an octet of the input. The row of the change names the public key.
@@ -51,8 +52,11 @@ pub struct KeyImported {
 enum Way {
     /// The key is in place already, in this file.
     Nothing { file: Option<KeyFileId> },
-    /// The key comes, and this key file leaves.
-    Comes { retires: Option<KeyFileId> },
+    /// The key comes, and this key file leaves. It waits for a policy where `is_alone` says so.
+    Comes {
+        retires: Option<KeyFileId>,
+        is_alone: bool,
+    },
 }
 
 /// The public half of an import.
@@ -64,8 +68,8 @@ struct Brought {
 
 impl SigningHandle<'_> {
     /// Give the zone of `import` the key that a person brings. A zone that waits for its first version
-    /// gets that version by the change, and a held name gets the key file alone. A repeat with the same
-    /// `id` and the same key gets the answer of the first run.
+    /// gets that version by the change. A held name, and a zone that asks for no signing, get the key file
+    /// alone. A repeat with the same `id` and the same key gets the answer of the first run.
     ///
     /// # Errors
     ///
@@ -153,7 +157,7 @@ impl ConfigManager {
             Start::Answered(answer) => return answer,
             Start::Goes(way) => way,
         };
-        let Way::Comes { retires } = way else {
+        let Way::Comes { retires, is_alone } = way else {
             return Ok(TurnedOn {
                 revision: None,
                 key: KeyOutcome::InPlaceBefore,
@@ -164,7 +168,7 @@ impl ConfigManager {
         let mut key = Some(key);
         let done = self.key_alone(
             &asked,
-            retires,
+            (retires, is_alone),
             &mut || self.still(&zone, &way, look(), &moved),
             &mut |base| {
                 // The first base took the key into its file, and no copy of it is there.
@@ -206,13 +210,16 @@ impl ConfigManager {
             if !protected.knows_each_name() {
                 return Err(SignOnError::FactsLost(zone.clone()));
             }
-            return Err(no_table(zone, protected.is_held(&now.apex)));
+            if protected.is_held(&now.apex) {
+                return Err(SignOnError::HeldImport(zone.clone()));
+            }
         }
         Ok(named.or(asks).unwrap_or(SigningAlgorithm::EcdsaP256Sha256))
     }
 
-    /// Record that the import which `asked` names found its key in place.
-    fn keep_unchanged(&self, asked: &Asked<'_>) -> Result<(), CommandError> {
+    /// Record that the change which `asked` names found all in place. The caller holds the lock of the
+    /// applier since that look.
+    pub(super) fn keep_unchanged(&self, asked: &Asked<'_>) -> Result<(), CommandError> {
         let (command, zone) = (asked.command, asked.zone);
         in_time(&command.authority)?;
         let recorded = self.control.record_unchanged(
@@ -250,14 +257,16 @@ impl ConfigManager {
             ..
         } = self.stands(id, &now, payload)?;
         let apex = &now.declared.apex;
-        let Some(policy) = now.declared.policy else {
-            return Err(no_table(id, is_held));
-        };
-        if policy.split_keys() {
+        let policy = now.declared.policy.as_ref();
+        if policy.is_none() && is_held {
+            return Err(SignOnError::HeldImport(id.clone()));
+        }
+        if policy.is_some_and(|policy| policy.split_keys()) {
             return Err(SignOnError::SplitKeys(id.clone()));
         }
-        let wants = algorithm_of(policy.algorithm());
-        if wants != brought.algorithm {
+        // With no policy each algorithm fits. Turning signing on compares it with the one that is asked.
+        let wants = policy.map(|policy| algorithm_of(policy.algorithm()));
+        if let Some(wants) = wants.filter(|wants| *wants != brought.algorithm) {
             return Err(SignOnError::OtherImport {
                 zone: id.clone(),
                 has: brought.algorithm,
@@ -286,7 +295,8 @@ impl ConfigManager {
                     apex: apex.clone(),
                 });
             }
-        } else {
+        } else if policy.is_some() {
+            // A key that waits signs nothing. The change that turns signing on asks.
             self.has_no_open_end(apex)?;
         }
         if let InPlace::Refused(fault) = place {
@@ -298,15 +308,10 @@ impl ConfigManager {
         if (is_held || in_place.is_some()) && !brought.may_replace {
             return Err(SignOnError::NeedsAdmin(id.clone()));
         }
-        Ok(Way::Comes { retires: in_place })
-    }
-}
-
-/// The refusal of an import into `zone`, whose `zone.toml` has no `[signing]` table.
-fn no_table(zone: &ZoneId, is_held: bool) -> SignOnError {
-    match is_held {
-        true => SignOnError::HeldImport(zone.clone()),
-        false => SignOnError::NotAsked(zone.clone()),
+        Ok(Way::Comes {
+            retires: in_place,
+            is_alone: policy.is_none(),
+        })
     }
 }
 
@@ -315,7 +320,7 @@ fn says_import_of(algorithm: SigningAlgorithm) -> String {
     format!("import of a key: algorithm {},", word_of(algorithm))
 }
 
-/// The words of the row of an import of `what` that found its key in place. No other row has them.
+/// The words of the row of a change that asks for `what` and found its key in place. No other row has them.
 pub(super) fn says_in_place(zone: &ZoneId, what: &str) -> String {
     format!("{}, which was in place already", says_of(zone, what))
 }

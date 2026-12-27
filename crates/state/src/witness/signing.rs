@@ -622,6 +622,16 @@ impl SigningTarget {
         self.zone_id.as_deref().unwrap_or_default()
     }
 
+    /// Whether the target brings the zone a key file and nothing else: its name is neither signed nor
+    /// held, so the zone answers and takes changes as before. Such a target names no source, and each
+    /// other change of a key file does.
+    pub fn is_key_alone(&self) -> bool {
+        (self.row, self.fact) == (TargetRow::Stays, SignedFact::Keep)
+            && self.source.is_none()
+            && self.key_after.is_some()
+            && self.key_after != self.key_before
+    }
+
     /// Whether the target can fail alone after the pointer moved. A signed one can. So can one whose
     /// row and fact stay and whose key file changes: its hold and its files stay as they are. Any
     /// other one stays owed.
@@ -686,6 +696,8 @@ pub struct TargetLine {
     pub zone_id: Option<String>,
     pub state: TargetState,
     pub cleanup: Cleanup,
+    /// Whether it is one of [`SigningTarget::is_key_alone`].
+    pub is_key_alone: bool,
 }
 
 impl TargetLine {

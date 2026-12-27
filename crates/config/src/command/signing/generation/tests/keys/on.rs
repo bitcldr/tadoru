@@ -18,7 +18,7 @@ type On = Result<TurnedOn, SignOnError>;
 
 const NOTE: &str = "# a note of a person\n";
 
-fn on() -> SignOn {
+pub(super) fn on() -> SignOn {
     SignOn {
         zone: id(),
         algorithm: SignChoice::Keep,
@@ -36,29 +36,32 @@ fn with_new_key() -> SignOn {
     }
 }
 
-fn ed25519() -> SignOn {
+pub(super) fn ed25519() -> SignOn {
     SignOn {
         algorithm: SignChoice::Is(PolicyAlgorithm::Ed25519),
         ..on()
     }
 }
 
+fn turn_on(manager: &ConfigManager, name: &str, ask: &SignOn, authority: Authority) -> On {
+    let by = (
+        ChangeOrigin::Api {
+            user: String::from("a"),
+        },
+        authority,
+        tadoru_core::Acting::server(),
+    );
+    let name = CommandId::new(name).unwrap();
+    manager.zones().signing().turn_on(&name, &by, ask, at(20))
+}
+
 impl Server {
-    fn on(&self, name: &str, ask: &SignOn) -> On {
+    pub(super) fn on(&self, name: &str, ask: &SignOn) -> On {
         self.on_by(name, ask, Authority::Socket)
     }
 
     fn on_by(&self, name: &str, ask: &SignOn, authority: Authority) -> On {
-        let by = (
-            ChangeOrigin::Api {
-                user: String::from("a"),
-            },
-            authority,
-            tadoru_core::Acting::server(),
-        );
-        let name = CommandId::new(name).unwrap();
-        let signing = self.manager.zones().signing();
-        signing.turn_on(&name, &by, ask, at(20))
+        turn_on(&self.manager, name, ask, authority)
     }
 
     fn meta(&self) -> String {
@@ -548,6 +551,49 @@ fn a_change_of_another_writer_ends_it() {
         assert!(server.zone().signed().is_none(), "{case}");
         assert_eq!(served_key_of(&zone.disk), None, "{case}");
     }
+}
+
+/// A change that found all in place changed nothing, and its repeat says so also after the signing ended.
+/// The zone stays without a signature.
+/// Break: the ledger does not have it.
+#[test]
+fn a_repeat_of_no_change_never_turns_it_on_again() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let same = server.on("same", &on()).unwrap();
+    assert_eq!(same.key, KeyOutcome::InPlaceBefore);
+    zoned.leave_with_its_key(&server);
+    let repeats = |server: &Server| {
+        assert_eq!(server.on("same", &on()).unwrap(), same);
+        assert!(server.zone().signed().is_none());
+        let refused = server.on("same", &with_new_key()).unwrap_err().to_string();
+        assert!(refused.contains("names another command"), "{refused}");
+    };
+    repeats(&server);
+    drop(server);
+    repeats(&zoned.start());
+}
+
+/// A second call of the same command finds all in place while the first one signs, because a person put a
+/// key file there. Both get one answer.
+/// Break: the row of the second call is the one of another command.
+#[test]
+fn two_calls_of_one_change_get_one_answer() {
+    let first = First::new((true, false));
+    let server = first.start();
+    let keys = first.keys.clone();
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let second = std::rc::Rc::clone(&seen);
+    let (_hooked, _runs) = outside(move |manager, run| {
+        if run == 1 {
+            keys.put(CURRENT, octets_of(&new_file(APEX, 1)));
+            *second.borrow_mut() = Some(turn_on(manager, "k", &on(), Authority::Socket));
+        }
+    });
+    let done = server.on("k", &on()).unwrap();
+    assert_eq!(done.key, KeyOutcome::InPlaceBefore);
+    assert_eq!(seen.borrow_mut().take().unwrap().unwrap(), done);
+    assert_eq!(first.keys.names(), [CURRENT]);
 }
 
 /// Have a block list land in the directory of the zone, and a damaged key file in `keys`, while the first

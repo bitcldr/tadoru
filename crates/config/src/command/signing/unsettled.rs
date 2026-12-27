@@ -240,6 +240,11 @@ impl Unsettled {
         }
     }
 
+    /// Whether the zone `id` waits for its key file alone, so a freeze and a thaw of it go on.
+    pub(super) fn is_key_alone(&self, id: &ZoneId) -> bool {
+        matches!(self.held().get(id), Some(Open::Keys(work)) if work.is_alone)
+    }
+
     /// The command of the change that a person asked for and that `id` still waits for.
     pub(super) fn command_of(&self, id: &ZoneId) -> Option<CommandId> {
         match self.held().get(id)? {

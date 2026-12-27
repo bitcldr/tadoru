@@ -41,6 +41,7 @@ pub(in crate::command) fn open_line(apex: &[u8]) -> state::TargetLine {
         zone_id: None,
         state: state::TargetState::Owed,
         cleanup: state::Cleanup::None,
+        is_key_alone: false,
     }
 }
 

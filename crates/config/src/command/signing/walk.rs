@@ -882,8 +882,12 @@ impl Locked<'_> {
             })
     }
 
-    /// Whether the row at the apex of `target` is the one that it replaces, or has its value.
+    /// Whether the row at the apex of `target` is the one that it replaces, or has its value. An update
+    /// can move the row of a zone that gets a key file alone.
     fn row_fits(&self, target: &SigningTarget) -> bool {
+        if target.is_key_alone() {
+            return true;
+        }
         let held = self.witness_lock();
         let stands = held.as_ref().and_then(|held| held.row_at(&target.apex));
         let stands = stands.map(|row| BaseRow {
@@ -995,7 +999,7 @@ fn keys_alone(target: &SigningTarget, keys: Option<&dyn KeyFiles>) -> Proof {
             KeyLook::Failed(fault) => return Proof::Unknown(format!("zone {id}: {fault}")),
             KeyLook::There => (KeyStood::After, false),
             KeyLook::Fits | KeyLook::Moved => (KeyStood::NotAfter, false),
-            KeyLook::Conflict(why) => (KeyStood::NotAfter, why.holds()),
+            KeyLook::Conflict(why) => (KeyStood::NotAfter, why.holds() && !target.is_key_alone()),
         };
         return Proof::Conflict(Conflict {
             holds,
@@ -1009,7 +1013,8 @@ fn keys_alone(target: &SigningTarget, keys: Option<&dyn KeyFiles>) -> Proof {
         KeyLook::Conflict(why) => {
             let at = way_out(keys, &id, &change, why);
             Proof::Conflict(Conflict {
-                holds: why.holds(),
+                // No version of a zone that gets a key file alone was signed with the file in place.
+                holds: why.holds() && !target.is_key_alone(),
                 ..Conflict::new(format!("zone {id}: {why}{at}"), KeyStood::NotAfter)
             })
         }

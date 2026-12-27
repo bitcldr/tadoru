@@ -18,6 +18,7 @@ use crate::command::{
     KeyCommit, KeyFileFault, KeyFiles, KeyRetirement, KeyStand, RetiredFiles, RetiredName,
 };
 
+mod alone;
 mod brought;
 mod debts;
 mod doubts;
@@ -489,6 +490,7 @@ impl Server {
             retires,
             rests_on: None,
             asks: &|| Ok(()),
+            is_alone: false,
             judge,
             make,
         })

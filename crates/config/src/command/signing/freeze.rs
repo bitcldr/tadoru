@@ -30,6 +30,8 @@ impl Locked<'_> {
     pub(in crate::command) fn settle_for_freeze(&self, id: &ZoneId) -> Result<(), CommandError> {
         self.end_again();
         match self.settle_open(id) {
+            // Its records, its journal and its row have no part in that change.
+            _ if self.unsettled().is_key_alone(id) => {}
             Err(End::Waits(why)) => return Err(self.still_owes(id, &why)),
             // The row of a version can end while its file still waits for its name. The entry of the
             // freeze would take the place of that work.

@@ -679,11 +679,23 @@ impl ConfigManager {
                 let zones = self.control.zones_of(&command.id)?;
                 zones.is_empty() || zones.iter().any(|held| held == zone.as_str())
             };
-            if command.revision.is_some() || of_zone {
+            if command.revision.is_some() || (of_zone && !self.is_key_alone(zone, &command.id)?) {
                 return Ok(Some(command));
             }
         }
         Ok(None)
+    }
+
+    /// Whether `command` gives a key file alone to `zone`, which is neither signed nor held. A freeze,
+    /// a thaw and a checkpoint of the zone do not wait for it.
+    fn is_key_alone(&self, zone: &zone::ZoneId, command: &CommandId) -> Result<bool, CommandError> {
+        if self.signing_bar(zone).is_some() {
+            return Ok(false);
+        }
+        // The list of unfinished rows leaves out what each one changed.
+        let row = self.control.get(command)?;
+        let keys = row.as_ref().and_then(state::KeysRow::of);
+        Ok(keys.is_some_and(|keys| keys.serial.is_none()))
     }
 
     /// The zone `zone` at the files of revision `revision`. A zone that the revision does not hold,

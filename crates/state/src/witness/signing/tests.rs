@@ -10,6 +10,7 @@ mod cuts;
 mod decide;
 mod ends;
 mod in_use;
+mod key_alone;
 mod looks;
 mod model;
 mod release;

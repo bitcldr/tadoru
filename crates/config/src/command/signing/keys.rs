@@ -6,6 +6,8 @@
 //! waits meanwhile, so an open change is work of the zone ([`Open::Keys`]), and no bar of each writer.
 //!
 //! In a hold the zone serves nothing, so the change is the file alone, with no version and no clock.
+//! A zone with no signing policy can get a key file that waits for one. It is the file alone too, and
+//! the zone answers and takes changes meanwhile.
 //!
 //! The row of the ledger has the result before the decision, because the change names it from its
 //! first write on. So a repeat of the command gets the same answer after each later change.
@@ -17,11 +19,11 @@ use settings::error::ConfigError;
 use signer::{KeyFile, KeyFileId};
 use state::{
     ApexText, BaseRow, DecisionKind, DecisionResult, KeysKind, KeysRow, NewDecision, Outcome,
-    SignedFact, SigningDecision, SigningTarget, StoreError, TargetRow, TargetState,
+    SignedFact, SigningDecision, SigningTarget, StoreError, TargetRow, TargetState, WitnessRow,
 };
 use tadoru_core::{Again, ChangeOrigin, CommandId, CommandState, Revision, UnixSeconds};
 use zone::signed_file::Change;
-use zone::{Compared, ContentDigest, Zone, ZoneId};
+use zone::{Compared, ContentDigest, SigningPolicy, Zone, ZoneId};
 
 use super::admission::{NoPass, Room};
 use super::end::{self, Prepared};
@@ -71,6 +73,9 @@ pub(in crate::command) struct NewKeys<'a> {
     /// Refuses where the caller has no right to the change now. It is asked first under each lock of the
     /// change, so nothing of the key files goes to a caller who lost the right.
     pub(in crate::command) asks: &'a dyn Fn() -> Result<(), CommandError>,
+    /// Whether the zone has no signing policy, so the key file waits for one. Any other change of such
+    /// a zone is refused.
+    pub(in crate::command) is_alone: bool,
     /// Refuses where the reason for the change is gone. It is asked under the lock of the applier
     /// each time that the change starts from a base, before anything is written.
     pub(in crate::command) judge: &'a mut dyn FnMut(&KeyBase<'_>) -> Result<(), CommandError>,
@@ -144,6 +149,8 @@ pub(super) struct KeyWork {
     /// Whether the change has a version. One of a zone in a hold has none.
     signs: bool,
     pub(super) grounds: Grounds,
+    /// Whether the change brings its key file alone, to a zone that is neither signed nor held.
+    pub(super) is_alone: bool,
     /// Whether the row of the zone is proven to name the version. The decision that says so can go
     /// before the clients have the version.
     has_moved: bool,
@@ -210,6 +217,7 @@ impl KeyWork {
             },
             signs: matches!(target.row, TargetRow::Signed(_)),
             grounds: Grounds::left(&decision.head.command),
+            is_alone: target.is_key_alone(),
             has_moved: false,
             head: None,
             made: None,
@@ -245,12 +253,34 @@ impl KeyWork {
 
 /// What the zone of a change has before it.
 struct Before {
-    read: Read,
-    is_held: bool,
+    zone: Arc<Zone>,
+    row: Option<WitnessRow>,
+    active: Option<Revision>,
+    gets: Gets,
     current: Option<KeyFile>,
     from: Option<KeyFileId>,
     /// The key file of the last signed version, for the look at a prepared file.
     retired: Option<RetiredName>,
+}
+
+/// What a zone gets beside its new key file, with what each needs.
+enum Gets {
+    /// A version that the new keys sign.
+    Version(Read),
+    /// Nothing, because its name is held.
+    InHold(SigningPolicy),
+    /// Nothing, because it has no signing policy yet.
+    Alone,
+}
+
+impl Gets {
+    fn policy(&self) -> Option<&SigningPolicy> {
+        match self {
+            Self::Version(read) => Some(&read.policy),
+            Self::InHold(policy) => Some(policy),
+            Self::Alone => None,
+        }
+    }
 }
 
 /// The key file that a change of it starts from.
@@ -413,8 +443,9 @@ impl Locked<'_> {
                 current: None,
             })?;
         }
-        let before = self.before_keys(&id, files, retires).map_err(refused)?;
-        let (apex, from) = (before.read.zone.apex(), before.from);
+        let zone = (&id, ask.is_alone);
+        let before = self.before_keys(zone, files, retires).map_err(refused)?;
+        let (apex, from) = (before.zone.apex(), before.from);
         let revision = files
             .next_revision(&id, apex, before.retired.as_ref().and(from))
             .map_err(|fault| refused(fault_of(fault)))?;
@@ -425,7 +456,7 @@ impl Locked<'_> {
             current: before.current.as_ref(),
         };
         (ask.judge)(&base)?;
-        if !before.is_held {
+        if let Gets::Version(_) = &before.gets {
             // Before the change makes a key. The version asks the clock again.
             let first = self.may_sign_now().and_then(|()| self.may_sign_first(apex));
             first
@@ -443,26 +474,31 @@ impl Locked<'_> {
         )
         .map_err(refused)?;
         // A zone in a hold gets no version, so nothing after this compares the two.
-        keys_fit(&file, &before.read.policy).map_err(|why| refused(not_made(why)))?;
+        if let Some(policy) = before.gets.policy() {
+            keys_fit(&file, policy).map_err(|why| refused(not_made(why)))?;
+        }
         if !self.unsettled().takes_keys() {
             let why = "too many changes of keys are not at their end";
             return Err(refused(End::Waits(String::from(why))));
         }
-        let mut signed = match before.is_held {
-            true => None,
-            false => Some(self.signed_by(ask, &before, &file, turn)?),
+        let mut signed = match &before.gets {
+            Gets::Version(read) => Some(self.signed_by(ask, read, &file, turn)?),
+            Gets::InHold(_) | Gets::Alone => None,
         };
         let done = KeysChanged {
             key: file.identity(),
             serial: signed.as_ref().map(|signed| serial_of(&signed.new)),
         };
-        let digest = match &signed {
-            Some(signed) => signed.digest,
-            None => self.digest_in_hold(&before, &file, turn)?,
+        let digest = match (&signed, &before.gets) {
+            (Some(signed), _) => Some(signed.digest),
+            (None, Gets::InHold(policy)) => {
+                Some(self.digest_in_hold(&before.zone, policy, &file, turn)?)
+            }
+            (None, _) => None,
         };
         let target = target_of(&before, &file, signed.as_ref(), digest);
 
-        let zone = (before.read.zone.as_ref(), before.retired.as_ref());
+        let zone = (before.zone.as_ref(), before.retired.as_ref());
         let Some(row) = row_of((kind, what), zone, &file, &done) else {
             return Err(self.keys_refused(&id, "a DS record can name no key of the new key file"));
         };
@@ -477,6 +513,7 @@ impl Locked<'_> {
             },
             signs: signed.is_some(),
             grounds: Grounds::of(rests_on.as_ref(), &self.renewal_marks.old_seen),
+            is_alone: target.is_key_alone(),
             has_moved: false,
             head: None,
             made: None,
@@ -583,10 +620,10 @@ impl Locked<'_> {
     }
 
     /// The zone `id` with its key file, where a change of its keys can start. `retires` is the file
-    /// that gets a retired name.
+    /// that gets a retired name. `is_alone` is for a zone with no signing policy, and for no other one.
     fn before_keys(
         &self,
-        id: &ZoneId,
+        (id, is_alone): (&ZoneId, bool),
         files: &dyn KeyFiles,
         retires: Option<KeyFileId>,
     ) -> Result<Before, End> {
@@ -598,11 +635,14 @@ impl Locked<'_> {
         if active != Some(published.revision) {
             return waits("another revision serves than the one that the pointer names");
         }
-        let zone = shared(&published, id).filter(|zone| Candidate::Zone(zone).is_signed());
-        let policy = zone.and_then(|zone| zone.overrides().signing().cloned());
-        let (Some(zone), Some(policy)) = (zone, policy) else {
+        let zone = shared(&published, id).filter(|zone| Candidate::Zone(zone).is_primary());
+        let Some(zone) = zone else {
             return refused(NotRenewed::NotSigned);
         };
+        let policy = zone.overrides().signing().cloned();
+        if policy.is_none() != is_alone {
+            return refused(NotRenewed::NotSigned);
+        }
         let apex = zone.apex();
         let (protected, row) = {
             let held = self.witness_lock();
@@ -622,20 +662,31 @@ impl Locked<'_> {
         if let Some(reason) = zone.explicit_stop().filter(|_| !is_held) {
             return refused(NotRenewed::Stopped(Arc::from(reason)));
         }
+        // A version comes for a name that was signed, and for a held one only the way out of the hold.
+        if is_alone && (is_held || protected.was_served_signed(apex)) {
+            return refused(NotRenewed::NotSettled);
+        }
         let InPlace {
             current,
             from,
             retired,
         } = self.in_place((id, apex), files, retires, &protected)?;
-        Ok(Before {
-            read: Read {
+        let gets = match policy {
+            None => Gets::Alone,
+            Some(policy) if is_held => Gets::InHold(policy),
+            Some(policy) => Gets::Version(Read {
                 zone: Arc::clone(zone),
                 policy,
-                row,
+                row: row.clone(),
                 active,
                 published: Arc::clone(&published),
-            },
-            is_held,
+            }),
+        };
+        Ok(Before {
+            zone: Arc::clone(zone),
+            row,
+            active,
+            gets,
             current,
             from,
             retired,
@@ -703,12 +754,12 @@ impl Locked<'_> {
     fn signed_by(
         &self,
         ask: &NewKeys<'_>,
-        before: &Before,
+        read: &Read,
         file: &Arc<KeyFile>,
         turn: &Turn<'_>,
     ) -> Result<Signed, CommandError> {
-        let signed = self.signed_in(ask, before, file, turn);
-        match signed.map_err(|end| self.keys_stay(before.read.zone.id(), end))? {
+        let signed = self.signed_in(ask, read, file, turn);
+        match signed.map_err(|end| self.keys_stay(read.zone.id(), end))? {
             Ok(Some(signed)) => Ok(signed),
             Ok(None) => Err(CommandError::Busy),
             Err(stop) => Err(stop.into()),
@@ -723,15 +774,15 @@ impl Locked<'_> {
     /// [`CommandError::Busy`] where the turn asks for it.
     fn digest_in_hold(
         &self,
-        before: &Before,
+        zone: &Arc<Zone>,
+        policy: &SigningPolicy,
         file: &KeyFile,
         turn: &Turn<'_>,
     ) -> Result<ContentDigest, CommandError> {
-        let zone = &before.read.zone;
         let size = SizeKey {
             source: SourceKey::Served(Same::of(zone)),
             shape: file.shape(),
-            denial: before.read.policy.denial(),
+            denial: policy.denial(),
         };
         match turn.sizes(size, zone) {
             Some(sizes) => Ok(sizes.digest),
@@ -744,11 +795,10 @@ impl Locked<'_> {
     fn signed_in(
         &self,
         ask: &NewKeys<'_>,
-        before: &Before,
+        read: &Read,
         file: &Arc<KeyFile>,
         turn: &Turn<'_>,
     ) -> Result<Result<Option<Signed>, NoPass>, End> {
-        let read = &before.read;
         let zone = &read.zone;
         let is_filed = self.settle_next(read)?;
         let Some(clock) = self.signing_clock.get() else {
@@ -837,7 +887,7 @@ impl Locked<'_> {
         signed: Option<&mut Signed>,
         files: &dyn KeyFiles,
     ) -> Result<Option<Arc<MadeByKeys>>, End> {
-        let zone = &before.read.zone;
+        let zone = &before.zone;
         let made = match signed {
             None => None,
             Some(Signed { new, digest, .. }) => Some(Arc::new(MadeByKeys {
@@ -872,13 +922,13 @@ impl Locked<'_> {
         rests_on: Option<Rests>,
         now: UnixSeconds,
     ) -> Result<Result<(), StoreError>, End> {
-        let apex = apex_key(before.read.zone.apex());
+        let apex = apex_key(before.zone.apex());
         let fact = match &rests_on {
             Some(rests) => Some(rests.fact(&apex, file)?),
             None => None,
         };
         let write = |is_good: &dyn Fn() -> bool| {
-            self.on_store(before.read.active, |store, basis| match fact {
+            self.on_store(before.active, |store, basis| match fact {
                 Some(fact) => store.decide_resting(decision, fact, is_good, basis, now),
                 None => store.decide(decision, basis, now),
             })
@@ -1243,10 +1293,10 @@ fn target_of(
     before: &Before,
     file: &KeyFile,
     signed: Option<&Signed>,
-    digest: ContentDigest,
+    digest: Option<ContentDigest>,
 ) -> SigningTarget {
-    let zone = &before.read.zone;
-    let row = before.read.row.as_ref();
+    let zone = &before.zone;
+    let row = before.row.as_ref();
     let (moves, fact) = match signed {
         Some(signed) => (
             TargetRow::Signed(signed.new.serve(None, None).row),
@@ -1265,7 +1315,7 @@ fn target_of(
         row: moves,
         fact,
         ends_hold: None,
-        source: Some(digest.octets()),
+        source: digest.map(|digest| digest.octets()),
         key_before: before.from.map(|from| *from.octets()),
         key_after: Some(*file.identity().octets()),
         frames: None,

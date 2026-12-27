@@ -86,7 +86,7 @@ impl Marked {
 
 impl Server {
     /// An update of `example.test`.
-    fn update_own(&self, name: &str, host: u8) -> Result<(), UpdateFailed> {
+    pub(super) fn update_own(&self, name: &str, host: u8) -> Result<(), UpdateFailed> {
         let mut octets = vec![0x12, 0x34, 0x28, 0x00, 0, 1, 0, 0, 0, 1, 0, 0];
         octets.extend_from_slice(b"\x07example\x04test\x00\x00\x06\x00\x01");
         octets.extend_from_slice(b"\x01u\x07example\x04test\x00");

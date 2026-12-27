@@ -274,6 +274,7 @@ impl ConfigManager {
             retires,
             rests_on: Some(rests_on),
             asks: &|| Ok(()),
+            is_alone: false,
             judge: &mut |base| {
                 if retires.is_some() && base.from != retires {
                     let why = String::from("the key file is another one");

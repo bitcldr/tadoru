@@ -174,12 +174,6 @@ pub enum SignOnError {
          algorithm of the key. Then import the key again"
     )]
     HeldImport(ZoneId),
-    /// An import into a zone that asks for no signing.
-    #[error(
-        "the zone.toml of the zone {0} asks for no signing, and this build takes a key only for a zone \
-         that does"
-    )]
-    NotAsked(ZoneId),
     #[error(
         "the zone {zone} asks for a key of {}, and this is a key of {}. Bring a key of the first one, or \
          change algorithm in its zone.toml",
@@ -408,7 +402,14 @@ impl ConfigManager {
             question: (KeysKind::NewKey, &words),
         };
         let look = || self.way_on(on, &command.payload);
-        let way = match self.starts(&asked, |_| look())? {
+        let way = match self.starts(&asked, |_| {
+            let way = look()?;
+            if way == Way::Nothing {
+                // A repeat after the signing went off again would turn it on again.
+                self.keep_unchanged(&asked)?;
+            }
+            Ok(way)
+        })? {
             Start::Answered(answer) => return answer,
             Start::Goes(way) => way,
         };
@@ -452,7 +453,7 @@ impl ConfigManager {
             }
             Way::KeyAlone(key) => {
                 let mut make = |base: &KeyBase<'_>| self.new_key(zone, key.algorithm, base);
-                self.key_alone(&asked, key.retires, &mut || same(), &mut make)
+                self.key_alone(&asked, (key.retires, false), &mut || same(), &mut make)
             }
         };
         self.ends(&asked, done, moved)
@@ -538,7 +539,7 @@ impl ConfigManager {
     pub(super) fn key_alone(
         &self,
         asked: &Asked<'_>,
-        retires: Option<KeyFileId>,
+        (retires, is_alone): (Option<KeyFileId>, bool),
         same: &mut dyn FnMut() -> Result<(), CommandError>,
         make: &mut dyn FnMut(&KeyBase<'_>) -> Result<KeyFile, CommandError>,
     ) -> Result<(), CommandError> {
@@ -552,6 +553,7 @@ impl ConfigManager {
             what,
             retires,
             rests_on: None,
+            is_alone,
             asks: &|| self.ask_again(asked),
             judge: &mut |_| same(),
             make,
@@ -617,15 +619,13 @@ impl ConfigManager {
         let keys = KeysRow::of(&row);
         let is_own = match &keys {
             Some(keys) => keys.zone == zone.as_str() && (keys.kind, &*keys.what) == asked.question,
-            None => match asked.question.0 {
+            None => match row.revision {
                 // The settings alone, or a change that failed before it had its key.
-                KeysKind::NewKey => {
-                    row.revision.is_some() && row.summary == says_of(zone, asked.question.1)
+                Some(_) => {
+                    asked.question.0 == KeysKind::NewKey
+                        && row.summary == says_of(zone, asked.question.1)
                 }
-                KeysKind::Import => {
-                    row.revision.is_none() && row.summary == says_in_place(zone, asked.question.1)
-                }
-                KeysKind::ZskRollover => false,
+                None => row.summary == says_in_place(zone, asked.question.1),
             },
         };
         if !is_own {

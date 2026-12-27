@@ -388,10 +388,12 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
     let mut targets = every(
         connection,
         ("signing_targets", MAX_TARGETS),
-        "SELECT command, apex, zone_id, state, cleanup FROM signing_targets
+        "SELECT command, apex, zone_id, state, cleanup, row, fact, source IS NULL,
+                 key_after IS NOT NULL AND key_after IS NOT key_before FROM signing_targets
              WHERE state = 'owed' OR cleanup = 'left'
          UNION ALL
-         SELECT t.command, t.apex, t.zone_id, t.state, t.cleanup
+         SELECT t.command, t.apex, t.zone_id, t.state, t.cleanup, t.row, t.fact,
+                 t.source IS NULL, t.key_after IS NOT NULL AND t.key_after IS NOT t.key_before
              FROM signing_decisions AS d JOIN signing_targets AS t ON t.command = d.command
              WHERE d.kind = 'keys' AND NOT (t.state = 'owed' OR t.cleanup = 'left')",
         line_of,
@@ -435,12 +437,20 @@ pub(in crate::witness) fn read(connection: &Connection) -> Result<SigningRows, S
 fn line_of(row: &Row<'_>) -> Result<TargetLine, StoreError> {
     let (cells, apex) = Cells::of_apex(row, "signing_targets", 1)?;
     let command = CommandId::new(cells.command(0)?);
+    let stays = match cells.present(cells.text(5, MAX_WORD)?)?.as_str() {
+        "stays" => true,
+        "signed" | "unsigned" => false,
+        _ => return Err(cells.bad("an unknown row")),
+    };
+    let keeps = cells.word(6, SignedFact::of_word)? == SignedFact::Keep;
+    let (no_source, other_key) = (cells.get::<bool>(7)?, cells.get::<bool>(8)?);
     Ok(TargetLine {
         command: command.ok_or_else(|| cells.bad("no id of a command"))?,
         apex,
         zone_id: cells.text(2, MAX_ZONE_ID)?,
         state: cells.word(3, TargetState::of_word)?,
         cleanup: cells.word(4, Cleanup::of_word)?,
+        is_key_alone: stays && keeps && no_source && other_key,
     })
 }
 

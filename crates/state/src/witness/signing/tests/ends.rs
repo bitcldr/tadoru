@@ -392,6 +392,7 @@ fn the_ordinary_read_gives_each_target_under_way() {
         zone_id: Some(String::from(zone)),
         state,
         cleanup,
+        is_key_alone: false,
     };
     let (done, owed) = (TargetState::Done, TargetState::Owed);
     assert_eq!(

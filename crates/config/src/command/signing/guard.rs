@@ -235,9 +235,11 @@ impl Protected {
         // A zone whose signing ended serves as each other one, also while its old files are there.
         let owed = rows.targets.iter();
         let owed = owed.filter(|line| line.state == TargetState::Owed);
-        let owed: Vec<&Vec<u8>> = owed.map(|line| &line.apex).collect();
-        let changing = owed.iter().map(|apex| (*apex).clone()).collect();
-        let owed = owed.into_iter().map(|apex| (apex, Cause::Owed));
+        let owed: Vec<&state::TargetLine> = owed.collect();
+        let changing = owed.iter().map(|line| line.apex.clone()).collect();
+        // A key file alone changes nothing that a client or an update of the zone meets.
+        let owed = owed.into_iter().filter(|line| !line.is_key_alone);
+        let owed = owed.map(|line| (&line.apex, Cause::Owed));
         let served = rows
             .served_signed
             .iter()
