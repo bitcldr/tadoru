@@ -488,6 +488,7 @@ impl Server {
             what,
             retires,
             rests_on: None,
+            asks: &|| Ok(()),
             judge,
             make,
         })

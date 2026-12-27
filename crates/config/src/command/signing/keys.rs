@@ -67,6 +67,9 @@ pub(in crate::command) struct NewKeys<'a> {
     pub(in crate::command) retires: Option<KeyFileId>,
     /// What a step of a rollover rests on, which is looked at again with the decision.
     pub(in crate::command) rests_on: Option<Rests>,
+    /// Refuses where the caller has no right to the change now. It is asked first under each lock of the
+    /// change, so nothing of the key files goes to a caller who lost the right.
+    pub(in crate::command) asks: &'a dyn Fn() -> Result<(), CommandError>,
     /// Refuses where the reason for the change is gone. It is asked under the lock of the applier
     /// each time that the change starts from a base, before anything is written.
     pub(in crate::command) judge: &'a mut dyn FnMut(&KeyBase<'_>) -> Result<(), CommandError>,
@@ -373,6 +376,7 @@ impl Locked<'_> {
         kept: &mut KeptFile,
         turn: &Turn<'_>,
     ) -> Result<KeysChanged, CommandError> {
+        (ask.asks)()?;
         if let Some(answer) = self.key_receipt(ask)? {
             return answer;
         }

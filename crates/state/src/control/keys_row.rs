@@ -183,6 +183,27 @@ impl ControlStore {
         )
     }
 
+    /// Record a command that found its zone as it asks for and changed nothing, as
+    /// [`ControlStore::record_without_revision`] does. The row is at its end from the first moment, so
+    /// no start has it to end. The prune deletes such a row by its age, as each one of its origin, and a
+    /// repeat after that is a new command.
+    ///
+    /// # Errors
+    ///
+    /// Those of a row with no revision. Each writes nothing.
+    pub fn record_unchanged(
+        &self,
+        id: &CommandId,
+        origin: &ChangeOrigin,
+        by: &Acting,
+        summary: &str,
+        zone: &str,
+        now: UnixSeconds,
+    ) -> Result<Outcome<()>, StoreError> {
+        makes_no_revision(origin)?;
+        self.record_change(id, origin, by, summary, &[zone], Beside::Done, now)
+    }
+
     /// [`ControlStore::set_changes`], with the act and the apex of a change of the signing.
     pub(super) fn set_changes_and(
         &self,
@@ -268,6 +289,39 @@ mod tests {
             algorithm: 13,
             retired: Some(String::from("keys.retired-1.toml")),
         }
+    }
+
+    /// A command that changed nothing is at its end with its row, so no start has it to end. A repeat
+    /// gives that row.
+    /// Break: the row waits for its end.
+    #[test]
+    fn a_command_that_changed_nothing_is_at_its_end() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::state_file::testing::control(dir.path()).unwrap();
+        let id = CommandId::new("same").unwrap();
+        let api = ChangeOrigin::Api {
+            user: String::from("a"),
+        };
+        let record = |summary: &str, zone: &str, now: i64| {
+            let by = crate::control::tests::tester();
+            store.record_unchanged(&id, &api, by, summary, zone, UnixSeconds::new(now))
+        };
+        assert!(record("nothing", "", 5).is_err());
+        assert!(store.get(&id).unwrap().is_none());
+        assert!(matches!(
+            record("nothing", "a-test", 5),
+            Ok(Outcome::Recorded(()))
+        ));
+        let row = store.get(&id).unwrap().unwrap();
+        assert_eq!(row.state, CommandState::Activated);
+        assert_eq!((row.revision, row.changes.as_deref()), (None, None));
+        assert_eq!(row.finished_at, Some(UnixSeconds::new(5)));
+        assert_eq!(store.zones_of(&id).unwrap(), ["a-test"]);
+        assert!(store.unfinished().unwrap().is_empty());
+        let Ok(Outcome::AlreadyRecorded(again)) = record("other", "b-test", 9) else {
+            panic!("a repeat has its row");
+        };
+        assert_eq!(again, row);
     }
 
     /// The row of a change of keys has its zone and each fact from the first moment. A repeat of the

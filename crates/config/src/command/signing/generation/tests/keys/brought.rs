@@ -121,6 +121,7 @@ impl Server {
             kind: KeysKind::NewKey,
             what,
             retires,
+            asks: &|| Ok(()),
             judge,
             make,
         };
@@ -790,6 +791,7 @@ fn a_save_with_keys_names_who_saved() {
         kind: KeysKind::NewKey,
         what: "a first key",
         retires: None,
+        asks: &|| Ok(()),
         judge: &mut |_| Ok(()),
         make: &mut keep_file,
     };
@@ -834,6 +836,7 @@ fn a_repeat_of_a_refused_rollback_with_keys_asks_for_each_section() {
             kind: KeysKind::NewKey,
             what: "a first key",
             retires: None,
+            asks: &|| Ok(()),
             judge: &mut |_| Ok(()),
             make: &mut keep_file,
         };

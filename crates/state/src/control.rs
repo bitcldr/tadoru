@@ -122,6 +122,8 @@ enum Beside<'a> {
     /// A change of the keys of a zone, with its text for the column of
     /// [`ControlStore::set_changes`].
     Keys(&'a KeysRow, &'a str),
+    /// Nothing, and the command is at its end with its row.
+    Done,
 }
 
 fn changes_fit(text: &str) -> Result<(), StoreError> {
@@ -1071,20 +1073,24 @@ impl ControlStore {
                     let act = row.kind.act();
                     (Some(text), act, act.map(|_| row.apex.as_str()))
                 }
-                Beside::Nothing | Beside::Acme(..) => (None, None, None),
+                Beside::Nothing | Beside::Acme(..) | Beside::Done => (None, None, None),
+            };
+            let (state, finished) = match beside {
+                Beside::Done => (CommandState::Activated, Some(now.value())),
+                _ => (CommandState::Received, None),
             };
             transaction
                 .execute(
                     "INSERT INTO commands
                        (id, origin, actor, summary, state, received_at, changes, signing_act,
-                        signing_apex, actor_id, how, credential, client, actor_name)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                        signing_apex, actor_id, how, credential, client, actor_name, finished_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                     params![
                         id.as_str(),
                         origin.label(),
                         origin.actor().map(|actor| truncated(actor, MAX_TEXT)),
                         truncated(summary, MAX_TEXT),
-                        CommandState::Received.label(),
+                        state.label(),
                         now.value(),
                         changes,
                         act,
@@ -1094,6 +1100,7 @@ impl ControlStore {
                         facts.credential,
                         facts.client,
                         facts.name,
+                        finished,
                     ],
                 )
                 .map_err(|error| StoreError::failed("recording a command", &error))?;

@@ -550,6 +550,57 @@ fn a_change_of_another_writer_ends_it() {
     }
 }
 
+/// Have a block list land in the directory of the zone, and a damaged key file in `keys`, while the first
+/// version is signed.
+pub(super) fn asks_one_more_right(
+    keys: &Store,
+) -> (
+    super::super::turns::Hooked,
+    std::rc::Rc<std::cell::Cell<usize>>,
+) {
+    let keys = keys.clone();
+    outside(move |manager, run| {
+        if run == 1 {
+            let list = "[[source]]\nid = \"own\"\npath = \"zones/example-test/records.zone\"\n";
+            let list = command("list", replace("blocking.toml", list));
+            manager.submit(list, at(20)).unwrap();
+            keys.put(CURRENT, b"nothing".to_vec());
+        }
+    })
+}
+
+pub(super) fn is_not_allowed(refused: &SignOnError) -> bool {
+    matches!(
+        refused,
+        SignOnError::Command(CommandError::NotAllowed { .. })
+    )
+}
+
+/// Between two turns the zone gets a block list in its directory, so its change needs one more right. The
+/// change of a caller without it ends before it looks at the key file: a key alone, the settings alone,
+/// and both.
+/// Breaks: the age of the rights alone is asked. The right is asked after the look at the key file. The
+/// save does not ask, or the settings alone.
+#[test]
+fn a_right_that_went_between_two_turns_ends_the_change() {
+    let (alone, settings, both) = (First::new((true, false)), Bare::new(true), Bare::new(false));
+    for (case, server, keys) in [
+        ("a key alone", alone.start(), &alone.keys),
+        ("the settings", settings.start(), &settings.keys),
+        ("both", both.start(), &both.keys),
+    ] {
+        let (_hooked, runs) = asks_one_more_right(keys);
+        let refused = server.on_by("k", &on(), account(on_all_zones(), 0));
+        let refused = refused.unwrap_err();
+        assert!(runs.get() > 0, "{case}");
+        assert!(is_not_allowed(&refused), "{case}: {refused:?}");
+        assert_eq!(keys.names(), [CURRENT], "{case}");
+        assert!(keys.octets(CURRENT) == Some(b"nothing".to_vec()), "{case}");
+        assert!(server.zone().signed().is_none(), "{case}");
+        assert!(!server.has_row("k"), "{case}");
+    }
+}
+
 /// A key that did not come into place is told apart from one that was there before, with the reason.
 /// Break: both have one answer.
 #[test]

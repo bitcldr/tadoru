@@ -10,11 +10,12 @@ use sha2::{Digest, Sha256};
 use signer::{
     Import, ImportError, KeyFile, KeyFileId, KeyMode, KeyRole, RolloverState, SigningAlgorithm,
 };
-use state::{KeysKind, KeysRow};
-use tadoru_core::{Again, CommandId};
+use state::{KeysKind, KeysRow, Outcome, Recorded};
+use tadoru_core::{Again, CommandId, UnixSeconds};
 use zone::ZoneId;
 
 use super::guard::meta_of;
+use super::keys::brought::says_of;
 use super::on::{Asked, KeyOutcome, SignOnError, Start, TurnedOn};
 use super::show::word_of;
 use super::stands::{InPlace, Stands};
@@ -113,10 +114,7 @@ impl ConfigManager {
             revision: None,
             payload,
         };
-        let algorithm = match algorithm {
-            Some(algorithm) => algorithm,
-            None => self.algorithm_of_import(&command, by, &zone)?,
-        };
+        let algorithm = self.before_load(&command, by, &zone, algorithm)?;
         // With no lock, because the load of an RSA key makes a signature.
         let loaded = key.key(algorithm, KeyRole::Csk, RolloverState::Active);
         let key = loaded.map_err(|fault| SignOnError::NoImport { algorithm, fault })?;
@@ -126,23 +124,28 @@ impl ConfigManager {
             may_replace,
         };
         let words = format!(
-            "import of a key: algorithm {}, SHA-256 of the public key {}",
-            word_of(algorithm),
+            "{} SHA-256 of the public key {}",
+            says_import_of(algorithm),
             hex(&Sha256::digest(brought.public.public_key())),
         );
         let asked = Asked {
             command: &command,
+            by,
             zone: &zone,
             question: (KeysKind::Import, &words),
         };
         let look = || self.way_of_import(&zone, &brought, &command.payload);
-        let way = match self.starts(&asked, by, |locked| {
+        let way = match self.starts(&asked, |locked| {
             let way = look()?;
-            if let Way::Nothing { file: Some(file) } = way {
-                // The key of an ended signing is in place and signs nothing.
-                let apex = self.declares(&zone)?.declared.apex;
-                let asked = locked.refuse_ended_key((&zone, &apex), file);
-                asked.map_err(|end| self.keys_stay(&zone, end))?;
+            if let Way::Nothing { file } = way {
+                if let Some(file) = file {
+                    // The key of an ended signing is in place and signs nothing.
+                    let apex = self.declares(&zone)?.declared.apex;
+                    let asked = locked.refuse_ended_key((&zone, &apex), file);
+                    asked.map_err(|end| self.keys_stay(&zone, end))?;
+                }
+                // Under this lock, or a repeat after another key came would bring this one again.
+                self.keep_unchanged(&asked)?;
             }
             Ok(way)
         })? {
@@ -175,13 +178,15 @@ impl ConfigManager {
         self.ends(&asked, done, moved)
     }
 
-    /// The algorithm of an import that names none: the one of the row, for a repeat of `command`, else the
-    /// one that `zone` asks for.
-    fn algorithm_of_import(
+    /// What is asked before the key loads: the right of `by`, and whether the zone can take a key at all.
+    /// It gives the algorithm of the key: `named`, or the one of the row for a repeat of `command`, or
+    /// the one that `zone` asks for.
+    fn before_load(
         &self,
         command: &Command,
         by: &By,
         zone: &ZoneId,
+        named: Option<SigningAlgorithm>,
     ) -> Result<SigningAlgorithm, SignOnError> {
         let _applying = self
             .hold_for(Purpose::Command)
@@ -189,22 +194,41 @@ impl ConfigManager {
         self.ask_names(command)?;
         self.ask_zone_held(by, zone)?;
         let row = self.control.answer_of(&command.id, Again::Never)?;
-        let of_row = row.as_ref().and_then(KeysRow::of).and_then(|keys| {
-            [
-                SigningAlgorithm::EcdsaP256Sha256,
-                SigningAlgorithm::Ed25519,
-                SigningAlgorithm::RsaSha256,
-            ]
-            .into_iter()
-            .find(|known| known.algorithm().value() == keys.algorithm)
-        });
-        if let Some(algorithm) = of_row {
-            return Ok(algorithm);
+        // The row of another command or of another zone says nothing here.
+        if let Some(of_row) = row.and_then(|row| algorithm_of_row(&row, zone)) {
+            return Ok(named.unwrap_or(of_row));
         }
-        let policy = self.declares(zone)?.declared.policy;
-        Ok(policy.map_or(SigningAlgorithm::EcdsaP256Sha256, |policy| {
-            algorithm_of(policy.algorithm())
-        }))
+        let now = self.declares(zone)?.declared;
+        let asks = now.policy.map(|policy| algorithm_of(policy.algorithm()));
+        if asks.is_none() {
+            let protected = self.protected();
+            if !protected.knows_each_name() {
+                return Err(SignOnError::FactsLost(zone.clone()));
+            }
+            return Err(no_table(zone, protected.is_held(&now.apex)));
+        }
+        Ok(named.or(asks).unwrap_or(SigningAlgorithm::EcdsaP256Sha256))
+    }
+
+    /// Record that the import which `asked` names found its key in place.
+    fn keep_unchanged(&self, asked: &Asked<'_>) -> Result<(), CommandError> {
+        let (command, zone) = (asked.command, asked.zone);
+        let recorded = self.control.record_unchanged(
+            &command.id,
+            &command.origin,
+            &command.acting,
+            &says_in_place(zone, asked.question.1),
+            zone.as_str(),
+            UnixSeconds::new(self.wall_now()),
+        )?;
+        match recorded {
+            Outcome::Recorded(()) => Ok(()),
+            // The lock is held since the look at the ledger, so only another process wrote it.
+            Outcome::AlreadyRecorded(row) => Err(CommandError::Unfinished {
+                id: row.id,
+                state: row.state,
+            }),
+        }
     }
 
     /// What the import of `brought` into the zone `id` is now. `payload` names the file of the zone.
@@ -225,10 +249,7 @@ impl ConfigManager {
         } = self.stands(id, &now, payload)?;
         let apex = &now.declared.apex;
         let Some(policy) = now.declared.policy else {
-            return Err(match is_held {
-                true => SignOnError::HeldImport(id.clone()),
-                false => SignOnError::NotAsked(id.clone()),
-            });
+            return Err(no_table(id, is_held));
         };
         if policy.split_keys() {
             return Err(SignOnError::SplitKeys(id.clone()));
@@ -250,7 +271,11 @@ impl ConfigManager {
             return Ok(Way::Nothing { file: in_place });
         }
         if is_signed {
-            return Err(SignOnError::IsSigned(id.clone()));
+            // Where its own key file went or is another one, a rollover is not the way out.
+            return Err(match in_place == served_key {
+                true => SignOnError::IsSigned(id.clone()),
+                false => SignOnError::OtherKeyFile(id.clone()),
+            });
         }
         if is_held {
             if served_key.is_some() && in_place == served_key {
@@ -273,6 +298,47 @@ impl ConfigManager {
         }
         Ok(Way::Comes { retires: in_place })
     }
+}
+
+/// The refusal of an import into `zone`, whose `zone.toml` has no `[signing]` table.
+fn no_table(zone: &ZoneId, is_held: bool) -> SignOnError {
+    match is_held {
+        true => SignOnError::HeldImport(zone.clone()),
+        false => SignOnError::NotAsked(zone.clone()),
+    }
+}
+
+/// The words of an import, up to its key.
+fn says_import_of(algorithm: SigningAlgorithm) -> String {
+    format!("import of a key: algorithm {},", word_of(algorithm))
+}
+
+/// The words of the row of an import of `what` that found its key in place. No other row has them.
+pub(super) fn says_in_place(zone: &ZoneId, what: &str) -> String {
+    format!("{}, which was in place already", says_of(zone, what))
+}
+
+/// The algorithm of the key that the command of `row` brought, where it is an import into `zone`.
+fn algorithm_of_row(row: &Recorded, zone: &ZoneId) -> Option<SigningAlgorithm> {
+    let keys = KeysRow::of(row);
+    let known = [
+        SigningAlgorithm::EcdsaP256Sha256,
+        SigningAlgorithm::Ed25519,
+        SigningAlgorithm::RsaSha256,
+    ];
+    known.into_iter().find(|known| match &keys {
+        Some(keys) => {
+            keys.kind == KeysKind::Import
+                && keys.zone == zone.as_str()
+                && keys.algorithm == known.algorithm().value()
+        }
+        None => {
+            row.revision.is_none()
+                && row
+                    .summary
+                    .starts_with(&says_of(zone, &says_import_of(*known)))
+        }
+    })
 }
 
 /// The words of a refusal of a key of `algorithm`.

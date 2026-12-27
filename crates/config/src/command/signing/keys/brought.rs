@@ -18,6 +18,8 @@ pub(in crate::command) struct BroughtKeys<'a> {
     pub(in crate::command) what: &'a str,
     /// As in [`NewKeys`].
     pub(in crate::command) retires: Option<KeyFileId>,
+    /// As in [`NewKeys`].
+    pub(in crate::command) asks: &'a dyn Fn() -> Result<(), CommandError>,
     /// As in [`NewKeys`], after the guard passed the new files. A save asks it before it has its row,
     /// and once more after it.
     pub(in crate::command) judge: &'a mut dyn FnMut(&KeyBase<'_>) -> Result<(), CommandError>,
@@ -134,7 +136,7 @@ impl ConfigManager {
         keys: BroughtKeys<'_>,
         now: UnixSeconds,
     ) -> Result<KeysSaved, CommandError> {
-        let (zone, asked) = (keys.zone.clone(), (keys.kind, keys.what));
+        let (zone, asked, asks) = (keys.zone.clone(), (keys.kind, keys.what), keys.asks);
         let kept = RefCell::new((keys, KeptFile::default()));
         let retires = kept.borrow().0.retires;
         let brings = Bringing(zone.clone(), retires, asked, kept);
@@ -152,6 +154,7 @@ impl ConfigManager {
                     };
                 }
             };
+            asks()?;
             if let Some(answer) = self.saved_keys(command, &zone, asked)? {
                 return answer;
             }

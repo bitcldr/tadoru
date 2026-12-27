@@ -21,7 +21,7 @@ use zone::{PolicyAlgorithm, SigningPolicy, ZoneId};
 
 use super::first::says_old_ds;
 use super::guard::meta_of;
-use super::import::says_no_import;
+use super::import::{says_in_place, says_no_import};
 use super::keys::brought::{BroughtKeys, is_answer_of, says_of};
 use super::keys::{KeyBase, NewKeys};
 use super::show::word_of;
@@ -244,6 +244,7 @@ const fn policy_word(algorithm: PolicyAlgorithm) -> &'static str {
 /// A change that brings a zone its key, as its caller asks for it.
 pub(super) struct Asked<'a> {
     pub(super) command: &'a Command,
+    pub(super) by: &'a By,
     pub(super) zone: &'a ZoneId,
     /// What a repeat has to ask for too, for a change with a key.
     pub(super) question: (KeysKind, &'a str),
@@ -402,11 +403,12 @@ impl ConfigManager {
         let zone = &on.zone;
         let asked = Asked {
             command: &command,
+            by,
             zone,
             question: (KeysKind::NewKey, &words),
         };
         let look = || self.way_on(on, &command.payload);
-        let way = match self.starts(&asked, by, |_| look())? {
+        let way = match self.starts(&asked, |_| look())? {
             Start::Answered(answer) => return answer,
             Start::Goes(way) => way,
         };
@@ -423,6 +425,7 @@ impl ConfigManager {
             Way::Settings(_) => self.in_turns(|guard, turn| {
                 turn.says(says_of(zone, &words));
                 let mut tried = self.hold_asked_with(guard, &command, Again::Never)?;
+                self.ask_again(&asked)?;
                 same()?;
                 self.apply_turn(
                     tried.generation()?,
@@ -439,6 +442,7 @@ impl ConfigManager {
                     kind: KeysKind::NewKey,
                     what: &words,
                     retires: key.retires,
+                    asks: &|| self.ask_again(&asked),
                     judge: &mut |_| same(),
                     make: &mut |base| self.new_key(zone, key.algorithm, base),
                 };
@@ -452,12 +456,11 @@ impl ConfigManager {
         self.ends(&asked, done, moved)
     }
 
-    /// The first look of the change that `asked` names: the right of `by`, the answer to a repeat, what
+    /// The first look of the change that `asked` names: the right of the caller, the answer to a repeat, what
     /// the zone owes, and then `way`, which says what the change is by what stands at the zone.
     pub(super) fn starts<W>(
         &self,
         asked: &Asked<'_>,
-        by: &By,
         way: impl FnOnce(&Locked<'_>) -> Result<W, SignOnError>,
     ) -> Result<Start<W>, SignOnError> {
         let zone = asked.zone;
@@ -465,8 +468,7 @@ impl ConfigManager {
             .hold_for(Purpose::Command)
             .map_err(CommandError::from)?;
         // A key alone changes no file, and it takes the same right as the settings.
-        self.ask_names(asked.command)?;
-        self.ask_zone_held(by, zone)?;
+        self.ask_right(asked)?;
         if let Some(answer) = self.turned_on(asked)? {
             return Ok(Start::Answered(answer));
         }
@@ -479,6 +481,19 @@ impl ConfigManager {
             return Err(SignOnError::NotSettled(zone.clone()));
         }
         way(&locked).map(Start::Goes)
+    }
+
+    /// Whether the caller can change the zone that `asked` names now. The caller holds the lock.
+    fn ask_right(&self, asked: &Asked<'_>) -> Result<(), CommandError> {
+        self.ask_names(asked.command)?;
+        self.ask_zone_held(asked.by, asked.zone)
+    }
+
+    /// [`ConfigManager::ask_right`] at each later lock of the change, where the rights can also be too
+    /// old. A change of another writer can give the zone a need for one more right.
+    fn ask_again(&self, asked: &Asked<'_>) -> Result<(), CommandError> {
+        in_time(&asked.command.authority)?;
+        self.ask_right(asked)
     }
 
     /// Refuses where `again` is not `way` any more. The change itself has room for the words of a refusal
@@ -518,11 +533,8 @@ impl ConfigManager {
             what,
             retires,
             rests_on: None,
-            // Such a change has no other look at the age of the rights.
-            judge: &mut |_| {
-                in_time(&asked.command.authority)?;
-                same()
-            },
+            asks: &|| self.ask_again(asked),
+            judge: &mut |_| same(),
             make,
         })
         .map(drop)
@@ -586,12 +598,16 @@ impl ConfigManager {
         let keys = KeysRow::of(&row);
         let is_own = match &keys {
             Some(keys) => keys.zone == zone.as_str() && (keys.kind, &*keys.what) == asked.question,
-            // The settings alone, or a change that failed before it had its key.
-            None => {
-                asked.question.0 == KeysKind::NewKey
-                    && row.revision.is_some()
-                    && row.summary == says_of(zone, asked.question.1)
-            }
+            None => match asked.question.0 {
+                // The settings alone, or a change that failed before it had its key.
+                KeysKind::NewKey => {
+                    row.revision.is_some() && row.summary == says_of(zone, asked.question.1)
+                }
+                KeysKind::Import => {
+                    row.revision.is_none() && row.summary == says_in_place(zone, asked.question.1)
+                }
+                KeysKind::ZskRollover => false,
+            },
         };
         if !is_own {
             let why = "is not changed: this command id names another command. Send the change with an \

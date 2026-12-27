@@ -8,7 +8,7 @@ use tadoru_core::rights::{Authority, Level, Rights};
 use super::super::turns::outside;
 use super::brought::Bare;
 use super::firsts::First;
-use super::on::{account, ended, on_all_zones, other_file};
+use super::on::{account, asks_one_more_right, ended, is_not_allowed, on_all_zones, other_file};
 use super::*;
 use crate::command::signing::import::{KeyImport, KeyImported};
 use crate::command::signing::on::{KeyOutcome, SignOnError};
@@ -243,6 +243,12 @@ fn what_an_import_does_not_take() {
     let server = bare.start();
     let refused = server.refuses_import(&bare.keys, &key, &asked(), "no table");
     assert!(matches!(refused, SignOnError::NotAsked(_)), "{refused}");
+    drop(server);
+    // The refusal of the table comes before the one of a key that does not load as the default algorithm.
+    hold(&bare.disk.dir, APEX);
+    let server = bare.start();
+    let refused = server.refuses_import(&bare.keys, &edwards, &asked(), "no table in a hold");
+    assert!(matches!(refused, SignOnError::HeldImport(_)), "{refused}");
 
     let first = First::new((true, false));
     let server = first.start();
@@ -274,6 +280,136 @@ fn what_an_import_does_not_take() {
     let own = Pem::of(&zone.keys.octets(CURRENT).unwrap());
     let same = server.import("same", &own).unwrap();
     assert_eq!(same.key, KeyOutcome::InPlaceBefore);
+    // The key file that signed the zone went, or a person put its key back in another file.
+    let apex = Name::from_text(APEX).unwrap();
+    let served = KeyFile::read_from(&apex, &mut zone.keys.octets(CURRENT).unwrap().as_slice());
+    let served = served.unwrap();
+    let text = String::from_utf8(zone.keys.octets(CURRENT).unwrap()).unwrap();
+    let revision = |number: u64| format!("revision = {number}\n");
+    let copy = text.replace(
+        &revision(served.revision()),
+        &revision(served.revision() + 1),
+    );
+    assert!(copy != text);
+    for place in [None, Some(copy)] {
+        let case = format!("{}", place.is_some());
+        zone.keys.take(CURRENT);
+        if let Some(copy) = place {
+            zone.keys.put(CURRENT, copy.into_bytes());
+        }
+        let refused = server.refuses_import(&zone.keys, &own, &asked(), &case);
+        assert!(
+            matches!(refused, SignOnError::OtherKeyFile(_)),
+            "{case}: {refused}"
+        );
+    }
+}
+
+/// The id of another command says nothing of it: neither the algorithm of a key of another zone, nor the
+/// one of another change of this zone. The id of an import of this zone gives its algorithm.
+/// Breaks: the row of each zone counts. The row of each change of keys counts.
+#[test]
+fn an_id_says_nothing_of_another_command() {
+    use state::{ApexText, KeysKind, KeysRow};
+    let first = First::new((true, false));
+    let server = first.start();
+    let edwards = Pem::of(&other_file(NewKeyAlgorithm::Ed25519));
+    for (kind, zone, is_own) in [
+        (KeysKind::Import, "other-test", false),
+        (KeysKind::NewKey, id().as_str(), false),
+        (KeysKind::Import, id().as_str(), true),
+    ] {
+        let case = format!("{kind:?} {zone}");
+        let row = KeysRow {
+            kind,
+            zone: String::from(zone),
+            what: String::from("another one"),
+            apex: ApexText::of(&wire(APEX)).unwrap(),
+            key: [7; 32],
+            serial: None,
+            tag: 7,
+            algorithm: SigningAlgorithm::Ed25519.algorithm().value(),
+            retired: None,
+        };
+        let name = CommandId::new(format!("{kind:?}-{zone}")).unwrap();
+        let api = ChangeOrigin::Api {
+            user: String::from("b"),
+        };
+        let acting = tadoru_core::Acting::server();
+        let control = &server.manager.control;
+        control
+            .record_keys(&name, &api, &acting, "keys", &row, at(5))
+            .unwrap();
+        control
+            .set_state(&name, CommandState::Activated, None, at(5))
+            .unwrap();
+        let refused = server.import(name.as_str(), &edwards).unwrap_err();
+        match refused {
+            SignOnError::NoImport { algorithm, .. } => {
+                assert!(!is_own, "{case}");
+                assert_eq!(algorithm, SigningAlgorithm::EcdsaP256Sha256, "{case}");
+            }
+            other => {
+                assert!(is_own, "{case}: {other}");
+                assert!(
+                    other.to_string().contains("names another command"),
+                    "{other}"
+                );
+            }
+        }
+    }
+    assert!(first.keys.names().is_empty());
+}
+
+/// An import that found its key in place changed nothing, and its repeat says so also after another key
+/// came, with the server started again too. The other key stays.
+/// Break: the ledger does not have it.
+#[test]
+fn a_repeat_of_no_change_never_brings_the_key_back() {
+    let zone = Zoned::new();
+    drop(zone.start());
+    hold(&zone.disk.dir, APEX);
+    let key = || Pem::of(&octets_of(&new_file(APEX, 1)));
+    zone.keys.take(CURRENT);
+    let server = zone.start();
+    let (old, new) = (key(), key());
+    server.import("first", &old).unwrap();
+    let same = server.import("a", &old).unwrap();
+    assert_eq!(same.key, KeyOutcome::InPlaceBefore);
+    server.import("b", &new).unwrap();
+    let names = zone.keys.names();
+    let repeats = |server: &Server| {
+        assert_eq!(server.import("a", &old).unwrap(), same);
+        assert!(has_key(&zone.keys, CURRENT, &new));
+        assert_eq!(zone.keys.names(), names);
+        let refused = server.import("a", &new).unwrap_err().to_string();
+        assert!(refused.contains("names another command"), "{refused}");
+    };
+    repeats(&server);
+    drop(server);
+    repeats(&zone.start());
+}
+
+/// Between two turns the zone gets a block list in its directory, so its change needs one more right. The
+/// import of a caller without it ends, before it looks at the key file, and no key comes.
+/// Breaks: the age of the rights alone is asked. The right is asked after the look at the key file.
+#[test]
+fn a_right_that_went_between_two_turns_ends_the_import() {
+    let first = First::new((true, false));
+    let server = first.start();
+    let (_hooked, runs) = asks_one_more_right(&first.keys);
+    let key = Pem::of(&octets_of(&new_file(APEX, 1)));
+    let how = How {
+        authority: account(on_all_zones(), 0),
+        ..asked()
+    };
+    let refused = server.import_as("k", &key, &how).unwrap_err();
+    assert!(runs.get() > 0);
+    assert!(is_not_allowed(&refused), "{refused:?}");
+    assert_eq!(first.keys.names(), [CURRENT]);
+    assert!(first.keys.octets(CURRENT) == Some(b"nothing".to_vec()));
+    assert!(server.zone().signed().is_none());
+    assert!(!server.has_row("k"));
 }
 
 /// An import needs the right to change each zone, also for the answer of a repeat, and rights that are
