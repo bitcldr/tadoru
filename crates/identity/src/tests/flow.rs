@@ -140,7 +140,7 @@ fn an_endpoint_with_a_parameter_of_this_server_is_refused() {
             );
         }
     }
-    assert_eq!(provider_at("a=%zz"), Some(FlowProblem::EndpointQuery));
+    assert_eq!(provider_at("a=%ff"), Some(FlowProblem::EndpointQuery));
     assert_eq!(provider_at("states=1&prompt=login"), None);
 }
 

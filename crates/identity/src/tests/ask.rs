@@ -301,6 +301,47 @@ async fn a_lookup_and_a_connection_end_with_the_login_too() {
     drop(open);
 }
 
+/// An address that reads is one that a request can go to: each octet of ASCII, in the path and in the
+/// query, and in the metadata address that comes from an issuer. Break: a rule of the address that takes
+/// more than the HTTP library does.
+#[test]
+fn each_address_that_reads_makes_a_request() {
+    let sent = |url: &HttpsUrl| {
+        let request = Ask::get(url)
+            .request("test")
+            .unwrap_or_else(|| panic!("{url:?}"));
+        assert_eq!(request.uri().to_string(), url.target(), "{url:?}");
+    };
+    let mut read = 0;
+    for octet in 0..=0x7f_u8 {
+        let octet = char::from(octet);
+        for rest in [
+            format!("{octet}"),
+            format!("?{octet}"),
+            format!("a{octet}b?c{octet}d"),
+            format!("%{octet}a"),
+            format!("?%a{octet}"),
+        ] {
+            let text = format!("https://id.example/{rest}");
+            if let Ok(url) = HttpsUrl::parse(&text) {
+                sent(&url);
+                read += 1;
+            }
+            if let Ok(issuer) = tadoru_core::login_provider::Issuer::parse(&text) {
+                sent(&issuer.metadata_url());
+            }
+        }
+    }
+    assert!(read > 250, "{read}");
+    for text in [
+        "https://id.example",
+        "https://[2001:db8::1]:8443?a",
+        "https://192.0.2.1",
+    ] {
+        sent(&HttpsUrl::parse(text).unwrap());
+    }
+}
+
 /// The runtime has one thread for lookups, and it is busy. Break: only drop the task of the lookup,
 /// which then begins later.
 #[test]

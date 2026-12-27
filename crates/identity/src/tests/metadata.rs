@@ -104,6 +104,7 @@ fn each_endpoint_has_to_be_an_https_address() {
             ("http://id.example/x", UrlProblem::NotHttps),
             ("https://user@id.example/x", UrlProblem::User),
             ("https://id.example/x#y", UrlProblem::Fragment),
+            ("https://id.example/x?a=%zz", UrlProblem::Escape),
             ("https://id.example/x\r\nHost: y", UrlProblem::Character),
         ] {
             let document = with(good.clone(), json!({(field.name()): text}));

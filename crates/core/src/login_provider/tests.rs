@@ -105,6 +105,27 @@ fn an_address_that_a_browser_changes_is_refused() {
     }
 }
 
+/// The path and the query are those of RFC 3986, so each reader splits them alike. Breaks: a raw
+/// backtick; a `%` with no two digits after it; the rules of the path alone.
+#[test]
+fn a_path_and_a_query_hold_the_characters_of_their_grammar() {
+    let read = |rest: &str| HttpsUrl::parse(&format!("https://id.example/{rest}")).err();
+    for good in ["a-._~!$&'()*+,;=:@/%C3%a9", "?a-._~!$&'()*+,;=:@/?%C3%a9"] {
+        assert_eq!(read(good), None, "{good}");
+    }
+    for bad in ["`", "{", "}", "|", "^", "[", "]"] {
+        assert_eq!(read(bad), Some(UrlProblem::Character), "{bad}");
+        assert_eq!(
+            read(&format!("?{bad}")),
+            Some(UrlProblem::Character),
+            "?{bad}"
+        );
+    }
+    for bad in ["%", "%4", "%4/", "%g0", "%0g", "a%", "?%", "?a=%2", "?%zz"] {
+        assert_eq!(read(bad), Some(UrlProblem::Escape), "{bad}");
+    }
+}
+
 /// The parts that a request needs.
 #[test]
 fn an_address_gives_its_parts() {

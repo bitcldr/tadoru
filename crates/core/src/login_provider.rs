@@ -16,6 +16,8 @@ pub enum UrlProblem {
     NotHttps,
     #[error("it holds a character that a URL cannot hold")]
     Character,
+    #[error("it has a % with no two hexadecimal digits after it")]
+    Escape,
     #[error("it has a fragment, the part after a #")]
     Fragment,
     #[error("it has a query, the part after a ?")]
@@ -104,6 +106,7 @@ impl HttpsUrl {
         if path.split('/').any(is_dot_segment) {
             return Err(UrlProblem::DotSegment);
         }
+        check_target(&rest[end..])?;
         Ok(Self {
             text: text.to_owned(),
             peer,
@@ -234,6 +237,27 @@ pub fn are_scopes(scopes: &[String]) -> bool {
     scopes.len() <= SCOPES_MAX
         && scopes.iter().all(|scope| is_scope(scope))
         && scopes.iter().any(|scope| scope == OPENID)
+}
+
+/// Check a path and a query by RFC 3986, sections 3.3 and 3.4. A client of HTTP refuses some of what
+/// is outside of it, and a browser escapes some of it, so the two would ask for two addresses.
+fn check_target(target: &str) -> Result<(), UrlProblem> {
+    let octets = target.as_bytes();
+    for (at, octet) in octets.iter().enumerate() {
+        match octet {
+            b'%' => {
+                let digits = octets.get(at + 1..at + 3).unwrap_or_default();
+                if digits.len() != 2 || !digits.iter().all(u8::is_ascii_hexdigit) {
+                    return Err(UrlProblem::Escape);
+                }
+            }
+            b'-' | b'.' | b'_' | b'~' | b'!' | b'$' | b'&' | b'\'' | b'(' | b')' | b'*' | b'+'
+            | b',' | b';' | b'=' | b':' | b'@' | b'/' | b'?' => {}
+            octet if octet.is_ascii_alphanumeric() => {}
+            _ => return Err(UrlProblem::Character),
+        }
+    }
+    Ok(())
 }
 
 /// The host alone: a query can hold a value that no log line may hold.
