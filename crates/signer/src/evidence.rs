@@ -24,7 +24,8 @@ pub struct SeenServers<T> {
     /// Whether these are all servers of the zone. If not, nothing is confirmed, but what a server in
     /// the list shows still counts.
     pub whole: bool,
-    /// Each address once. An empty list confirms nothing.
+    /// An address stands twice where it showed two things, and then the worse one counts. An empty
+    /// list confirms nothing.
     pub servers: Vec<(SocketAddr, T)>,
 }
 
