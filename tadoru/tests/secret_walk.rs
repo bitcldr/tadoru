@@ -3,6 +3,10 @@
 //! value that was refused or replaced is in none. The control plants a value in each kind of place,
 //! and each check then finds it. The state root holds the entries of one list, each with its mode, so
 //! a new file has to come into that list.
+//!
+//! The same search goes for the private keys that the server of the walk makes: of the self-signed
+//! certificate and of the transfer identity. It covers no key of ACME and no key of a signed zone,
+//! because that server has neither.
 
 // A test panics where a program would answer, and that is the point of `expect` here: the message
 // says which step of the setup failed.
@@ -143,6 +147,12 @@ fn found(bytes: &[u8]) -> Vec<&'static str> {
 
 /// Each regular file below `root` that holds a value, by its path from there, with the values.
 fn walked(root: &Path) -> BTreeMap<PathBuf, Vec<&'static str>> {
+    searched(root, found)
+}
+
+/// Each regular file below `root` where `search` finds something, by its path from there, with what
+/// it found.
+fn searched<T>(root: &Path, search: impl Fn(&[u8]) -> Vec<T>) -> BTreeMap<PathBuf, Vec<T>> {
     let mut leaks = BTreeMap::new();
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
@@ -152,7 +162,7 @@ fn walked(root: &Path) -> BTreeMap<PathBuf, Vec<&'static str>> {
             if kind.is_dir() {
                 folders.push(entry.path());
             } else if kind.is_file() {
-                let held = found(&std::fs::read(entry.path()).expect("a file"));
+                let held = search(&std::fs::read(entry.path()).expect("a file"));
                 if !held.is_empty() {
                     let path = entry.path();
                     let below = path.strip_prefix(root).expect("a path below the root");
@@ -162,6 +172,76 @@ fn walked(root: &Path) -> BTreeMap<PathBuf, Vec<&'static str>> {
         }
     }
     leaks
+}
+
+/// The private keys that the server made in a walk, each with its file in the state root.
+struct MadeKeys(Vec<(PathBuf, String)>);
+
+/// The stores of the certificates that the server signs for itself, each with the most generations
+/// that it holds. A renewal of the self-signed certificate keeps the key and the generation before
+/// it, so two generations can hold one key.
+const STORES: [(&str, usize); 2] = [("pki/self-signed", 2), ("pki/transfer-client", 1)];
+
+impl MadeKeys {
+    /// The key of every generation of the two stores of the state root `state`.
+    fn of(state: &Path) -> Self {
+        let mut keys = Vec::new();
+        for store in STORES {
+            let made = generations(state, store);
+            for generation in made {
+                let file = Path::new(store.0).join(generation).join("key.pem");
+                let pem = std::fs::read_to_string(state.join(&file)).expect("a key");
+                keys.push((file, pem));
+            }
+        }
+        Self(keys)
+    }
+
+    /// The file of each key that `bytes` hold: a line of its PEM text, with the line feeds as they
+    /// are or escaped, or the bytes that the text stands for, as they are or in hexadecimal.
+    fn found(&self, bytes: &[u8]) -> Vec<PathBuf> {
+        let shows = |form: &[u8]| bytes.windows(form.len()).any(|seen| seen == form);
+        let holds = |pem: &str| {
+            let lines = || pem.lines().filter(|line| !line.starts_with("-----"));
+            let whole = base64::engine::general_purpose::STANDARD
+                .decode(lines().collect::<String>())
+                .expect("the base64 of a key");
+            let hex: String = whole.iter().map(|byte| format!("{byte:02x}")).collect();
+            let mut full = lines().filter(|line| line.len() == 64).peekable();
+            assert!(full.peek().is_some(), "the text of a key has no full line");
+            full.any(|line| shows(line.as_bytes())) || shows(&whole) || shows(hex.as_bytes())
+        };
+        let held = self.0.iter().filter(|(_, pem)| holds(pem));
+        held.map(|(file, _)| file.clone()).collect()
+    }
+
+    /// What a search of a state root gives where each key is in its own files alone.
+    fn own_files(&self) -> BTreeMap<PathBuf, Vec<PathBuf>> {
+        let with = |key: &str| {
+            let files = self.0.iter().filter(|(_, pem)| pem == key);
+            files.map(|(file, _)| file.clone()).collect()
+        };
+        let files = self.0.iter();
+        files.map(|(file, pem)| (file.clone(), with(pem))).collect()
+    }
+}
+
+/// The name of each directory of a certificate in `store` of the state root `state`. They are the
+/// ones that `current` names, one at least, so none is left behind.
+fn generations(state: &Path, (store, most): (&str, usize)) -> BTreeSet<String> {
+    let store = state.join(store);
+    let entries = std::fs::read_dir(&store).expect("the store");
+    let entries = entries.map(|entry| entry.expect("an entry"));
+    let made: BTreeSet<_> = entries
+        .filter(|entry| entry.file_type().expect("a kind").is_dir())
+        .map(|entry| entry.file_name().into_string().expect("a name of text"))
+        .collect();
+    let current = std::fs::read_to_string(store.join("current")).expect("the pointer");
+    let named: BTreeSet<_> = current.lines().map(String::from).collect();
+    assert_eq!(made, named, "the generations of {}", store.display());
+    let count = made.len();
+    assert!((1..=most).contains(&count), "{count} generations");
+    made
 }
 
 /// What [`walked`] gives of a state root where each value is in its own file alone.
@@ -326,6 +406,10 @@ fn entries(root: &Path) -> BTreeSet<(String, u32)> {
 #[test]
 fn the_state_root_holds_the_entries_of_the_list() {
     let (dir, _) = worked();
+    // Before the names are made equal, which makes one row of two generations.
+    for store in STORES {
+        generations(&dir.path().join("state"), store);
+    }
     let expected: BTreeSet<_> = ENTRIES
         .iter()
         .map(|(path, mode)| (String::from(*path), *mode))
@@ -359,6 +443,14 @@ fn each_value_is_in_its_own_file_alone() {
         .map(|(file, held)| (Path::new("state").join(file), held))
         .collect();
     assert_eq!(walked(path), below, "the other roots and the logs");
+    let keys = MadeKeys::of(&state);
+    assert_eq!(keys.found(answers.as_bytes()), Vec::<PathBuf>::new());
+    let below: BTreeMap<_, _> = keys
+        .own_files()
+        .into_iter()
+        .map(|(file, held)| (Path::new("state").join(file), held))
+        .collect();
+    assert_eq!(searched(path, |bytes| keys.found(bytes)), below, "a key");
     // The log that the walk went over has the lines that could hold a value, and those of `trace`: a
     // marked value that goes into such a line is found there.
     let log = logged(path, 1);
@@ -389,6 +481,7 @@ fn each_value_is_in_its_own_file_alone() {
         let bytes = unpressed(archive);
         assert!(bytes.len() > 1024, "the report holds files");
         assert_eq!(found(&bytes), Vec::<&str>::new(), "{}", archive.display());
+        assert_eq!(keys.found(&bytes), Vec::<PathBuf>::new(), "a key");
     }
     // Another system has no way to prove the lock of a stopped server, so the command refuses there.
     if cfg!(not(target_os = "linux")) {
@@ -441,7 +534,10 @@ fn an_archive_holds_each_value_sealed_and_gives_it_back() {
     for (_, file) in KEPT {
         assert!(named(file), "{file} is not in {:?}", manifest.entries);
     }
-    assert_eq!(found(&unpressed(&archive)), Vec::<&str>::new());
+    let keys = MadeKeys::of(&path.join("state"));
+    let sealed = unpressed(&archive);
+    assert_eq!(found(&sealed), Vec::<&str>::new());
+    assert_eq!(keys.found(&sealed), Vec::<PathBuf>::new(), "a key");
 
     let target = tempfile::tempdir().expect("a target");
     let secret = tadoru_core::Secret::new(PASSPHRASE);
@@ -451,6 +547,8 @@ fn an_archive_holds_each_value_sealed_and_gives_it_back() {
     state::backup::put_in_place(&staged, &root).expect("it restores");
     drop(staged);
     assert_eq!(walked(target.path()), own_files());
+    let restored = searched(target.path(), |bytes| keys.found(bytes));
+    assert_eq!(restored, keys.own_files(), "a key");
 }
 
 /// The control of the two tests above: a value planted in each kind of place is found there, in
@@ -503,4 +601,33 @@ fn a_planted_value_is_found_in_each_place() {
     assert_eq!(found(&unpressed(&packed)), vec![value]);
     // A clean text has none.
     assert_eq!(found(b"walk-9d41 and nothing after it"), Vec::<&str>::new());
+
+    // A key that the walk makes, in each form.
+    let der = [0x30, 0x81, 0x87].into_iter().chain(0..=0x90);
+    let der: Vec<u8> = der.collect();
+    let text = coded.encode(&der);
+    let lines: Vec<_> = text.as_bytes().chunks(64).collect();
+    let lines = lines.iter().map(|line| String::from_utf8_lossy(line));
+    let body = lines.collect::<Vec<_>>().join("\n");
+    let pem = format!("-----BEGIN PRIVATE KEY-----\n{body}\n-----END PRIVATE KEY-----\n");
+    let file = PathBuf::from("pki/self-signed/00/key.pem");
+    let keys = MadeKeys(vec![(file.clone(), pem.clone())]);
+    let hex: String = der.iter().map(|byte| format!("{byte:02x}")).collect();
+    for form in [
+        pem.as_bytes(),
+        pem.escape_debug().to_string().as_bytes(),
+        &der,
+        hex.as_bytes(),
+    ] {
+        let line = [b"before ", form, b" after"].concat();
+        std::fs::write(dir.path().join("run-1.log"), line).expect("the planted key");
+        let leaks = searched(dir.path(), |bytes| keys.found(bytes));
+        assert_eq!(leaks.get(Path::new("run-1.log")), Some(&vec![file.clone()]));
+        assert_eq!(leaks.len(), 1);
+        let mut tar = Command::new("tar");
+        let tar = tar.arg("-czf").arg(&packed).arg("-C").arg(dir.path());
+        assert!(tar.arg("run-1.log").status().expect("tar runs").success());
+        assert_eq!(keys.found(&unpressed(&packed)), vec![file.clone()]);
+        std::fs::remove_file(&packed).expect("the archive goes");
+    }
 }
