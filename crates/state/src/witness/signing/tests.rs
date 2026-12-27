@@ -16,6 +16,7 @@ mod model;
 mod release;
 mod restore;
 mod rests_on;
+mod rollovers;
 mod serve;
 
 const EXPIRE: u32 = 604_800;
@@ -76,6 +77,7 @@ fn stays(name: &str, base: Option<BaseRow>) -> SigningTarget {
         permission: None,
         retired_name: None,
         key_note: None,
+        rollover: None,
     }
 }
 

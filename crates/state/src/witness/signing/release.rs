@@ -174,6 +174,7 @@ fn receipt(
         permission: Some(Permission::asked(release.audit)),
         retired_name: None,
         key_note: None,
+        rollover: None,
     };
     decide::insert_target(
         transaction,

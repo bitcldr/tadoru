@@ -10,7 +10,9 @@ use std::net::SocketAddr;
 use rusqlite::{Transaction, params};
 use tadoru_core::UnixSeconds;
 
+use super::TargetRollover;
 use crate::error::StoreError;
+use crate::witness::apex_text;
 
 /// The twelfth migration of the part `serials`: the goal of a rollover, what a person stated for a step
 /// of it, a DS set whose TTL is not known, and the word `said` of a decision. SQLite changes no CHECK
@@ -144,6 +146,72 @@ pub struct SigningFact {
     pub at: UnixSeconds,
 }
 
+impl GoalChoice {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Finish => "finish",
+            Self::Cancel => "cancel",
+        }
+    }
+}
+
+/// The next number of a goal or of a stated fact. The store gives none twice.
+fn next_number(transaction: &Transaction<'_>) -> Result<u64, StoreError> {
+    transaction
+        .query_row(
+            "UPDATE store SET rollover_goal = rollover_goal + 1 RETURNING rollover_goal",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("counting the goals", &error))
+}
+
+/// Write the goal `choice` of `apex` with its own number.
+fn chosen(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+    choice: GoalChoice,
+    now: UnixSeconds,
+) -> Result<u64, StoreError> {
+    let goal = next_number(transaction)?;
+    let name = apex_text(apex).unwrap_or_default();
+    transaction
+        .execute(
+            "INSERT OR REPLACE INTO signing_rollovers (apex, name, choice, goal, since)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![apex, name, choice.word(), goal, now.value()],
+        )
+        .map(|_| goal)
+        .map_err(|error| StoreError::failed("writing the goal of a rollover", &error))
+}
+
+/// The key file of the step `step` is the one of `apex` now. The caller ended the step from before.
+pub(super) fn settled(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+    step: TargetRollover,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    let written = match step {
+        TargetRollover::Start => {
+            return chosen(transaction, apex, GoalChoice::Finish, now).map(drop);
+        }
+        TargetRollover::StartZsk => transaction.execute(
+            "UPDATE served_signed SET started = key WHERE apex = ?1",
+            params![apex],
+        ),
+        // Each resolver that knows the zone took the key that stays from the parent already.
+        TargetRollover::End { ready: Some(key) } => transaction.execute(
+            "UPDATE served_signed SET ds_ready = ?2, ds_ready_at = ?3 WHERE apex = ?1",
+            params![apex, key, now.value()],
+        ),
+        TargetRollover::End { ready: None } => return Ok(()),
+    };
+    written
+        .map(drop)
+        .map_err(|error| StoreError::failed("settling a step of a rollover", &error))
+}
+
 /// Delete each wait, the goal and each stated fact of `apex`, because the step that they are about is
 /// over. The counters of the store stay.
 pub(super) fn step_ended(transaction: &Transaction<'_>, apex: &[u8]) -> Result<(), StoreError> {
@@ -161,9 +229,19 @@ fn ended(
     values: impl rusqlite::Params + Copy,
 ) -> Result<(), StoreError> {
     for table in ["signing_waits", "signing_rollovers", "signing_facts"] {
-        transaction
-            .execute(&format!("DELETE FROM {table}{of}"), values)
-            .map_err(|error| StoreError::failed("ending a step of a rollover", &error))?;
+        delete(transaction, table, of, values)?;
     }
     Ok(())
+}
+
+fn delete(
+    transaction: &Transaction<'_>,
+    table: &str,
+    of: &str,
+    values: impl rusqlite::Params,
+) -> Result<(), StoreError> {
+    transaction
+        .execute(&format!("DELETE FROM {table}{of}"), values)
+        .map(drop)
+        .map_err(|error| StoreError::failed("ending a step of a rollover", &error))
 }

@@ -176,6 +176,7 @@ impl<'a> Leaving<'a> {
             permission: Some(permission),
             retired_name,
             key_note,
+            rollover: None,
         })
     }
 }

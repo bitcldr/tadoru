@@ -1350,6 +1350,7 @@ fn target_of(
         permission: None,
         end: None,
         key_note: None,
+        rollover: None,
         retired_name: before
             .retired
             .as_ref()

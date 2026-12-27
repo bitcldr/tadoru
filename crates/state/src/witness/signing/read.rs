@@ -21,8 +21,8 @@ use super::{
     MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID,
     NewRow, Permission, PermissionEvidence, RestoreId, RunningWait, SaidFact, ServedSigned,
     SignedFact, SigningDecision, SigningFact, SigningHold, SigningParent, SigningRollover,
-    SigningRows, SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine, TargetRow,
-    TargetState, WaitKind,
+    SigningRows, SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine,
+    TargetRollover, TargetRow, TargetState, WaitKind,
 };
 use crate::error::StoreError;
 use crate::witness::{apex_text, hex, read_failed};
@@ -45,7 +45,7 @@ pub(super) const TARGETS: &str = "command, apex, name, zone_id, base_serial, bas
                                   fact, ends_hold, hold_restore, source, key_before, key_after, \
                                   journal, first_sequence, frames, frame_checksum, evidence, \
                                   evidence_at, audit, retired_name, cleanup, state, problem, \
-                                  key_note, end_sequence, end_checksum";
+                                  key_note, end_sequence, end_checksum, rollover, ready_key";
 
 /// The cleanup of a target once nothing goes on with it. The key file of a signing that ended stays: a
 /// record names it by its identity, or by the reason that it stays.
@@ -83,7 +83,7 @@ const RECEIPTS: &str = concat!(
                         CASE state WHEN 'owed' THEN 'failed' ELSE state END, problem, ",
     key_note_over!(),
     ", end_sequence, \
-                        end_checksum"
+                        end_checksum, NULL, NULL"
 );
 
 /// The octets of the longest name in wire form, and of the longest word of a column with room.
@@ -744,23 +744,32 @@ pub(super) fn target(
         .map(|(_, target)| target))
 }
 
-/// An apex, and the identity of a key file of its zone.
-type ApexKey = (Vec<u8>, Vec<u8>);
+/// A zone whose key file changes: its apex, the identity of the file of after, and the step of a
+/// rollover that the change is.
+pub(super) struct ChangedKey {
+    pub(super) apex: Vec<u8>,
+    pub(super) after: [u8; 32],
+    pub(super) rollover: Option<TargetRollover>,
+}
 
-/// The apex and the key file of after of each owed target of `command` that signs its zone with
+/// The key file of after of each owed target of `command` that signs its zone with
 /// another key file than before, or of the one at `only`. A zone can hold a frame of many octets, and
 /// this reads none.
 pub(super) fn changed_keys(
     connection: &Connection,
     command: &CommandId,
     only: Option<&[u8]>,
-) -> Result<Vec<ApexKey>, StoreError> {
-    let changed = "SELECT apex, key_after FROM signing_targets
+) -> Result<Vec<ChangedKey>, StoreError> {
+    let changed = "SELECT apex, key_after, rollover, ready_key FROM signing_targets
                    WHERE command = ?1 AND state = 'owed' AND row = 'signed'
                    AND key_after IS NOT key_before";
     let read = |row: &Row<'_>| {
-        let both = row.get(0).and_then(|apex| Ok((apex, row.get(1)?)));
-        both.map_err(|error| read_failed(READING, "signing_targets", &error))
+        let (cells, apex) = Cells::of_apex(row, "signing_targets", 0)?;
+        Ok(ChangedKey {
+            apex,
+            after: cells.present(cells.octets(1)?)?,
+            rollover: rollover_of_target(&cells, 2)?,
+        })
     };
     let most = ("signing_targets", MAX_TARGETS);
     match only {
@@ -928,6 +937,19 @@ fn head_of(row: &Row<'_>) -> Result<DecisionHead, StoreError> {
     })
 }
 
+/// The step of a rollover in column `at`, with its ready key in the one after it.
+fn rollover_of_target(
+    cells: &Cells<'_, '_>,
+    at: usize,
+) -> Result<Option<TargetRollover>, StoreError> {
+    let bad = || cells.bad("a step of a rollover that does not hold together");
+    match (cells.text(at, MAX_WORD)?, cells.octets(at + 1)?) {
+        (Some(word), ready) => TargetRollover::of(&word, ready).ok_or_else(bad).map(Some),
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(bad()),
+    }
+}
+
 /// A target with the id of its decision, from a row of [`TARGETS`].
 fn target_of(row: &Row<'_>) -> Result<(String, StoredTarget), StoreError> {
     let (cells, apex) = Cells::of_apex(row, "signing_targets", 1)?;
@@ -1012,6 +1034,7 @@ fn target_of(row: &Row<'_>) -> Result<(String, StoredTarget), StoreError> {
     if zone_id.is_none() && (row, cleanup) != (TargetRow::Stays, Cleanup::None) {
         return Err(cells.bad("a target with no zone that has a row or files"));
     }
+    let rollover = rollover_of_target(&cells, 32)?;
     Ok((
         command,
         StoredTarget {
@@ -1032,6 +1055,7 @@ fn target_of(row: &Row<'_>) -> Result<(String, StoredTarget), StoreError> {
                 permission,
                 retired_name: cells.text(25, MAX_RETIRED_NAME)?,
                 key_note,
+                rollover,
                 apex,
             },
         },

@@ -398,6 +398,7 @@ fn receipt(
                 permission: Some(Permission::asked(AUDIT)),
                 retired_name: None,
                 key_note: None,
+                rollover: None,
             },
             state,
             cleanup: Cleanup::None,

@@ -10,7 +10,8 @@ use dns_proto::Serial;
 use rusqlite::{OptionalExtension as _, Transaction, params};
 use tadoru_core::UnixSeconds;
 
-use super::{SigningBasis, decide, rollovers};
+use super::read::ChangedKey;
+use super::{SigningBasis, TargetRollover, decide, rollovers};
 use crate::error::StoreError;
 use crate::witness::{Length, SerialWitness, apex_text};
 
@@ -116,14 +117,16 @@ pub(super) fn zsk_in(
 
 /// Write that `apex` is served signed since `now` by a version with the serial `serial` and the key file
 /// `key`. An apex that is there keeps its time, and it keeps the version that brought its key file
-/// while the key file stays. So a renewal between two steps of a rollover starts no wait again.
+/// while the key file stays. So a renewal between two steps of a rollover starts no wait again, and the
+/// goal and the statements stay. `rollover` is the step that brings another key file.
 pub(super) fn committed(
     transaction: &Transaction<'_>,
     apex: &[u8],
     (key, serial): (Option<[u8; 32]>, Serial),
+    rollover: Option<TargetRollover>,
     now: UnixSeconds,
 ) -> Result<(), StoreError> {
-    end_step_of_old_key(transaction, apex, key.as_ref().map(<[u8; 32]>::as_slice))?;
+    let is_other = end_step_of_old_key(transaction, apex, key.as_ref())?;
     transaction
         .execute(
             "INSERT INTO served_signed (apex, name, since, key, brought, brought_at)
@@ -143,18 +146,23 @@ pub(super) fn committed(
                 serial.value()
             ],
         )
-        .map(drop)
-        .map_err(|error| StoreError::failed("writing that a zone is served signed", &error))
+        .map_err(|error| StoreError::failed("writing that a zone is served signed", &error))?;
+    match rollover {
+        Some(step) if is_other => rollovers::settled(transaction, apex, step, now),
+        _ => Ok(()),
+    }
 }
 
-/// Write that `apex` goes on with the key file `key` while no version of it is served: its change of
-/// keys failed with that file in place. The next version says since when it signs.
+/// Write that the apex of `changed` goes on with the key file of after while no version of it is served:
+/// its change of keys failed with that file in place. The next version says since when it signs. The
+/// step of a rollover is made with the file, so it settles here too.
 pub(super) fn replaced_alone(
     transaction: &Transaction<'_>,
-    apex: &[u8],
-    key: Option<&[u8]>,
+    changed: &ChangedKey,
+    now: UnixSeconds,
 ) -> Result<(), StoreError> {
-    end_step_of_old_key(transaction, apex, key)?;
+    let (apex, key) = (changed.apex.as_slice(), &changed.after);
+    let is_other = end_step_of_old_key(transaction, apex, Some(key))?;
     transaction
         .execute(
             "UPDATE served_signed SET key = ?2, brought = NULL, brought_at = NULL,
@@ -162,17 +170,21 @@ pub(super) fn replaced_alone(
              WHERE apex = ?1 AND key IS NOT ?2",
             params![apex, key],
         )
-        .map(drop)
-        .map_err(|error| StoreError::failed("writing the key file of a zone", &error))
+        .map_err(|error| StoreError::failed("writing the key file of a zone", &error))?;
+    match changed.rollover {
+        Some(step) if is_other => rollovers::settled(transaction, apex, step, now),
+        _ => Ok(()),
+    }
 }
 
 /// End the step of the rollover of `apex` where `key` is another key file than the one of the row: its
-/// waits, its goal and what a person stated are about the one from before.
+/// waits, its goal and what a person stated are about the one from before. It says whether `key` is
+/// another one.
 fn end_step_of_old_key(
     transaction: &Transaction<'_>,
     apex: &[u8],
-    key: Option<&[u8]>,
-) -> Result<(), StoreError> {
+    key: Option<&[u8; 32]>,
+) -> Result<bool, StoreError> {
     let is_other: bool = transaction
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM served_signed WHERE apex = ?1 AND key IS NOT ?2)",
@@ -180,10 +192,10 @@ fn end_step_of_old_key(
             |row| row.get(0),
         )
         .map_err(|error| StoreError::failed("reading what is served signed", &error))?;
-    match is_other {
-        true => rollovers::step_ended(transaction, apex),
-        false => Ok(()),
+    if is_other {
+        rollovers::step_ended(transaction, apex)?;
     }
+    Ok(is_other)
 }
 
 /// Forget the version that brought each key file, and each ZSK. A restore runs it: what is served after

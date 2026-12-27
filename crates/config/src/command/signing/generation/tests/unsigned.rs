@@ -779,6 +779,7 @@ fn zones_that_were_read_again_are_checked_as_one_set() {
             .unwrap()
     };
     let target = |zone: &Zone| SigningTarget {
+        rollover: None,
         apex: apex_key(zone.apex()),
         zone_id: Some(zone.id().as_str().to_owned()),
         base: None,

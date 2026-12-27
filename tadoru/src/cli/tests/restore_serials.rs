@@ -564,6 +564,7 @@ fn signed_with_an_open_decision(roots: &Roots) {
         })
     };
     let signed = state::SigningTarget {
+        rollover: None,
         apex: stands.apex.clone(),
         zone_id: Some(String::from("home")),
         base: base(stands.serial, stands.digest),

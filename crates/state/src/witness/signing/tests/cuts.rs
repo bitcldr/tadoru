@@ -843,6 +843,14 @@ fn a_value_that_does_not_hold_loses_the_part_and_marks_the_facts_lost() {
         ),
         ("signing_facts", "UPDATE signing_facts SET number = -1"),
         ("signing_facts", "UPDATE signing_facts SET serial = -1"),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET rollover = 'start', ready_key = zeroblob(32)",
+        ),
+        (
+            "signing_targets",
+            "UPDATE signing_targets SET rollover = 'other'",
+        ),
     ];
     for (table, damage) in damages {
         let (dir, store) = store();

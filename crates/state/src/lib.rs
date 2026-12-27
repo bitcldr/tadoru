@@ -121,5 +121,5 @@ pub use witness::{
     RestoredSigning, RestsOn, RunningWait, SaidFact, ServedKey, ServedSigned, Settled, SignedFact,
     SignedServe, SigningBasis, SigningDecision, SigningFact, SigningHold, SigningParent,
     SigningRelease, SigningRollover, SigningRows, SigningServer, SigningTarget, SigningWait,
-    StoredTarget, TargetLine, TargetRow, TargetState, WaitKind,
+    StoredTarget, TargetLine, TargetRollover, TargetRow, TargetState, WaitKind,
 };

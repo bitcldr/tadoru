@@ -13,7 +13,7 @@ use super::{
     FramesOf, JournalEnd, KeyStood, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES,
     MAX_KEY_NOTE, MAX_RETIRED_NAME, MAX_SIGNED_ROWS, MAX_TARGETS, MAX_ZONE_ID, NewDecision, NewRow,
     Permission, RestsOn, SignedFact, SigningBasis, SigningDecision, SigningTarget, StoredTarget,
-    TargetRow, TargetState, cut, cut_to, in_use, rollovers,
+    TargetRollover, TargetRow, TargetState, cut, cut_to, in_use, rollovers,
 };
 use crate::error::StoreError;
 use crate::witness::{
@@ -244,7 +244,7 @@ impl SerialWitness {
                 TargetState::Failed => {}
                 TargetState::Owed if !is_after(&head, basis) => return Err(REVISION),
                 TargetState::Owed => {
-                    go_on_with_keys(transaction, command, Some(apex), |_| stood)?;
+                    go_on_with_keys(transaction, command, Some(apex), |_| stood, now)?;
                     transaction
                         .execute(
                             "UPDATE signing_targets SET state = 'failed', problem = ?3
@@ -297,7 +297,13 @@ impl SerialWitness {
             if !is_before(&head, basis) {
                 return Err(REVISION);
             }
-            go_on_with_keys(transaction, command, None, |apex| stood.get(apex).copied())?;
+            go_on_with_keys(
+                transaction,
+                command,
+                None,
+                |apex| stood.get(apex).copied(),
+                now,
+            )?;
             drop_what_is_left(transaction, command)?;
             let failed = DecisionEnd {
                 result: DecisionResult::Failed,
@@ -734,6 +740,13 @@ pub(super) fn parts_fit(kind: DecisionKind, target: &SigningTarget) -> Result<()
             return Err("a target with no zone has no source and no key file");
         }
     }
+    let is_step = kind == DecisionKind::Keys && target.fact == SignedFact::Set && is_replaced;
+    if target.rollover.is_some() && !is_step {
+        return Err(
+            "only a change of keys that signs the zone with another key file is a step of a \
+                    rollover",
+        );
+    }
     if target.key_note.is_some()
         && (target.fact != SignedFact::End || target.retired_name.is_some())
     {
@@ -1080,7 +1093,7 @@ fn settled(
                 )
             })?;
             let signed = (target.key_after, new.serial);
-            in_use::committed(transaction, &target.apex, signed, now)?;
+            in_use::committed(transaction, &target.apex, signed, target.rollover, now)?;
         }
         SignedFact::End => {
             done(transaction.execute(
@@ -1295,16 +1308,17 @@ fn go_on_with_keys(
     command: &CommandId,
     only: Option<&[u8]>,
     stood: impl Fn(&[u8]) -> Option<KeyStood>,
+    now: UnixSeconds,
 ) -> Result<(), StoreError> {
-    for (apex, after) in read::changed_keys(transaction, command, only)? {
-        match stood(&apex) {
+    for changed in read::changed_keys(transaction, command, only)? {
+        match stood(&changed.apex) {
             // The row names the file of before already.
             Some(KeyStood::NotAfter) => {}
-            Some(KeyStood::After) => in_use::replaced_alone(transaction, &apex, Some(&after))?,
+            Some(KeyStood::After) => in_use::replaced_alone(transaction, &changed, now)?,
             None => {
                 return Err(refusal(
                     command,
-                    &apex,
+                    &changed.apex,
                     "nothing says which key file of the zone is in place",
                 ));
             }
@@ -1403,7 +1417,8 @@ pub(super) fn insert_target(
         .prepare_cached(&format!(
             "INSERT INTO signing_targets ({})
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
-                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32)",
+                     ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33,
+                     ?34)",
             read::TARGETS
         ))
         .and_then(|mut statement| {
@@ -1440,6 +1455,8 @@ pub(super) fn insert_target(
                 target.key_note,
                 target.end.map(|end| signed(end.sequence)),
                 target.end.map(|end| end.checksum),
+                target.rollover.map(TargetRollover::word),
+                target.rollover.and_then(TargetRollover::ready),
             ])
         })
         .map(drop)

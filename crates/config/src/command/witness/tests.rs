@@ -230,6 +230,7 @@ pub(in crate::command) fn signed_with_an_open_decision(
         permission: None,
         end: None,
         key_note: None,
+        rollover: None,
         retired_name: None,
     };
     let goes = state::SigningTarget {

@@ -96,6 +96,7 @@ impl Left {
             permission: Some(state::Permission::asked([3; 16])),
             end: None,
             key_note: None,
+            rollover: None,
             retired_name: Some(String::from("keys.retired-1.toml")),
         };
         let new = NewDecision {

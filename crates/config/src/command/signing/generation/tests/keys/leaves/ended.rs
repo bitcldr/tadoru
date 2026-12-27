@@ -225,6 +225,7 @@ impl Zoned {
 /// A target of `zone` with no row of the witness, in the store of an archive.
 fn of_archive(apex: &str, zone: &str, fact: SignedFact) -> SigningTarget {
     SigningTarget {
+        rollover: None,
         apex: wire(apex),
         zone_id: Some(String::from(zone)),
         base: None,

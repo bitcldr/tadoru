@@ -50,6 +50,7 @@ fn keeps(name: &str) -> SigningTarget {
         key_before: None,
         retired_name: None,
         key_note: Some(String::from(NOTE)),
+        rollover: None,
         ..leaves(name, None, None)
     }
 }
@@ -146,6 +147,7 @@ fn an_apex_with_no_zone_ends_at_once() {
             DecisionKind::Leave,
             SigningTarget {
                 key_note: Some(String::from(NOTE)),
+                rollover: None,
                 ..target.clone()
             },
         ),
@@ -598,6 +600,7 @@ fn a_receipt_of_an_archive_keeps_each_value_that_a_start_asks_for() {
         frames: None,
         permission: Some(Permission::asked([6; 16])),
         key_note: Some(String::from("it is a key of other.")),
+        rollover: None,
         ..whole
     };
     assert_eq!(stays.end, Some(end_at(5)));
@@ -605,6 +608,10 @@ fn a_receipt_of_an_archive_keeps_each_value_that_a_start_asks_for() {
     assert_eq!(target_of(&node, "gone"), receipt(gone, Cleanup::None));
     // Its cleanup did not end, and it keeps the reason for which its key file was to stay.
     assert_eq!(left.key_note.as_deref(), Some(NOTE));
+    let left = SigningTarget {
+        rollover: None,
+        ..left
+    };
     assert_eq!(target_of(&node, "left"), receipt(left, Cleanup::Stays));
     assert_eq!(made_of(&node, "stays"), (DecisionResult::Applied, None));
     assert_eq!(made_of(&node, "left"), (DecisionResult::Void, Some(true)));

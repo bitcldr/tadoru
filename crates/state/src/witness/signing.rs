@@ -629,6 +629,50 @@ pub struct SigningTarget {
     pub retired_name: Option<String>,
     /// Why an end of signing leaves the key file where it is, or `None`.
     pub key_note: Option<String>,
+    /// The step of a rollover that the change is, or `None` for each other change.
+    pub rollover: Option<TargetRollover>,
+}
+
+/// What a change of a key file does to the rollover of its apex, once the new file is in place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TargetRollover {
+    /// It starts the rollover of the key that the parent names, with the goal to finish it.
+    Start,
+    /// It starts the rollover of a ZSK. That one goes on with no goal.
+    StartZsk,
+    /// It ends a rollover.
+    End {
+        /// The key that the parent names from now on, by the SHA-256 digest of its DNSKEY data. Its first
+        /// DS wait is over with this step. `None` leaves what the store says.
+        ready: Option<[u8; 32]>,
+    },
+}
+
+impl TargetRollover {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Start => "start",
+            Self::StartZsk => "start-zsk",
+            Self::End { .. } => "end",
+        }
+    }
+
+    fn ready(self) -> Option<[u8; 32]> {
+        match self {
+            Self::End { ready } => ready,
+            Self::Start | Self::StartZsk => None,
+        }
+    }
+
+    /// The step of these two columns, or `None` where they do not hold together.
+    fn of(word: &str, ready: Option<[u8; 32]>) -> Option<Self> {
+        match (word, ready) {
+            ("start", None) => Some(Self::Start),
+            ("start-zsk", None) => Some(Self::StartZsk),
+            ("end", ready) => Some(Self::End { ready }),
+            _ => None,
+        }
+    }
 }
 
 impl SigningTarget {
