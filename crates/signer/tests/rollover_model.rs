@@ -8,6 +8,8 @@
 #[path = "rollover_model/model.rs"]
 mod model;
 mod support;
+#[path = "rollover_model/truth.rs"]
+mod truth;
 
 use std::collections::BTreeMap;
 
@@ -177,7 +179,8 @@ fn a_set_signed_by_the_old_key_alone_holds_the_ds() {
         world.serve(1, odd);
         world.run_with_person(12 * DAY);
         assert_eq!((world.steps, &world.parents[0].names[..]), (0, OLD));
-        world.serve(1, world.current.clone());
+        let current = world.current.clone();
+        world.serve(1, current);
         world.run_with_person(12 * DAY);
         assert_eq!(world.steps, 1);
         world.passes();
@@ -229,7 +232,8 @@ fn old_records_beside_the_new_set_hold_the_old_csk() {
     };
     world.serve(1, mixed);
     world.run_with_person(8 * DAY);
-    world.serve(1, world.current.clone());
+    let current = world.current.clone();
+    world.serve(1, current);
     world.run(6 * DAY);
     assert_eq!(world.steps, 0);
     world.run(DAY + 2 * HOUR);
@@ -411,7 +415,8 @@ fn a_step_is_judged_again_right_before_the_commit() {
     world.run(KEYS - HOUR);
     until_step(&mut world, |world| world.serve(0, old));
     assert_eq!(world.steps, 0);
-    world.serve(0, world.current.clone());
+    let current = world.current.clone();
+    world.serve(0, current);
     world.run(KEYS + 2 * HOUR);
     assert_eq!(world.steps, 1);
     world.passes();
@@ -591,9 +596,11 @@ fn the_model_sees_each_limit() {
     let old = world.current.clone();
     world.start(Zsk, 3, &[0]);
     world.run(3 * DAY);
-    world.servers.push(world.servers[0].clone());
+    let server = world.servers[0].clone();
+    world.servers.push(server);
     world.servers[1].serves = old.clone();
-    world.serve(1, world.current.clone());
+    let current = world.current.clone();
+    world.serve(1, current);
     world.run(DAY);
     world.refuses(OLD_SET);
 
@@ -604,7 +611,8 @@ fn the_model_sees_each_limit() {
     world.servers[1].is_silent = true;
     world.serve(1, old.clone());
     world.run(DAY);
-    world.serve(1, world.current.clone());
+    let current = world.current.clone();
+    world.serve(1, current);
     world.servers[1].is_silent = false;
     world.run(DAY);
     world.refuses(OLD_SET);
@@ -764,7 +772,8 @@ fn rollover(world: &mut World, draw: &mut Draw, role: KeyRole, key: Key, counts:
                 let server = &mut world.servers[number];
                 (server.is_silent, server.is_unknown) = (false, false);
                 if std::mem::take(&mut server.is_odd) {
-                    world.serve(number, world.current.clone());
+                    let current = world.current.clone();
+                    world.serve(number, current);
                 }
             }
             world
@@ -782,12 +791,13 @@ fn rollover(world: &mut World, draw: &mut Draw, role: KeyRole, key: Key, counts:
                 }
                 count("a silent server");
             }
+            let now = world.now;
             for (parent, quiet) in world.parents.iter_mut().zip(&mut quiet) {
                 // It answers for longer than it is silent, so a DS never comes and goes unseen.
                 if parent.is_silent {
                     parent.is_silent = false;
-                    *quiet = world.now + DAY;
-                } else if world.now > *quiet && draw.one_in(20) {
+                    *quiet = now + DAY;
+                } else if now > *quiet && draw.one_in(20) {
                     parent.is_silent = true;
                 }
             }
