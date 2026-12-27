@@ -577,6 +577,77 @@ fn a_pair_that_runs_holds_up_no_other_change() {
     }
 }
 
+/// A new name of a file in a directory that already runs beside the file is a change like each other one of
+/// it: for a proved admin. Break: compare the whole paths for a new spelling.
+#[test]
+fn a_file_moves_inside_a_directory_that_runs() {
+    let Some((_dir, manager, _)) = beside("SIGN-IN.TOML/notes.md") else {
+        return;
+    };
+    let rename = || {
+        Payload::Batch(vec![
+            create("SIGN-IN.TOML/readme.md", "a note\n"),
+            delete("SIGN-IN.TOML/notes.md"),
+        ])
+    };
+    let operator = on(&proved(Role::Operator), "rename", rename());
+    assert_eq!(missing(&manager, operator), PROVEN);
+    passes(&manager, on(&proved(Role::Admin), "rename", rename()));
+}
+
+/// The read of the config root and the read of a revision agree where another spelling is there alone: no
+/// file, and every default. Break: open the file by its path in one of them, which finds the other spelling
+/// on a volume that folds case.
+#[test]
+fn both_readers_take_another_spelling_for_no_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_of(&dir);
+    crate::prepare(&roots).unwrap();
+    std::fs::remove_file(roots.config.path.join(FILE)).unwrap();
+    std::fs::write(
+        roots.config.path.join("Sign-In.toml"),
+        "hunter2, and no TOML\n",
+    )
+    .unwrap();
+    let root = crate::load(&roots).unwrap();
+    let manager = ConfigManager::open(&roots).unwrap();
+    let revision = manager.adopt(NOW).unwrap().unwrap();
+    let running = manager.snapshot_of(revision).unwrap();
+    for read in [&root.sign_in, &running.sign_in] {
+        assert_eq!(read.digest(), None);
+        assert_eq!(read.settings(), &settings::sign_in::SignIn::default());
+    }
+}
+
+/// The way out that the manual gives where the ledger lost its record of a running pair. A deletion by hand
+/// and a rollback to another pair are refused, and a rollback to a revision without the pair makes a server
+/// that starts. Break: refuse each rollback where the record is missing.
+#[test]
+fn a_rollback_without_the_pair_is_the_way_out_of_a_lost_record() {
+    for other in OTHERS {
+        let Some((_dir, manager, alone)) = beside(other) else {
+            return;
+        };
+        let manager = Arc::new(manager);
+        let pair = manager.generations.current().unwrap().unwrap();
+        submit(
+            &manager,
+            "more",
+            replace("server.toml", "max_retries = 5\n"),
+        );
+        damage(&manager, Fault::Record);
+        manager.verified_current().unwrap_err();
+        std::fs::remove_file(manager.roots.config.path.join(other)).unwrap();
+        let reconciler = crate::watcher::Reconciler::new(Arc::clone(&manager));
+        let by_hand = reconciler.reconcile(UnixSeconds::new(NOW.value() + 10));
+        by_hand.expect_err("a deletion by hand");
+        let back = |name: &str, to| on(&Authority::Socket, name, Payload::Rollback { to });
+        manager.submit(back("pair", pair), NOW).expect_err("a pair");
+        let made = passes(&manager, back("alone", alone));
+        assert_eq!(manager.verified_current().unwrap(), Some(made), "{other}");
+    }
+}
+
 /// A server that runs the other spelling alone takes no `sign-in.toml` beside it, from nobody. The names of
 /// ASCII have a rule of their own, and this holds for the others too. Break: leave the pair to that rule.
 #[test]
@@ -653,6 +724,20 @@ fn a_new_set_brings_no_second_spelling() {
             let answer = check_sign_in_alone(root, files, || ran.clone());
             assert_eq!(answer.is_ok(), passes, "{other} over {ran:?}");
         }
+    }
+    // Another file in a directory that is there is no new name, and a file is no directory.
+    let inside = "SIGN-IN.TOML/notes.md";
+    for (now, before, passes) in [
+        ("SIGN-IN.TOML/readme.md", inside, true),
+        ("SIGN-IN.TOML/a/b.md", inside, true),
+        ("Sign-In.TOML/notes.md", inside, false),
+        ("SIGN-IN.TOML", inside, false),
+        (inside, "SIGN-IN.TOML", false),
+    ] {
+        let answer = check_sign_in_alone(root, &set(&[(FILE, ""), (now, "")]), || {
+            held(&[FILE, before])
+        });
+        assert_eq!(answer.is_ok(), passes, "{now} over {before}");
     }
     let own = set(&[(FILE, "")]);
     assert!(!has_other_sign_in(&own));

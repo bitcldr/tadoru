@@ -2,6 +2,7 @@
 //! it can be absent, and whether it is text.
 
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use settings::error::ConfigError;
@@ -60,13 +61,21 @@ fn other_sign_in(files: &FileSet) -> impl Iterator<Item = &PathBuf> {
     })
 }
 
+/// The entry of the config root that `path` is or lies in: its name, and whether it is a file.
+fn entry_of(path: &Path) -> Option<(&OsStr, bool)> {
+    let mut parts = path.components();
+    let name = parts.next()?.as_os_str();
+    Some((name, parts.next().is_none()))
+}
+
 /// Refuse a new set that brings `sign-in.toml` and another spelling of its name, or a directory of that
 /// name, together. A volume that folds case takes the two for one file, so nobody could tell which of them
 /// says how people sign in.
 ///
 /// A set of an older build can hold the two, and a restore or an upgrade makes it run. So a set passes where
-/// each of these names is one that the running revision holds, which `held` gives: a save of something else
-/// goes on.
+/// each of these names is one that the running revision holds, whose files `held` gives: a save of something
+/// else goes on. The name is that of the entry in the config root, with its kind, so another file in a
+/// directory that is there brings no new one.
 pub(super) fn check_sign_in_alone(
     root: &Path,
     files: &FileSet,
@@ -80,8 +89,11 @@ pub(super) fn check_sign_in_alone(
         return Ok(());
     };
     let held = held();
+    let entries: BTreeSet<_> = held.iter().filter_map(|path| entry_of(path)).collect();
     let brought = match held.contains(own) {
-        true => other_sign_in(files).find(|path| !held.contains(*path)),
+        true => {
+            other_sign_in(files).find(|path| entry_of(path).is_none_or(|at| !entries.contains(&at)))
+        }
         false => Some(first),
     };
     match brought {
