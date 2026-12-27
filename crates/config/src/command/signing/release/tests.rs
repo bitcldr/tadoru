@@ -1,6 +1,6 @@
 //! The end of a hold on a running server, from the answer of a person to what a start finds after it.
 
-use tadoru_core::Clock;
+use tadoru_core::{Acting, Clock, WayIn};
 use zone_store::signed_zones::{SettleError, Which};
 
 use super::*;
@@ -68,6 +68,7 @@ impl Server {
         self.manager.release_hold(&NewRelease {
             command: &command(by),
             actor: "a",
+            by: &Acting::socket("a"),
             apex: &name(APEX),
             ask,
         })
@@ -131,7 +132,8 @@ fn held() -> (Fixture, Files) {
 /// The end of a hold signs the zone with its key file, moves the row, ends the audit row as applied
 /// and lets the receipt go. A repeat gives the same answer and writes nothing, and the version serves
 /// after a restart, where a renewal has nothing to do.
-/// Breaks: the clients keep the stop. The audit row stays open. A repeat is a new override.
+/// Breaks: the clients keep the stop. The audit row stays open, or names another one who asked. A
+/// repeat is a new override.
 #[test]
 fn the_end_of_a_hold_serves_a_new_version() {
     let (fixture, files) = held();
@@ -146,6 +148,12 @@ fn the_end_of_a_hold_serves_a_new_version() {
     assert_eq!(fixture.serial(), serial);
     assert_eq!(fixture.files(), (true, false));
     assert_eq!(server.state("r1"), Some(AuditState::Applied));
+    let given = server.manager.control.override_given(&command("r1"));
+    let given = given.unwrap().unwrap();
+    assert_eq!(
+        (given.id.as_deref(), given.how),
+        (Some("a"), Some(WayIn::Socket))
+    );
     assert_eq!(server.facts("r1"), (false, false));
     assert!(!server.owes());
     assert_eq!(server.live.snapshot().zones.withheld_alone().count(), 0);
@@ -299,6 +307,7 @@ fn a_request_sent_again_during_the_run_is_not_settled() {
             let says = manager.release_hold(&NewRelease {
                 command: &command("r1"),
                 actor,
+                by: &Acting::socket(actor),
                 apex: &name(APEX),
                 ask: &ask,
             });
@@ -693,6 +702,7 @@ fn a_command_belongs_to_one_override() {
         let says = server.manager.release_hold(&NewRelease {
             command: &command("r1"),
             actor,
+            by: &Acting::socket(actor),
             apex: &name(apex),
             ask: &ask,
         });

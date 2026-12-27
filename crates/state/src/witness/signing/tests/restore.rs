@@ -47,6 +47,7 @@ pub(super) fn asks(
         apex: at,
         asked,
         actor: "uid:0",
+        by: &tadoru_core::Acting::socket("uid:0"),
         shown: "held",
         said: "serve it",
     };

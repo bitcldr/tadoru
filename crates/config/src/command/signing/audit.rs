@@ -267,7 +267,7 @@ impl Locked<'_> {
         };
         // It writes the row also where the row has its end, so that end is durable before the receipt
         // goes.
-        let ended = self.control.end_override(&row.recorded(), end, now)?;
+        let ended = self.control.settle_override(&row, end, now)?;
         tracing::info!(
             %command,
             zone = apex_shown(&ended.apex),

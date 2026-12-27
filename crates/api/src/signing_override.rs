@@ -329,11 +329,12 @@ pub async fn decide(
         return refused(NOT_HERE).into_response();
     }
     let done = {
-        let (own, actor, apex) = (command.clone(), caller.id.clone(), apex.clone());
+        let (own, apex) = (command.clone(), apex.clone());
+        let (actor, by) = (caller.id.clone(), caller.acting.clone());
         let named = Some((&command, crate::zone_freeze::SentAgain::AsItWas));
         crate::zone_freeze::run_as(&state, deadline, named, move |config| {
             let signing = config.zones().signing();
-            signing.release_hold(&own, &actor, &apex, &ask)
+            signing.release_hold(&own, (&actor, &by), &apex, &ask)
         })
         .await
     };

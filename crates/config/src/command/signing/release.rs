@@ -19,7 +19,7 @@ use state::{
     AuditState, MAX_TEXT, NewOverride, OverrideEnd, OverrideWay, ServedKey, SigningRelease,
     StoreError,
 };
-use tadoru_core::{CommandId, Revision, UnixSeconds};
+use tadoru_core::{Acting, CommandId, Revision, UnixSeconds};
 use zone::sign::SignatureTimes;
 use zone::signed_file::Change;
 use zone::{Compared, SigningPolicy, Zone, ZoneId};
@@ -50,6 +50,8 @@ use crate::command::{CommandError, ConfigManager, Locked};
 pub(in crate::command) struct NewRelease<'a> {
     pub(in crate::command) command: &'a CommandId,
     pub(in crate::command) actor: &'a str,
+    /// Who the same person is, for the audit alone.
+    pub(in crate::command) by: &'a Acting,
     pub(in crate::command) apex: &'a Name<'a>,
     pub(in crate::command) ask: &'a AskId,
 }
@@ -186,13 +188,14 @@ impl SigningHandle<'_> {
     pub fn release_hold(
         &self,
         command: &CommandId,
-        actor: &str,
+        (actor, by): (&str, &Acting),
         apex: &Name<'_>,
         ask: &AskId,
     ) -> Result<String, OverrideError> {
         self.manager.release_hold(&NewRelease {
             command,
             actor,
+            by,
             apex,
             ask,
         })
@@ -522,6 +525,7 @@ impl Locked<'_> {
             apex: &key,
             asked: OverrideWay::Serve,
             actor: ask.actor,
+            by: ask.by,
             shown: &shown,
             said: &said,
         };

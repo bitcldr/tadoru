@@ -1,5 +1,5 @@
 use rusqlite::Connection;
-use tadoru_core::{CommandId, UnixSeconds};
+use tadoru_core::{Acting, CommandId, UnixSeconds, WayIn};
 
 use super::super::{Durability, MIGRATIONS, open};
 use super::*;
@@ -22,6 +22,16 @@ fn command(text: &str) -> CommandId {
     CommandId::new(text).unwrap()
 }
 
+fn root() -> &'static Acting {
+    static ROOT: std::sync::LazyLock<Acting> = std::sync::LazyLock::new(|| Acting::socket("uid:0"));
+    &ROOT
+}
+
+/// The words of `row` as they went in.
+fn words(row: &OverrideRow) -> (OverrideWay, &str, &str, &str) {
+    (row.asked, &row.actor, &row.shown, &row.said)
+}
+
 fn new<'a>(command: &'a CommandId, audit: u8, apex: &'a [u8]) -> NewOverride<'a> {
     NewOverride {
         audit: [audit; 16],
@@ -29,6 +39,7 @@ fn new<'a>(command: &'a CommandId, audit: u8, apex: &'a [u8]) -> NewOverride<'a>
         apex,
         asked: OverrideWay::Serve,
         actor: "uid:0",
+        by: root(),
         shown: "held since the restore",
         said: "the parent shows no DS",
     }
@@ -57,7 +68,7 @@ fn an_override_keeps_what_the_person_saw() {
         };
         ledger.record_override(&first, AT).unwrap();
         let row = ledger.signing_override(&name).unwrap().unwrap();
-        assert_eq!(row.recorded(), first);
+        assert_eq!(words(&row), (asked, first.actor, first.shown, first.said));
         assert_eq!((row.state, &row.result), (AuditState::Received, &None));
         assert_eq!((row.received_at, row.settled_at), (AT, None));
         assert_eq!(ledger.received_overrides().unwrap(), [row]);
@@ -70,7 +81,7 @@ fn an_override_keeps_what_the_person_saw() {
         let ended = ledger
             .end_override(&changed, OverrideEnd::Applied("serial 8"), LATER)
             .unwrap();
-        assert_eq!(ended.recorded(), first);
+        assert_eq!(words(&ended), (asked, first.actor, first.shown, first.said));
         assert_eq!(ended.state, AuditState::Applied);
         assert_eq!(ended.result.as_deref(), Some("serial 8"));
         assert_eq!((ended.received_at, ended.settled_at), (AT, Some(LATER)));
@@ -130,9 +141,7 @@ fn an_apex_has_one_open_override() {
     let found: Vec<_> = open.iter().map(|row| row.command.as_str()).collect();
     assert_eq!(found, ["a", "c"]);
     let failed = OverrideEnd::Failed("p");
-    ledger
-        .end_override(&open[0].recorded(), failed, LATER)
-        .unwrap();
+    ledger.settle_override(&open[0], failed, LATER).unwrap();
     ledger
         .record_override(&new(&names[3], 4, APEX), AT)
         .unwrap();
@@ -309,11 +318,139 @@ fn a_ledger_of_version_24_gets_the_table() {
             refused,
             StoreError::PartFromTheFuture {
                 part: "control",
-                found: 30,
+                found: 31,
                 known: 24,
                 ..
             }
         ),
         "{refused:?}"
     );
+}
+
+/// The row of an override has who asked for it, from the first write and from an end that makes the
+/// row. The end of a row changes none of the facts.
+/// Breaks: the insert leaves one out. The end of a row clears or writes them.
+#[test]
+fn an_override_holds_who_asked() {
+    let client = "2001:db8::7".parse().unwrap();
+    let alice = Acting::session("a-1", "alice", "s-1", Some(client));
+    let (_dir, ledger) = ledger();
+    let (first, late, none) = (command("c1"), command("c2"), command("c3"));
+    let asks = |name| NewOverride {
+        by: &alice,
+        ..new(name, 1, APEX)
+    };
+    ledger.record_override(&asks(&first), AT).unwrap();
+    let row = ledger.signing_override(&first).unwrap().unwrap();
+    let applied = OverrideEnd::Applied("done");
+    ledger.settle_override(&row, applied, LATER).unwrap();
+    let made = NewOverride {
+        audit: [2; 16],
+        ..asks(&late)
+    };
+    ledger.end_override(&made, applied, LATER).unwrap();
+    let given = Given {
+        id: Some(String::from("a-1")),
+        name: Some(String::from("alice")),
+        how: Some(WayIn::Session),
+        credential: Some(String::from("s-1")),
+        client: Some(client),
+    };
+    for name in [&first, &late] {
+        assert_eq!(ledger.override_given(name).unwrap(), Some(given.clone()));
+    }
+    assert_eq!(ledger.override_given(&none).unwrap(), None);
+
+    let long = Acting::socket("u".repeat(MAX_TEXT + 1));
+    let refused = NewOverride {
+        by: &long,
+        audit: [3; 16],
+        ..new(&none, 3, APEX)
+    };
+    assert!(ledger.record_override(&refused, AT).is_err());
+    assert_eq!(ledger.signing_override(&none).unwrap(), None);
+}
+
+/// No value in the columns of who asked stops the read of a row, the list that a start settles, or the
+/// end of the row.
+/// Break: the row reads the facts too.
+#[test]
+fn no_fact_of_who_asked_stops_a_row() {
+    let (dir, ledger) = ledger();
+    let name = command("c");
+    ledger.record_override(&new(&name, 1, APEX), AT).unwrap();
+    let file = Connection::open(dir.path().join(FILE)).unwrap();
+    file.execute_batch(
+        "UPDATE signing_overrides SET how = 'oidc', client = 'nowhere',
+             actor_id = CAST(x'c328ff' AS TEXT)",
+    )
+    .unwrap();
+    assert!(ledger.override_given(&name).is_err());
+    let row = ledger.signing_override(&name).unwrap().unwrap();
+    assert_eq!(
+        ledger.received_overrides().unwrap(),
+        std::slice::from_ref(&row)
+    );
+    let ended = ledger.settle_override(&row, OverrideEnd::Applied("done"), LATER);
+    assert_eq!(ended.unwrap().state, AuditState::Applied);
+
+    file.execute_batch("UPDATE signing_overrides SET actor_id = 'uid:0'")
+        .unwrap();
+    let given = ledger.override_given(&name).unwrap().unwrap();
+    assert_eq!((given.how, given.client), (None, None));
+    assert_eq!(given.id.as_deref(), Some("uid:0"));
+}
+
+/// A row from before the columns of who asked reads with none of the facts, and it gets its end. The
+/// end of a row that the ledger gave makes no row.
+/// Breaks: a column has a default. The end of a lost row makes one.
+#[test]
+fn an_older_row_has_no_facts() {
+    let (dir, ledger) = ledger();
+    let name = command("c");
+    ledger.record_override(&new(&name, 1, APEX), AT).unwrap();
+    ledger.close().unwrap();
+    let drops = ["actor_id", "how", "credential", "client", "actor_name"]
+        .map(|name| format!("ALTER TABLE signing_overrides DROP COLUMN {name}; "))
+        .concat();
+    let file = Connection::open(dir.path().join(FILE)).unwrap();
+    file.execute_batch(&format!(
+        "{drops} UPDATE schema_parts SET version = 30 WHERE part = 'control';"
+    ))
+    .unwrap();
+    drop(file);
+
+    let ledger = crate::state_file::testing::control(dir.path()).unwrap();
+    assert_eq!(
+        ledger.override_given(&name).unwrap(),
+        Some(Given::default())
+    );
+    let row = ledger.signing_override(&name).unwrap().unwrap();
+    assert_eq!(
+        words(&row),
+        (
+            OverrideWay::Serve,
+            "uid:0",
+            "held since the restore",
+            "the parent shows no DS"
+        )
+    );
+    let applied = OverrideEnd::Applied("done");
+    ledger.settle_override(&row, applied, LATER).unwrap();
+    assert_eq!(
+        ledger.override_given(&name).unwrap(),
+        Some(Given::default())
+    );
+
+    let lost = OverrideRow {
+        command: command("lost"),
+        audit: [2; 16],
+        ..row
+    };
+    let ended = ledger.settle_override(&lost, applied, LATER);
+    assert!(
+        matches!(ended, Err(StoreError::Unreadable { .. })),
+        "{ended:?}"
+    );
+    assert_eq!(ledger.signing_override(&lost.command).unwrap(), None);
 }

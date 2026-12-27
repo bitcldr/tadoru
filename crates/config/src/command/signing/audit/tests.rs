@@ -5,7 +5,7 @@ use state::{
     AuditState, Cleanup, ControlStore, DecisionEnd, DecisionHead, DecisionResult, NewOverride,
     SerialWitness, ServedKey, SignedFact, SigningBasis, SigningRelease, SigningTarget,
 };
-use tadoru_core::Revision;
+use tadoru_core::{Acting, Revision};
 use zone::signed_file::Change;
 
 use super::*;
@@ -56,7 +56,16 @@ impl Cut {
         let fixture = Fixture::new();
         hold(&fixture.dir, APEX);
         let row = asked(&wire(APEX), OverrideWay::Serve);
-        let new: NewOverride<'_> = row.recorded();
+        let new = NewOverride {
+            audit: row.audit,
+            command: &row.command,
+            apex: &row.apex,
+            asked: row.asked,
+            actor: &row.actor,
+            by: &Acting::socket("uid:0"),
+            shown: &row.shown,
+            said: &row.said,
+        };
         let ledger = ControlStore::open(&fixture.root()).unwrap();
         ledger.record_override(&new, at(3)).unwrap();
         let before = fixture.serial();
@@ -179,7 +188,7 @@ fn a_receipt_goes_where_its_row_has_its_end() {
     let ledger = ControlStore::open(&cut.fixture.root()).unwrap();
     let row = cut.row();
     let end = OverrideEnd::Applied("as it was said");
-    ledger.end_override(&row.recorded(), end, at(5)).unwrap();
+    ledger.settle_override(&row, end, at(5)).unwrap();
     drop(ledger);
     assert_eq!(cut.start(), "serves");
     assert_eq!(cut.row().result.as_deref(), Some("as it was said"));
@@ -273,7 +282,7 @@ fn a_start_ends_where_an_override_is_not_proven() {
             let ledger = ControlStore::open(&cut.fixture.root()).unwrap();
             let row = cut.row();
             let end = OverrideEnd::Applied("as it was said");
-            ledger.end_override(&row.recorded(), end, at(5)).unwrap();
+            ledger.settle_override(&row, end, at(5)).unwrap();
         }
         let before = cut.row();
         cut.run(state::STATE_FILE, aborts);

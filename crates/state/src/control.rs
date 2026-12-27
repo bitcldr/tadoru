@@ -529,6 +529,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 30,
         statements: clearing::MIGRATION_30,
     },
+    // Who asked for an override of the signing, as `commands` holds it for a command.
+    Migration {
+        version: 31,
+        statements: signing_overrides::MIGRATION_31,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index

@@ -1,8 +1,9 @@
-//! Who gave a command, in the columns that migration 27 adds to `commands`.
+//! Who gave a command, in the columns that migration 27 adds to `commands`. The overrides of the
+//! signing have the same columns.
 
 use std::net::IpAddr;
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Row, params};
 use tadoru_core::{Acting, CommandId, WayIn};
 
 use super::{ControlStore, MAX_TEXT, truncated};
@@ -44,8 +45,8 @@ impl<'a> Facts<'a> {
     }
 }
 
-/// Who gave a command, as its row holds it. Each fact is `None` in a row from before migration 27,
-/// and where the row holds a word that this build does not know.
+/// Who gave a command, as its row holds it. Each fact is `None` in a row from before its columns, and
+/// where the row holds a word that this build does not know.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Given {
     pub id: Option<String>,
@@ -56,6 +57,23 @@ pub struct Given {
     pub client: Option<IpAddr>,
 }
 
+impl Given {
+    /// The columns of a row, in the order in which [`Given::of`] reads them.
+    pub(super) const COLUMNS: &str = "actor_id, how, credential, client, actor_name";
+
+    pub(super) fn of(row: &Row<'_>) -> rusqlite::Result<Self> {
+        let how: Option<String> = row.get(1)?;
+        let client: Option<String> = row.get(3)?;
+        Ok(Self {
+            id: row.get(0)?,
+            name: row.get(4)?,
+            how: how.and_then(|word| WayIn::from_label(&word)),
+            credential: row.get(2)?,
+            client: client.and_then(|text| text.parse().ok()),
+        })
+    }
+}
+
 impl ControlStore {
     /// Who gave the command `id`, or `None` where the ledger holds no row of it.
     ///
@@ -64,19 +82,9 @@ impl ControlStore {
     pub fn given(&self, id: &CommandId) -> Result<Option<Given>, StoreError> {
         self.lock()
             .query_row(
-                "SELECT actor_id, how, credential, client, actor_name FROM commands WHERE id = ?1",
+                &format!("SELECT {} FROM commands WHERE id = ?1", Given::COLUMNS),
                 params![id.as_str()],
-                |row| {
-                    let how: Option<String> = row.get(1)?;
-                    let client: Option<String> = row.get(3)?;
-                    Ok(Given {
-                        id: row.get(0)?,
-                        name: row.get(4)?,
-                        how: how.and_then(|word| WayIn::from_label(&word)),
-                        credential: row.get(2)?,
-                        client: client.and_then(|text| text.parse().ok()),
-                    })
-                },
+                Given::of,
             )
             .optional()
             .map_err(|error| StoreError::failed("reading who gave a command", &error))

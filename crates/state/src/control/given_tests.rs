@@ -158,16 +158,14 @@ fn a_row_of_the_version_before_has_no_facts() {
         .record(&id("a"), &api("alice"), &alice(), "one", NOW)
         .unwrap();
     store.close().unwrap();
-    let drops = [
-        "actor_id",
-        "how",
-        "credential",
-        "client",
-        "actor_name",
-        "cleared_at",
-    ]
-    .map(|name| format!("ALTER TABLE commands DROP COLUMN {name}; "))
-    .concat();
+    let drops = ["actor_id", "how", "credential", "client", "actor_name"]
+        .map(|name| {
+            ["commands", "signing_overrides"]
+                .map(|table| format!("ALTER TABLE {table} DROP COLUMN {name}; "))
+                .concat()
+        })
+        .concat()
+        + "ALTER TABLE commands DROP COLUMN cleared_at; ";
     run(
         dir.path(),
         &format!(

@@ -11,9 +11,9 @@
 //! its own, so a later look at the parent never stands for what the person decided on.
 
 use rusqlite::{Connection, OptionalExtension as _, Row, Transaction, params};
-use tadoru_core::{CommandId, UnixSeconds};
+use tadoru_core::{Acting, CommandId, UnixSeconds};
 
-use super::{ControlStore, Length, MAX_TEXT, truncated};
+use super::{ControlStore, Facts, Given, Length, MAX_TEXT, truncated};
 use crate::error::StoreError;
 use crate::witness::{AuditState, apex_text};
 
@@ -99,6 +99,16 @@ pub(super) const MIGRATION_26: &str = "
         WHERE signing_act IS NOT NULL;
 ";
 
+/// Migration 31 of the ledger. A row from before it has none of them. No `CHECK` lists the words of
+/// `how`, so a word that a later build adds needs no new table.
+pub(super) const MIGRATION_31: &str = "
+    ALTER TABLE signing_overrides ADD COLUMN actor_id TEXT;
+    ALTER TABLE signing_overrides ADD COLUMN how TEXT;
+    ALTER TABLE signing_overrides ADD COLUMN credential TEXT;
+    ALTER TABLE signing_overrides ADD COLUMN client TEXT;
+    ALTER TABLE signing_overrides ADD COLUMN actor_name TEXT;
+";
+
 /// The ends of the signing of the apex `?1` that no applied `resume` of it clears, in the order of
 /// their ids. An end at `unknown` counts, because nothing proves that the DS record of the parent is
 /// gone. A name that a damaged ledger gives to another row clears nothing.
@@ -161,6 +171,8 @@ pub struct NewOverride<'a> {
     pub apex: &'a [u8],
     pub asked: OverrideWay,
     pub actor: &'a str,
+    /// Who the same person is, and how they came in. Nothing decides by it.
+    pub by: &'a Acting,
     /// The local state and the words as the person saw them, of [`MAX_TEXT`] octets each at most.
     pub shown: &'a str,
     pub said: &'a str,
@@ -206,17 +218,33 @@ pub struct OverrideRow {
     pub settled_at: Option<UnixSeconds>,
 }
 
-impl OverrideRow {
-    /// The row as it went in, for [`ControlStore::end_override`].
-    pub fn recorded(&self) -> NewOverride<'_> {
-        NewOverride {
-            audit: self.audit,
-            command: &self.command,
-            apex: &self.apex,
-            asked: self.asked,
-            actor: &self.actor,
-            shown: &self.shown,
-            said: &self.said,
+/// What tells one override from another.
+#[derive(Debug, Clone, Copy)]
+struct Own<'a> {
+    audit: [u8; 16],
+    command: &'a CommandId,
+    apex: &'a [u8],
+    asked: OverrideWay,
+}
+
+impl<'a> From<&NewOverride<'a>> for Own<'a> {
+    fn from(new: &NewOverride<'a>) -> Self {
+        Self {
+            audit: new.audit,
+            command: new.command,
+            apex: new.apex,
+            asked: new.asked,
+        }
+    }
+}
+
+impl<'a> From<&'a OverrideRow> for Own<'a> {
+    fn from(row: &'a OverrideRow) -> Self {
+        Self {
+            audit: row.audit,
+            command: &row.command,
+            apex: &row.apex,
+            asked: row.asked,
         }
     }
 }
@@ -392,51 +420,54 @@ impl ControlStore {
     ) -> Result<OverrideRow, StoreError> {
         whole(new)?;
         self.queued(Length::Short, |transaction| {
-            if new.asked == OverrideWay::Resume
-                && matches!(end, OverrideEnd::Applied(_))
-                && !names_an_end(transaction, new)?
-            {
-                return Err(StoreError::refused(
-                    &"no row says which ends of the signing this resume clears",
-                ));
+            let own = Own::from(new);
+            clears_an_end(transaction, own, end)?;
+            if !ends(transaction, own, end, now)? {
+                not_taken(transaction, new)?;
+                insert(transaction, new, now, Some(end))?;
             }
-            match stored(transaction, new.command)? {
-                None => {
-                    not_taken(transaction, new)?;
-                    insert(transaction, new, now, Some(end))?;
-                }
-                Some(row)
-                    if (row.audit, row.apex.as_slice(), row.asked)
-                        != (new.audit, new.apex, new.asked) =>
-                {
-                    return Err(taken(new));
-                }
-                Some(_) => {
-                    let (state, result) = end.parts();
-                    // Each expression reads the row from before the statement.
-                    transaction
-                        .execute(
-                            "UPDATE signing_overrides SET
-                                 proofs = proofs + 1,
-                                 state = CASE state WHEN 'received' THEN ?2 ELSE state END,
-                                 result = CASE state WHEN 'received' THEN ?3 ELSE result END,
-                                 settled_at =
-                                     CASE state WHEN 'received' THEN ?4 ELSE settled_at END
-                             WHERE command = ?1",
-                            params![
-                                new.command.as_str(),
-                                state.label(),
-                                result.map(|result| truncated(result, MAX_TEXT)),
-                                now.value()
-                            ],
-                        )
-                        .map_err(|error| failed(&error))?;
-                }
-            }
-            stored(transaction, new.command)?.ok_or_else(|| {
-                StoreError::unreadable("signing_overrides", new.command.as_str(), "no row")
-            })
+            still_stored(transaction, new.command)
         })
+    }
+
+    /// [`ControlStore::end_override`] for `row`, which this ledger gave. It makes no row, because the
+    /// row does not say all of who asked.
+    ///
+    /// # Errors
+    ///
+    /// As [`ControlStore::end_override`], and [`StoreError::Unreadable`] where the row is gone.
+    pub fn settle_override(
+        &self,
+        row: &OverrideRow,
+        end: OverrideEnd<'_>,
+        now: UnixSeconds,
+    ) -> Result<OverrideRow, StoreError> {
+        self.queued(Length::Short, |transaction| {
+            let own = Own::from(row);
+            clears_an_end(transaction, own, end)?;
+            ends(transaction, own, end, now)?;
+            still_stored(transaction, own.command)
+        })
+    }
+
+    /// Who asked for the override of `command`, or `None` where the ledger holds no row of it.
+    ///
+    /// A read of its own and no part of [`OverrideRow`]: the end of a row at a start and the answer to
+    /// a repeat do not need it, so nothing in these columns can stop them.
+    ///
+    /// # Errors
+    ///
+    /// A read that failed.
+    pub fn override_given(&self, command: &CommandId) -> Result<Option<Given>, StoreError> {
+        let columns = Given::COLUMNS;
+        self.lock()
+            .query_row(
+                &format!("SELECT {columns} FROM signing_overrides WHERE command = ?1"),
+                [command.as_str()],
+                Given::of,
+            )
+            .optional()
+            .map_err(|error| StoreError::failed("reading who asked for an override", &error))
     }
 
     /// The override of `command`, or `None`.
@@ -474,10 +505,59 @@ fn failed(error: &rusqlite::Error) -> StoreError {
     StoreError::failed("reading or writing an override of the signing", error)
 }
 
-fn taken(new: &NewOverride<'_>) -> StoreError {
+fn taken(command: &CommandId) -> StoreError {
     StoreError::OverrideTaken {
-        command: new.command.to_string(),
+        command: command.to_string(),
     }
+}
+
+/// Refuse to apply a `resume` that names no end.
+fn clears_an_end(
+    transaction: &Transaction<'_>,
+    own: Own<'_>,
+    end: OverrideEnd<'_>,
+) -> Result<(), StoreError> {
+    let applies = own.asked == OverrideWay::Resume && matches!(end, OverrideEnd::Applied(_));
+    if applies && !names_an_end(transaction, own.audit)? {
+        return Err(StoreError::refused(
+            &"no row says which ends of the signing this resume clears",
+        ));
+    }
+    Ok(())
+}
+
+/// Give the row of `own` the end `end`, where it has none. `false` where there is no row.
+fn ends(
+    transaction: &Transaction<'_>,
+    own: Own<'_>,
+    end: OverrideEnd<'_>,
+    now: UnixSeconds,
+) -> Result<bool, StoreError> {
+    let Some(row) = stored(transaction, own.command)? else {
+        return Ok(false);
+    };
+    if (row.audit, row.apex.as_slice(), row.asked) != (own.audit, own.apex, own.asked) {
+        return Err(taken(own.command));
+    }
+    let (state, result) = end.parts();
+    // Each expression reads the row from before the statement.
+    transaction
+        .execute(
+            "UPDATE signing_overrides SET
+                 proofs = proofs + 1,
+                 state = CASE state WHEN 'received' THEN ?2 ELSE state END,
+                 result = CASE state WHEN 'received' THEN ?3 ELSE result END,
+                 settled_at = CASE state WHEN 'received' THEN ?4 ELSE settled_at END
+             WHERE command = ?1",
+            params![
+                own.command.as_str(),
+                state.label(),
+                result.map(|result| truncated(result, MAX_TEXT)),
+                now.value()
+            ],
+        )
+        .map_err(|error| failed(&error))?;
+    Ok(true)
 }
 
 /// The checks of `new` that need no store.
@@ -511,17 +591,17 @@ fn not_taken(transaction: &Transaction<'_>, new: &NewOverride<'_>) -> Result<(),
         )
         .map_err(|error| failed(&error))?;
     match is_taken {
-        true => Err(taken(new)),
+        true => Err(taken(new.command)),
         false => Ok(()),
     }
 }
 
-/// Whether the `resume` of `new` names an end that it clears.
-fn names_an_end(transaction: &Transaction<'_>, new: &NewOverride<'_>) -> Result<bool, StoreError> {
+/// Whether the `resume` with the row `audit` names an end that it clears.
+fn names_an_end(transaction: &Transaction<'_>, audit: [u8; 16]) -> Result<bool, StoreError> {
     transaction
         .query_row(
             "SELECT EXISTS (SELECT 1 FROM signing_cleared WHERE resume = ?1)",
-            params![new.audit],
+            [audit],
             |row| row.get(0),
         )
         .map_err(|error| failed(&error))
@@ -552,11 +632,13 @@ fn insert(
     end: Option<OverrideEnd<'_>>,
 ) -> Result<(), StoreError> {
     let (state, result) = end.map_or((AuditState::Received, None), OverrideEnd::parts);
+    let by = Facts::of(new.by)?;
     transaction
         .execute(
             &format!(
-                "INSERT INTO signing_overrides ({COLUMNS})
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)"
+                "INSERT INTO signing_overrides ({COLUMNS}, {})
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                Given::COLUMNS
             ),
             params![
                 new.audit,
@@ -570,6 +652,11 @@ fn insert(
                 result.map(|result| truncated(result, MAX_TEXT)),
                 now.value(),
                 end.map(|_| now.value()),
+                by.id,
+                by.how,
+                by.credential,
+                by.client,
+                by.name,
             ],
         )
         .map(drop)
@@ -586,6 +673,11 @@ fn stored(connection: &Connection, command: &CommandId) -> Result<Option<Overrid
         .optional()
         .map_err(|error| failed(&error))?
         .transpose()
+}
+
+fn still_stored(connection: &Connection, command: &CommandId) -> Result<OverrideRow, StoreError> {
+    stored(connection, command)?
+        .ok_or_else(|| StoreError::unreadable("signing_overrides", command.as_str(), "no row"))
 }
 
 /// The row of [`COLUMNS`]. The step read it already, so an error of a value is damage.
