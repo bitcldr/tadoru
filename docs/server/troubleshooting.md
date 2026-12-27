@@ -3589,7 +3589,7 @@ reasons stand only in this list:
 | `reason`     | Means                                                                    | What to do                                                                  |
 | ------------ | ------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
 | `missing`    | An entry names the key in force, and the file of the key is not there    | Restore the state root from a backup, or make the key again                 |
-| `unfinished` | The look did not end in 4 seconds, or it met more than 20,000 files. Whether the secret is set is not known | Ask again. If it stays, look at the disk of the state root |
+| `unfinished` | The look did not end in 4 seconds, it met more than 20,000 files, or another look ran at that moment. Whether the secret is set is not known | Ask again. If it stays, look at the disk of the state root |
 
 A zone that is signed and has no key directory does not show as `missing`: the look does not know
 which zones are signed.

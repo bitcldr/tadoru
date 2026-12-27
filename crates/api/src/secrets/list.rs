@@ -139,7 +139,7 @@ pub enum ListedFault {
     /// The entry that names the key in force, or the directory of an account, is there, and the
     /// file of its key is not.
     Missing,
-    /// The look did not end within its bound.
+    /// The look did not end within its bound, or did not start because another one ran.
     Unfinished,
 }
 
@@ -193,8 +193,8 @@ pub enum ListedReason {
     Unsettled,
     /// The server expects the file of the key, and it is not there.
     Missing,
-    /// The look at the files did not end in time, or met more files than it looks at. Whether the
-    /// secret is set is not known. Ask again.
+    /// The look at the files did not end in time, met more files than it looks at, or did not start
+    /// because another look ran. Whether the secret is set is not known. Ask again.
     Unfinished,
 }
 
@@ -287,7 +287,7 @@ impl From<Listed> for ListedEntry {
     path = "/api/secrets",
     tag = "configuration",
     responses(
-        (status = 200, body = SecretList, description = "Every kind of secret, set or not. A look at the files that did not end in time says `unfinished` for the kinds that it did not reach", example = json!({"secrets": [{"name": "oidc_client_secret", "scope": "cluster", "set": true, "readable": true, "changed_at": 1763100000, "command": "tadoru secret set oidc_client_secret"}, {"name": "self_signed_key", "scope": "node", "set": true, "readable": false, "reason": "missing"}, {"name": "setup_token", "scope": "node", "set": false, "readable": true}]})),
+        (status = 200, body = SecretList, description = "Every kind of secret, set or not. A look at the files that did not end in time says `unfinished` for the kinds that it did not reach. One look runs at a time: a request that comes meanwhile gets `unfinished` for each kind but the two passwords and the client secret", example = json!({"secrets": [{"name": "oidc_client_secret", "scope": "cluster", "set": true, "readable": true, "changed_at": 1763100000, "command": "tadoru secret set oidc_client_secret"}, {"name": "self_signed_key", "scope": "node", "set": true, "readable": false, "reason": "missing"}, {"name": "setup_token", "scope": "node", "set": false, "readable": true}]})),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A caller who is not an admin"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Nothing answers the routes of the secrets, or the list did not come within its wait"),

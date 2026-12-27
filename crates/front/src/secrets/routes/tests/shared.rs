@@ -179,7 +179,13 @@ async fn a_look_that_hangs_delays_no_change() {
         start.elapsed() < list::BOUND,
         "a change waited for the look"
     );
+    // The second list does not wait for the first one.
+    let asked = std::time::Instant::now();
     let (_, second) = rig.send("GET", LIST, None).await;
+    assert!(
+        asked.elapsed() < Duration::from_secs(2),
+        "a list waited for another one"
+    );
     let second: serde_json::Value = serde_json::from_str(&second).unwrap();
     assert_eq!(second["secrets"][2]["readable"], true, "{second}");
     assert_eq!(second["secrets"][9]["reason"], "unfinished", "{second}");
@@ -189,18 +195,67 @@ async fn a_look_that_hangs_delays_no_change() {
         looks.iter().filter(|step| **step == Step::ListKeys).count(),
         1
     );
-
-    // The look still hangs, and the stop does not wait for it.
-    let waiting = tokio::spawn({
-        let socket = rig.socket.clone();
-        async move { sent(&socket, "GET", LIST, None).await.0 }
-    });
-    tokio::time::sleep(Duration::from_millis(100)).await;
-    let start = std::time::Instant::now();
-    Arc::into_inner(rig).unwrap().stop().await;
-    assert!(start.elapsed() < Duration::from_secs(2), "the stop waited");
-    waiting.abort();
     drop(release);
+    Arc::into_inner(rig).unwrap().stop().await;
+}
+
+/// One ask for the list, sent to the task: where its answer comes.
+async fn asked_every(asks: &mpsc::Sender<SecretAsk>) -> oneshot::Receiver<Vec<Listed>> {
+    let (reply, answer) = oneshot::channel();
+    asks.send(SecretAsk::Every(reply)).await.unwrap();
+    answer
+}
+
+/// While a disk holds a look, no ask for the list makes a task or waits, also where its client went
+/// away: many of them leave as many tasks as one, and each live one gets the book and `unfinished`
+/// at once. The stop does not wait for the look. The next look after it runs again.
+/// Break: make the task of an ask before the permit, or join the look at the stop.
+#[tokio::test]
+async fn asks_beside_a_look_that_hangs_leave_no_task() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("pki/acme/accounts")).unwrap();
+    let running = started(root.path());
+    let (asks, waiting) = mpsc::channel(4);
+    let handle = tokio::runtime::Handle::current();
+    let forwarder = spawn(&handle, running.secrets.clone(), waiting);
+    let (reached, release) = running.files.faults.hold(Step::ListKeys);
+    let first = asked_every(&asks).await;
+    tokio::time::timeout(DEADLINE, reached)
+        .await
+        .unwrap()
+        .unwrap();
+    let before = handle.metrics().num_alive_tasks();
+    for _ in 0..200 {
+        // A client that went away, then one that waits.
+        drop(asked_every(&asks).await);
+        let listed = tokio::time::timeout(SHORT, asked_every(&asks).await)
+            .await
+            .expect("an answer at once")
+            .unwrap();
+        assert_eq!(listed[3..], list::unfinished());
+        assert!(handle.metrics().num_alive_tasks() <= before);
+    }
+    let looks = running.files.faults.seen();
+    let looks = looks.iter().filter(|step| **step == Step::ListKeys);
+    assert_eq!(looks.count(), 1);
+
+    let start = std::time::Instant::now();
+    forwarder.stop().await;
+    assert!(start.elapsed() < SHORT, "the stop waited for the look");
+    assert!(first.await.is_err(), "the look that hangs gave an answer");
+    drop(release);
+    running.stopper.stop().await;
+}
+
+/// The place of a look is free again after it, so each list alone has a whole answer. Break: keep
+/// the permit in the task of the routes.
+#[tokio::test]
+async fn one_list_after_another_is_whole() {
+    let rig = rig(DEADLINE).await;
+    for _ in 0..5 {
+        assert_eq!(rig.listed("acme_account_key").await["set"], false);
+    }
+    rig.stop().await;
 }
 
 /// A change that the disk holds right before its commit, past the end of its time, does not commit:

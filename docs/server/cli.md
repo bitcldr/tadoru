@@ -2040,7 +2040,8 @@ a value or a path.
 
 A secret that does not read says `unreadable`, with a word for the reason. [A secret of the node that
 is unreadable](troubleshooting.md#a-secret-of-the-node-that-is-unreadable) gives each word. A line
-`not known (unfinished)` says that the look did not end in time. Run the command again.
+`not known (unfinished)` says that the look did not end in time, or that another one ran. Run the
+command again.
 
 With the server stopped, `secret list` reads the files itself, under the lock of the state root. It
 says what the next start finds, and changes nothing. While a server starts or stops, it holds the

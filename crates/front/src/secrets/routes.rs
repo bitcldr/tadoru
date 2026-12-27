@@ -3,7 +3,8 @@
 //! The API holds one end of a channel, `api::node_secrets::SecretControl`, and this task the other,
 //! as for the cache routes. A list is answered at once from the book, never behind a change. The
 //! list of all secrets also looks at files, so it runs as a task of its own on a blocking thread,
-//! one look at a time and with a bound: a disk that hangs delays no change and no stop. A change
+//! with a bound: a disk that hangs delays no change and no stop. One look runs at a time. An ask that
+//! comes meanwhile starts no task and waits for nothing: its answer is `unfinished` for the keys. A change
 //! runs as a task of its own in a [`JoinSet`], which awaits the secret task, writes the one log
 //! line of the change with its actor, drops the permit, and answers. So the line is written also
 //! where the client went away, and no second change starts before the first is logged.
@@ -20,7 +21,7 @@ use api::node_secrets::{
 };
 use api::secrets::Listed;
 use tadoru_core::{NodeSecret, ServerSecret};
-use tokio::sync::{Semaphore, mpsc, oneshot};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio::task::{JoinError, JoinSet};
 
 use super::{Answer, Book, Done, Failure, Held, Secrets, list, noun};
@@ -76,10 +77,16 @@ async fn run(
                     let _ = reply.send(listing(&secrets.book().load()));
                 }
                 Some(SecretAsk::Every(reply)) => {
-                    let (secrets, looking) = (secrets.clone(), Arc::clone(&looking));
-                    lists.spawn(async move {
-                        let _ = reply.send(every(&secrets, looking).await);
-                    });
+                    // The permit is taken before the task is made, so the asks of a disk that hangs
+                    // cannot pile up, also those of clients that went away.
+                    if let Ok(permit) = Arc::clone(&looking).try_acquire_owned() {
+                        let secrets = secrets.clone();
+                        lists.spawn(async move {
+                            let _ = reply.send(every(&secrets, permit).await);
+                        });
+                    } else {
+                        let _ = reply.send(not_looked(&secrets));
+                    }
                 }
                 Some(SecretAsk::Change(ask)) => {
                     changes.spawn(change(secrets.clone(), ask));
@@ -98,8 +105,7 @@ async fn run(
                 let _ = reply.send(listing(&secrets.book().load()));
             }
             SecretAsk::Every(reply) => {
-                let book = secrets.book().load();
-                let _ = reply.send(list::of_book(&book, list::unfinished()));
+                let _ = reply.send(not_looked(&secrets));
             }
             SecretAsk::Change(ask) => {
                 let ChangeAsk {
@@ -137,25 +143,27 @@ async fn run(
     }
 }
 
-/// How much longer than its own bound the list waits for the end of a look, or for the one before.
+/// How much longer than its own bound the list waits for the end of a look.
 const GRACE: Duration = Duration::from_secs(1);
 
-/// The list of all secrets. The look at the files holds `looking` until its thread ends, so a disk
+/// The list with no look at a file: the book, and `unfinished` for each other kind.
+fn not_looked(secrets: &Secrets) -> Vec<Listed> {
+    list::of_book(&secrets.book().load(), list::unfinished())
+}
+
+/// The list of all secrets. The look at the files holds `permit` until its thread ends, so a disk
 /// that hangs holds one thread, and each list after it says that its look did not finish.
-async fn every(secrets: &Secrets, looking: Arc<Semaphore>) -> Vec<Listed> {
+async fn every(secrets: &Secrets, permit: OwnedSemaphorePermit) -> Vec<Listed> {
     let until = Instant::now() + list::BOUND;
     let files = secrets.files.clone();
-    let look = async {
-        let permit = looking.acquire_owned().await.ok()?;
-        let looked = tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            list::keys(&files, until)
-        });
-        looked.await.ok()
-    };
-    let looked = tokio::time::timeout_at((until + GRACE).into(), look).await;
-    let keys = looked.ok().flatten().unwrap_or_else(list::unfinished);
-    list::of_book(&secrets.book().load(), keys)
+    let look = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        list::keys(&files, until)
+    });
+    match tokio::time::timeout_at((until + GRACE).into(), look).await {
+        Ok(Ok(keys)) => list::of_book(&secrets.book().load(), keys),
+        _ => not_looked(secrets),
+    }
 }
 
 /// A change that ended without its answer. Its permit went with it, and its reply too, which the

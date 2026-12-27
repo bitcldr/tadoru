@@ -1740,7 +1740,7 @@ This takes no parameters and no body.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`SecretList`](#schema-secretlist) as `application/json` | Every kind of secret, set or not. A look at the files that did not end in time says `unfinished` for the kinds that it did not reach |
+| 200 | [`SecretList`](#schema-secretlist) as `application/json` | Every kind of secret, set or not. A look at the files that did not end in time says `unfinished` for the kinds that it did not reach. One look runs at a time: a request that comes meanwhile gets `unfinished` for each kind but the two passwords and the client secret |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or none this server knows, and not the server's own uid or root on the socket: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A caller who is not an admin. An account that is not allowed to read this: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
