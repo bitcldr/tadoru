@@ -524,7 +524,7 @@ fn the_manual_says_what_an_archive_holds_and_the_way_back() {
         "So a record past its expiry time stays until the zone serves its journal again",
         "### Going back to an older build",
         "Do not run an older build on the state root of this build",
-        "No check makes the older build refuse the state root of this build",
+        "No check makes such a build refuse the state root of this build",
         "takes the older binary and a fresh state root",
         "so that the older build finds none of the files of this build",
         "A build from before the merge of a zone file also keeps the ledger in a file of its own",
