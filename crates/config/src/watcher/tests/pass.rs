@@ -600,15 +600,16 @@ fn the_watcher_takes_a_save_made_before_the_projection_of_another() {
     let base = current(&manager);
     let watcher = Watcher::start(Arc::clone(&manager), || UnixSeconds::new(200));
     write(&dir, "server.toml", b"# first\n");
-    wait_for(&manager, base + 2);
+    // Both texts, and no count of the revisions: a save empties its file before it writes, and a pass
+    // between the two steps makes a revision of the empty file.
+    super::wait_until("both saves to be running", || {
+        running_file(&manager, "node.toml").as_deref() == Some(&b"# later\n"[..])
+            && running_file(&manager, "server.toml").as_deref() == Some(&b"# first\n"[..])
+    });
     drop(watcher);
-    assert_eq!(
-        running_file(&manager, "node.toml").as_deref(),
-        Some(&b"# later\n"[..])
-    );
-    assert_eq!(
-        running_file(&manager, "server.toml").as_deref(),
-        Some(&b"# first\n"[..])
+    assert!(
+        current(&manager) >= base + 2,
+        "the second save came with a pass of its own"
     );
     assert!(copies(&dir).is_empty());
 }
