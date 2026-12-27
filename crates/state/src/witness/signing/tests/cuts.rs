@@ -400,7 +400,10 @@ fn cut_of_the_steps(from: u32) {
 /// Each column of version 11 with its values, of each table that the step after it changes. The rows are
 /// in the order of the first two columns.
 const OF_11: [(&str, &str); 5] = [
-    ("store", "last_restore, signing_lost, wait_revision"),
+    (
+        "store",
+        "one, made_at, lineage, history_lost, last_restore, signing_lost, wait_revision",
+    ),
     (
         "served_signed",
         "apex, name, since, key, ds_ready, ds_ready_at, brought, brought_at, zsk, zsk_since",
@@ -425,14 +428,25 @@ const OF_11: [(&str, &str); 5] = [
 
 /// A part of version 11 with a row in each table comes to this version with each value as it was, also in
 /// the decisions, whose table is made again. The new columns say nothing, but a DS set with no known TTL
-/// has the mark. A restore takes the copy of an archive of that version, and the same mark comes in.
+/// has the mark. A restore takes the copy of an archive of that version, and the same mark comes in. With
+/// the ledger of the archive, each decision that ended comes in too, with its target as it was.
 /// Breaks: the new table of the decisions misses a column. The targets go with the old table. Each row
-/// of the parent gets the mark. None gets it.
+/// of the parent gets the mark. None gets it. The step starts a counter of the store row again. A
+/// receipt comes in with no target.
 #[test]
 fn a_part_of_version_11_keeps_each_value() {
     let full_part = |connection: &Connection, path: &Path| {
         part::migrate_part(connection, path, Part::Serials, &MIGRATIONS[..11]).unwrap();
         connection.execute_batch(ROWS_OF_11).unwrap();
+        // The random id is the same in the two files, so one dump is the one of both.
+        // No build gives a change of keys the audit row of an override, and a restore takes none with one.
+        connection
+            .execute_batch(
+                "UPDATE store SET made_at = 39, lineage = x'0f0e0d0c0b0a09080706050403020100',
+                     history_lost = 40, wait_revision = 77;
+                 UPDATE signing_targets SET audit = NULL WHERE command = 'full-ended'",
+            )
+            .unwrap();
         dump_of(connection, &OF_11)
     };
     let root = tempfile::tempdir().unwrap();
@@ -472,10 +486,22 @@ fn a_part_of_version_11_keeps_each_value() {
     std::fs::create_dir(&opened).unwrap();
     let copy = SerialWitness::open_copy(&archived, &opened).unwrap();
     assert_eq!(dump_of(&copy.lock(), &OF_11), before);
-    let (_dir, local) = store();
     let none = |_: &[u8], _: Option<&[u8; 32]>| HoldWord::None;
-    super::restore::merged(&local, &copy, &restore_of(ID2, true, &none), AT);
-    assert_eq!(marks(&local), expected);
+    for keeps_ledger in [true, false] {
+        let (_dir, local) = store();
+        let restore = restore_of(ID2, keeps_ledger, &none);
+        super::restore::merged(&local, &copy, &restore, AT);
+        assert_eq!(marks(&local), expected, "{keeps_ledger}");
+        let ended = |of: &SerialWitness| of.decision(&command("full-ended")).unwrap();
+        match keeps_ledger {
+            true => assert_eq!(ended(&local), None),
+            false => {
+                let receipt = ended(&local).unwrap();
+                assert_eq!(receipt.targets.len(), 1);
+                assert_eq!(Some(receipt), ended(&copy));
+            }
+        }
+    }
 }
 
 /// A build that knows the steps up to 8, 9, 10 or 11 refuses the part and changes no octet of the file.
