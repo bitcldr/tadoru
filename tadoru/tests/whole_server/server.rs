@@ -209,6 +209,22 @@ impl Root {
         root
     }
 
+    /// The roots of another machine that takes the plain address of these ones, with nothing in them. A
+    /// server on either starts with the same variables, and the two never run at once.
+    #[cfg(debug_assertions)]
+    pub fn on_a_new_machine(&self) -> Self {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let root = Self {
+            node: Node::at(dir.path(), &self.node.listen),
+            listening: self.listening.clone(),
+            encrypted: None,
+            variables: self.variables.clone(),
+            dir,
+        };
+        root.trust("");
+        root
+    }
+
     /// Make the authority of the certificate `pem` the one that a server on these roots trusts.
     pub fn trust(&self, pem: &str) {
         std::fs::write(self.dir.path().join(TRUST), pem).expect("the trust store can be written");

@@ -9,7 +9,7 @@ use crate::lists::{NEW, wire};
 use crate::resign::{META, RECORDS, put_key, signed_serial};
 use crate::server::{Over, Root, Whole};
 
-const APEX: &str = "example.test";
+pub const APEX: &str = "example.test";
 
 /// Hold the name in the state of the stopped server of `root`, as a start does where nothing says which
 /// key the parent zone names.
@@ -24,7 +24,7 @@ fn hold(root: &Root) {
 }
 
 /// What `tadoru zone signing override example.test` with `options` says, or its problem.
-fn command(root: &Root, options: &[&str]) -> Result<String, String> {
+pub fn command(root: &Root, options: &[&str]) -> Result<String, String> {
     command_to(root, options, Stdio::piped())
 }
 
@@ -66,7 +66,7 @@ fn own_acts(root: &Root) -> Vec<String> {
         .expect("a row")
 }
 
-fn refuses(server: &Whole<'_>) -> bool {
+pub fn refuses(server: &Whole<'_>) -> bool {
     let answer = server.ask(Over::Udp, APEX, RecordType::SOA);
     answer.rcode() == Rcode::SERVFAIL && answer.answers.is_empty()
 }
