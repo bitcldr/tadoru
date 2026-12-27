@@ -626,8 +626,7 @@ pub use signing::show::{
     DsState, KeyFaultKind, LongExpire, PublicKey, ShowError, ShownState, SignWarning, SigningShown,
     SigningStop, shown_with_no_server,
 };
-pub use signing::version::NotMade;
-pub use signing::write::Client;
+pub use signing::{version::NotMade, write::Client};
 pub use state::LookWrite;
 pub use stopped::cut::{Cut, CutDecision};
 pub use stopped::export;

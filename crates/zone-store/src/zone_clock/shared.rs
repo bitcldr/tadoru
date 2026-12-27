@@ -461,8 +461,8 @@ mod hooks {
 }
 
 /// The hooks of the shared clock: the wait of a test before the lock of a resume, the boot and the raw
-/// clock of a test, and the probe of a test of whether a call holds the lock. Only a test build and a debug build with the feature
-/// `test-support` hold them.
+/// clock of a test, and the probe of a test of whether a call holds the lock. Only a test build and a
+/// debug build with the feature `test-support` hold them.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod hooks {
     use super::SharedClock;
@@ -501,6 +501,7 @@ mod hooks {
     impl SharedClock {
         /// The same, in the boot `boot_id` with the raw clock `raw`, so a wait of days passes in a
         /// test. It changes neither the wall clock nor the clock of the boot, which the sampler gives.
+        #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
         pub fn with_boot_for_tests(
             mut self,
             boot_id: [u8; 16],

@@ -100,11 +100,13 @@ impl OldSeen {
     }
 }
 
-#[cfg(test)]
-impl OldSeen {
-    /// Whether a step holds the marks now, so a look that sets one waits.
-    pub(in crate::command::signing) fn is_held(&self) -> bool {
-        self.0.try_lock().is_err()
+#[cfg(all(test, debug_assertions))]
+mod hooks {
+    impl super::OldSeen {
+        /// Whether a step holds the marks now, so a look that sets one waits.
+        pub(in crate::command::signing) fn is_held(&self) -> bool {
+            self.0.try_lock().is_err()
+        }
     }
 }
 
