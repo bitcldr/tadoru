@@ -366,10 +366,7 @@ pub(in crate::command) fn unsettled_add(
 
 /// Whether `record` is a removal that the ledger proves: the add it names is applied, of the same
 /// zone, and its entry has the digest of the record.
-pub(in crate::command) fn proves(
-    record: &AcmeRecord,
-    control: &ControlStore,
-) -> Result<bool, StoreError> {
+fn proves(record: &AcmeRecord, control: &ControlStore) -> Result<bool, StoreError> {
     let AcmeChange::Remove { add } = &record.change else {
         return Ok(false);
     };

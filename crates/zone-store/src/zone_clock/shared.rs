@@ -209,7 +209,7 @@ impl SharedClock {
         )
     }
 
-    /// Run `f` with what the clock says now of a signature and of a wait, sampled and judged under
+    /// Run `f` with what the clock says now of a signature, a wait and an expiry of records, sampled and judged under
     /// the lock of the clock, and with the lock held until `f` returns.
     ///
     /// A run of the signer asks at its start, and again with that first answer in `ask` right before
@@ -225,7 +225,8 @@ impl SharedClock {
         self.with_look(
             |clock| {
                 let (sample, gate) = self.settled();
-                clock.moment(sample, gate, ask, self.boot_id, (self.raw)())
+                let sweeps = (self.judge)(sample.reading().wall());
+                clock.moment(sample, (gate, sweeps), ask, self.boot_id, (self.raw)())
             },
             f,
         )
@@ -437,7 +438,13 @@ pub fn resume_stopped(
 /// server ran.
 pub fn stopped_moment(state_root: &Path, sample: Sample, gate: Clock, ask: Ask<'_>) -> Moment {
     let (clock, ..) = ZoneClock::found_in(state_root, sample, Reliance::RecordExpiry);
-    clock.moment(sample, gate.into(), ask, BootId::of_this_run(), boot::raw())
+    clock.moment(
+        sample,
+        (gate.into(), gate),
+        ask,
+        BootId::of_this_run(),
+        boot::raw(),
+    )
 }
 
 #[cfg(test)]

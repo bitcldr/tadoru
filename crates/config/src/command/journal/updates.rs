@@ -23,6 +23,7 @@ use crate::command::applying::{Applying, Purpose};
 use crate::command::secondaries::Journalless;
 use crate::command::signing::guard::Bar;
 use crate::command::signing::published::Published;
+use crate::command::signing::unsettled::CommandEnd;
 use crate::command::signing::write::{Client, Ends, NotWritten, SignedWrite};
 use crate::command::zone_files::{checkpoint, room};
 use crate::command::{Command, CommandError, ConfigManager, Payload, Run, summarize, witness};
@@ -1237,34 +1238,19 @@ impl ConfigManager {
         ) = &outcome
         {
             // Each of these comes before the append, so the command wrote nothing. An add of a
-            // challenge lets itself go, and a removal refused for good, which its add proves, lets
-            // the add go, in the commit of its outcome.
+            // challenge lets itself go. A removal refused for good lets the add that it names go, where
+            // the ledger holds that add for the same record.
             let problem = failure.problem();
-            let removal = |record: &super::acme::AcmeRecord| {
-                matches!(record.change(), super::acme::AcmeChange::Remove { .. })
-            };
-            match writer {
-                Writer::Acme(record) if !removal(record) => {
-                    self.control
-                        .fail_unwritten(&command.id, &problem, UnixSeconds::new(now))
-                }
+            let end = match writer {
                 Writer::Acme(record)
                     if matches!(failure, UpdateFailed::Refused { .. })
-                        && super::acme::proves(record, &self.control)
-                            .map_err(CommandError::from)? =>
+                        && matches!(record.change(), super::acme::AcmeChange::Remove { .. }) =>
                 {
-                    self.control
-                        .fail_releasing(&command.id, &problem, UnixSeconds::new(now))
+                    CommandEnd::Releases(problem)
                 }
-                _ => self.control.set_state(
-                    &command.id,
-                    CommandState::Failed,
-                    Some(&problem),
-                    UnixSeconds::new(now),
-                ),
-            }
-            .inspect_err(|_| applying.locked().owes_failed(id, &command.id, &problem))
-            .map_err(CommandError::from)?;
+                _ => CommandEnd::Failed(problem),
+            };
+            (applying.locked().give_end(id, &command.id, end, now)).map_err(CommandError::from)?;
         }
         outcome
     }
@@ -1429,14 +1415,8 @@ impl ConfigManager {
             .update(update, scheme, at)
             .map_err(UpdateFailed::from_update)?;
         if applied.change.is_empty() {
-            self.control
-                .set_state(
-                    &command.id,
-                    CommandState::Activated,
-                    None,
-                    UnixSeconds::new(now),
-                )
-                .map_err(CommandError::from)?;
+            let ended = (applying.locked()).give_end(id, &command.id, CommandEnd::Unchanged, now);
+            ended.map_err(CommandError::from)?;
             return Ok(UpdateDone::Unchanged);
         }
         // Where the process holds the serial witness, the serial counts from the row of the apex,
@@ -1494,8 +1474,8 @@ impl ConfigManager {
                 digest: journal_digest(command),
                 // Its row stands since the lock.
                 ends: &|_| Some(Ends::Command(command.id.clone())),
-                begin: &|_| true,
-                not_before: None,
+                begin: None,
+                through: None,
                 published: &published,
                 before,
                 source: applied.zone,

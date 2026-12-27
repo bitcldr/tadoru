@@ -11,13 +11,13 @@
 //! known, and the server tries the end again at each next write of the zone and each minute.
 
 use std::collections::BTreeSet;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::SystemTime;
 
 use dns_proto::{Rcode, Serial};
 use settings::live::{Live, Snapshot};
-use state::JournalPlace;
+use state::{JournalPlace, StoreError};
 use tadoru_core::{CommandId, CommandState, UnixSeconds};
 use zone::journal::JournalId;
 use zone::signed_file::Change;
@@ -27,7 +27,7 @@ use super::guard::{Candidate, StartBars};
 use super::renew::{End, NotRenewed, refused, waits};
 use super::run::{Hands, Outcome, RunInput, SizeKey, SourceKey};
 use super::turn::Turn;
-use super::unsettled::{JournalWork, LateEnd, Open, Written};
+use super::unsettled::{CommandEnd, JournalWork, LateEnd, Open, Written};
 use super::version::{NewVersion, NotMade, Sources};
 use crate::command::journal::record_submit::{Barrier, RecordsEnd, Settled};
 use crate::command::journal::updates::{
@@ -111,11 +111,12 @@ pub(in crate::command) struct SignedWrite<'a> {
     pub(in crate::command) digest: [u8; 16],
     /// Say who hears the end. `None` where the command can have no row, so nothing is written.
     pub(in crate::command) ends: &'a dyn Fn(Prepared) -> Option<Ends>,
-    /// Write the row of the command, where it has none yet. `false` where no row stands, so nothing is
-    /// written. It runs right before the append, inside the last look at the clock.
-    pub(in crate::command) begin: &'a dyn Fn(&Ends) -> bool,
-    /// The time of the zone clock that the change was made at, where it goes by that time.
-    pub(in crate::command) not_before: Option<SystemTime>,
+    /// Write the row of the command. `false` where no row stands, so nothing is written. It runs right
+    /// before the append, inside the last look at the clock. `None` where the row stands already.
+    pub(in crate::command) begin: Option<&'a dyn Fn(&Ends) -> bool>,
+    /// The limit of an expiry of records. The clock has to allow an expiry up to it right before the
+    /// frame too.
+    pub(in crate::command) through: Option<SystemTime>,
     pub(in crate::command) published: &'a Snapshot,
     pub(in crate::command) before: &'a Zone,
     /// The records after the write, with the serial of the source moved.
@@ -414,6 +415,7 @@ impl Locked<'_> {
             revision: write.published.revision.value(),
             now: write.now,
             journal: Mutex::new(Written::of(journal)),
+            has_row: AtomicBool::new(write.begin.is_none()),
             _room: version.room.take(),
         });
         self.unsettled()
@@ -423,15 +425,19 @@ impl Locked<'_> {
         hooks::after(hooks::Step::Open);
         let mut is_begun = true;
         let mut wrote = false;
-        let appended = self.signing_time(clock, newest_inception, &[version.at], |last| {
+        let appended = self.signing_moment(clock, newest_inception, &[version.at], |last, now| {
             if !version.times.hold_at(last.wall()) {
                 return refused(NotRenewed::NotMade(super::version::NotMade::Times));
             }
-            if (write.not_before).is_some_and(|since| last.zone_clock() < since) {
-                return waits("the zone clock went back since the change was made");
+            let expires = |through| now.expiry.is_ok_and(|limit| limit.through >= through);
+            if !write.through.is_none_or(expires) {
+                return waits("the zone clock allows no expiry of these records now");
             }
             // No refusal of the clock comes after this, so none leaves a row.
-            is_begun = (write.begin)(&work.ends);
+            is_begun = write.begin.is_none_or(|begin| {
+                work.has_row.store(true, Ordering::Relaxed);
+                begin(&work.ends)
+            });
             if !is_begun {
                 return waits("the change has no row");
             }
@@ -487,7 +493,7 @@ impl Locked<'_> {
     ) -> Result<Option<Settled>, String> {
         match &work.ends {
             Ends::Command(command) => {
-                (self.end_command(id, command, work.place, work.now)).map(|()| None)
+                (self.end_served(id, command, work.place, work.now)).map(|()| None)
             }
             Ends::Records(end) => {
                 self.unsettled().end_doubt(end.command());
@@ -496,27 +502,17 @@ impl Locked<'_> {
         }
     }
 
-    /// Give the ledger the end of the command `id` that the zone `zone` serves, with a second try.
-    /// Where it does not take it, the zone owes that end.
-    fn end_command(
+    /// Give the ledger the end of the command `id`, whose frame the zone `zone` serves at `place`.
+    fn end_served(
         &self,
         zone: &ZoneId,
         id: &CommandId,
         place: JournalPlace,
         now: i64,
     ) -> Result<(), String> {
-        let now = UnixSeconds::new(now);
-        let activated = CommandState::Activated;
-        let finished = || (self.control).finish_in_journals(id, activated, None, now, &[place]);
-        let Err(error) = finished().or_else(|_| finished()) else {
-            self.unsettled().end_doubt(id);
+        let Err(error) = self.give_end(zone, id, CommandEnd::Served(place), now) else {
             return Ok(());
         };
-        let late = LateEnd {
-            command: id.clone(),
-            end: Ok(place),
-        };
-        self.unsettled().late(zone, Some(late));
         // The next start then reads a journal that lost its end as lost.
         let highest = self.control.record_highest(place);
         let highest = highest.map_or_else(|error| error.to_string(), |()| String::from("written"));
@@ -526,47 +522,55 @@ impl Locked<'_> {
         ))
     }
 
-    /// Give the ledger the end `late` of the last write of the zone `id`. The zone owes it until the
-    /// ledger has it.
-    pub(super) fn end_late(&self, id: &ZoneId, late: LateEnd) {
-        let now = UnixSeconds::new(self.wall_now());
-        let ended = match &late.end {
-            Ok(place) => self.finish_placed(&late.command, &[*place], now).map(drop),
-            Err(problem) => self.control.fail_unwritten(&late.command, problem, now),
+    /// Give the ledger `end`, the end of `command` in the zone `id`. Each end of a command of a signed
+    /// zone goes this way, and the zone owes the one that the ledger does not take: the next write of
+    /// the zone and the timer give it again.
+    ///
+    /// # Errors
+    ///
+    /// The ledger did not take it.
+    pub(in crate::command) fn give_end(
+        &self,
+        id: &ZoneId,
+        command: &CommandId,
+        end: CommandEnd,
+        now: i64,
+    ) -> Result<(), StoreError> {
+        let (control, now) = (&self.control, UnixSeconds::new(now));
+        let activated = CommandState::Activated;
+        let ended = match &end {
+            CommandEnd::Served(place) => control
+                .finish_in_journals(command, activated, None, now, &[*place])
+                .or_else(|_| self.finish_placed(command, &[*place], now).map(drop)),
+            CommandEnd::Unchanged => control.set_state(command, activated, None, now),
+            CommandEnd::Failed(problem) => control.fail_unwritten(command, problem, now),
+            CommandEnd::Releases(problem) => control.fail_releasing(command, problem, now),
         };
         // A commit can answer with an error, and a renewal can end the command by its frame.
         let has_end = || {
-            let open = self.control.unfinished();
-            open.is_ok_and(|open| open.iter().all(|command| command.id != late.command))
+            let open = control.unfinished();
+            open.is_ok_and(|open| open.iter().all(|row| row.id != *command))
         };
-        let late = match ended {
-            Err(error) if !has_end() => {
+        if let Err(error) = ended {
+            // A zone that is not signed owes only what it owed before.
+            if self.signing_bar(id).is_none() && self.unsettled().late_of(id).is_none() {
+                return Err(error);
+            }
+            if !has_end() {
                 tracing::warn!(
                     zone = id.as_str(),
-                    command = late.command.as_str(),
+                    command = command.as_str(),
                     error = error.to_string(),
                     "the ledger did not take the end of a write of a signed zone"
                 );
-                Some(late)
+                let command = command.clone();
+                self.unsettled().late(id, Some(LateEnd { command, end }));
+                return Err(error);
             }
-            _ => {
-                self.unsettled().end_doubt(&late.command);
-                None
-            }
-        };
-        self.unsettled().late(id, late);
-    }
-
-    /// The ledger did not take that `command` failed for `problem`. The zone `id` owes that end, where
-    /// it is signed: no frame of the command is on the disk.
-    pub(in crate::command) fn owes_failed(&self, id: &ZoneId, command: &CommandId, problem: &str) {
-        if self.signing_bar(id).is_some() {
-            let late = LateEnd {
-                command: command.clone(),
-                end: Err(String::from(problem)),
-            };
-            self.unsettled().late(id, Some(late));
         }
+        self.unsettled().end_doubt(command);
+        self.unsettled().late(id, None);
+        Ok(())
     }
 
     /// Each signed zone that serves, with a result of a change of records that the ledger did not take.

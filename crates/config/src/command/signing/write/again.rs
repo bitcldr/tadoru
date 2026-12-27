@@ -1,6 +1,7 @@
 //! The end of an update whose version is prepared: the row, the name and the publication, or the
 //! take-back of its frame. The first try and each later one go the same way.
 
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, PoisonError};
 
 use settings::live::Live;
@@ -14,7 +15,7 @@ use crate::command::Locked;
 use crate::command::journal::updates::{Append, JournalEnd, Served};
 use crate::command::signing::renew::{End, Filed, other_row, same_row, shared, waits};
 use crate::command::signing::start::names;
-use crate::command::signing::unsettled::{JournalWork, LateEnd, Open};
+use crate::command::signing::unsettled::{CommandEnd, JournalWork, Open};
 use crate::command::witness::lists::{EmptiedLists, PublishedAs};
 
 /// Why a command whose frame was taken back is `failed`.
@@ -50,15 +51,15 @@ impl Locked<'_> {
         let command = work.ends.command();
         if !work.has_frame() {
             self.take_back(id, work)?;
+            let now = self.wall_now();
+            // Where the ledger does not take the end, the zone owes it.
             match &work.ends {
-                // Where the ledger does not take it, the zone owes that result.
-                Ends::Records(end) => self.refuse_records(id, end, TAKEN_BACK, self.wall_now()),
+                // The stop came before the row, so the ledger has nothing to end.
+                _ if !work.has_row.load(Ordering::Relaxed) => {}
+                Ends::Records(end) => self.refuse_records(id, end, TAKEN_BACK, now),
                 Ends::Command(command) => {
-                    let late = LateEnd {
-                        command: command.clone(),
-                        end: Err(String::from(TAKEN_BACK)),
-                    };
-                    self.end_late(id, late);
+                    let end = CommandEnd::Failed(String::from(TAKEN_BACK));
+                    let _ = self.give_end(id, command, end, now);
                 }
             }
             tracing::info!(

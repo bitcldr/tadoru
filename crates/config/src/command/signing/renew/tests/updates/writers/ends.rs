@@ -412,3 +412,111 @@ fn a_clock_that_goes_back_after_the_limit_removes_no_record() {
         assert_eq!(server.expire(), Heard::In(Some(serial + 1)));
     }
 }
+
+/// The removal of a challenge is refused, and the ledger does not take that end. The timer gives the
+/// same end again: a removal that is refused for good lets its add go, and one that a later try can
+/// make keeps it.
+/// Break: the late end of each refusal is the one that keeps the add.
+#[test]
+fn a_late_end_of_a_removal_lets_its_add_go_where_it_is_final() {
+    for is_final in [true, false] {
+        let (_fixture, _keys, server, _) = Acme.ready();
+        assert_eq!(server.write(Acme, "k1"), Heard::In(None));
+        let manager = &server.run.manager;
+        let held = || manager.control.held_adds().unwrap();
+        let add = held().remove(0);
+        let txt = add.record.unwrap();
+        let owner = dns_proto::Name::from_text(&txt.owner).unwrap();
+        let removal = AcmeRecord::remove(id(), owner, &txt.value, add.id).unwrap();
+        server.takes_no_end(Acme);
+        match is_final {
+            true => manager.checkpoints.lock().unwrap().caps.file = 1,
+            false => FAIL_NEXT_APPEND.set(true),
+        }
+        let command = tadoru_core::acme::acme_id();
+        let at = UnixSeconds::new(ASKS + 1);
+        let heard = manager.zones().submit_acme_record(removal, command, at);
+        assert!(matches!(heard, AcmeOutcome::Unsettled(_)), "{heard:?}");
+        assert_eq!(server.ends(Acme), ["activated", "received"], "{is_final}");
+        assert_eq!(held().len(), 1, "{is_final}");
+        server.ledger("DROP TRIGGER stops_b");
+        server.minute();
+        assert_eq!(server.ends(Acme), ["activated", "failed"], "{is_final}");
+        assert_eq!(held().is_empty(), is_final);
+        assert!(!server.is_open(), "{is_final}");
+    }
+}
+
+/// An update that changes nothing has no frame, and its end is one that the zone owes too.
+/// Break: the ledger is asked for that end once.
+#[test]
+fn an_update_that_changes_nothing_owes_its_end() {
+    let (fixture, _keys, server, serial) = Expiry.ready();
+    server.updates("b");
+    let earlier = frames(&fixture);
+    server.ledger(&stops("UPDATE OF state", "OLD.id = 'same'"));
+    let same = server.send_update("same", add("b", 9), &|| Some(server.shares.one()));
+    assert!(same.is_err(), "{same:?}");
+    let next = server.send("c", 9);
+    assert!(next.is_err(), "{next:?}");
+    assert_eq!(frames(&fixture), earlier);
+    assert_eq!(server.state("same"), CommandState::Received);
+    assert!(server.is_open());
+    server.ledger("DROP TRIGGER stops_b");
+    server.minute();
+    assert_eq!(server.state("same"), CommandState::Activated);
+    assert!(!server.is_open());
+    assert_eq!(frames(&fixture), earlier);
+    // An expiry passes over a zone with a command that waits.
+    assert_eq!(server.expire(), Heard::In(Some(serial + 2)));
+}
+
+/// A write of the file of the clock fails after the sweep read its limit. The clock is held then, and
+/// it still allows a signature. The records stay until the hold ends.
+/// Break: the last look at the clock asks for the signature alone.
+#[test]
+fn a_hold_that_comes_after_the_limit_removes_no_record() {
+    let (fixture, _keys, server, serial) = Expiry.ready();
+    let (earlier, octets) = (frames(&fixture), fixture.octets());
+    let clock = Arc::clone(server.run.manager.signing_clock.get().unwrap());
+    let (held, dir) = (Arc::clone(&clock), server._clock.path().to_owned());
+    at(Step::Version, move || {
+        zone_store::zone_clock::fail_next_write_for_tests(&dir);
+        held.resume().unwrap_err();
+    });
+    let heard = server.expire();
+    assert!(matches!(heard, Heard::Later(_)), "{heard:?}");
+    assert!(server.has("h0") && server.has("h1"));
+    assert_eq!(server.ends(Expiry), [""; 0]);
+    assert_eq!(frames(&fixture), earlier);
+    assert!(fixture.octets() == octets);
+    // The signatures go on in the hold.
+    server.updates("c");
+    clock.resume().unwrap();
+    assert_eq!(server.expire(), Heard::In(Some(serial + 2)));
+}
+
+/// A change of records stops right before its row, and the ledger does not read at the next write.
+/// There is no row to end, so the zone goes on and the key is free.
+/// Break: the end of the open work asks the ledger for the row.
+#[test]
+fn a_stop_before_the_row_leaves_the_ledger_nothing_to_end() {
+    let (fixture, _keys, server, _) = Records.ready();
+    let earlier = frames(&fixture);
+    let sent = submission_of(id().as_str(), "k1", None, "op", adds(1));
+    STOP_AFTER.set(Some(Step::Open));
+    let manager = &server.run.manager;
+    let stopped = catch_unwind(AssertUnwindSafe(|| {
+        change_that_unwinds(manager, &sent, ASKS)
+    }));
+    assert!(stopped.is_err());
+    // It stands before the table of the ledger, and has none of its columns.
+    server.ledger("CREATE TEMP TABLE record_changes (other)");
+    server.updates("c");
+    server.ledger("DROP TABLE temp.record_changes");
+    assert_eq!(server.ends(Records), [""; 0]);
+    assert_eq!(frames(&fixture), earlier + 1);
+    assert_eq!(server.is_unsettled(), None);
+    assert!(matches!(server.write(Records, "k1"), Heard::In(_)));
+    assert_eq!(server.ends(Records), ["activated"]);
+}

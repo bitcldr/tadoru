@@ -22,7 +22,7 @@ use zone_store::signed_zones::{
     PlaceError, PlacedError, PrepareError, SealError, SettleError, Settled, SignedUnread, Which,
     discard_next, place, prepare, read, read_header, seal, set_aside, settle, settle_placed,
 };
-use zone_store::zone_clock::{Ask, NoSigning, SharedClock, SigningTime, WaitLook};
+use zone_store::zone_clock::{Ask, Moment, NoSigning, SharedClock, SigningTime};
 
 use super::admission::{Asker, NoPass};
 use super::guard::Candidate;
@@ -456,20 +456,20 @@ impl Locked<'_> {
         self.signing_moment(clock, newest_inception, since, |at, _| f(at))
     }
 
-    /// [`Self::signing_time`], where `f` also gets the look at the clock for the waits.
+    /// [`Self::signing_time`], where `f` also gets all that the clock says at that moment.
     pub(super) fn signing_moment<T>(
         &self,
         clock: &SharedClock,
         newest_inception: Option<std::time::SystemTime>,
         since: &[SigningTime],
-        f: impl FnOnce(SigningTime, &WaitLook) -> Result<T, End>,
+        f: impl FnOnce(SigningTime, &Moment) -> Result<T, End>,
     ) -> Result<T, End> {
         let ask = Ask {
             newest_inception,
             since,
         };
         let done = clock.with_signing_time(ask, |moment| match moment.signing {
-            Ok(at) => f(at, &moment.wait),
+            Ok(at) => f(at, &moment),
             Err(why) => refused(NotRenewed::Clock(why)),
         });
         done.unwrap_or_else(|_| refused(NotRenewed::ClockStopped))
@@ -622,7 +622,7 @@ impl Locked<'_> {
     /// Try again the end of each command that the ledger did not take.
     pub(super) fn end_again(&self) {
         for (id, late) in self.unsettled().lates() {
-            self.end_late(&id, late);
+            let _ = self.give_end(&id, &late.command, late.end, self.wall_now());
         }
         if let Some(live) = self.live.as_ref().filter(|_| self.unsettled().has_ends()) {
             self.end_what_serves(live);

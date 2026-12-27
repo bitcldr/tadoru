@@ -18,6 +18,7 @@ use tadoru_core::{CommandId, CommandState};
 use super::super::hooks;
 use super::super::updates::{Append, Bound, Head, Held};
 use super::{ExpiryOutcome, SweepCheck, SweepCrash, SweepFinished, SweepRecorded};
+use crate::command::signing::unsettled::CommandEnd;
 use crate::command::signing::write::{Client, Ends, NotWritten, Prepared, SignedWrite};
 use crate::command::witness::Written;
 use crate::command::{Command, ConfigManager};
@@ -106,8 +107,8 @@ impl crate::command::Locked<'_> {
             command: &command.id,
             digest: sweep.digest,
             ends: &ends,
-            begin: &begin,
-            not_before: Some(sweep.through),
+            begin: Some(&begin),
+            through: Some(sweep.through),
             published: sweep.published,
             before: sweep.before,
             source: sweep.applied.zone,
@@ -145,10 +146,11 @@ impl crate::command::Locked<'_> {
         match why {
             NotWritten::Unknown(reason) => crashed(reason),
             NotWritten::Later(reason) if has_row => {
-                let recorded = self.settle_failed(&command.id, &reason, now);
-                if recorded == SweepRecorded::Received {
-                    self.owes_failed(id, &command.id, &reason);
-                }
+                let end = CommandEnd::Failed(reason.clone());
+                let recorded = match self.give_end(id, &command.id, end, now) {
+                    Ok(()) => SweepRecorded::Failed,
+                    Err(_) => SweepRecorded::Received,
+                };
                 ExpiryOutcome::Failed { reason, recorded }
             }
             NotWritten::Later(reason) => ExpiryOutcome::Deferred { reason },

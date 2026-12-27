@@ -23,7 +23,9 @@ use std::time::{Duration, SystemTime};
 
 use tadoru_core::Clock;
 
-use super::{BootId, Reading, Sample, Step, Tick, WaitLook, ZoneClock, offset, step_of};
+use super::{
+    Blocked, BootId, Limit, Reading, Sample, Step, Tick, WaitLook, ZoneClock, offset, step_of,
+};
 
 /// Why the clock is in doubt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -270,19 +272,12 @@ impl Record {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SigningTime {
     at: Reading,
-    /// The time of the zone clock then.
-    clock: SystemTime,
 }
 
 impl SigningTime {
     /// The wall time for the signature.
     pub fn wall(&self) -> SystemTime {
         self.at.wall()
-    }
-
-    /// The time of the zone clock, by which a sweep takes its limit. It goes back only at a resume.
-    pub fn zone_clock(&self) -> SystemTime {
-        self.clock
     }
 
     /// How far the wall clock moved against the boot-time clock from `since` to this time, or `None`
@@ -367,17 +362,20 @@ pub struct Moment {
     pub signing: Result<SigningTime, NoSigning>,
     /// The look for the waits.
     pub wait: WaitLook,
+    /// The limit of an expiry of records, or why none can run.
+    pub expiry: Result<Limit, Blocked>,
 }
 
 impl ZoneClock {
     /// How far the wall can be before the newest inception under `Assumed`.
     const BEFORE_INCEPTION: Duration = Duration::from_secs(60 * 60);
 
-    /// What the clock says at `sample` under `gate`, in the boot `boot_id` at its raw time `raw`.
+    /// What the clock says at `sample` under `gate`, in the boot `boot_id` at its raw time `raw`. The
+    /// gate `sweeps` is the one of an expiry of records.
     pub(super) fn moment(
         &self,
         sample: Sample,
-        gate: SigningGate,
+        (gate, sweeps): (SigningGate, Clock),
         ask: Ask<'_>,
         boot_id: BootId,
         raw: Duration,
@@ -385,6 +383,7 @@ impl ZoneClock {
         Moment {
             signing: self.signing(sample, gate, ask),
             wait: WaitLook::new(boot_id, raw, self.wait_end(sample, gate.clock)),
+            expiry: self.limit(sample, sweeps),
         }
     }
 
@@ -409,10 +408,7 @@ impl ZoneClock {
         if let Some(cause) = self.causes_at(at).iter().find(refuses) {
             return Err(NoSigning::Held(cause));
         }
-        let now = SigningTime {
-            at,
-            clock: self.now(at),
-        };
+        let now = SigningTime { at };
         if let Some(step) = ask.since.iter().find_map(|since| now.moved_since(since)) {
             return Err(NoSigning::Moved(step));
         }

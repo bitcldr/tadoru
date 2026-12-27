@@ -894,13 +894,13 @@ impl Locked<'_> {
             return refused(NotRenewed::ClockStopped);
         };
         let since = [signed.new.at];
-        self.signing_moment(clock, signed.newest_inception, &since, |last, look| {
+        self.signing_moment(clock, signed.newest_inception, &since, |last, now| {
             if !signed.new.times.hold_at(last.wall()) {
                 return refused(NotRenewed::NotMade(NotMade::Times));
             }
             let marks = match &rests_on {
                 Some(rests) => rests
-                    .hold(&self.renewal_marks.old_seen, look)
+                    .hold(&self.renewal_marks.old_seen, &now.wait)
                     .or_else(waits)?,
                 None => None,
             };

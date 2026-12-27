@@ -73,15 +73,29 @@ pub(super) struct JournalWork {
     pub(super) revision: u64,
     pub(super) now: i64,
     pub(super) journal: Mutex<Written>,
+    /// Whether its command can have a row: the row stood before, or the write of it began.
+    pub(super) has_row: AtomicBool,
     pub(super) _room: Option<Room>,
 }
 
-/// The end of a write of a signed zone that the ledger did not take yet.
+/// How a command of a signed zone ended.
+#[derive(Debug, Clone)]
+pub(in crate::command) enum CommandEnd {
+    /// The zone serves its frame, which is at this place.
+    Served(JournalPlace),
+    /// It changed nothing, so it has no frame.
+    Unchanged,
+    /// It has no frame, for this reason. An add of a challenge lets itself go.
+    Failed(String),
+    /// [`Self::Failed`] for the removal of a challenge that no later try can make. Its add goes too.
+    Releases(String),
+}
+
+/// The end of a command of a signed zone that the ledger did not take yet.
 #[derive(Debug, Clone)]
 pub(super) struct LateEnd {
     pub(super) command: CommandId,
-    /// The place of the frame, which the zone serves, or why the command failed with no frame.
-    pub(super) end: Result<JournalPlace, String>,
+    pub(super) end: CommandEnd,
 }
 
 /// The journal that an update appends its frame to.
