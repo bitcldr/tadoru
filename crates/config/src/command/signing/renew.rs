@@ -336,6 +336,7 @@ impl Locked<'_> {
                 .serial()
                 .unwrap_or_else(|| read.published.server.zone_defaults().serial()),
             is_filed,
+            asked: None,
             change: Change::Renewal,
             size,
         };

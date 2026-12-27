@@ -546,6 +546,7 @@ impl Locked<'_> {
                 .serial()
                 .unwrap_or_else(|| published.server.zone_defaults().serial()),
             is_filed: false,
+            asked: None,
             change: Change::Release { audit: kept.audit },
             size,
         };

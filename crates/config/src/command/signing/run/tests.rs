@@ -64,6 +64,7 @@ struct Part {
     denial: Denial,
     scheme: SerialScheme,
     is_filed: bool,
+    asked: Option<Serial>,
     command: &'static str,
 }
 
@@ -79,6 +80,7 @@ impl Part {
             denial: Denial::Nsec,
             scheme: SerialScheme::Increment,
             is_filed: false,
+            asked: None,
             command: "c1",
         }
     }
@@ -105,6 +107,7 @@ impl Part {
             ),
             scheme: self.scheme,
             is_filed: self.is_filed,
+            asked: self.asked,
             change: Change::Decision {
                 command: String::from(self.command),
             },
@@ -274,7 +277,7 @@ fn each_input_that_moves_makes_the_run_again() {
         ..row(zone.served_soa().serial.value())
     };
     type Change = fn(&mut Part, &Arc<Zone>);
-    let changes: [(&str, Change, usize); 10] = [
+    let changes: [(&str, Change, usize); 11] = [
         (
             "source",
             |part, _| part.source = zone(5, "a 300 IN A 192.0.2.9\n"),
@@ -292,6 +295,7 @@ fn each_input_that_moves_makes_the_run_again() {
         ("denial", |part, _| part.denial = Denial::Nsec3, 2),
         ("scheme", |part, _| part.scheme = SerialScheme::UnixTime, 2),
         ("file", |part, _| part.is_filed = true, 2),
+        ("asked", |part, _| part.asked = Some(Serial::new(40)), 2),
         ("command", |part, _| part.command = "c2", 1),
     ];
     for (what, change, runs) in changes {

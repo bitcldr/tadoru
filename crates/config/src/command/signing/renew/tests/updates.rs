@@ -16,9 +16,10 @@ use crate::command::journal::updates::tests::{
 use crate::command::journal::updates::{UpdateDone, UpdateFailed};
 use crate::command::signing::write::hooks::{STOP_AFTER, Step};
 use crate::command::tests::replace;
-use crate::command::{Client, DoubtShare, UpdatesWaiting, ZoneState};
+use crate::command::{Client, Command, DoubtShare, Payload, UpdatesWaiting, ZoneState};
 
 mod freezes;
+mod serials;
 mod walk;
 mod writers;
 
@@ -138,6 +139,10 @@ impl Updated {
         change: dns_proto::Update<'static>,
         commits: &dyn Fn() -> Option<DoubtShare>,
     ) -> Done {
+        self.send_command(update(name, change), commits)
+    }
+
+    fn send_command(&self, sent: Command, commits: &dyn Fn() -> Option<DoubtShare>) -> Done {
         let client = Client {
             wanted: &|| true,
             commits,
@@ -145,7 +150,7 @@ impl Updated {
         };
         let at = UnixSeconds::new(NOW + 70);
         let zones = self.run.manager.zones();
-        zones.submit_update_while(update(name, change), at, client, &|| at)
+        zones.submit_update_while(sent, at, client, &|| at)
     }
 
     /// Whether the zone that serves has the record of the update `name`.

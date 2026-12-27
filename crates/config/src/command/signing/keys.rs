@@ -879,6 +879,7 @@ impl Locked<'_> {
                 .serial()
                 .unwrap_or_else(|| read.published.server.zone_defaults().serial()),
             is_filed,
+            asked: None,
             change: Change::Decision {
                 command: String::from(ask.command.as_str()),
             },

@@ -1542,6 +1542,7 @@ impl ConfigManager {
                 source: applied.zone,
                 change: applied.change,
                 scheme,
+                asked: before.asked_serial(update),
                 journal: bound,
                 held,
                 carried,

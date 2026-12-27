@@ -138,6 +138,7 @@ impl Locked<'_> {
             source: write.applied.zone,
             change: write.applied.change,
             scheme: write.scheme,
+            asked: None,
             journal: write.journal,
             held: write.held,
             carried: write.carried,

@@ -5,6 +5,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use dns_proto::Serial;
 use signer::{KeyFile, KeyMode, SigningAlgorithm};
 use state::{BaseRow, NewRow, SignedServe, WitnessRow};
 use zone::sign::{
@@ -113,6 +114,9 @@ pub(super) struct Sources<'a> {
     /// The committed file holds the version that is served. Where it does not, only a new version
     /// gives the zone a file.
     pub(super) is_filed: bool,
+    /// The serial that the SOA of a client asks for. The version takes it where it is ahead of the
+    /// row and inside the bound, in place of the serial of the source.
+    pub(super) asked: Option<Serial>,
 }
 
 /// A version that nothing names yet.
@@ -226,7 +230,7 @@ impl Sources<'_> {
             },
             false => draft.changed(base, keys)?,
         };
-        let source = self.zone.soa().serial;
+        let source = self.asked.unwrap_or(self.zone.soa().serial);
         let serial = match &row {
             Some(row) => row
                 .signed_as(source, self.scheme, at.wall())

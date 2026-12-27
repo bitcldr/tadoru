@@ -1159,6 +1159,7 @@ impl Locked<'_> {
             policy: one.read.policy,
             scheme: one.scheme,
             is_filed,
+            asked: None,
             change: Change::Decision {
                 command: String::from(command.as_str()),
             },

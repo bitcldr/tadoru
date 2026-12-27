@@ -12,6 +12,7 @@
 use std::path::Path;
 use std::sync::{Arc, Weak};
 
+use dns_proto::Serial;
 use signer::{KeyFile, KeyFileId, SigningAlgorithm};
 use state::WitnessRow;
 use zone::sign::{self, DraftError, KeyShape, Limit, RunRoom, SignatureTimes, SignedSize};
@@ -186,6 +187,7 @@ pub(super) struct Basis {
     policy: SigningPolicy,
     scheme: SerialScheme,
     is_filed: bool,
+    asked: Option<Serial>,
 }
 
 /// All that a run needs. It holds the source, so it lives no longer than its run.
@@ -202,6 +204,8 @@ pub(super) struct RunInput {
     pub(super) policy: SigningPolicy,
     pub(super) scheme: SerialScheme,
     pub(super) is_filed: bool,
+    /// The serial that the SOA of a client asks for, judged against the version that is served.
+    pub(super) asked: Option<Serial>,
     /// What brings the version. No run is found by it, and the header takes that of the last turn.
     pub(super) change: Change,
     pub(super) size: SignedSize,
@@ -218,6 +222,7 @@ impl RunInput {
             policy: self.policy.clone(),
             scheme: self.scheme,
             is_filed: self.is_filed,
+            asked: self.asked,
         }
     }
 
@@ -236,6 +241,7 @@ impl RunInput {
             policy: &self.policy,
             scheme: self.scheme,
             is_filed: self.is_filed,
+            asked: self.asked,
         }
     }
 

@@ -553,10 +553,10 @@ impl Records {
     pub(crate) fn of(zone: &Zone) -> Self {
         Self {
             held: zone
-                .holds()
+                .served_records()
                 .map(|record| (record_key(record), record.clone()))
                 .collect(),
-            serial: zone.soa.serial,
+            serial: zone.served_soa().serial,
         }
     }
 

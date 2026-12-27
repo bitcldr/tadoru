@@ -126,6 +126,11 @@ pub(in crate::command) struct SignedWrite<'a> {
     pub(in crate::command) source: Zone,
     pub(in crate::command) change: zone::Change,
     pub(in crate::command) scheme: SerialScheme,
+    /// The serial that the SOA of an update asks for ([`Zone::asked_serial`] of `before`). The frame
+    /// holds the serial of the source alone. So where a crash loses the version after the frame, the
+    /// start takes the next serial of the row, or the one of the source where that is ahead. No
+    /// client heard of the one asked for.
+    pub(in crate::command) asked: Option<Serial>,
     pub(in crate::command) journal: Bound,
     pub(in crate::command) held: Held,
     pub(in crate::command) carried: Carried,
@@ -366,8 +371,10 @@ impl Locked<'_> {
             policy: read.policy.clone(),
             scheme: write.scheme,
             // A change of notes alone keeps the serial of the source. Its frame needs a version too,
-            // so the file does not count as one that has it.
-            is_filed: is_filed && step.before != step.after,
+            // so the file does not count as one that has it. An SOA that asks for a serial can change
+            // nothing else that is served.
+            is_filed: is_filed && step.before != step.after && write.asked.is_none(),
+            asked: write.asked,
             change: Change::Journal {
                 journal: JournalId::new(journal.id()),
                 sequence,

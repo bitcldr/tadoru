@@ -116,6 +116,7 @@ impl crate::command::Locked<'_> {
             source: sweep.applied.zone,
             change: sweep.applied.change,
             scheme: sweep.scheme,
+            asked: None,
             journal: sweep.journal,
             held: sweep.held,
             carried: sweep.carried,
