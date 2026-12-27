@@ -2438,7 +2438,7 @@ impl ConfigManager {
         //    repeated identifier stops here with the answer it got before, unless `again` asks
         //    for a new attempt of a refused one, which goes on under the name of that attempt.
         // A change whose request names a setting of transfers over TLS names its file alone.
-        let summary = withheld::summary_of(&command.payload);
+        let summary = turn.summary_of(&command.payload);
         let revision = match self.control.record_attempt(
             &command.id,
             &command.origin,

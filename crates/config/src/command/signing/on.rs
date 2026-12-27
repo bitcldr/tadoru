@@ -23,14 +23,13 @@ use zone::{PolicyAlgorithm, SigningPolicy, ZoneId};
 use super::first::says_old_ds;
 use super::guard::meta_of;
 use super::key_read::Reads;
-use super::keys::brought::{BroughtKeys, is_answer_of};
+use super::keys::brought::{BroughtKeys, is_answer_of, says_of};
 use super::keys::{KeyBase, NewKeys};
 use super::renew::shared;
 use super::show::word_of;
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
 use crate::command::touched::in_time;
-use crate::command::withheld::summary_of;
 use crate::command::witness::apex_key;
 use crate::command::{By, Command, CommandError, ConfigManager, KeyFileFault, KeyFiles, Payload};
 
@@ -81,6 +80,8 @@ pub enum KeyOutcome {
     },
     /// The change made a key, and it did not come into place.
     NotInPlace,
+    /// The change made a key, and a restore ended the change. Nothing says whether the key came.
+    NotKnown,
 }
 
 /// Why signing was not turned on.
@@ -179,7 +180,7 @@ pub enum SignOnError {
     )]
     NeedsAdmin(ZoneId),
     /// The signing of the name ended before, and the parent can still name the old key.
-    #[error("{}. The mark of these ends is {}", says_old_ds(.apex, .ends), .ends.mark)]
+    #[error("{}", says_old_ds(.apex, .ends))]
     OldDs { apex: Name<'static>, ends: OpenEnds },
     #[error(transparent)]
     Command(#[from] CommandError),
@@ -423,13 +424,9 @@ impl ConfigManager {
                 Err(self.not_on(zone, words))
             }
         };
-        // A change of a key alone has no other look at the age of the rights. A change that goes on in a
-        // later turn is not asked again.
-        let mut is_new = true;
+        // A change of a key alone has no other look at the age of the rights.
         let mut judge_of_key = |_: &KeyBase<'_>| {
-            if std::mem::take(&mut is_new) {
-                in_time(&by.1)?;
-            }
+            in_time(&by.1)?;
             same()
         };
         let done = match way {
@@ -441,6 +438,7 @@ impl ConfigManager {
                 });
             }
             Way::Settings(_) => self.in_turns(|guard, turn| {
+                turn.says(says_of(zone, &words));
                 let mut tried = self.hold_asked_with(guard, &command, Again::Never)?;
                 same()?;
                 self.apply_turn(
@@ -532,7 +530,8 @@ impl ConfigManager {
             Some(keys) => {
                 keys.zone == zone.as_str() && (keys.kind, &*keys.what) == (KeysKind::NewKey, words)
             }
-            None => row.revision.is_some() && row.summary == summary_of(&command.payload),
+            // The settings alone, or a change that failed before it had its key.
+            None => row.revision.is_some() && row.summary == says_of(zone, words),
         };
         if !is_own {
             let why = "is not changed: this command id names another command. Send the change with an \
@@ -572,7 +571,7 @@ impl ConfigManager {
         if !now.enabled {
             return Err(SignOnError::Off(id.clone()));
         }
-        let mut edited = text;
+        let mut edited = text.clone();
         for edit in on.edits() {
             edited = crate::command::edit_text(&meta, &edited, &edit)?;
         }
@@ -606,7 +605,8 @@ impl ConfigManager {
         let open = open.ok_or(SignOnError::NoKeyFiles(not_open))?;
         let files = open().map_err(SignOnError::NoKeyFiles)?;
         let place = InPlace::of(&*files, id, apex);
-        let has_settings = now.policy.as_ref() == Some(&policy);
+        // A setting that says the default is not one that is not there, though the policy is the same.
+        let has_settings = edited == text;
         let served_key = protected.served_key(apex);
 
         if is_held {
@@ -729,14 +729,15 @@ fn answer(row: Recorded, keys: Option<KeysRow>, zone: &ZoneId) -> Result<TurnedO
             return Err(SignOnError::Command(CommandError::NotSettled { command }));
         }
     }
-    let is_there = super::owed::is_done_for(row.problem.as_deref(), zone);
+    let is_there = super::owed::has_key_of(row.problem.as_deref(), zone);
     let made = |keys: KeysRow| match is_there {
-        true => KeyOutcome::Made {
+        None => KeyOutcome::NotKnown,
+        Some(true) => KeyOutcome::Made {
             tag: keys.tag,
             algorithm: Algorithm::new(keys.algorithm),
             retired: keys.retired,
         },
-        false => KeyOutcome::NotInPlace,
+        Some(false) => KeyOutcome::NotInPlace,
     };
     Ok(TurnedOn {
         revision: row.revision,

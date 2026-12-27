@@ -909,6 +909,29 @@ pub(super) fn is_done_for(problem: Option<&str>, id: &ZoneId) -> bool {
     })
 }
 
+/// What a zone says first that failed after its new key file came into place.
+const KEY_STAYS: &str = "its new key file is in place and stays, but the change failed: ";
+
+/// `problem` of a zone that failed, where `brings_a_key` says that its new key file is in place.
+/// [`has_key_of`] reads this form.
+pub(super) fn failed_with(problem: &str, brings_a_key: bool) -> String {
+    let stays = if brings_a_key { KEY_STAYS } else { "" };
+    format!("{stays}{problem}")
+}
+
+/// Whether the new key file of the zone `id` came into place by a change that runs, where `problem` has
+/// its words. `None` where a restore ended the change, because nothing says it then.
+pub(super) fn has_key_of(problem: Option<&str>, id: &ZoneId) -> Option<bool> {
+    if problem == Some(RESTORED) {
+        return None;
+    }
+    let own = format!("zone {id}: {KEY_STAYS}");
+    let stays = problem.is_some_and(|problem| {
+        problem.starts_with(&own) || problem.contains(&format!("{BETWEEN}{own}"))
+    });
+    Some(stays || is_done_for(problem, id))
+}
+
 /// What stands between the words of two zones.
 const BETWEEN: &str = "; ";
 

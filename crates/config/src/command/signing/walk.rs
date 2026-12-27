@@ -30,6 +30,7 @@ use zone_store::signed_zones::{SignedUnread, Which, is_there, read as read_versi
 use super::end;
 use super::key_look::{self, KeyConflict, KeyLook};
 use super::key_swap::{self, KeyChange};
+use super::owed::failed_with;
 use super::source::{How, NoSource, Records};
 use super::version::NamedFile;
 use crate::command::journal::updates::{Unreplayed, ZoneRecord};
@@ -307,8 +308,20 @@ impl Locked<'_> {
     ) -> Result<(), Waits> {
         let command = &decision.head.command;
         let fail = |problem: &str, stood: &[(Vec<u8>, KeyStood)]| -> Result<(), Waits> {
+            let new: Vec<&str> = owed(decision)
+                .filter(|target| target.key_before != target.key_after)
+                .filter(|target| stood.contains(&(target.apex.clone(), KeyStood::After)))
+                .map(|target| target.zone_or_empty())
+                .collect();
+            let problem = match new.is_empty() {
+                true => problem.to_owned(),
+                false => format!(
+                    "{problem}. The new key file is in place all the same, and it stays: {}",
+                    new.join(", ")
+                ),
+            };
             self.twice(before, now, &decision.targets, |store, basis| {
-                store.fail_decision(command, (problem, stood), basis, now)
+                store.fail_decision(command, (&problem, stood), basis, now)
             })?;
             Ok(())
         };
@@ -374,19 +387,7 @@ impl Locked<'_> {
             && let Err(problem) = preflight.preflight_for(&side.served, command)
         {
             put_back()?;
-            let new: Vec<&str> = owed(decision)
-                .filter(|target| target.key_before != target.key_after)
-                .filter(|target| stood.contains(&(target.apex.clone(), KeyStood::After)))
-                .map(|target| target.zone_or_empty())
-                .collect();
-            let problem = match new.is_empty() {
-                true => problem.to_string(),
-                false => format!(
-                    "{problem}. The new key file is in place all the same, and it stays: {}",
-                    new.join(", ")
-                ),
-            };
-            return fail(&problem, &stood);
+            return fail(&problem.to_string(), &stood);
         }
 
         for target in renames {
@@ -511,7 +512,10 @@ impl Locked<'_> {
                             left.get_or_insert(problem);
                             continue;
                         }
-                        let failure = (conflict.problem.as_str(), Some(conflict.stood));
+                        let has_new_key = conflict.stood == KeyStood::After
+                            && target.key_before != target.key_after;
+                        let problem = failed_with(&conflict.problem, has_new_key);
+                        let failure = (problem.as_str(), Some(conflict.stood));
                         self.twice(at, now, &decision.targets, |store, basis| {
                             store
                                 .fail_target(command, &target.apex, failure, basis, now)

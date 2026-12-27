@@ -149,6 +149,13 @@ fn a_zone_is_turned_on_once() {
             assert_eq!((retired, file.revision()), (&None, 1));
         }
         server.edit("edit", 5, 9).unwrap();
+        // The same settings as the ones of `on`, by a save of another client.
+        let own = Payload::Batch(vec![Payload::Set {
+            path: std::path::PathBuf::from(META),
+            setting: String::from("signing.enabled"),
+            value: String::from("true"),
+        }]);
+        server.save("own", own).unwrap();
         let is_same = |server: &Server| {
             assert_eq!(server.on("k", &ask).unwrap(), done, "{case}");
             let nothing = server.on("k2", &on()).unwrap();
@@ -160,8 +167,14 @@ fn a_zone_is_turned_on_once() {
             assert_eq!(zone.keys.identity(CURRENT), Some(key), "{case}");
             let other = server.on("k", &with_new_key()).unwrap_err().to_string();
             assert!(other.contains("names another command"), "{case}: {other}");
-            let other = server.on("edit", &on()).unwrap_err().to_string();
-            assert!(other.contains("names another command"), "{case}: {other}");
+            let new = SignOn {
+                new_key: true,
+                ..ask.clone()
+            };
+            for (id, ask) in [("k", &new), ("edit", &on()), ("own", &on())] {
+                let other = server.on(id, ask).unwrap_err().to_string();
+                assert!(other.contains("names another command"), "{case}: {other}");
+            }
         };
         is_same(&server);
         drop(server);
@@ -401,6 +414,31 @@ fn a_signed_zone_gets_no_new_key() {
     );
     assert_eq!(zone.keys.identity(CURRENT), Some(zone.from));
 
+    // A setting with the default value is written and goes, though the policy is the same.
+    let own = zone::SigningPolicy::SIGNATURE_DAYS;
+    let line = format!("signature_days = {own}");
+    for (name, days, is_there) in [
+        ("write", SignChoice::Is(own), true),
+        ("write again", SignChoice::Is(own), true),
+        ("goes", SignChoice::Default, false),
+    ] {
+        let had = server.meta().contains(&line);
+        let ask = SignOn {
+            signature_days: days,
+            ..on()
+        };
+        let done = server.on(name.replace(' ', "-").as_str(), &ask).unwrap();
+        assert_eq!(done.revision.is_some(), had != is_there, "{name}");
+        assert_eq!(done.key, KeyOutcome::InPlaceBefore, "{name}");
+        assert_eq!(
+            server.meta().contains(&line),
+            is_there,
+            "{name}: {}",
+            server.meta()
+        );
+        assert_eq!(zone.keys.identity(CURRENT), Some(zone.from), "{name}");
+    }
+
     let other = octets_of(&new_file(APEX, 9));
     for octets in [Some(other), Some(Vec::new()), None] {
         match octets {
@@ -531,6 +569,116 @@ fn a_key_that_did_not_come_is_named_as_such() {
     assert_eq!(server.on("k", &on()).unwrap(), done);
 }
 
+/// A new key file that came into place is named in the answer also where the version that it signed is
+/// lost after the change of the configuration ran. The next change goes on with that key.
+/// Break: the answer says that the key did not come.
+#[test]
+fn a_key_that_came_with_no_version_is_named() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let next = zone.disk.path(Which::Next);
+    BEFORE_POINTER.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| std::fs::remove_file(&next).unwrap()));
+    });
+    let done = server.on("k", &on());
+    BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+    let done = done.unwrap();
+    let key = zone.keys.identity(CURRENT);
+    assert!(key.is_some());
+    assert!(
+        matches!(&done.key, KeyOutcome::Made { retired: None, .. }),
+        "{done:?}"
+    );
+    assert!(done.revision.is_some());
+    let problem = done.problem.as_ref().unwrap();
+    assert!(
+        problem.contains("its new key file is in place"),
+        "{problem}"
+    );
+    drop(server);
+    let server = zone.start();
+    assert_eq!(server.on("k", &on()).unwrap(), done);
+    assert_eq!(zone.keys.identity(CURRENT), key);
+}
+
+/// The words of a change that runs say whether the new key file of a zone came, and nothing says it where
+/// a restore ended the change.
+/// Break: a restore reads as each other end.
+#[test]
+fn the_words_of_a_change_say_whether_its_key_came() {
+    use crate::command::signing::owed::{failed_with, has_key_of};
+    let own = format!("zone example-test: {}", failed_with("no version", true));
+    let without = format!("zone example-test: {}", failed_with("no version", false));
+    for (problem, came) in [
+        (None, Some(true)),
+        (Some("a restore ended the rest of the change"), None),
+        (Some("zone other-test: no"), Some(true)),
+        (Some(&*own), Some(true)),
+        (Some(&*format!("zone other-test: no; {own}")), Some(true)),
+        (Some(&*without), Some(false)),
+        (
+            Some(&*format!("zone other-test: no; {without}")),
+            Some(false),
+        ),
+        (
+            Some(&*format!("{without}; {}", own.replace("example", "other"))),
+            Some(false),
+        ),
+    ] {
+        assert_eq!(has_key_of(problem, &id()), came, "{problem:?}");
+    }
+}
+
+/// A setting that another client changes while the first version is signed stays, where this change does
+/// not name it.
+/// Break: the whole table comes from the first look.
+#[test]
+fn a_setting_of_another_writer_stays() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let table = |days: u16| {
+        let text = format!("{PLAIN}[signing]\nenabled = false\nsignature_days = {days}\n");
+        replace(META, &text)
+    };
+    server.save("before", table(20)).unwrap();
+    let (_hooked, runs) = outside(move |manager, run| {
+        if run == 1 {
+            manager.submit(command("note", table(33)), at(20)).unwrap();
+        }
+    });
+    let done = server.on("k", &on()).unwrap();
+    assert!(runs.get() > 1, "{}", runs.get());
+    assert!(matches!(done.key, KeyOutcome::Made { .. }), "{done:?}");
+    let text = server.meta();
+    assert!(
+        text.contains("signature_days = 33") && text.contains("enabled = true"),
+        "{text}"
+    );
+}
+
+/// A clock that allows no signature ends the change before a key is made: with the settings, and for a
+/// key alone.
+/// Breaks: the look at the clock left out, for each of the two.
+#[test]
+fn a_clock_that_allows_no_signature_gets_no_key() {
+    let (bare, first) = (Bare::new(false), First::new((true, false)));
+    let made = std::cell::Cell::new(0);
+    let mut make = |base: &KeyBase<'_>| {
+        made.set(made.get() + 1);
+        Ok(new_file(APEX, base.revision))
+    };
+    let start = |disk: &Disk, keys: &Store| disk.start_with(Clock::Wrong, T0, keys.clone());
+    let server = start(&bare.disk, &bare.keys);
+    let policy = replace(META, &signed_for(14));
+    let refused = server.save_keys_by("k", policy, ("w", None), &mut make);
+    assert!(refused.is_err());
+    let server = start(&first.disk, &first.keys);
+    let refused = server.change_by("k", ("w", None), &mut make);
+    assert!(refused.is_err());
+    assert_eq!(made.get(), 0);
+    assert!(bare.keys.names().is_empty() && first.keys.names().is_empty());
+}
+
 /// Each way to a first signature of a name whose signing ended asks whether the old DS record left:
 /// signing on, a save, a dry run, a change of keys and a renewal. No key is made, and nothing of the
 /// disk changes. An end that failed asks nothing.
@@ -561,6 +709,7 @@ fn a_name_whose_signing_ended_gets_no_first_signature() {
         let server = zone.start();
         end(&server, "failed", OverrideEnd::Failed("no"));
         end(&server, "applied", OverrideEnd::Applied("yes"));
+        let mut mark = String::new();
         for ask in [on(), with_new_key()] {
             let refused = server.refuses(&zone.keys, &ask, "on").to_string();
             assert!(
@@ -574,6 +723,7 @@ fn a_name_whose_signing_ended_gets_no_first_signature() {
                 .unwrap()
                 .unwrap();
             assert!(refused.contains(&ends.mark.to_string()), "{refused}");
+            mark = ends.mark.to_string();
         }
         let policy = || replace(META, &signed_for(14));
         for refused in [
@@ -585,7 +735,10 @@ fn a_name_whose_signing_ended_gets_no_first_signature() {
                 .map(drop),
         ] {
             let refused = refused.unwrap_err().to_string();
-            assert!(refused.contains("old DS record"), "{refused}");
+            assert!(
+                refused.contains("old DS record") && refused.contains(&mark),
+                "{refused}"
+            );
         }
         assert_eq!(zone.keys.octets(NEXT), None);
 
@@ -593,7 +746,10 @@ fn a_name_whose_signing_ended_gets_no_first_signature() {
         let server = first.start();
         end(&server, "applied", OverrideEnd::Unknown);
         let refused = server.change("k").unwrap_err().to_string();
-        assert!(refused.contains("old DS record"), "{refused}");
+        assert!(
+            refused.contains("old DS record") && refused.contains("The mark of these ends is"),
+            "{refused}"
+        );
         let renewed = server.renew(T0);
         assert!(format!("{renewed:?}").contains("OldDs"), "{renewed:?}");
         first.waits(&server, first.from, "a renewal");
@@ -728,6 +884,21 @@ fn turning_on_with_old_rights_is_refused() {
         let again = server.on_by("k", &on(), account(on_all_zones(), 21));
         assert_eq!(again.unwrap(), done, "{has_settings}");
     }
+}
+
+/// The rights are asked again in the turn that writes the key, after a run with no lock.
+/// Break: the first turn alone asks.
+#[test]
+fn a_run_past_the_age_of_the_rights_changes_no_key() {
+    let first = First::new((true, true));
+    let server = first.start();
+    let old = first.keys.octets(CURRENT).unwrap();
+    let (_hooked, runs) = outside(|_, _| std::thread::sleep(std::time::Duration::from_secs(4)));
+    let refused = server.on_by("k", &with_new_key(), account(on_all_zones(), 17));
+    let is_late = matches!(refused, Err(SignOnError::Command(CommandError::TooLate)));
+    assert!(is_late, "{}: {refused:?}", runs.get());
+    assert!(first.keys.octets(CURRENT) == Some(old));
+    assert_eq!(first.keys.names(), [CURRENT]);
 }
 
 /// A zone that is frozen, and one beside a change that is not settled, are not turned on. No key is

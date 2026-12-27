@@ -9,6 +9,7 @@ use super::{
     Conflict, KeyStep, Moved, NoSource, Proof, Waits, keys_alone, owed, put_back, swap_keys, waits,
     with_keys, zone_of,
 };
+use crate::command::signing::owed::failed_with;
 use crate::command::signing::renew::shared;
 use crate::command::signing::turn::hooks;
 use crate::command::signing::unsettled::Open;
@@ -99,8 +100,9 @@ impl Locked<'_> {
             put_back(keys, target)?;
         }
         let stood = [(target.apex.clone(), conflict.stood)];
+        let problem = failed_with(&conflict.problem, conflict.stood == KeyStood::After);
         self.twice(active, now, targets, |store, basis| {
-            store.fail_decision(command, (&conflict.problem, &stood), basis, now)
+            store.fail_decision(command, (&problem, &stood), basis, now)
         })?;
         Ok(())
     }

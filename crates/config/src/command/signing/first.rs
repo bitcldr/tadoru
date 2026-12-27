@@ -27,8 +27,9 @@ pub(super) fn says_old_ds(apex: &Name<'_>, ends: &OpenEnds) -> String {
     format!(
         "the signing of {apex} ended before ({}), and nothing says that its old DS record left the \
          parent zone and each cache. With such a record, resolvers that check signatures refuse a zone \
-         with a new key",
-        acts.join(", ")
+         with a new key. The mark of these ends is {}",
+        acts.join(", "),
+        ends.mark
     )
 }
 

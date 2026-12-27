@@ -893,7 +893,11 @@ impl Locked<'_> {
     ) -> Result<(Vec<Found>, Option<Time>), Short> {
         let unused = self.refuse_unused_keys(changing, turn);
         unused.map_err(Short::Refused)?;
-        // Before the change makes a key.
+        // Before the change makes a key. The version asks the clock again.
+        if let Some(brings) = turn.brings() {
+            let ends = |end| Short::Ends(self.unsigned(brings.zone(), end));
+            self.may_sign_now().map_err(ends)?;
+        }
         let place = |id: &ZoneId, apex: &dns_proto::Name<'_>| self.prove_the_place(id, apex, turn);
         let firsts = self.first_ones(changing, snapshot, place);
         firsts.map_err(Short::Refused)?;
@@ -1001,6 +1005,14 @@ impl Locked<'_> {
             clock: Arc::clone(clock),
             newest_inception,
         })
+    }
+
+    /// Refuse a change that makes a key where the clock allows no signature now.
+    pub(super) fn may_sign_now(&self) -> Result<(), End> {
+        match self.signing_clock.get() {
+            Some(clock) => self.signing_time(clock, None, &[], |_| Ok(())),
+            None => refused(NotRenewed::ClockStopped),
+        }
     }
 
     /// The outer error refuses the change. The inner one is the stop, and `None` says that the turn

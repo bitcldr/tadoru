@@ -7,7 +7,7 @@ use std::cell::RefCell;
 use super::*;
 use crate::command::Command;
 use crate::command::signing::generation::Changing;
-use crate::command::signing::owed::is_done_for;
+use crate::command::signing::owed::{has_key_of, is_done_for};
 
 /// The keys that a change of the configuration brings for one zone.
 pub(in crate::command) struct BroughtKeys<'a> {
@@ -29,8 +29,9 @@ pub(in crate::command) struct BroughtKeys<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::command) struct KeysSaved {
     pub(in crate::command) revision: Revision,
-    /// The new key file and the version that it signed first. `None` where the zone did not get them,
-    /// and then `problem` says why.
+    /// The new key file and the version that it signed first. It has no serial where the key file came
+    /// and the version did not. `None` where the key file did not come, or where a restore ended the
+    /// change and nothing says it. `problem` says why.
     pub(in crate::command) keys: Option<KeysChanged>,
     /// Why a zone of the change does not serve its new version, where the revision runs all the same.
     /// It can be another zone than the one of the keys.
@@ -112,6 +113,11 @@ pub(in crate::command::signing) fn is_answer_of(error: &CommandError, command: &
     }
 }
 
+/// The words of the row of a save that asks for `what` at `zone`. No other save has a row in this form.
+pub(in crate::command::signing) fn says_of(zone: &ZoneId, what: &str) -> String {
+    format!("for the signing of zone {zone}: {what}")
+}
+
 impl ConfigManager {
     /// Apply `command` as [`ConfigManager::submit`] does, with a new key file for one of its zones.
     /// The zone gets a new signed version by the change. A repeat of the command gets the answer of its
@@ -133,6 +139,7 @@ impl ConfigManager {
         let retires = kept.borrow().0.retires;
         let brings = Bringing(zone.clone(), retires, asked, kept);
         self.in_turns_with(&brings, |guard, turn| {
+            turn.says(says_of(&zone, asked.1));
             let mut tried = match self.hold_asked_with(guard, command, Again::Never) {
                 Ok(tried) => tried,
                 // Another change can be open, and a repeat gets its answer all the same.
@@ -188,7 +195,14 @@ impl ConfigManager {
         Ok(Some(keys.and_then(|keys| match row.revision {
             Some(revision) => Ok(KeysSaved {
                 revision,
-                keys: is_done_for(row.problem.as_deref(), zone).then_some(keys),
+                keys: match has_key_of(row.problem.as_deref(), zone) {
+                    Some(true) if is_done_for(row.problem.as_deref(), zone) => Some(keys),
+                    Some(true) => Some(KeysChanged {
+                        serial: None,
+                        ..keys
+                    }),
+                    Some(false) | None => None,
+                },
                 problem: row.problem,
             }),
             None => Err(CommandError::NotARevision { id: row.id }),

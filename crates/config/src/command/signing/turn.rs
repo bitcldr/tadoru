@@ -20,7 +20,7 @@ use super::run::{
 use crate::command::applying::Books;
 use crate::command::journal::updates::GenerationReplay;
 use crate::command::witness::system_time;
-use crate::command::{CommandError, ConfigManager};
+use crate::command::{CommandError, ConfigManager, Payload};
 use crate::gate::GateGuard;
 use crate::generation::FileSet;
 
@@ -28,6 +28,7 @@ use crate::generation::FileSet;
 /// with [`CommandError::Busy`], and nobody hears that error: the turn ends with its questions.
 pub(crate) struct Turn<'h> {
     brings: Option<&'h dyn Brings>,
+    says: RefCell<Option<String>>,
     hands: RefCell<&'h mut Hands>,
     sizes: RefCell<Vec<SizeInput>>,
     works: RefCell<Vec<Work>>,
@@ -38,6 +39,7 @@ impl<'h> Turn<'h> {
     pub(in crate::command) fn new(hands: &'h mut Hands) -> Self {
         Self {
             brings: None,
+            says: RefCell::default(),
             hands: RefCell::new(hands),
             sizes: RefCell::default(),
             works: RefCell::default(),
@@ -48,6 +50,19 @@ impl<'h> Turn<'h> {
     /// The keys that the change brings for one of its zones.
     pub(in crate::command) fn brings(&self) -> Option<&'h dyn Brings> {
         self.brings
+    }
+
+    /// Give the row of the command these words in place of the ones of its payload, which does not say
+    /// all that was asked for.
+    pub(super) fn says(&self, words: String) {
+        *self.says.borrow_mut() = Some(words);
+    }
+
+    /// What the row of the command says that it asked for, where `payload` is its change.
+    pub(in crate::command) fn summary_of(&self, payload: &Payload) -> String {
+        let own = self.says.borrow();
+        own.clone()
+            .unwrap_or_else(|| crate::command::withheld::summary_of(payload))
     }
 
     /// Say that a command ended before its row, for a cause that is not the command: the stop, or a

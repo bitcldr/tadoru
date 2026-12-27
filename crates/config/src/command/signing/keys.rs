@@ -415,7 +415,8 @@ impl Locked<'_> {
         };
         (ask.judge)(&base)?;
         if !before.is_held {
-            let first = self.may_sign_first(apex);
+            // Before the change makes a key. The version asks the clock again.
+            let first = self.may_sign_now().and_then(|()| self.may_sign_first(apex));
             first
                 .and_then(|()| self.prove_the_place(&id, apex, turn))
                 .map_err(refused)?;
