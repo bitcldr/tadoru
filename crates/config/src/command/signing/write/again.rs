@@ -208,6 +208,7 @@ impl Locked<'_> {
         self.stop_zone(id, &reason);
         waits(reason)
     }
+
     /// The result of an update of the zone `id` is not known, so its client gets no answer. A zone
     /// that stopped waits for a restart, so nothing else is promised for it.
     pub(super) fn not_known(&self, id: &ZoneId, why: &str) -> UpdateFailed {

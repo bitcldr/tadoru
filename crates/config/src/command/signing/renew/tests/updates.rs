@@ -601,6 +601,25 @@ fn another_row_after_the_frame_stops_the_zone() {
     }
 }
 
+/// Another row that the turn of the update itself finds stops the zone too, and the words promise no
+/// later try.
+/// Break: the words of the first turn do not look at the stop.
+#[test]
+fn another_row_in_the_turn_of_the_update_stops_the_zone() {
+    let (fixture, keys, serial) = signed();
+    let server = Updated::of(&fixture, &keys);
+    let done = server.send_by("b", 9, &|| {
+        state(&fixture, "UPDATE witness SET serial = serial + 7");
+        Some(server.shares.one())
+    });
+    assert!(is_not_known(&done), "{done:?}");
+    let says = done.unwrap_err().to_string();
+    assert!(says.contains("restart the server"), "{says}");
+    assert!(!says.contains("again each minute"), "{says}");
+    assert!(server.run.zone().explicit_stop().is_some());
+    assert_eq!(fixture.serial(), serial + 7);
+}
+
 /// An append that returned, and a panic before the server took note of it: the next turn takes the
 /// frame back. The frame of the update before it was answered, so it stays, and the row stays too.
 /// Break: the work stands only after the append.
