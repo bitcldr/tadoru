@@ -96,6 +96,53 @@ pub struct SigningServer {
     pub wait: RunningWait,
 }
 
+/// What a write of a look asks of the row of its apex, in the transaction of the write.
+#[derive(Debug, Clone, Copy)]
+pub struct ApexSeen {
+    /// Since when the apex was served signed at the read.
+    pub since: UnixSeconds,
+    /// Whether a hold of the apex refuses the write.
+    pub unheld: bool,
+}
+
+/// One write of what a look saw. Each one is the method of the witness with the same name.
+#[derive(Debug, Clone, Copy)]
+pub enum LookWrite<'a> {
+    SawParent {
+        ds_ttl: Option<u32>,
+        named: &'a [SocketAddr],
+        begun: RunningWait,
+        cut: bool,
+    },
+    KeepServer {
+        server: SocketAddr,
+        read: RunningWait,
+        wait: Option<RunningWait>,
+    },
+    KeepLost {
+        read: RunningWait,
+        wait: Option<RunningWait>,
+    },
+    PutWait {
+        wait: &'a SigningWait,
+        expect: Option<&'a SigningWait>,
+        ds_ttl: Option<u32>,
+    },
+    EndWait {
+        expect: &'a SigningWait,
+        ready: Option<[u8; 32]>,
+        at: UnixSeconds,
+    },
+    WithdrawReady {
+        key: [u8; 32],
+        wait: &'a SigningWait,
+        expect: Option<&'a SigningWait>,
+    },
+    DropReady {
+        key: [u8; 32],
+    },
+}
+
 /// What one look at the parent of an apex saw.
 #[derive(Debug, Clone, Copy)]
 pub struct ParentLook<'a> {
@@ -140,16 +187,7 @@ impl SerialWitness {
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
             served(transaction, &wait.apex)?;
-            standing(transaction, &wait.apex, wait.kind, expect)?;
-            if expect.is_none() {
-                keyed(transaction, wait)?;
-            }
-            let revision = write_wait(transaction, wait)?;
-            if let Some(ttl) = ds_ttl {
-                larger_ttl(transaction, &wait.apex, Some(ttl))?;
-                counted_parents(transaction)?;
-            }
-            Ok(revision)
+            put_in(transaction, wait, expect, ds_ttl)
         })
     }
 
@@ -174,17 +212,7 @@ impl SerialWitness {
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
             served(transaction, &wait.apex)?;
-            if wait.kind != WaitKind::Dnskey {
-                return Err(StoreError::SigningStale {
-                    what: "kind of the wait",
-                });
-            }
-            if !unready(transaction, &wait.apex, key)? {
-                return Ok(None);
-            }
-            keyed(transaction, wait)?;
-            standing(transaction, &wait.apex, wait.kind, expect)?;
-            write_wait(transaction, wait).map(Some)
+            withdraw_in(transaction, key, wait, expect)
         })
     }
 
@@ -229,27 +257,7 @@ impl SerialWitness {
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
             served(transaction, &expect.apex)?;
-            standing(transaction, &expect.apex, expect.kind, Some(expect))?;
-            if ready.is_some() && expect.kind != WaitKind::Dnskey {
-                return Err(StoreError::SigningStale {
-                    what: "kind of the wait",
-                });
-            }
-            transaction
-                .execute(
-                    "DELETE FROM signing_waits WHERE apex = ?1 AND kind = ?2",
-                    params![expect.apex, expect.kind.word()],
-                )
-                .map_err(|error| StoreError::failed("ending a wait", &error))?;
-            if let Some(key) = ready {
-                transaction
-                    .execute(
-                        "UPDATE served_signed SET ds_ready = ?2, ds_ready_at = ?3 WHERE apex = ?1",
-                        params![expect.apex, key, now.value()],
-                    )
-                    .map_err(|error| StoreError::failed("ending a wait", &error))?;
-            }
-            Ok(())
+            end_in(transaction, expect, ready, now)
         })
     }
 
@@ -271,16 +279,7 @@ impl SerialWitness {
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
             served(transaction, look.apex)?;
-            larger_ttl(transaction, look.apex, look.ds_ttl)?;
-            let mut total = server_rows(transaction)?;
-            let mut lost = look.cut;
-            for server in look.named {
-                lost |= !sighted(transaction, look.apex, *server, look.begun, &mut total)?;
-            }
-            if lost {
-                set_lost(transaction, look.apex, Some(look.begun))?;
-            }
-            counted_parents(transaction)
+            saw_in(transaction, look)
         })
     }
 
@@ -302,49 +301,7 @@ impl SerialWitness {
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
             served(transaction, apex)?;
-            let written = match wait {
-                Some(wait) => transaction.execute(
-                    "UPDATE signing_servers SET restore_id = ?8, proved_ms = ?9, boot_id = ?10,
-                         boot_ms = ?11
-                     WHERE apex = ?1 AND address = ?2 AND port = ?3 AND restore_id IS ?4
-                         AND proved_ms = ?5 AND boot_id = ?6 AND boot_ms = ?7",
-                    params![
-                        apex,
-                        octets_of(server.ip()),
-                        server.port(),
-                        read.restore.map(RestoreId::octets),
-                        column(read.proved_ms),
-                        read.boot_id,
-                        column(read.boot_ms),
-                        wait.restore.map(RestoreId::octets),
-                        column(wait.proved_ms),
-                        wait.boot_id,
-                        column(wait.boot_ms),
-                    ],
-                ),
-                None => transaction.execute(
-                    "DELETE FROM signing_servers
-                     WHERE apex = ?1 AND address = ?2 AND port = ?3 AND restore_id IS ?4
-                         AND proved_ms = ?5 AND boot_id = ?6 AND boot_ms = ?7",
-                    params![
-                        apex,
-                        octets_of(server.ip()),
-                        server.port(),
-                        read.restore.map(RestoreId::octets),
-                        column(read.proved_ms),
-                        read.boot_id,
-                        column(read.boot_ms),
-                    ],
-                ),
-            };
-            let written = written
-                .map_err(|error| StoreError::failed("keeping the wait of a server", &error))?;
-            match written {
-                0 => Err(StoreError::SigningStale {
-                    what: "wait of a server",
-                }),
-                _ => Ok(()),
-            }
+            keep_server_in(transaction, apex, server, read, wait)
         })
     }
 
@@ -366,32 +323,252 @@ impl SerialWitness {
         self.signing_write(Length::Short, |transaction| {
             decide::stands(transaction, basis)?;
             served(transaction, apex)?;
-            let written = transaction
-                .execute(
-                    "UPDATE signing_parent SET lost_restore_id = ?6, lost_proved_ms = ?7,
-                         lost_boot_id = ?8, lost_boot_ms = ?9
-                     WHERE apex = ?1 AND lost_restore_id IS ?2 AND lost_proved_ms = ?3
-                         AND lost_boot_id = ?4 AND lost_boot_ms = ?5",
-                    params![
+            keep_lost_in(transaction, apex, read, wait)
+        })
+    }
+
+    /// Write `write`, which a look at `apex` saw, in one transaction with what it asks of `seen`.
+    /// It gives the revision of a wait where the write made one. The apex of each wait in `write`
+    /// is `apex`: the caller compares them.
+    ///
+    /// # Errors
+    ///
+    /// As the method of the same name of the write. Also [`StoreError::SigningStale`] where the
+    /// apex is served signed since another time than the read gave, or is held and `seen` asks that
+    /// it is not. Each writes nothing.
+    pub fn look_write(
+        &self,
+        basis: &SigningBasis,
+        apex: &[u8],
+        seen: ApexSeen,
+        write: &LookWrite<'_>,
+    ) -> Result<Option<u64>, StoreError> {
+        self.signing_write(Length::Short, |transaction| {
+            decide::stands(transaction, basis)?;
+            seen_stands(transaction, apex, seen)?;
+            match *write {
+                LookWrite::SawParent {
+                    ds_ttl,
+                    named,
+                    begun,
+                    cut,
+                } => {
+                    let look = ParentLook {
                         apex,
-                        read.restore.map(RestoreId::octets),
-                        column(read.proved_ms),
-                        read.boot_id,
-                        column(read.boot_ms),
-                        wait.and_then(|wait| wait.restore.map(RestoreId::octets)),
-                        wait.map(|wait| column(wait.proved_ms)),
-                        wait.map(|wait| wait.boot_id),
-                        wait.map(|wait| column(wait.boot_ms)),
-                    ],
-                )
-                .map_err(|error| StoreError::failed("marking a list of servers", &error))?;
-            match written {
-                0 => Err(StoreError::SigningStale {
-                    what: "mark of a list of servers",
-                }),
-                _ => Ok(()),
+                        ds_ttl,
+                        named,
+                        begun,
+                        cut,
+                    };
+                    saw_in(transaction, &look).map(|()| None)
+                }
+                LookWrite::KeepServer { server, read, wait } => {
+                    keep_server_in(transaction, apex, server, read, wait).map(|()| None)
+                }
+                LookWrite::KeepLost { read, wait } => {
+                    keep_lost_in(transaction, apex, read, wait).map(|()| None)
+                }
+                LookWrite::PutWait {
+                    wait,
+                    expect,
+                    ds_ttl,
+                } => put_in(transaction, wait, expect, ds_ttl).map(Some),
+                LookWrite::EndWait { expect, ready, at } => {
+                    end_in(transaction, expect, ready, at).map(|()| None)
+                }
+                LookWrite::WithdrawReady { key, wait, expect } => {
+                    withdraw_in(transaction, key, wait, expect)
+                }
+                LookWrite::DropReady { key } => unready(transaction, apex, key).map(|_| None),
             }
         })
+    }
+}
+
+/// Refuse an apex that is not served signed since the time that `seen` names, or that is held where
+/// `seen` asks that it is not.
+fn seen_stands(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+    seen: ApexSeen,
+) -> Result<(), StoreError> {
+    let found: bool = transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM served_signed WHERE apex = ?1 AND since = ?2)
+                 AND (NOT ?3 OR NOT EXISTS (SELECT 1 FROM signing_holds WHERE apex = ?1))",
+            params![apex, seen.since.value(), seen.unheld],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading what is served signed", &error))?;
+    match found {
+        true => Ok(()),
+        false => Err(StoreError::SigningStale {
+            what: "zone that is served signed",
+        }),
+    }
+}
+
+fn put_in(
+    transaction: &Transaction<'_>,
+    wait: &SigningWait,
+    expect: Option<&SigningWait>,
+    ds_ttl: Option<u32>,
+) -> Result<u64, StoreError> {
+    standing(transaction, &wait.apex, wait.kind, expect)?;
+    if expect.is_none() {
+        keyed(transaction, wait)?;
+    }
+    let revision = write_wait(transaction, wait)?;
+    if let Some(ttl) = ds_ttl {
+        larger_ttl(transaction, &wait.apex, Some(ttl))?;
+        counted_parents(transaction)?;
+    }
+    Ok(revision)
+}
+
+fn end_in(
+    transaction: &Transaction<'_>,
+    expect: &SigningWait,
+    ready: Option<[u8; 32]>,
+    now: UnixSeconds,
+) -> Result<(), StoreError> {
+    standing(transaction, &expect.apex, expect.kind, Some(expect))?;
+    if ready.is_some() && expect.kind != WaitKind::Dnskey {
+        return Err(StoreError::SigningStale {
+            what: "kind of the wait",
+        });
+    }
+    transaction
+        .execute(
+            "DELETE FROM signing_waits WHERE apex = ?1 AND kind = ?2",
+            params![expect.apex, expect.kind.word()],
+        )
+        .map_err(|error| StoreError::failed("ending a wait", &error))?;
+    if let Some(key) = ready {
+        transaction
+            .execute(
+                "UPDATE served_signed SET ds_ready = ?2, ds_ready_at = ?3 WHERE apex = ?1",
+                params![expect.apex, key, now.value()],
+            )
+            .map_err(|error| StoreError::failed("ending a wait", &error))?;
+    }
+    Ok(())
+}
+
+fn withdraw_in(
+    transaction: &Transaction<'_>,
+    key: [u8; 32],
+    wait: &SigningWait,
+    expect: Option<&SigningWait>,
+) -> Result<Option<u64>, StoreError> {
+    if wait.kind != WaitKind::Dnskey {
+        return Err(StoreError::SigningStale {
+            what: "kind of the wait",
+        });
+    }
+    if !unready(transaction, &wait.apex, key)? {
+        return Ok(None);
+    }
+    keyed(transaction, wait)?;
+    standing(transaction, &wait.apex, wait.kind, expect)?;
+    write_wait(transaction, wait).map(Some)
+}
+
+fn saw_in(transaction: &Transaction<'_>, look: &ParentLook<'_>) -> Result<(), StoreError> {
+    larger_ttl(transaction, look.apex, look.ds_ttl)?;
+    let mut total = server_rows(transaction)?;
+    let mut lost = look.cut;
+    for server in look.named {
+        lost |= !sighted(transaction, look.apex, *server, look.begun, &mut total)?;
+    }
+    if lost {
+        set_lost(transaction, look.apex, Some(look.begun))?;
+    }
+    counted_parents(transaction)
+}
+
+fn keep_server_in(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+    server: SocketAddr,
+    read: RunningWait,
+    wait: Option<RunningWait>,
+) -> Result<(), StoreError> {
+    let written = match wait {
+        Some(wait) => transaction.execute(
+            "UPDATE signing_servers SET restore_id = ?8, proved_ms = ?9, boot_id = ?10,
+                 boot_ms = ?11
+             WHERE apex = ?1 AND address = ?2 AND port = ?3 AND restore_id IS ?4
+                 AND proved_ms = ?5 AND boot_id = ?6 AND boot_ms = ?7",
+            params![
+                apex,
+                octets_of(server.ip()),
+                server.port(),
+                read.restore.map(RestoreId::octets),
+                column(read.proved_ms),
+                read.boot_id,
+                column(read.boot_ms),
+                wait.restore.map(RestoreId::octets),
+                column(wait.proved_ms),
+                wait.boot_id,
+                column(wait.boot_ms),
+            ],
+        ),
+        None => transaction.execute(
+            "DELETE FROM signing_servers
+             WHERE apex = ?1 AND address = ?2 AND port = ?3 AND restore_id IS ?4
+                 AND proved_ms = ?5 AND boot_id = ?6 AND boot_ms = ?7",
+            params![
+                apex,
+                octets_of(server.ip()),
+                server.port(),
+                read.restore.map(RestoreId::octets),
+                column(read.proved_ms),
+                read.boot_id,
+                column(read.boot_ms),
+            ],
+        ),
+    };
+    let written =
+        written.map_err(|error| StoreError::failed("keeping the wait of a server", &error))?;
+    match written {
+        0 => Err(StoreError::SigningStale {
+            what: "wait of a server",
+        }),
+        _ => Ok(()),
+    }
+}
+
+fn keep_lost_in(
+    transaction: &Transaction<'_>,
+    apex: &[u8],
+    read: RunningWait,
+    wait: Option<RunningWait>,
+) -> Result<(), StoreError> {
+    let written = transaction
+        .execute(
+            "UPDATE signing_parent SET lost_restore_id = ?6, lost_proved_ms = ?7,
+                 lost_boot_id = ?8, lost_boot_ms = ?9
+             WHERE apex = ?1 AND lost_restore_id IS ?2 AND lost_proved_ms = ?3
+                 AND lost_boot_id = ?4 AND lost_boot_ms = ?5",
+            params![
+                apex,
+                read.restore.map(RestoreId::octets),
+                column(read.proved_ms),
+                read.boot_id,
+                column(read.boot_ms),
+                wait.and_then(|wait| wait.restore.map(RestoreId::octets)),
+                wait.map(|wait| column(wait.proved_ms)),
+                wait.map(|wait| wait.boot_id),
+                wait.map(|wait| column(wait.boot_ms)),
+            ],
+        )
+        .map_err(|error| StoreError::failed("marking a list of servers", &error))?;
+    match written {
+        0 => Err(StoreError::SigningStale {
+            what: "mark of a list of servers",
+        }),
+        _ => Ok(()),
     }
 }
 

@@ -222,24 +222,135 @@ fn a_save_that_changes_the_servers_of_the_zone_refuses_the_look() {
     }
 }
 
-/// Break: write for a zone that no client gets an answer of, or whose apex is held.
-#[test]
-fn a_stop_or_a_hold_after_the_read_refuses_the_look() {
-    let (disk, _) = Disk::signed();
-    let server = disk.start(T0);
-    let seen = waiting(&server);
-    let zones = server.live.snapshot().zones.clone();
-    let stopped = zones.with_stopped(&[(id(), "test: stopped".into())]);
-    server.live.publish_zones(Arc::new(stopped), |_| {});
-    let written = end(&server, &seen);
-    assert!(is_changed(&written), "{written:?}");
-    assert!(read(&server).zones.is_empty());
+/// The rows of the store, with no read of the looks, which gives no zone that is stopped or held.
+fn rows(disk: &Disk) -> state::SigningRows {
+    let store = state::testing::witness(&state_root(&disk.dir)).unwrap();
+    *store.read_all().unwrap().signing
+}
 
-    server.live.publish_zones(zones, |_| {});
-    hold(&disk.dir, APEX);
-    let written = end(&server, &seen);
-    assert!(is_changed(&written), "{written:?}");
-    assert!(read(&server).zones.is_empty());
+/// A new target, a stop and a hold refuse each write that adds time, begins a wait or ends one, and
+/// let each write through that takes time away.
+/// Breaks: a server that showed an old thing is not stored, and a later look counts over it. A wait
+/// grows, begins or ends by a list that is not the one of the zone.
+#[test]
+fn only_what_takes_time_away_is_written_over_another_list() {
+    let targets = format!(
+        "{PLAIN}notify = [\"192.0.2.77\"]\n[signing]\nenabled = true\nsignature_days = 14\n"
+    );
+    let server_at = "192.0.2.9:53".parse().unwrap();
+    for what in ["target", "stop", "hold"] {
+        let (disk, _) = Disk::signed();
+        let server = disk.start(T0);
+        let seen = looked_at(&server);
+        let proved = SigningWait {
+            proved_ms: 500,
+            ..first_wait(&seen)
+        };
+        put(&server, &seen, &proved, None).unwrap();
+        let seen = looked_at(&server);
+        let saw = LookWrite::SawParent {
+            ds_ttl: None,
+            named: &[server_at],
+            begun: RunningWait {
+                restore: None,
+                proved_ms: 0,
+                boot_id: [7; 16],
+                boot_ms: 100,
+            },
+            cut: true,
+        };
+        let signing = server.manager.zones().signing();
+        signing.write_look(&seen, saw).unwrap();
+        let seen = looked_at(&server);
+        match what {
+            "target" => drop(server.save(what, replace(META, &targets)).unwrap()),
+            "stop" => {
+                let zones = server.live.snapshot().zones.clone();
+                let stopped = zones.with_stopped(&[(id(), "test: stopped".into())]);
+                server.live.publish_zones(Arc::new(stopped), |_| {});
+            }
+            _ => hold(&disk.dir, APEX),
+        }
+        let write = |write| server.manager.zones().signing().write_look(&seen, write);
+        let old = &seen.waits[0];
+        let of_list = seen.servers[0].wait;
+        let lost = seen.lost.unwrap();
+        let cut = SigningWait {
+            boot_id: [0; 16],
+            ..old.clone()
+        };
+        let put_over = |wait| LookWrite::PutWait {
+            wait,
+            expect: Some(old),
+            ds_ttl: None,
+        };
+        let more = SigningWait {
+            proved_ms: old.proved_ms + 1,
+            ..cut.clone()
+        };
+        let counts = old.clone();
+        let other = SigningWait {
+            serial: old.serial.map(|serial| serial + 1),
+            proved_ms: 0,
+            ..cut.clone()
+        };
+        let shorter = SigningWait {
+            needed_ms: old.needed_ms - 1,
+            ..cut.clone()
+        };
+        let server_of = |wait| LookWrite::KeepServer {
+            server: server_at,
+            read: of_list,
+            wait,
+        };
+        let lost_of = |wait| LookWrite::KeepLost { read: lost, wait };
+        let cut_of = |wait: RunningWait| RunningWait {
+            boot_id: [0; 16],
+            ..wait
+        };
+        let adds = [
+            LookWrite::EndWait {
+                expect: old,
+                ready: None,
+                at: at(30),
+            },
+            put_over(&more),
+            put_over(&counts),
+            put_over(&other),
+            put_over(&shorter),
+            server_of(None),
+            server_of(Some(of_list)),
+            lost_of(None),
+            lost_of(Some(lost)),
+        ];
+        for one in adds {
+            let written = write(one);
+            assert!(is_changed(&written), "{what} {one:?}: {written:?}");
+        }
+        assert_eq!(rows(&disk).servers.len(), 1, "{what}");
+
+        write(server_of(Some(cut_of(of_list)))).unwrap();
+        write(lost_of(Some(cut_of(lost)))).unwrap();
+        let revision = write(put_over(&cut)).unwrap().unwrap();
+        let cut = SigningWait {
+            revision,
+            ..cut.clone()
+        };
+        let again = SigningWait {
+            proved_ms: 0,
+            ..cut.clone()
+        };
+        let again = LookWrite::PutWait {
+            wait: &again,
+            expect: Some(&cut),
+            ds_ttl: None,
+        };
+        write(again).unwrap();
+        let rows = rows(&disk);
+        assert_eq!(rows.waits[0].proved_ms, 0, "{what}");
+        assert_eq!(rows.servers[0].wait.boot_id, [0; 16], "{what}");
+        assert_eq!(rows.parents[0].lost.unwrap().boot_id, [0; 16], "{what}");
+    }
 }
 
 /// Break: take the wait of another apex than the one that was checked.

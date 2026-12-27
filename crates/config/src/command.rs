@@ -617,9 +617,7 @@ pub use seams::{
 pub use set_names::check_set_names;
 use settings::live::ZonesCommitted;
 pub use signing::ask::{AskId, HostClock};
-pub use signing::looks::{
-    LookKeyFault, LookNotWritten, LookRead, LookUnread, LookWrite, SignedZone,
-};
+pub use signing::looks::{LookKeyFault, LookNotWritten, LookRead, LookUnread, SignedZone};
 pub use signing::preview::{OfferedWay, OverrideError, Preview};
 pub use signing::renew::{NotRenewed, Renewed};
 pub use signing::renewals::{Renewal, RenewalDue, RenewalState, SeenVersions, TryAgain};
@@ -629,6 +627,7 @@ pub use signing::show::{
 };
 pub use signing::version::NotMade;
 pub use signing::write::Client;
+pub use state::LookWrite;
 pub use stopped::cut::{Cut, CutDecision};
 pub use stopped::export;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]

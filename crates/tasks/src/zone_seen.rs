@@ -116,35 +116,8 @@ impl ServerSources<'_> {
 
     /// The addresses of `name` in the version in force, `None` for a name outside the zone.
     fn own(&self, name: &Name<'static>) -> Option<Vec<IpAddr>> {
-        if !name.is_subdomain_of(self.version.apex()) {
-            return None;
-        }
-        let mut own = Vec::new();
-        for rtype in [RecordType::A, RecordType::AAAA] {
-            let made;
-            let set: &[_] = match self.version.look_up(name, rtype) {
-                Found::Data(set) => set,
-                Found::Made(set) => {
-                    made = set;
-                    &made
-                }
-                // The name is in a zone below, and its addresses here are glue. The glue can stand
-                // under another cut, so each record of the owner counts.
-                Found::Referral(_) => {
-                    made = self.version.held_at(name).cloned().collect();
-                    &made
-                }
-                _ => continue,
-            };
-            own.extend(set.iter().filter_map(|record| match &record.rdata {
-                RData::A(address) if rtype == RecordType::A => Some(IpAddr::V4(*address)),
-                RData::Aaaa(address) if rtype == RecordType::AAAA => {
-                    Some(IpAddr::V6(*address).to_canonical())
-                }
-                _ => None,
-            }));
-        }
-        Some(own)
+        let inside = name.is_subdomain_of(self.version.apex());
+        inside.then(|| self.version.addresses_at(name))
     }
 
     /// The servers to ask, where `found` has the addresses of `names`. The history comes last, so it

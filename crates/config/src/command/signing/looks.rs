@@ -2,16 +2,18 @@
 //!
 //! The task of the looks asks the network with no lock of this crate. So each write compares what
 //! its read gave: the zone at the apex, the key file, the last restore, the row that says since when
-//! the apex is served signed, what names the servers of the zone, and the revision of a wait. A save
-//! that keeps all of these does not make what the servers showed false, so the version can be
-//! another one.
+//! the apex is served signed, and the revision of a wait. A write that adds time to a wait, begins
+//! one or ends one also asks that the zone serves, that no hold stands on it, and that the same
+//! servers are named for it. A write that takes time away does not ask that: what a server showed
+//! stays true. A save that keeps all of this does not make what the servers showed false, so the
+//! version can be another one.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use dns_proto::{Name, RData, RecordType};
 use signer::KeyFile;
-use state::{ParentLook, RunningWait, SigningServer, SigningWait, StoreError};
+use state::{ApexSeen, LookWrite, RunningWait, SigningServer, SigningWait, StoreError};
 use tadoru_core::{Revision, UnixSeconds};
 use zone::{Found, Zone, ZoneId};
 
@@ -45,6 +47,13 @@ pub struct SignedZone {
     pub servers: Vec<SigningServer>,
 }
 
+impl SignedZone {
+    /// The apex as the rows of the witness hold it.
+    pub fn witness_apex(&self) -> Vec<u8> {
+        apex_key(&self.apex)
+    }
+}
+
 /// What the read of the looks gave.
 #[derive(Debug, Default)]
 pub struct LookRead {
@@ -76,44 +85,6 @@ pub enum LookUnread {
     FactsLost,
     #[error(transparent)]
     Store(StoreError),
-}
-
-/// One write of what a look saw. Each one is the method of the witness with the same name.
-#[derive(Debug, Clone, Copy)]
-pub enum LookWrite<'a> {
-    SawParent {
-        ds_ttl: Option<u32>,
-        named: &'a [SocketAddr],
-        begun: RunningWait,
-        cut: bool,
-    },
-    KeepServer {
-        server: SocketAddr,
-        read: RunningWait,
-        wait: Option<RunningWait>,
-    },
-    KeepLost {
-        read: RunningWait,
-        wait: Option<RunningWait>,
-    },
-    PutWait {
-        wait: &'a SigningWait,
-        expect: Option<&'a SigningWait>,
-        ds_ttl: Option<u32>,
-    },
-    EndWait {
-        expect: &'a SigningWait,
-        ready: Option<[u8; 32]>,
-        at: UnixSeconds,
-    },
-    WithdrawReady {
-        key: [u8; 32],
-        wait: &'a SigningWait,
-        expect: Option<&'a SigningWait>,
-    },
-    DropReady {
-        key: [u8; 32],
-    },
 }
 
 /// Why a write of a look did not end.
@@ -259,15 +230,21 @@ impl SigningHandle<'_> {
         let live = manager.live.as_ref().ok_or(LookNotWritten::Changed)?;
         let published = live.snapshot();
         let apex = apex_key(&seen.apex);
-        let zone = published.zones.at_apex(&seen.apex).filter(|zone| {
-            *zone.id() == seen.zone && Candidate::Zone(zone).is_signed() && zone.stopped().is_none()
-        });
+        let zone = published.zones.at_apex(&seen.apex);
+        let zone = zone.filter(|zone| *zone.id() == seen.zone && Candidate::Zone(zone).is_signed());
         let zone = zone.ok_or(LookNotWritten::Changed)?;
-        let targets = settings::notify::targets_of(zone, published.server.zone_defaults());
-        let same_list =
-            Arc::ptr_eq(zone, &seen.version) || names_of(zone) == names_of(&seen.version);
-        if !same_list || !same_set(targets.targets(), &seen.targets) || !is_of_apex(&write, &apex) {
+        if !is_of_apex(&write, &apex) {
             return Err(LookNotWritten::Changed);
+        }
+        let adds = !takes_time_away(&write);
+        if adds {
+            let targets = settings::notify::targets_of(zone, published.server.zone_defaults());
+            let same_list =
+                Arc::ptr_eq(zone, &seen.version) || names_of(zone) == names_of(&seen.version);
+            let is_served = zone.stopped().is_none();
+            if !is_served || !same_list || !same_set(targets.targets(), &seen.targets) {
+                return Err(LookNotWritten::Changed);
+            }
         }
         let files = manager.key_files.as_ref().and_then(|open| open().ok());
         let current = files.and_then(|files| files.current(&seen.zone).ok().flatten());
@@ -279,55 +256,17 @@ impl SigningHandle<'_> {
         let held = manager.witness_lock();
         let held = held.as_ref().filter(|held| !held.is_behind());
         let held = held.ok_or(LookNotWritten::Changed)?;
+        let asked = ApexSeen {
+            since: seen.since,
+            unheld: adds,
+        };
         let written = held.on_signing(active.map(Revision::value), |store, basis| {
             if basis.restore.map(state::RestoreId::octets) != seen.restore {
                 return Err(StoreError::SigningStale {
                     what: "last restore",
                 });
             }
-            let rows = store.read_all()?.signing;
-            let served = rows.served_signed.iter().find(|row| row.apex == apex);
-            let is_held = rows.holds.iter().any(|hold| hold.apex == apex);
-            if is_held || served.is_none_or(|row| row.since != seen.since) {
-                return Err(StoreError::SigningStale {
-                    what: "served zone",
-                });
-            }
-            match write {
-                LookWrite::SawParent {
-                    ds_ttl,
-                    named,
-                    begun,
-                    cut,
-                } => {
-                    let look = ParentLook {
-                        apex: &apex,
-                        ds_ttl,
-                        named,
-                        begun,
-                        cut,
-                    };
-                    store.saw_parent(basis, &look).map(|()| None)
-                }
-                LookWrite::KeepServer { server, read, wait } => store
-                    .keep_server(basis, &apex, server, read, wait)
-                    .map(|()| None),
-                LookWrite::KeepLost { read, wait } => {
-                    store.keep_lost(basis, &apex, read, wait).map(|()| None)
-                }
-                LookWrite::PutWait {
-                    wait,
-                    expect,
-                    ds_ttl,
-                } => store.put_wait(basis, wait, expect, ds_ttl).map(Some),
-                LookWrite::EndWait { expect, ready, at } => {
-                    store.end_wait(basis, expect, ready, at).map(|()| None)
-                }
-                LookWrite::WithdrawReady { key, wait, expect } => {
-                    store.withdraw_ready(basis, key, wait, expect)
-                }
-                LookWrite::DropReady { key } => store.drop_ready(basis, &apex, key).map(|_| None),
-            }
+            store.look_write(basis, &apex, asked, &write)
         })?;
         Ok(written)
     }
@@ -348,6 +287,40 @@ fn is_of_apex(write: &LookWrite<'_>, apex: &[u8]) -> bool {
     waits.into_iter().flatten().all(|wait| wait.apex == apex)
 }
 
+/// Whether `write` can only make a wait longer: it keeps what a server showed, or it takes back or
+/// takes away time. Such a write is made also where the zone stopped or names other servers, so that
+/// no later look counts time over what was seen.
+fn takes_time_away(write: &LookWrite<'_>) -> bool {
+    match *write {
+        LookWrite::SawParent { .. }
+        | LookWrite::WithdrawReady { .. }
+        | LookWrite::DropReady { .. } => true,
+        LookWrite::PutWait { wait, expect, .. } => expect.is_some_and(|old| no_more(wait, old)),
+        LookWrite::KeepServer { read, wait, .. } | LookWrite::KeepLost { read, wait } => {
+            wait.is_some_and(|wait| is_cut(wait, read))
+        }
+        LookWrite::EndWait { .. } => false,
+    }
+}
+
+/// Whether `wait` is the wait `old` with no more time, no shorter length and no last look to count
+/// from.
+fn no_more(wait: &SigningWait, old: &SigningWait) -> bool {
+    wait.kind == old.kind
+        && wait.restore == old.restore
+        && wait.key_identity == old.key_identity
+        && wait.serial == old.serial
+        && wait.goal == old.goal
+        && wait.needed_ms >= old.needed_ms
+        && wait.proved_ms <= old.proved_ms
+        && wait.boot_id == [0; 16]
+}
+
+/// [`no_more`] for a wait of the list of the servers.
+fn is_cut(wait: RunningWait, old: RunningWait) -> bool {
+    wait.restore == old.restore && wait.proved_ms <= old.proved_ms && wait.boot_id == [0; 16]
+}
+
 /// Each name server that the apex of `zone` names, with the addresses that the zone holds for a
 /// name at or below its apex, in order.
 fn names_of(zone: &Zone) -> Vec<(Name<'static>, Vec<IpAddr>)> {
@@ -360,15 +333,7 @@ fn names_of(zone: &Zone) -> Vec<(Name<'static>, Vec<IpAddr>)> {
             _ => None,
         })
         .map(|name| {
-            let own = name.is_subdomain_of(zone.apex());
-            let records = own.then(|| zone.held_at(name)).into_iter().flatten();
-            let mut addresses: Vec<IpAddr> = records
-                .filter_map(|record| match record.rdata {
-                    RData::A(address) => Some(IpAddr::V4(address)),
-                    RData::Aaaa(address) => Some(IpAddr::V6(address)),
-                    _ => None,
-                })
-                .collect();
+            let mut addresses = zone.addresses_at(name);
             addresses.sort_unstable();
             (name.clone(), addresses)
         })

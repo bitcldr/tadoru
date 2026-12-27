@@ -41,7 +41,7 @@ pub use holds::{HoldCause, NewHold};
 pub(super) use in_use::MIGRATION_11;
 pub use in_use::{ActiveZsk, KeyBrought};
 pub(super) use looks::MIGRATION_9;
-pub use looks::{ParentLook, RunningWait, SigningParent, SigningServer};
+pub use looks::{ApexSeen, LookWrite, ParentLook, RunningWait, SigningParent, SigningServer};
 pub(super) use read::{check, read};
 pub use release::{ServedKey, SigningRelease};
 pub(super) use restore::restored;

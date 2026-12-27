@@ -76,12 +76,12 @@ use quarantine::OldWrite;
 pub use quarantine::{MAX_QUARANTINE_ROWS, QuarantineRow, UNKNOWN_EXPIRE};
 pub use restore::WitnessHere;
 pub use signing::{
-    ActiveZsk, BaseRow, Cleanup, DebtEnd, DecisionEnd, DecisionHead, DecisionKind, DecisionResult,
-    DecisionSide, DsReady, EndedDecision, Frames, FramesOf, HoldCause, HoldWord, JournalEnd,
-    KeyBrought, KeyStood, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES, MAX_KEY_NOTE,
-    MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX, MAX_SIGNED_ROWS,
-    MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID, NewDecision, NewHold, NewRow, NewSource, ParentLook,
-    Permission, PermissionEvidence, RanBefore, RanPointer, RestoreId, RestoreSigning,
+    ActiveZsk, ApexSeen, BaseRow, Cleanup, DebtEnd, DecisionEnd, DecisionHead, DecisionKind,
+    DecisionResult, DecisionSide, DsReady, EndedDecision, Frames, FramesOf, HoldCause, HoldWord,
+    JournalEnd, KeyBrought, KeyStood, LookWrite, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE,
+    MAX_FRAMES, MAX_KEY_NOTE, MAX_PROBLEM, MAX_RETIRED_NAME, MAX_SERVER_ROWS, MAX_SERVERS_OF_APEX,
+    MAX_SIGNED_ROWS, MAX_TARGETS, MAX_WAITS, MAX_ZONE_ID, NewDecision, NewHold, NewRow, NewSource,
+    ParentLook, Permission, PermissionEvidence, RanBefore, RanPointer, RestoreId, RestoreSigning,
     RestoredSigning, RunningWait, ServedKey, ServedSigned, Settled, SignedFact, SignedServe,
     SigningBasis, SigningDecision, SigningHold, SigningParent, SigningRelease, SigningRows,
     SigningServer, SigningTarget, SigningWait, StoredTarget, TargetLine, TargetRow, TargetState,
