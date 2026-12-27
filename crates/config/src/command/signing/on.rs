@@ -424,7 +424,9 @@ impl ConfigManager {
             }
             Way::Settings(_) => self.in_turns(|guard, turn| {
                 turn.says(says_of(zone, &words));
-                let mut tried = self.hold_asked_with(guard, &command, Again::Never)?;
+                let tried = self.hold_asked_with(guard, &command, Again::Never);
+                let mut tried =
+                    tried.map_err(|error| self.right_or(&|| self.ask_again(&asked), error))?;
                 self.ask_again(&asked)?;
                 same()?;
                 self.apply_turn(
@@ -494,6 +496,23 @@ impl ConfigManager {
     fn ask_again(&self, asked: &Asked<'_>) -> Result<(), CommandError> {
         in_time(&asked.command.authority)?;
         self.ask_right(asked)
+    }
+
+    /// The refusal of the right that `asks` asks for, or else `error`, with which the lock of a turn was
+    /// not taken. That error can name another command or be an answer of before, so the right comes first.
+    /// The age of the rights is left to `error`: a repeat has its answer with old ones too.
+    pub(super) fn right_or(
+        &self,
+        asks: &dyn Fn() -> Result<(), CommandError>,
+        error: CommandError,
+    ) -> CommandError {
+        let Ok(_applying) = self.hold_for(Purpose::Command) else {
+            return error;
+        };
+        match asks() {
+            Ok(()) | Err(CommandError::TooLate) => error,
+            Err(refused) => refused,
+        }
     }
 
     /// Refuses where `again` is not `way` any more. The change itself has room for the words of a refusal

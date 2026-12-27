@@ -22,6 +22,7 @@ use super::stands::{InPlace, Stands};
 use super::version::algorithm_of;
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
+use crate::command::touched::in_time;
 use crate::command::witness::hex;
 use crate::command::{By, Command, CommandError, ConfigManager, Payload};
 
@@ -213,6 +214,7 @@ impl ConfigManager {
     /// Record that the import which `asked` names found its key in place.
     fn keep_unchanged(&self, asked: &Asked<'_>) -> Result<(), CommandError> {
         let (command, zone) = (asked.command, asked.zone);
+        in_time(&command.authority)?;
         let recorded = self.control.record_unchanged(
             &command.id,
             &command.origin,

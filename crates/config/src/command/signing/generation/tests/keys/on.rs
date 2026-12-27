@@ -551,9 +551,10 @@ fn a_change_of_another_writer_ends_it() {
 }
 
 /// Have a block list land in the directory of the zone, and a damaged key file in `keys`, while the first
-/// version is signed.
+/// version is signed. Where `is_open` says so, a generation that this build does not end is open then.
 pub(super) fn asks_one_more_right(
     keys: &Store,
+    is_open: bool,
 ) -> (
     super::super::turns::Hooked,
     std::rc::Rc<std::cell::Cell<usize>>,
@@ -565,6 +566,11 @@ pub(super) fn asks_one_more_right(
             let list = command("list", replace("blocking.toml", list));
             manager.submit(list, at(20)).unwrap();
             keys.put(CURRENT, b"nothing".to_vec());
+            if is_open {
+                let applying = manager.hold_plain();
+                let open = CommandId::new("open").unwrap();
+                applying.locked().owner().put(&open, Some(State::OtherKind));
+            }
         }
     })
 }
@@ -579,17 +585,25 @@ pub(super) fn is_not_allowed(refused: &SignOnError) -> bool {
 /// Between two turns the zone gets a block list in its directory, so its change needs one more right. The
 /// change of a caller without it ends before it looks at the key file: a key alone, the settings alone,
 /// and both.
+/// An open generation of another command changes nothing of that, and is not named.
 /// Breaks: the age of the rights alone is asked. The right is asked after the look at the key file. The
-/// save does not ask, or the settings alone.
+/// save does not ask, or the settings alone. The open generation comes before the right.
 #[test]
 fn a_right_that_went_between_two_turns_ends_the_change() {
-    let (alone, settings, both) = (First::new((true, false)), Bare::new(true), Bare::new(false));
-    for (case, server, keys) in [
-        ("a key alone", alone.start(), &alone.keys),
-        ("the settings", settings.start(), &settings.keys),
-        ("both", both.start(), &both.keys),
+    for (case, is_open) in [
+        ("a key alone", false),
+        ("the settings", false),
+        ("the settings", true),
+        ("both", false),
+        ("both", true),
     ] {
-        let (_hooked, runs) = asks_one_more_right(keys);
+        let (first, bare) = (First::new((true, false)), Bare::new(case == "the settings"));
+        let (server, keys) = match case {
+            "a key alone" => (first.start(), &first.keys),
+            _ => (bare.start(), &bare.keys),
+        };
+        let case = format!("{case}, {is_open}");
+        let (_hooked, runs) = asks_one_more_right(keys, is_open);
         let refused = server.on_by("k", &on(), account(on_all_zones(), 0));
         let refused = refused.unwrap_err();
         assert!(runs.get() > 0, "{case}");

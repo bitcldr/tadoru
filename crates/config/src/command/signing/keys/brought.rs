@@ -146,6 +146,7 @@ impl ConfigManager {
                 Ok(tried) => tried,
                 // Another change can be open, and a repeat gets its answer all the same.
                 Err(error) => {
+                    let error = self.right_or(asks, error);
                     return match is_answer_of(&error, &command.id) {
                         true => self
                             .saved_keys(command, &zone, asked)?

@@ -26,6 +26,7 @@ use zone::{Compared, ContentDigest, Zone, ZoneId};
 use super::admission::{NoPass, Room};
 use super::end::{self, Prepared};
 use super::guard::{Candidate, Protected, meta_of};
+use super::import::says_in_place;
 use super::next_keys::{self, Ended, NextFile};
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
 use super::rollover::{Grounds, Rests};
@@ -330,6 +331,10 @@ impl ConfigManager {
         let Some(row) = self.control.answer_of(command, Again::Never)? else {
             return Ok(None);
         };
+        // The first run found all in place while this one was on its way. The caller asks for that row.
+        if row.revision.is_none() && row.summary == says_in_place(zone, asked.1) {
+            return Ok(Some(Err(CommandError::NotARevision { id: row.id })));
+        }
         let kind = match row.revision {
             Some(_) => Receipt::Save,
             None => Receipt::Keys,

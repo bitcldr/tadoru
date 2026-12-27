@@ -1,6 +1,9 @@
 //! The import of a key that a person brings: what it changes, what a repeat answers, and what each refusal
 //! leaves.
 
+use std::cell::RefCell;
+use std::rc::Rc;
+
 use signer::{Import, SigningAlgorithm};
 use state::OverrideEnd;
 use tadoru_core::rights::{Authority, Level, Rights};
@@ -55,30 +58,31 @@ fn asked() -> How {
     }
 }
 
+fn import_by(manager: &ConfigManager, name: &str, key: &Pem, how: &How) -> Done {
+    let by = (
+        ChangeOrigin::Api {
+            user: String::from("a"),
+        },
+        how.authority.clone(),
+        tadoru_core::Acting::server(),
+    );
+    let import = KeyImport {
+        zone: id(),
+        key: key.import(),
+        algorithm: how.algorithm,
+        may_replace: how.may_replace,
+    };
+    let command = CommandId::new(name).unwrap();
+    manager.zones().signing().import_key(&command, &by, import)
+}
+
 impl Server {
     fn import(&self, name: &str, key: &Pem) -> Done {
         self.import_as(name, key, &asked())
     }
 
     fn import_as(&self, name: &str, key: &Pem, how: &How) -> Done {
-        let by = (
-            ChangeOrigin::Api {
-                user: String::from("a"),
-            },
-            how.authority.clone(),
-            tadoru_core::Acting::server(),
-        );
-        let import = KeyImport {
-            zone: id(),
-            key: key.import(),
-            algorithm: how.algorithm,
-            may_replace: how.may_replace,
-        };
-        let done =
-            self.manager
-                .zones()
-                .signing()
-                .import_key(&CommandId::new(name).unwrap(), &by, import);
+        let done = import_by(&self.manager, name, key, how);
         let row = self.manager.control.get(&CommandId::new(name).unwrap());
         for text in [format!("{done:?}"), format!("{row:?}")] {
             assert!(!key.is_in(&text), "{name}: a text has the private key");
@@ -390,6 +394,52 @@ fn a_repeat_of_no_change_never_brings_the_key_back() {
     repeats(&zone.start());
 }
 
+/// A second call of the same command finds its key in place while the first one signs, because a person put
+/// it there. Both get one answer. Another key under that id is refused.
+/// Break: the row of the second call is the one of another command.
+#[test]
+fn two_calls_of_one_import_get_one_answer() {
+    let first = First::new((true, false));
+    let server = first.start();
+    let octets = octets_of(&new_file(APEX, 1));
+    let key = Pem::of(&octets);
+    let keys = first.keys.clone();
+    let (pem, seen) = (Pem(key.0.clone()), Rc::new(RefCell::new(None)));
+    let second = Rc::clone(&seen);
+    let (_hooked, _runs) = outside(move |manager, run| {
+        if run == 1 {
+            keys.put(CURRENT, octets.clone());
+            *second.borrow_mut() = Some(import_by(manager, "k", &pem, &asked()));
+        }
+    });
+    let done = server.import("k", &key).unwrap();
+    assert_eq!(done.key, KeyOutcome::InPlaceBefore);
+    assert_eq!(seen.borrow_mut().take().unwrap().unwrap(), done);
+    assert_eq!(first.keys.names(), [CURRENT]);
+    let other = Pem::of(&octets_of(&new_file(APEX, 1)));
+    let refused = server.import("k", &other).unwrap_err().to_string();
+    assert!(refused.contains("names another command"), "{refused}");
+}
+
+/// Rights that are too old write no row, so the id stays free. A repeat that has its row gets its answer.
+/// Break: the row is written with no look at the age.
+#[test]
+fn rights_that_are_too_old_leave_no_row() {
+    let zone = Zoned::new();
+    let server = zone.start();
+    let own = Pem::of(&zone.keys.octets(CURRENT).unwrap());
+    let old = How {
+        authority: account(on_all_zones(), 21),
+        ..asked()
+    };
+    let refused = server.refuses_import(&zone.keys, &own, &old, "old rights");
+    let is_late = matches!(refused, SignOnError::Command(CommandError::TooLate));
+    assert!(is_late, "{refused:?}");
+    let done = server.import("refused", &own).unwrap();
+    assert_eq!(done.key, KeyOutcome::InPlaceBefore);
+    assert_eq!(server.import_as("refused", &own, &old).unwrap(), done);
+}
+
 /// Between two turns the zone gets a block list in its directory, so its change needs one more right. The
 /// import of a caller without it ends, before it looks at the key file, and no key comes.
 /// Breaks: the age of the rights alone is asked. The right is asked after the look at the key file.
@@ -397,7 +447,7 @@ fn a_repeat_of_no_change_never_brings_the_key_back() {
 fn a_right_that_went_between_two_turns_ends_the_import() {
     let first = First::new((true, false));
     let server = first.start();
-    let (_hooked, runs) = asks_one_more_right(&first.keys);
+    let (_hooked, runs) = asks_one_more_right(&first.keys, false);
     let key = Pem::of(&octets_of(&new_file(APEX, 1)));
     let how = How {
         authority: account(on_all_zones(), 0),
