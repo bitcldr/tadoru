@@ -5,6 +5,8 @@ use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
+use tadoru_core::rights::{Authority, Level, Rights};
+
 use super::super::rounds::{create, new_zone_of};
 use super::super::turns::outside;
 use super::*;
@@ -802,4 +804,57 @@ fn a_save_with_keys_names_who_saved() {
         )
         .unwrap();
     assert_eq!(who, ("uid:7".into(), "a person".into(), "cli".into()));
+}
+
+/// A rollback with keys that was refused before its stage says nothing of what it touches. So a repeat
+/// of it answers only who can change each section, and an account with the right for one zone gets no
+/// reason of the first run.
+/// Break: the row is judged as one of a save of files.
+#[test]
+fn a_repeat_of_a_refused_rollback_with_keys_asks_for_each_section() {
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let before = server.live.revision();
+    let note = crate::command::journal::updates::tests::note();
+    server.save("note", note).unwrap();
+    let back = || Payload::Rollback { to: before };
+    let refused = server.save_keys("k", back()).unwrap_err();
+    let row = server.row("k");
+    assert_eq!(row.state, CommandState::Failed, "{refused}");
+    assert!(row.generation.is_none() && KeysRow::of(&row).is_none());
+
+    let apex = Name::from_text(APEX).unwrap();
+    let repeat = |authority| {
+        let save = crate::command::Command {
+            authority,
+            ..command("k", back())
+        };
+        let keys = BroughtKeys {
+            zone: id(),
+            kind: KeysKind::NewKey,
+            what: "a first key",
+            retires: None,
+            judge: &mut |_| Ok(()),
+            make: &mut keep_file,
+        };
+        server
+            .manager
+            .save_with_keys(&save, keys, at(20))
+            .unwrap_err()
+    };
+    let of_one_zone = Authority::Account {
+        rights: Rights::on_zone(apex, Level::Modify),
+        proved: false,
+        read: std::time::Instant::now(),
+    };
+    let refused = repeat(of_one_zone);
+    assert!(
+        matches!(refused, CommandError::NotAllowed { .. }),
+        "{refused:?}"
+    );
+    let known = repeat(Authority::Socket);
+    assert!(
+        matches!(known, CommandError::AlreadyFailed { .. }),
+        "{known:?}"
+    );
 }
