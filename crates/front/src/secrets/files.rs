@@ -1,6 +1,7 @@
 //! The files of `secrets/node/` and `secrets/shared/` under the state root: the checks, the read, the order of a write
 //! and of a clear, and the removal of a write that stopped. The walk to a directory under
-//! `secrets/` and the order of a write serve the key file of TSIG in `secrets/tsig/` too, and the
+//! `secrets/` and the order of a write serve the key file of TSIG in `secrets/tsig/` too, the walk and the temporary
+//! file serve the seal key of the second factors in `secrets/accounts/`, and the
 //! open of a directory and the checks serve the key files of the zones in `secrets/dnssec/`.
 //!
 //! Synchronous, and the one code that touches the directory, so the secret task calls it on a
@@ -58,6 +59,7 @@ pub enum Step {
     SyncNode,
     SyncShared,
     SyncTsig,
+    SyncAccounts,
     SyncSecrets,
     SyncRoot,
     SyncDnssec,
@@ -82,6 +84,9 @@ pub enum Step {
     Expired,
     /// The path of the state root names another directory than the one that this process locked.
     RootMoved,
+    /// The rename of the seal key of the second factors to its name, which replaces nothing, and its sync there.
+    PlaceSeal,
+    SyncSeal,
     /// The renames of the key file of a zone, the plain rename where the exclusive one is missing,
     /// the look at a name, the sync of a file in place, the removal of the next one, and the list
     /// of a directory of the keys.
@@ -111,6 +116,9 @@ impl Step {
             Self::SyncNode => "secrets/node did not sync",
             Self::SyncShared => "secrets/shared did not sync",
             Self::SyncTsig => "secrets/tsig did not sync",
+            Self::SyncAccounts => "secrets/accounts did not sync",
+            Self::PlaceSeal => "the temporary file could not be renamed to seal.key",
+            Self::SyncSeal => "seal.key did not sync",
             Self::SyncSecrets => "secrets did not sync",
             Self::SyncRoot => "the state root did not sync",
             Self::SyncDnssec => "secrets/dnssec did not sync",
@@ -223,6 +231,8 @@ pub(super) enum Leaf {
     Shared,
     /// `secrets/tsig/`, the key file of TSIG.
     Tsig,
+    /// `secrets/accounts/`, the seal key of the second factors.
+    Accounts,
 }
 
 impl Leaf {
@@ -239,6 +249,7 @@ impl Leaf {
             Self::Node => "node",
             Self::Shared => "shared",
             Self::Tsig => "tsig",
+            Self::Accounts => "accounts",
         }
     }
 
@@ -247,6 +258,7 @@ impl Leaf {
             Self::Node => Step::SyncNode,
             Self::Shared => Step::SyncShared,
             Self::Tsig => Step::SyncTsig,
+            Self::Accounts => Step::SyncAccounts,
         }
     }
 }
@@ -306,6 +318,22 @@ impl Files {
             });
         }
         Ok(Self::new(root))
+    }
+
+    /// The files of the state root that `owner` holds, through one descriptor of it, so a path that names another
+    /// directory later sends nothing there and reads nothing from there.
+    pub fn pinned(owner: &state::owner::Owner) -> Result<Self, Failed> {
+        let configured = owner.path().parent().unwrap_or(owner.path());
+        let failed = |error: std::io::Error| Failed::io(Step::OpenRoot, &error);
+        let root = File::open(configured).map_err(failed)?;
+        let found = root.metadata().map_err(failed)?;
+        if (found.dev(), found.ino()) != owner.root() {
+            return Err(Failed {
+                step: Step::RootMoved,
+                cause: Cause::System(None),
+            });
+        }
+        Ok(Self::at(OwnedFd::from(root)))
     }
 
     /// The files of the state root that `root` is a descriptor of, whatever its path names later.
@@ -586,6 +614,74 @@ impl Files {
         }))
     }
 
+    /// [`Files::walk`] with each missing directory made. One that this call made gets the mode 0700 on its
+    /// descriptor, whatever the umask took from it. One that was there is never changed.
+    pub(super) fn walk_made(&self, leaf: Leaf) -> Result<Walk, Failed> {
+        let root = self.open_root()?;
+        let secrets = self.made(&root, "secrets")?;
+        let below = self.made(&secrets, leaf.name())?;
+        Ok(Walk {
+            root,
+            secrets,
+            leaf: below,
+            sync: leaf.sync_step(),
+        })
+    }
+
+    fn made(&self, above: &OwnedFd, name: &str) -> Result<OwnedFd, Failed> {
+        self.before(Step::MakeDirectory)?;
+        let made = match rustix::fs::mkdirat(above, name, Mode::from_raw_mode(DIRECTORY_MODE)) {
+            Ok(()) => true,
+            Err(Errno::EXIST) => false,
+            Err(errno) => return Err(Failed::system(Step::MakeDirectory, errno)),
+        };
+        self.after(Step::MakeDirectory)?;
+        let Some((directory, mut metadata)) = self.open_directory(above, name, false)? else {
+            return Err(Failed::system(Step::OpenDirectory, Errno::NOENT));
+        };
+        let directory = File::from(directory);
+        if made {
+            rustix::fs::fchmod(&directory, Mode::from_raw_mode(DIRECTORY_MODE))
+                .map_err(|errno| Failed::system(Step::MakeDirectory, errno))?;
+            metadata = directory
+                .metadata()
+                .map_err(|error| Failed::io(Step::OpenDirectory, &error))?;
+        }
+        judge(&metadata)?;
+        Ok(OwnedFd::from(directory))
+    }
+
+    /// Whether a new walk from the state root still finds the two directories of `walk` and, at `name`, the file
+    /// `file`, which must have that name alone. A sync of a descriptor says nothing of a name that moved.
+    pub(super) fn still_names(
+        &self,
+        walk: &Walk,
+        leaf: Leaf,
+        name: &str,
+        file: &File,
+    ) -> Result<bool, Failed> {
+        let Found::Walked(now) = self.walk(leaf, false)? else {
+            return Ok(false);
+        };
+        self.before(Step::Look)?;
+        let failed = |errno| Failed::system(Step::Look, errno);
+        let same = |one: rustix::fs::Stat, other: rustix::fs::Stat| {
+            (one.st_dev, one.st_ino) == (other.st_dev, other.st_ino)
+        };
+        for (held, found) in [(&walk.secrets, &now.secrets), (&walk.leaf, &now.leaf)] {
+            let held = rustix::fs::fstat(held).map_err(failed)?;
+            if !same(held, rustix::fs::fstat(found).map_err(failed)?) {
+                return Ok(false);
+            }
+        }
+        let found = match rustix::fs::statat(&now.leaf, name, AtFlags::SYMLINK_NOFOLLOW) {
+            Ok(found) => found,
+            Err(Errno::NOENT) => return Ok(false),
+            Err(errno) => return Err(failed(errno)),
+        };
+        Ok(found.st_nlink == 1 && same(found, rustix::fs::fstat(file).map_err(failed)?))
+    }
+
     /// The state root, in a descriptor of its own.
     pub(super) fn open_root(&self) -> Result<OwnedFd, Failed> {
         self.before(Step::OpenRoot)?;
@@ -672,7 +768,12 @@ impl Files {
 
     /// The leftover removed, the temporary file made with mode 0600, written, synced, and its
     /// identity read.
-    fn stage(&self, walk: &Walk, temporary: &str, bytes: &[u8]) -> Result<Staged, Failed> {
+    pub(super) fn stage(
+        &self,
+        walk: &Walk,
+        temporary: &str,
+        bytes: &[u8],
+    ) -> Result<Staged, Failed> {
         self.remove_leftover(walk, temporary)?;
         self.before(Step::Create)?;
         let descriptor = rustix::fs::openat(
@@ -730,7 +831,7 @@ impl Files {
 
     /// Best effort: a file that stays is removed by the next write and the next start, and never
     /// read as the value.
-    fn clean_up(&self, walk: &Walk, temporary: &str) {
+    pub(super) fn clean_up(&self, walk: &Walk, temporary: &str) {
         if self.before(Step::CleanUp).is_ok() {
             let _ = rustix::fs::unlinkat(&walk.leaf, temporary, AtFlags::empty());
         }

@@ -617,6 +617,7 @@ fn a_change_whose_reply_is_lost_is_uncertain() {
             asks: secret_asks,
             book: crate::secrets::SecretBook::unset(),
             files: Files::new(root.path().to_owned()),
+            seal: crate::secrets::seal_key::Seal::unread(Files::new(root.path().to_owned())),
         };
         let landing = Arc::clone(&api.live);
         let reader = tokio::spawn(async move {

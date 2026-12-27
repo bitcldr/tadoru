@@ -14,6 +14,8 @@ pub(super) struct SecretParts {
     /// The keys of TSIG, which the query path reads and the secret task writes: one set and one
     /// replay book for both.
     pub(super) tsig: secrets::tsig::TsigServed,
+    /// The key that seals the seeds of the second factors, which the secret task makes at the first enrollment.
+    pub(super) seal: secrets::seal_key::Seal,
     /// The handles of the outbound proxy.
     pub(super) proxy_ways: outbound_ways::Ways,
     /// The secrets of the node, which the listeners read too.
@@ -22,7 +24,7 @@ pub(super) struct SecretParts {
     pub(super) files: secrets::Files,
 }
 
-/// The secret task, the one writer of `secrets/node/` and `secrets/tsig/` while the server runs,
+/// The secret task, the one writer of `secrets/node/`, `secrets/tsig/` and `secrets/accounts/` while the server runs,
 /// and the task of its routes.
 pub(super) fn spawn_secrets(
     runtime: &tokio::runtime::Runtime,
@@ -32,6 +34,7 @@ pub(super) fn spawn_secrets(
 ) -> SecretTasks {
     let SecretParts {
         tsig,
+        seal,
         proxy_ways,
         book: secret_book,
         files: secret_files,
@@ -54,7 +57,7 @@ pub(super) fn spawn_secrets(
         ),
         // The manager that a change of the PKCS #12 file submits to, and that each settle of a
         // staged password reads under its lock.
-        (tsig, Some(Arc::clone(manager))),
+        (tsig, Some(seal), Some(Arc::clone(manager))),
     );
     // The routes of the secrets reach the secret task through a task of their own, which logs each
     // change with its actor and is stopped before the secret task.

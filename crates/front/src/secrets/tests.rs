@@ -620,6 +620,7 @@ pub(super) fn dropping() -> (Secrets, tokio::task::JoinHandle<usize>) {
         asks,
         book: SecretBook::unset(),
         files: Files::new(std::path::PathBuf::from("/nonexistent")),
+        seal: seal_key::Seal::unread(Files::new(std::path::PathBuf::from("/nonexistent"))),
     };
     let reader = tokio::spawn(async move {
         let mut count = 0;
@@ -709,7 +710,7 @@ fn a_reader_runs_only_while_its_generation_holds() {
 /// The log under `run`, at `info`, through the text or the JSON form of `tracing-subscriber`, which
 /// print each field of each event and of its spans. A second subscriber is registered first and
 /// never goes, so a line that a thread of another test met first is not read as never wanted.
-fn logged_as(format: settings::LogFormat, run: impl FnOnce()) -> String {
+pub(super) fn logged_as(format: settings::LogFormat, run: impl FnOnce()) -> String {
     #[derive(Clone, Default)]
     struct Kept(std::sync::Arc<Mutex<Vec<u8>>>);
     impl std::io::Write for Kept {

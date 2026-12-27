@@ -1121,6 +1121,9 @@ fn open_node(owner: &Owner, auth: state::AuthStore) -> Result<Opened, Box<dyn st
     // the first request meets them. A key file that does not read is a warning and the word of the
     // health, never a stop: the server then holds no key.
     let tsig = secrets::tsig::TsigServed::open(&secret_files);
+    // The key that seals the seeds of the second factors. A start makes none, and one that does not read is a
+    // warning and never a stop.
+    let seal = secrets::seal_key::Seal::open(owner).map_err(|failed| failed.to_string())?;
 
     // What proves a caller, opened from the open of the state file. Held here because two things
     // need it: the API, and the setup token this start may have to write.
@@ -1142,6 +1145,7 @@ fn open_node(owner: &Owner, auth: state::AuthStore) -> Result<Opened, Box<dyn st
         auth,
         secrets: secret_tasks::SecretParts {
             tsig,
+            seal,
             proxy_ways,
             book: secret_book,
             files: secret_files,

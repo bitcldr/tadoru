@@ -11,6 +11,9 @@
 //! The task is also the one writer of `secrets/tsig/`: each change of the keys of TSIG writes the
 //! whole key file, then puts the new set in place in [`tsig::TsigServed`].
 //!
+//! It is also the one maker of the key in `secrets/accounts/` that seals the seeds of the second factors
+//! ([`seal_key`]).
+//!
 //! Nothing here keeps a value out of a core dump: a value that is held is in the memory of the
 //! process. The drop of [`Secret`] wipes a value that the process lets go.
 
@@ -21,6 +24,7 @@ mod holds;
 pub mod list;
 mod pair;
 pub mod routes;
+pub mod seal_key;
 mod stage;
 pub mod tsig;
 
@@ -256,6 +260,10 @@ enum Ask {
         ask: Box<pair::PairAsk>,
         reply: oneshot::Sender<api::node_secrets::Pkcs12Answer>,
     },
+    /// The key that seals a seed, after its file reached the disk. The first ask makes the file.
+    SealingKey {
+        reply: oneshot::Sender<Result<state::SealingKey, seal_key::NoSealingKey>>,
+    },
 }
 
 /// A change of a secret with a file of its own: of the node, or a shared one.
@@ -302,6 +310,9 @@ impl Ask {
             }
             Self::Pkcs12 { reply, .. } => {
                 let _ = reply.send(Err(api::node_secrets::Pkcs12Failed::Stopping));
+            }
+            Self::SealingKey { reply } => {
+                let _ = reply.send(Err(seal_key::NoSealingKey::Stopping));
             }
         }
     }
@@ -435,6 +446,8 @@ struct Inner {
     files: Files,
     /// The key file of TSIG of the same state root, and what the server serves of it.
     tsig: (tsig::TsigFile, tsig::TsigServed),
+    /// The key that seals the seeds of the second factors, and its file.
+    seal: seal_key::Seal,
     book: Arc<SecretBook>,
     health: Arc<ArcSwap<Vec<SecretProblem>>>,
     /// The certificate that reads `tls_pkcs12_password`, or `None` for a task with no listeners.
@@ -1124,6 +1137,7 @@ pub struct Secrets {
     book: Arc<SecretBook>,
     /// For the list, which looks at the files of the keys and changes none.
     files: Files,
+    seal: seal_key::Seal,
 }
 
 impl Secrets {
@@ -1216,6 +1230,29 @@ impl Secrets {
             })
     }
 
+    /// The key that seals the seed of a second factor. It comes only after the file of the key reached the disk, so
+    /// a caller can store what it seals. The first call makes the key.
+    ///
+    /// # Errors
+    ///
+    /// Where the key does not read, is not the one that the server holds, or did not reach the disk. Nothing
+    /// may be sealed then.
+    pub async fn sealing_key(&self) -> Result<state::SealingKey, seal_key::NoSealingKey> {
+        use seal_key::NoSealingKey;
+        let (reply, answer) = oneshot::channel();
+        self.ask(Ask::SealingKey { reply }, answer)
+            .await
+            .unwrap_or_else(|unanswered| {
+                Err(unanswered.of(NoSealingKey::Stopping, NoSealingKey::Lost))
+            })
+    }
+
+    /// The key that opens the seeds, as this run read or made it. `None` where the server holds none. It asks no
+    /// file, so a file that went since the start stops no login.
+    pub fn seal_key(&self) -> Option<Arc<state::SealKey>> {
+        self.seal.key()
+    }
+
     /// The answer of the task, or why none came: the task refused the ask before it took it, or
     /// it took the ask and its reply went with no answer.
     async fn ask<T>(&self, ask: Ask, answer: oneshot::Receiver<T>) -> Result<T, Unanswered> {
@@ -1280,7 +1317,7 @@ pub fn spawn(
     readers: (Option<Certificate>, Option<crate::outbound_ways::Ways>),
     tsig: tsig::TsigServed,
 ) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
-    spawn_configured(runtime, files, book, readers, (tsig, None))
+    spawn_configured(runtime, files, book, readers, (tsig, None, None))
 }
 
 /// [`spawn`] with the manager of the applier, which a change of the PKCS #12 file and its password
@@ -1290,10 +1327,17 @@ pub fn spawn_configured(
     files: Files,
     book: Arc<SecretBook>,
     (certificate, ways): (Option<Certificate>, Option<crate::outbound_ways::Ways>),
-    (tsig, config): (tsig::TsigServed, Option<Arc<config::ConfigManager>>),
+    (tsig, seal, config): (
+        tsig::TsigServed,
+        Option<seal_key::Seal>,
+        Option<Arc<config::ConfigManager>>,
+    ),
 ) -> (Secrets, Stopper, Arc<ArcSwap<Vec<SecretProblem>>>) {
     spawn_with(runtime, files, book, |inner| {
         inner.tsig.1 = tsig;
+        if let Some(seal) = seal {
+            inner.seal = seal;
+        }
         inner.certificate = certificate;
         inner.ways = ways;
         inner.config = config;
@@ -1328,6 +1372,7 @@ fn spawn_with(
     let listed = files.clone();
     let mut inner = Inner {
         tsig: (files.tsig(), tsig::TsigServed::of(tsig::Held::Unset)),
+        seal: seal_key::Seal::unread(files.clone()),
         files,
         book: Arc::clone(&book),
         health: Arc::clone(&health),
@@ -1343,6 +1388,7 @@ fn spawn_with(
         settle_every: SETTLE_EVERY,
     };
     shape(&mut inner);
+    let seal = inner.seal.clone();
     let (asks, waiting) = mpsc::channel(WAITING);
     let (stop, stopped) = oneshot::channel();
     let task = runtime.spawn(run(Arc::new(inner), waiting, stopped));
@@ -1350,6 +1396,7 @@ fn spawn_with(
         asks,
         book,
         files: listed,
+        seal,
     };
     (secrets, Stopper { stop, task }, health)
 }
@@ -1396,6 +1443,15 @@ async fn run(inner: Arc<Inner>, mut asks: mpsc::Receiver<Ask>, mut stopped: ones
                     // No payload: the panic hook writes it, and a password can be in it.
                     tracing::error!(target: TARGET, error = %crate::ended(&error), "a change of the PKCS #12 file and its password ended without its answer");
                     Err(api::node_secrets::Pkcs12Failed::Lost)
+                });
+                let _ = reply.send(answer);
+            }
+            Ask::SealingKey { reply } => {
+                let joined = tokio::task::spawn_blocking(move || working.seal.sealing()).await;
+                let answer = joined.unwrap_or_else(|error| {
+                    // No payload: the panic hook writes it.
+                    tracing::error!(target: TARGET, error = %crate::ended(&error), "an ask for the key that seals the second factors ended without its answer");
+                    Err(seal_key::NoSealingKey::Lost)
                 });
                 let _ = reply.send(answer);
             }
