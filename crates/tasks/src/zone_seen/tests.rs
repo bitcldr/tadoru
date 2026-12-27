@@ -615,6 +615,30 @@ fn a_scan_that_did_not_end_gives_only_what_is_old() {
     }
 }
 
+/// One scan that did not end is enough, where each other set of the same server confirms.
+/// Break: the end of one of the sets is not read.
+#[test]
+fn each_scan_alone_has_to_end() {
+    let file = csk();
+    let own = keys(&file);
+    let edits: [fn(&mut ServerReply); 4] = [
+        |reply| reply.soa[0].as_mut().unwrap().ended = false,
+        |reply| reply.soa[1].as_mut().unwrap().ended = false,
+        |reply| reply.denial.as_mut().unwrap().ended = false,
+        |reply| {
+            if let KeysReply::Set(set) = &mut reply.keys {
+                set.ended = false;
+            }
+        },
+    ];
+    for edit in edits {
+        let mut cut = reply(&own, 20, &own);
+        edit(&mut cut);
+        let seen = list(false).seen(vec![cut.clone()], &file);
+        assert_eq!(words(&seen, &file), SILENT, "{cut:?}");
+    }
+}
+
 /// The judgment of the first DS where the one server of the zone gives `keys`.
 fn first_ds(file: &KeyFile, keys: KeysReply, is_ready: bool) -> FirstDs {
     let own = self::keys(file);
