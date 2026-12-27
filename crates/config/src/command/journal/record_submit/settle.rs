@@ -257,7 +257,7 @@ const APPEND_REFUSED: &str = "the journal refused the change before it wrote any
 
 /// What a settlement came to.
 #[derive(Debug)]
-pub(super) enum Settled {
+pub(in crate::command) enum Settled {
     /// The row is settled as asked: now, before, or by a commit that answered with an error.
     Done(Box<state::RecordChange>),
     /// The ledger did not take the settlement, and the row is pending. The result is owed.
@@ -574,24 +574,10 @@ impl crate::command::Locked<'_> {
             }
             Err(Append::Refused(reason)) => {
                 tracing::error!(%command, zone = %id, %reason, "the journal refused a change of records after its row");
-                let settlement = match append_refused(&command, &reason) {
-                    Ok(settlement) => settlement,
-                    Err(answer) => {
-                        // No answer of the refusal builds, so the row cannot settle: the zone
-                        // stops, and a start reads it again.
-                        self.stop_zone(
-                            id,
-                            &format!(
-                                "the journal refused the change of records {command}, and its \
-                                 answer does not build: {reason}. The next start reads the zone \
-                                 again"
-                            ),
-                        );
-                        return answer;
-                    }
+                return match self.refuse_append(&of, &reason, now) {
+                    Ok(settled) => settled_answer(settled, submission, &command),
+                    Err(answer) => answer,
                 };
-                let settled = self.settle(&of, settlement, now);
-                return settled_answer(settled, submission, &command);
             }
         };
         if let Some(detail) = hooks::submit::crash_after(LandStep::Append) {
@@ -618,20 +604,62 @@ impl crate::command::Locked<'_> {
         if !self.has_policy(id) {
             self.note_quiet(id, landed, std::time::Instant::now());
         }
-        // Step 17: the view of the new head names the version after the change.
-        // The view is built and not stored: the view that readers see is stored as the lock goes,
-        // whole, so no reader sees a version that the end of this change does not show.
-        let version = self.built_view().and_then(|view| view.records_version(id));
+        // Step 17.
+        let settled = self.settle_served(&of, served, &outcomes, now);
+        if let Some(detail) = hooks::submit::crash_after(LandStep::Settled) {
+            return internal(detail);
+        }
+        settled_answer(settled, submission, &command)
+    }
+
+    /// Settle the row of `of` as `failed`, because the journal took nothing of its change, for
+    /// `reason`. Where no answer of the refusal builds, the row cannot settle, so the zone stops,
+    /// and a start reads it again.
+    pub(super) fn refuse_append(
+        &self,
+        of: &Settling<'_>,
+        reason: &str,
+        now: i64,
+    ) -> Result<Settled, RecordChangeAnswer> {
+        let command = of.command;
+        let settlement = append_refused(command, reason).inspect_err(|_| {
+            self.stop_zone(
+                of.zone,
+                &format!(
+                    "the journal refused the change of records {command}, and its answer does not \
+                     build: {reason}. The next start reads the zone again"
+                ),
+            );
+        })?;
+        Ok(self.settle(of, settlement, now))
+    }
+
+    /// Step 17: settle the row of `of` as `applied`, with the version of the records after the
+    /// change, which `served` says and the clients have. A version that is not known owes the
+    /// result.
+    pub(super) fn settle_served(
+        &self,
+        of: &Settling<'_>,
+        served: Served,
+        outcomes: &state::RecordOutcomes,
+        now: i64,
+    ) -> Settled {
+        // The view of the new head names the version after the change. It is built and not stored:
+        // the view that readers see is stored as the lock goes, whole, so no reader sees a version
+        // that the end of this change does not show.
+        let version = self
+            .built_view()
+            .and_then(|view| view.records_version(of.zone));
         let version = version.filter(|_| hooks::submit::version_kept());
         hooks::submit::after_version(self);
         let built = version.as_deref().and_then(|version| {
             let octets = super::version_octets(version)?;
             let body = record_answer::change_body(
-                &command,
+                of.command,
                 record_answer::ChangeResult::Applied {
                     version: Some(version),
                 },
-                &outcomes,
+                outcomes,
             );
             Some(Settlement::Applied {
                 served,
@@ -639,18 +667,14 @@ impl crate::command::Locked<'_> {
                 body: state::AnswerBody::new(body)?,
             })
         });
-        let Some(settlement) = built else {
-            self.owe(
-                id,
-                OwedResult::landed(submission.key(), command.clone(), served),
-            );
-            return owed_answer(&command);
-        };
-        let settled = self.settle(&of, settlement, now);
-        if let Some(detail) = hooks::submit::crash_after(LandStep::Settled) {
-            return internal(detail);
+        match built {
+            Some(settlement) => self.settle(of, settlement, now),
+            None => {
+                let owed = OwedResult::landed(of.key, of.command.clone(), served);
+                self.owe(of.zone, owed);
+                Settled::Owed
+            }
         }
-        settled_answer(settled, submission, &command)
     }
 }
 

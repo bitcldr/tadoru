@@ -19,6 +19,7 @@ use zone_store::journal::Before;
 
 use super::admission::Room;
 use super::version::NamedFile;
+use super::write::Ends;
 
 /// The most zones whose version can wait in memory, and the most open changes of keys.
 pub(super) const MOST_ROWS: usize = 8;
@@ -60,7 +61,7 @@ pub(super) struct JournalWork {
     pub(super) version: Arc<Zone>,
     /// The zone that serves.
     pub(super) source: Arc<Zone>,
-    pub(super) command: CommandId,
+    pub(super) ends: Ends,
     pub(super) file: Arc<NamedFile>,
     /// The row that it was made on.
     pub(super) base: Option<WitnessRow>,
@@ -168,6 +169,14 @@ impl Unsettled {
             Some(open) => held.insert(id.clone(), open),
             None => held.remove(id),
         };
+    }
+
+    /// The command of the write of `id` that has no known end, where one is open.
+    pub(in crate::command) fn write_of(&self, id: &ZoneId) -> Option<CommandId> {
+        match self.held().get(id) {
+            Some(Open::Journal(work)) => Some(work.ends.command().clone()),
+            _ => None,
+        }
     }
 
     /// The command of the change of the keys of `id`, where one is open.

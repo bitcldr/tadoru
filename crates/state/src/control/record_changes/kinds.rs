@@ -273,6 +273,13 @@ impl RecordOutcomes {
         self.serial
     }
 
+    /// The same outcomes with the serial `serial`, for a zone that serves another one than its
+    /// records have.
+    #[must_use]
+    pub fn at_serial(self, serial: Serial) -> Self {
+        Self { serial, ..self }
+    }
+
     /// The octet of each line, as a row keeps them, for a change.
     pub(super) fn octets(&self) -> Option<Vec<u8>> {
         match &self.effect {

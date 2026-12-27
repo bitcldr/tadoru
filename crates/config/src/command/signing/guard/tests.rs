@@ -1266,7 +1266,7 @@ const APPENDS: [(&str, usize, &str); 9] = [
     (
         "command/journal/updates/append.rs",
         7,
-        "`tried_barrier`, which each writer of a change calls right after its lock",
+        "`tried_barrier` or `write_barrier`, which each writer of a change calls right after its lock",
     ),
     (
         "command/prune/journal_prune.rs",
@@ -1287,12 +1287,12 @@ const APPENDS: [(&str, usize, &str); 9] = [
     (
         "command/signing/write/again.rs",
         1,
-        "`takes_an_update`: `write_signed` calls it",
+        "`write_barrier`: `write_signed` calls it",
     ),
     (
         "command/signing/write.rs",
         1,
-        "`takes_an_update`, right after the lock of an update",
+        "`write_barrier`, right after the lock of each writer of a signed zone",
     ),
     (
         "command/stopped/statement.rs",

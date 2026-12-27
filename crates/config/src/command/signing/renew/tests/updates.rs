@@ -19,6 +19,7 @@ use crate::command::tests::replace;
 use crate::command::{Client, DoubtShare, UpdatesWaiting, ZoneState};
 
 mod freezes;
+mod writers;
 
 /// The shares in the doubt of the one zone of these tests.
 #[derive(Clone, Default)]
@@ -127,13 +128,22 @@ impl Updated {
     }
 
     fn send_by(&self, name: &str, last: u8, commits: &dyn Fn() -> Option<DoubtShare>) -> Done {
+        self.send_update(name, add(name, last), commits)
+    }
+
+    fn send_update(
+        &self,
+        name: &str,
+        change: dns_proto::Update<'static>,
+        commits: &dyn Fn() -> Option<DoubtShare>,
+    ) -> Done {
         let client = Client {
             wanted: &|| true,
             commits,
         };
         let at = UnixSeconds::new(NOW + 70);
         let zones = self.run.manager.zones();
-        zones.submit_update_while(update(name, add(name, last)), at, client, &|| at)
+        zones.submit_update_while(update(name, change), at, client, &|| at)
     }
 
     /// Whether the zone that serves has the record of the update `name`.
@@ -770,7 +780,7 @@ fn an_update_that_is_refused_writes_nothing() {
     let (octets, row) = (fixture.octets(), fixture.row());
     let journal = fixture.root().join("zones/example-test/updates.jnl");
     let frames = std::fs::read(&journal).unwrap();
-    for case in ["clock", "back", "room", "client", "key"] {
+    for case in ["clock", "back", "room", "client", "key", "ttl"] {
         let server = match case {
             "clock" => Updated::by(&fixture, &keys, T0, Clock::Wrong),
             "back" => Updated::by(&fixture, &keys, T0 - 20 * DAY, Clock::Unconfirmed),
@@ -784,11 +794,18 @@ fn an_update_that_is_refused_writes_nothing() {
         }
         let done = match case {
             "client" => server.send_by(case, 9, &|| None),
+            // One second above the longest that a signed zone takes.
+            "ttl" => {
+                let rest = [0, 1, 0, 1, 0, 5, 0x46, 1, 0, 4, 192, 0, 2, 9];
+                server.send_update(case, update_of(&rest, b"\x03ttl"), &|| {
+                    Some(server.shares.one())
+                })
+            }
             _ => server.send(case, 9),
         };
         let code = done.as_ref().unwrap_err().rcode();
         let right = match case {
-            "room" => dns_proto::Rcode::REFUSED,
+            "room" | "ttl" => dns_proto::Rcode::REFUSED,
             _ => dns_proto::Rcode::SERVFAIL,
         };
         assert_eq!(code, right, "{case}: {done:?}");

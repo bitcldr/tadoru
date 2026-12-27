@@ -1,19 +1,20 @@
-//! A DNS UPDATE of a zone that this server signs.
+//! A write of a zone that this server signs: an update, the record of an ACME challenge, a change of
+//! records through the API, and an expiry of records.
 //!
 //! The source and the signed version move in one turn of the applier: the new version as
 //! `signed.next`, then the frame, then the row of the serial witness, then the name of the file, then
 //! the publication and the ledger. The frame decides. Before it, a stop leaves a file that the next
 //! start deletes. After it, the next start goes on with the same version or signs the source again.
 //!
-//! A client hears NOERROR only after the ledger has the end of the command, and SERVFAIL only where a
-//! restart gives the zone without the update. In between it hears nothing, and the server tries the
-//! end again at each next write of the zone and each minute.
+//! A client hears that the write is in the zone only after the ledger has the end of the command,
+//! and that it is not only where a restart gives the zone without it. In between the result is not
+//! known, and the server tries the end again at each next write of the zone and each minute.
 
 use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
-use dns_proto::Rcode;
+use dns_proto::{Rcode, Serial};
 use settings::live::{Live, Snapshot};
 use state::JournalPlace;
 use tadoru_core::{CommandId, CommandState, UnixSeconds};
@@ -22,19 +23,20 @@ use zone::signed_file::Change;
 use zone::{MoveStep, SerialScheme, Zone, ZoneId};
 
 use super::guard::{Candidate, StartBars};
-use super::renew::{End, NotRenewed, not_made, refused, waits};
+use super::renew::{End, NotRenewed, refused, waits};
 use super::run::{Hands, Outcome, RunInput, SizeKey, SourceKey};
 use super::turn::Turn;
 use super::unsettled::{JournalWork, Open, Written};
-use super::version::{NewVersion, Sources};
+use super::version::{NewVersion, NotMade, Sources};
+use crate::command::journal::record_submit::{Barrier, RecordsEnd, Settled};
 use crate::command::journal::updates::{
-    Append, Bound, Frame, Held, JournalEnd, UpdateDone, UpdateFailed, journal_digest,
+    Append, Before, Bound, Frame, Held, JournalEnd, Served, UpdateFailed,
 };
 use crate::command::seams::DoubtShare;
 use crate::command::witness::lists::PublishedAs;
 use crate::command::witness::system_time;
 use crate::command::zone_files::room::Carried;
-use crate::command::{Command, CommandError, ConfigManager, Locked};
+use crate::command::{CommandError, ConfigManager, Locked};
 
 mod again;
 
@@ -44,6 +46,7 @@ pub(super) mod hooks;
 pub(super) mod hooks {
     pub(in crate::command::signing) enum Step {
         Version,
+        Begun,
         Append,
         Frame,
         Row,
@@ -72,12 +75,43 @@ impl Client<'_> {
     };
 }
 
-/// An update of a signed zone, after each check that needs no signature.
+/// Who hears the end of a write, once its frame decided.
+pub(in crate::command) enum Ends {
+    /// The row of `commands`: an update, the record of an ACME challenge or an expiry of records.
+    Command(CommandId),
+    /// The rows of a change of records, whose answer they keep.
+    Records(Box<RecordsEnd>),
+}
+
+impl Ends {
+    pub(super) fn command(&self) -> &CommandId {
+        match self {
+            Self::Command(command) => command,
+            Self::Records(end) => end.command(),
+        }
+    }
+}
+
+/// The version of a write, whose file is on the disk and which nothing names yet.
+#[derive(Clone, Copy)]
+pub(in crate::command) struct Prepared {
+    /// The serial that the clients get.
+    pub(in crate::command) serial: Serial,
+    /// The journal before the frame.
+    pub(in crate::command) before: Before,
+}
+
+/// A write of a signed zone, after each check that needs no signature.
 pub(in crate::command) struct SignedWrite<'a> {
-    pub(in crate::command) command: &'a Command,
+    pub(in crate::command) command: &'a CommandId,
+    /// The digest by which a start finds the command of the frame.
+    pub(in crate::command) digest: [u8; 16],
+    /// Write the row of the command, where it has none yet, and say who hears the end. `None` where
+    /// no row stands, so nothing is written.
+    pub(in crate::command) begin: &'a dyn Fn(Prepared) -> Option<Ends>,
     pub(in crate::command) published: &'a Snapshot,
     pub(in crate::command) before: &'a Zone,
-    /// The records after the update, with the serial of the source moved.
+    /// The records after the write, with the serial of the source moved.
     pub(in crate::command) source: Zone,
     pub(in crate::command) change: zone::Change,
     pub(in crate::command) scheme: SerialScheme,
@@ -87,46 +121,122 @@ pub(in crate::command) struct SignedWrite<'a> {
     pub(in crate::command) now: i64,
 }
 
-/// The words of a zone whose signatures need work with no lock.
-const TOO_LARGE: &str = "its signatures need more work than an update can do at once in this build";
+/// A write that serves.
+pub(in crate::command) struct Wrote {
+    /// The serial that the clients get.
+    pub(in crate::command) serial: Serial,
+    /// What the rows of a change of records came to.
+    pub(in crate::command) records: Option<Settled>,
+}
 
-impl From<End> for UpdateFailed {
-    /// Nothing of the update is written.
+/// Why a write does not serve. In each case but the last, the zone is without it for good.
+#[derive(Debug)]
+pub(in crate::command) enum NotWritten {
+    /// The zone after the write has a record that no signature covers.
+    Broken(String),
+    /// The zone after the write is too large with its signatures.
+    Large(String),
+    /// The set of all zones has no room for the version.
+    Full(String),
+    /// A check across zones or files.
+    CrossFile(String),
+    /// The zone gets no new version now. A later write can work.
+    Later(String),
+    /// [`SignedWrite::begin`] or [`Client::commits`] said no.
+    NotBegun,
+    /// Whether the zone has the write is not known, and a later turn ends it.
+    Unknown(String),
+}
+
+impl From<End> for NotWritten {
     fn from(end: End) -> Self {
-        Self::failed(format!(
-            "the zone has no new signed version, so the update is not in the zone: {}",
-            end.why()
-        ))
+        Self::Later(end.why())
     }
 }
 
+impl From<NotMade> for NotWritten {
+    fn from(error: NotMade) -> Self {
+        match error {
+            NotMade::AboveFile { .. } | NotMade::TooLarge { .. } => Self::Large(error.to_string()),
+            error => Self::Later(error.to_string()),
+        }
+    }
+}
+
+impl From<NotWritten> for UpdateFailed {
+    fn from(why: NotWritten) -> Self {
+        match why {
+            NotWritten::Broken(reason)
+            | NotWritten::Full(reason)
+            | NotWritten::CrossFile(reason) => Self::refused(Rcode::REFUSED, reason),
+            NotWritten::Large(why) | NotWritten::Later(why) => Self::failed(no_version(&why)),
+            NotWritten::NotBegun => Self::failed("its client heard already that it failed"),
+            NotWritten::Unknown(reason) => Self::NotKnown { reason },
+        }
+    }
+}
+
+/// What an update hears where its zone gets no new version for `why`. Nothing of it is written.
+pub(in crate::command) fn no_version(why: &str) -> String {
+    format!("the zone has no new signed version, so the update is not in the zone: {why}")
+}
+
+/// The words of a zone whose signatures need work with no lock.
+const TOO_LARGE: &str = "its signatures need more work than a write can do at once in this build";
+
 impl Locked<'_> {
-    /// Whether an update of `zone` goes the way of a signed zone.
+    /// Whether a write of `zone` goes the way of a signed zone.
     pub(in crate::command) fn is_signed(&self, zone: &Zone) -> bool {
         Candidate::Zone(zone).is_signed()
     }
 
-    /// Whether an update of the zone `id`, which can be signed, can begin, before any read or row of
-    /// it: what an earlier update owes ends first, and the facts of the zone allow a new version. A
-    /// zone that is turned off passes, because the update then hears REFUSED for it.
-    pub(in crate::command) fn takes_an_update(&self, id: &ZoneId) -> Result<(), UpdateFailed> {
-        if let Some((_, reason)) = self.owed_barrier(id) {
-            return Err(UpdateFailed::failed(reason));
+    /// The barrier of an update, the record of an ACME challenge, a change of records and an expiry
+    /// of records of the zone `id`, which can be signed, before any read or row of it. What an
+    /// earlier write owes ends first, with `clock` for a settlement, and the facts of the zone allow
+    /// a new version. A zone that is turned off passes, because each of the four says so itself. Each
+    /// other writer of a journal keeps the bar of a signed zone.
+    pub(in crate::command) fn write_barrier(
+        &self,
+        id: &ZoneId,
+        clock: &dyn Fn() -> i64,
+    ) -> Barrier {
+        let Some(bar) = self.signing_bar(id) else {
+            return self.tried_barrier(id, clock);
+        };
+        let tried = Barrier::from(self.try_owed(id, clock));
+        if !matches!(tried, Barrier::Open) {
+            return tried;
         }
         let Some(live) = &self.live else {
-            return Err(End::Refused(NotRenewed::NotSigned).into());
+            return Barrier::Stopped { reason: bar };
         };
         let published = live.snapshot();
         let mut zones = published.zones.iter();
         if zones.any(|zone| zone.id() == id && !zone.enabled()) {
-            return Ok(());
+            return Barrier::Open;
         }
         self.end_again();
-        self.settle_open(id)?;
-        self.nothing_open()
-            .map_err(|open| UpdateFailed::Command(open.into()))?;
-        self.read_signed(live, id)?;
-        Ok(())
+        if let Err(end) = self.settle_open(id) {
+            return match self.unsettled().write_of(id) {
+                Some(command) => Barrier::Owed {
+                    command: Some(command),
+                    reason: end.why(),
+                },
+                None => Barrier::Waits { reason: end.why() },
+            };
+        }
+        if let Err(open) = self.nothing_open() {
+            let reason = CommandError::from(open).to_string();
+            return Barrier::Waits { reason };
+        }
+        match self.read_signed(live, id) {
+            Ok(_) => Barrier::Open,
+            Err(End::Refused(NotRenewed::NotSigned)) => Barrier::Stopped { reason: bar },
+            Err(End::Refused(NotRenewed::Stopped(reason))) => Barrier::Stopped {
+                reason: String::from(&*reason),
+            },
+            Err(end) => Barrier::Waits { reason: end.why() },
+        }
     }
 
     /// Write `write` and give the clients its zone.
@@ -135,7 +245,7 @@ impl Locked<'_> {
         live: &Live,
         write: SignedWrite<'_>,
         client: Client<'_>,
-    ) -> Result<UpdateDone, UpdateFailed> {
+    ) -> Result<Wrote, NotWritten> {
         let id = write.before.id();
         let read = self.read_signed(live, id)?;
         let is_filed = self.settle_next(&read)?;
@@ -145,7 +255,9 @@ impl Locked<'_> {
         };
         let journal = match write.journal {
             Bound::Journal(journal) => journal,
-            Bound::None => self.made_journal(id, write.published.revision.value())?,
+            Bound::None => self
+                .made_journal(id, write.published.revision.value())
+                .map_err(|error| NotWritten::Later(error.to_string()))?,
         };
         let source = Arc::new(write.source);
         let digest = source.source_digest();
@@ -154,14 +266,15 @@ impl Locked<'_> {
             after: source.soa().serial,
             change: write.change,
         };
-        let command = journal_digest(write.command);
+        let command = write.digest;
         let (transactions, encoded) = journal
             .encode_steps(command, std::slice::from_ref(&step), write.now)
             .map_err(|(Append::Refused(reason) | Append::Io { reason, .. })| {
-                UpdateFailed::failed(reason)
+                NotWritten::Later(reason)
             })?;
         let Some((sequence, checksum)) = encoded.last() else {
-            return Err(UpdateFailed::failed("the update has no transaction"));
+            let why = "the write has no transaction";
+            return Err(NotWritten::Later(String::from(why)));
         };
         let frame = Frame {
             sequence,
@@ -181,11 +294,10 @@ impl Locked<'_> {
         let too_large = || End::Waits(String::from(TOO_LARGE));
         let sizes = turn.sizes(size, &source).ok_or_else(too_large)?;
         let served = read.zone.served_count();
-        Sources::takes(&keys, &read.policy, &sizes.size, served).map_err(not_made)?;
-        let full = |why: String| UpdateFailed::refused(Rcode::REFUSED, why);
-        sizes.takes.map_err(|error| full(error.to_string()))?;
+        Sources::takes(&keys, &read.policy, &sizes.size, served)?;
+        (sizes.takes).map_err(|error| NotWritten::Broken(error.to_string()))?;
         let room = (read.published.zones).room_for_version(id, sizes.size.records);
-        room.map_err(|error| full(error.to_string()))?;
+        room.map_err(|error| NotWritten::Full(error.to_string()))?;
         if !self.unsettled().takes_a_row() {
             let why = "too many signed zones wait for the end of an earlier write";
             return Err(End::Waits(String::from(why)).into());
@@ -205,7 +317,9 @@ impl Locked<'_> {
             keys: Arc::new(keys),
             policy: read.policy.clone(),
             scheme: write.scheme,
-            is_filed,
+            // A change of notes alone keeps the serial of the source. Its frame needs a version too,
+            // so the file does not count as one that has it.
+            is_filed: is_filed && step.before != step.after,
             change: Change::Journal {
                 journal: JournalId::new(journal.id()),
                 sequence,
@@ -218,13 +332,13 @@ impl Locked<'_> {
         let run = turn.version(input, &at, &stops);
         let run = run.map_err(|why| End::Waits(why.to_string()))?;
         let (outcome, signed_at, room) = run.ok_or_else(too_large)?.into_parts();
-        debug_assert!(!matches!(outcome, Outcome::Same), "the source moved");
+        debug_assert!(!matches!(outcome, Outcome::Same), "each write is a version");
         let mut version = NewVersion::of(outcome, signed_at, header, room)?;
 
         // The set with the version is judged before anything of the update is written.
         let zones = self
             .set_with_held(write.published, write.held, Arc::clone(&version.zone))
-            .map_err(|refused| full(refused.to_string()))?;
+            .map_err(|refused| NotWritten::CrossFile(refused.to_string()))?;
         let compared = version.compared.take();
         let compared: Vec<_> = (compared.into_iter())
             .map(|compared| (id.clone(), compared))
@@ -232,8 +346,8 @@ impl Locked<'_> {
         let (zones, emptied) = self.listed(zones, PublishedAs::Versions(&compared, &[]));
         let serve = version.serve(read.row.as_ref(), read.active.map(|active| active.value()));
         let now = UnixSeconds::new(self.wall_now());
-        let refusal = self.refusal_of(std::slice::from_ref(&serve), read.active, now)?;
-        if let Some(error) = refusal {
+        let refusal = self.refusal_of(std::slice::from_ref(&serve), read.active, now);
+        if let Some(error) = refusal.map_err(End::from)? {
             return Err(End::Refused(NotRenewed::Store(error)).into());
         }
 
@@ -256,17 +370,21 @@ impl Locked<'_> {
         }
         let file = Arc::new(self.write_next(&mut version)?);
         hooks::after(hooks::Step::Version);
-        let Some(doubt) = (client.commits)() else {
-            self.discard_prepared(id, (version.id, &version.made));
-            return Err(UpdateFailed::failed(
-                "its client heard already that it failed",
-            ));
+        let prepared = Prepared {
+            serial: version.id.serial,
+            before: journal.before(write.published.revision.value()),
         };
-        self.unsettled().doubt(&write.command.id, doubt);
+        let begun = (write.begin)(prepared).and_then(|ends| Some((ends, (client.commits)()?)));
+        let Some((ends, doubt)) = begun else {
+            self.discard_prepared(id, (version.id, &version.made));
+            return Err(NotWritten::NotBegun);
+        };
+        hooks::after(hooks::Step::Begun);
+        self.unsettled().doubt(write.command, doubt);
         let work = Arc::new(JournalWork {
             version: Arc::clone(&version.zone),
             source: Arc::clone(&read.zone),
-            command: write.command.id.clone(),
+            ends,
             file,
             base: read.row,
             serve,
@@ -297,7 +415,7 @@ impl Locked<'_> {
         if let Err(end) = appended {
             if !wrote {
                 self.owe(id, None);
-                self.unsettled().end_doubt(&write.command.id);
+                self.unsettled().end_doubt(write.command);
                 self.discard_prepared(id, (version.id, &version.made));
                 return Err(end.into());
             }
@@ -308,26 +426,43 @@ impl Locked<'_> {
             });
         }
         hooks::after(hooks::Step::Frame);
-        if let Err(end) = self.serve_work(live, id, &work, Some((zones, emptied))) {
-            return Err(self.not_known(id, &end.why()));
-        }
-        self.end_update(&write.command.id, place, write.now)?;
+        let served = self
+            .serve_work(live, id, &work, Some((zones, emptied)))
+            .map_err(|end| self.not_known(id, &end.why()))?;
+        let ended = self.end_work(id, &work, served, write.now);
+        let records = ended.map_err(NotWritten::Unknown)?;
+        let serial = prepared.serial;
         tracing::debug!(
             zone = id.as_str(),
-            serial = version.id.serial.value(),
-            "an update of a signed zone serves"
+            serial = serial.value(),
+            "a write of a signed zone serves"
         );
-        Ok(UpdateDone::Applied)
+        Ok(Wrote { serial, records })
     }
 
-    /// Give the ledger the end of an update that is served, with a second try. Where it does not take
-    /// it, the next turn ends the command by its frame, which the version has.
-    fn end_update(
+    /// Give the ledger the end of `work`, which serves as `served`. The rows of a change of records
+    /// give what they came to: a result that the ledger did not take is then what the zone owes.
+    fn end_work(
         &self,
-        id: &CommandId,
-        place: JournalPlace,
+        id: &ZoneId,
+        work: &JournalWork,
+        served: Served,
         now: i64,
-    ) -> Result<(), UpdateFailed> {
+    ) -> Result<Option<Settled>, String> {
+        match &work.ends {
+            Ends::Command(command) => {
+                (self.end_command(command, work.place, work.now)).map(|()| None)
+            }
+            Ends::Records(end) => {
+                self.unsettled().end_doubt(end.command());
+                Ok(Some(self.settle_records(id, end, served, now)))
+            }
+        }
+    }
+
+    /// Give the ledger the end of the command `id` that is served, with a second try. Where it does
+    /// not take it, the next turn ends the command by its frame, which the version has.
+    fn end_command(&self, id: &CommandId, place: JournalPlace, now: i64) -> Result<(), String> {
         let now = UnixSeconds::new(now);
         let activated = CommandState::Activated;
         let finished = || (self.control).finish_in_journals(id, activated, None, now, &[place]);
@@ -339,12 +474,10 @@ impl Locked<'_> {
         // The next start then reads a journal that lost its end as lost.
         let highest = self.control.record_highest(place);
         let highest = highest.map_or_else(|error| error.to_string(), |()| String::from("written"));
-        Err(UpdateFailed::NotKnown {
-            reason: format!(
-                "the update is served, and the ledger did not take its end: {error}. The place of its \
-                 frame: {highest}"
-            ),
-        })
+        Err(format!(
+            "the update is served, and the ledger did not take its end: {error}. The place of its \
+             frame: {highest}"
+        ))
     }
 }
 

@@ -429,8 +429,9 @@ fn no_writer_runs_for_a_signed_zone() {
             let wrote = write(&owing, writer);
             // Each writer by its name, so one that opens needs a line of its own.
             let says = match (case, writer) {
-                (_, "update") => Some("owes the result"),
-                (_, "acme" | "record change" | "checkpoint") => Some("cannot change a signed zone"),
+                (_, "update" | "acme" | "record change" | "checkpoint") => {
+                    Some("cannot change a signed zone")
+                }
                 ("a policy", "freeze") => Some("has not settled"),
                 ("a policy", "thaw") => Some("owes the result of the change of records"),
                 ("served signed", "freeze" | "thaw") => Some("cannot change a signed zone"),
@@ -476,9 +477,9 @@ fn no_writer_runs_for_a_signed_zone_that_owes_nothing() {
         let wrote = write(&owing, writer);
         // Each writer by its name, so one that opens needs a line of its own.
         let says = match writer {
-            // This process has no serial witness, so an update has no signed version.
-            "update" => Some("no new signed version"),
-            "acme" | "record change" | "checkpoint" => Some("cannot change a signed zone"),
+            // This process has no serial witness, so the zone gets no signed version.
+            "update" | "acme" | "record change" => Some("no new signed version"),
+            "checkpoint" => Some("cannot change a signed zone"),
             "freeze" | "thaw" | "prune" => None,
             _ => panic!("{writer} has no expectation"),
         };

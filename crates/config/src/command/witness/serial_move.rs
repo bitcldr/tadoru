@@ -125,7 +125,9 @@ impl ConfigManager {
                 self.set_wait(id, WaitKind::Owed { command }, &reason);
                 return MoveOutcome::Waits(reason);
             }
-            Barrier::Owed { reason, .. } => return applying.locked().lasting(id, &reason),
+            Barrier::Owed { reason, .. } | Barrier::Waits { reason } => {
+                return applying.locked().lasting(id, &reason);
+            }
             Barrier::Stopped { reason } => {
                 self.drop_wait(id);
                 return MoveOutcome::Stopped(reason);

@@ -5481,7 +5481,9 @@ impl crate::command::Locked<'_> {
         use crate::command::journal::record_submit::Barrier;
         match self.tried_barrier(id, &|| self.wall_now()) {
             Barrier::Open | Barrier::Stopped { .. } | Barrier::Kind { .. } => Ok(()),
-            Barrier::Owed { reason, .. } => Err(self.refusal_in_the_way(id, reason)),
+            Barrier::Owed { reason, .. } | Barrier::Waits { reason } => {
+                Err(self.refusal_in_the_way(id, reason))
+            }
         }
     }
 }

@@ -57,6 +57,9 @@ pub(in crate::command) enum Barrier {
     /// The try stopped the zone, as the ledger disagrees: the writer answers as it answers for a
     /// stopped zone, with the reason of the stop.
     Stopped { reason: String },
+    /// The zone is signed and gets no new version now: the writer refuses for now, and keeps the
+    /// refusal under no key. Only [`crate::command::Locked::write_barrier`] gives it.
+    Waits { reason: String },
     /// The zone is a secondary zone, which keeps no journal, and no try ran. The answer lasts as
     /// long as the kind: a change of records is refused and the refusal kept under its key, an
     /// update and the record of an ACME challenge are REFUSED, and the sweep and a move of the
@@ -124,8 +127,9 @@ impl crate::command::Locked<'_> {
             return Tried::Clear;
         };
         // Before any call of the ledger and any read of the clock. A settlement says that the
-        // change is served, and nothing serves the change of a signed zone before its signature.
-        if let Some(reason) = self.signing_bar(id) {
+        // change is served, and nothing serves the change of a signed zone before its signature. A
+        // zone that serves a signed version serves each change that its writers owe a result of.
+        if let Some(reason) = self.signing_bar(id).filter(|_| !self.serves_signed(id)) {
             return Tried::Held {
                 command: entry.command().cloned(),
                 reason,
@@ -230,14 +234,20 @@ impl crate::command::Locked<'_> {
                 };
             }
         }
-        match self.try_owed(id, clock) {
-            Tried::Clear | Tried::Settled => Barrier::Open,
-            Tried::Owed { command, reason } => Barrier::Owed {
+        self.try_owed(id, clock).into()
+    }
+}
+
+impl From<Tried> for Barrier {
+    fn from(tried: Tried) -> Self {
+        match tried {
+            Tried::Clear | Tried::Settled => Self::Open,
+            Tried::Owed { command, reason } => Self::Owed {
                 command: Some(command),
                 reason,
             },
-            Tried::Held { command, reason } => Barrier::Owed { command, reason },
-            Tried::Stopped { reason } => Barrier::Stopped { reason },
+            Tried::Held { command, reason } => Self::Owed { command, reason },
+            Tried::Stopped { reason } => Self::Stopped { reason },
         }
     }
 }

@@ -7,6 +7,7 @@ use super::UpdateFailed;
 use crate::command::ConfigManager;
 use crate::command::applying::Applying;
 use crate::command::journal::record_submit::Barrier;
+use crate::command::signing::write::no_version;
 
 impl ConfigManager {
     /// The barrier of an update of zone `zone`, or of the record of an ACME challenge where
@@ -21,17 +22,14 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         acme: bool,
     ) -> Result<(), UpdateFailed> {
-        // Each other writer of a journal keeps the bar of a signed zone.
-        if !acme && self.signing_bar(zone).is_some() {
-            return applying.locked().takes_an_update(zone);
-        }
         let refusal = |reason: String| match acme {
             true => UpdateFailed::Waits { reason },
             false => UpdateFailed::failed(reason),
         };
-        match applying.locked().tried_barrier(zone, &|| self.wall_now()) {
+        match applying.locked().write_barrier(zone, &|| self.wall_now()) {
             Barrier::Open => Ok(()),
             Barrier::Owed { reason, .. } => Err(refusal(reason)),
+            Barrier::Waits { reason } => Err(refusal(no_version(&reason))),
             // A zone that the try stopped answers as a stopped zone answers in the update.
             Barrier::Stopped { reason } => Err(refusal(format!(
                 "zone {zone} is stopped, and takes no update in this process: {reason}"

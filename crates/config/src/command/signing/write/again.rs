@@ -9,9 +9,9 @@ use zone::journal::Transaction;
 use zone::{Zone, ZoneId, Zones};
 use zone_store::journal::Encoded;
 
-use super::hooks;
+use super::{Ends, NotWritten, hooks};
 use crate::command::Locked;
-use crate::command::journal::updates::{Append, JournalEnd, UpdateFailed};
+use crate::command::journal::updates::{Append, JournalEnd, Served};
 use crate::command::signing::renew::{End, Filed, other_row, same_row, shared, waits};
 use crate::command::signing::start::names;
 use crate::command::signing::unsettled::{JournalWork, Open};
@@ -19,7 +19,7 @@ use crate::command::witness::lists::{EmptiedLists, PublishedAs};
 
 /// Why a command whose frame was taken back is `failed`.
 const TAKEN_BACK: &str =
-    "the disk failed at the write of the update, so the update is not in the zone";
+    "the disk failed at the write of the change, so the change is not in the zone";
 
 /// Why no later turn ends the update of a zone that stopped.
 const STOPPED: &str = "the zone is stopped, so only a restart of the server ends the update";
@@ -47,10 +47,14 @@ impl Locked<'_> {
         id: &ZoneId,
         work: &JournalWork,
     ) -> Result<(), End> {
-        let command = &work.command;
+        let command = work.ends.command();
         if !work.has_frame() {
             self.take_back(id, work)?;
-            self.ends_unwritten(command, TAKEN_BACK);
+            match &work.ends {
+                // Where the ledger does not take it, the zone owes that result.
+                Ends::Records(end) => self.refuse_records(id, end, TAKEN_BACK, self.wall_now()),
+                Ends::Command(command) => self.ends_unwritten(command, TAKEN_BACK),
+            }
             tracing::info!(
                 zone = id.as_str(),
                 command = command.as_str(),
@@ -58,8 +62,9 @@ impl Locked<'_> {
             );
             return Ok(());
         }
-        self.serve_work(live, id, work, None)?;
-        self.end_served(command, work)?;
+        let served = self.serve_work(live, id, work, None)?;
+        let ended = self.end_work(id, work, served, self.wall_now());
+        ended.map_err(End::Waits)?;
         tracing::info!(
             zone = id.as_str(),
             command = command.as_str(),
@@ -81,14 +86,6 @@ impl Locked<'_> {
         }
     }
 
-    fn end_served(&self, command: &CommandId, work: &JournalWork) -> Result<(), End> {
-        match self.end_update(command, work.place, work.now) {
-            Ok(()) => Ok(()),
-            Err(UpdateFailed::NotKnown { reason }) => waits(reason),
-            Err(error) => waits(error.to_string()),
-        }
-    }
-
     /// Prove that the frame of `work`, whose append has no known end, is not on the disk. The zone
     /// then owes nothing, and the result of the update is known. The row is not asked: no step after
     /// the append ran.
@@ -98,7 +95,7 @@ impl Locked<'_> {
         let header = &work.file.header;
         self.discard_prepared(id, (header.version(), header.made()));
         self.owe(id, None);
-        self.unsettled().end_doubt(&work.command);
+        self.unsettled().end_doubt(work.ends.command());
         Ok(())
     }
 
@@ -111,7 +108,7 @@ impl Locked<'_> {
         id: &ZoneId,
         work: &JournalWork,
         ready: Option<(Zones, EmptiedLists)>,
-    ) -> Result<(), End> {
+    ) -> Result<Served, End> {
         let is_first = ready.is_some();
         let published = live.snapshot();
         let now = shared(&published, id);
@@ -150,7 +147,7 @@ impl Locked<'_> {
         let Some(history) = written.history else {
             return waits("the frame of the update is not on the disk");
         };
-        self.serve_append(
+        let served = self.serve_append(
             live,
             id,
             zones,
@@ -173,7 +170,7 @@ impl Locked<'_> {
             id,
             (!is_named).then(|| Open::Rename(Arc::clone(&work.file))),
         );
-        Ok(())
+        Ok(served)
     }
 
     /// Make the row name the version of `work`. An error of a write does not say which row stands, so
@@ -213,7 +210,7 @@ impl Locked<'_> {
 
     /// The result of an update of the zone `id` is not known, so its client gets no answer. A zone
     /// that stopped waits for a restart, so nothing else is promised for it.
-    pub(super) fn not_known(&self, id: &ZoneId, why: &str) -> UpdateFailed {
+    pub(super) fn not_known(&self, id: &ZoneId, why: &str) -> NotWritten {
         let is_stopped = self.zone_book().is_stopped(id);
         let reason = match is_stopped {
             true => format!(
@@ -226,6 +223,6 @@ impl Locked<'_> {
                  sure that the disk is healthy"
             ),
         };
-        UpdateFailed::NotKnown { reason }
+        NotWritten::Unknown(reason)
     }
 }

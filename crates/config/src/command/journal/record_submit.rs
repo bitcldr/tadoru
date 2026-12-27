@@ -42,6 +42,7 @@ mod imports;
 #[cfg(all(test, debug_assertions))]
 mod rights_tests;
 pub(in crate::command::journal) mod settle;
+mod signed;
 
 #[cfg(test)]
 pub(in crate::command) use super::hooks::owed::{LEDGER_FAILS, TRIED_UNDER_LOCK};
@@ -55,7 +56,8 @@ use super::hooks::submit::BeforeAdmission;
 pub(in crate::command) use settle::Barrier;
 
 pub(in crate::command) use settle::OwedResult;
-pub(in crate::command) use settle::settled_words;
+pub(in crate::command) use settle::{Settled, settled_words};
+pub(in crate::command) use signed::RecordsEnd;
 
 /// A step of a landing after which a test makes the process crash. A build without the hooks
 /// crashes at none.
@@ -466,6 +468,18 @@ struct Refusal {
     line: Option<state::RefusedLine>,
 }
 
+impl Refusal {
+    /// The refusal of a rule on the zone after the change, which no line alone causes.
+    fn of_the_zone(rule: &'static str, detail: String) -> Self {
+        Self {
+            rule,
+            status: 422,
+            detail,
+            line: None,
+        }
+    }
+}
+
 impl ConfigManager {
     /// What the running revision `revision` reads of each journal, taken under the lock of the
     /// applier for every start of a record change, so the store pins each command whose place a
@@ -668,8 +682,18 @@ impl ConfigManager {
     fn quarantine(&self, submission: &RecordSubmission) -> RecordChangeAnswer {
         let applying = self.hold_for(Purpose::Memory);
         let key = submission.key();
+        let zone = submission.change().zone();
         let held = match self.control.record_change_of(&key) {
             Ok(Some(row)) => match row.result() {
+                // The next write of the zone or the next minute ends it.
+                state::RecordResult::Pending { .. }
+                    if (applying.as_ref()).is_ok_and(|applying| {
+                        let open = applying.locked().unsettled().write_of(zone);
+                        open.as_ref() == Some(row.command())
+                    }) =>
+                {
+                    "nothing, because the signed version of the zone ends it"
+                }
                 state::RecordResult::Pending { place, .. } => {
                     self.hold_pending(row.command(), place.place().journal);
                     "the zone of its pending row"
@@ -773,7 +797,7 @@ impl ConfigManager {
         // Step 1, first under the lock: a zone that owes the result of a change of records tries
         // it, at the clock of the request, and takes no change where it stays owed. A
         // pending row that a start left waits for a start.
-        match applying.locked().tried_barrier(change.zone(), clock) {
+        match applying.locked().write_barrier(change.zone(), clock) {
             Barrier::Open => {}
             // An entry that holds every zone names a command of any zone.
             Barrier::Owed { .. }
@@ -802,6 +826,12 @@ impl ConfigManager {
                 return answered(RecordChangeAnswer::again(format!(
                     "zone {} is stopped in this process: {reason}",
                     change.zone()
+                )));
+            }
+            Barrier::Waits { reason } => {
+                return answered(RecordChangeAnswer::again(signed::no_version(
+                    change.zone(),
+                    &reason,
                 )));
             }
             // A secondary takes no change for as long as it is one, and no try ran: step 5
@@ -1086,8 +1116,9 @@ impl ConfigManager {
             Some((work, _)) => import_counts(outcomes, work.import(), serial),
         };
         let (applied, outcomes) = match zone.edit(edit, scheme, lifetimes, at) {
-            Ok(zone::Edited::Unchanged { outcomes, serial }) => {
-                let outcomes = match effect(&outcomes, serial) {
+            // The serial that the clients get. The records of a signed zone have another one.
+            Ok(zone::Edited::Unchanged { outcomes, .. }) => {
+                let outcomes = match effect(&outcomes, zone.served_soa().serial) {
                     Ok(outcomes) => outcomes,
                     Err(answer) => return answered(answer),
                 };
@@ -1124,15 +1155,17 @@ impl ConfigManager {
         };
         // Where the process holds the serial witness, the serial counts from the row of the apex,
         // before the outcomes, the room and the checks count it. A change
-        // that no serial can take is a `503` that keeps nothing.
-        let (applied, written) =
-            match applying
-                .locked()
-                .judge_writer(zone, *applied, scheme, (serial_at, now))
-            {
-                Ok(judged) => judged,
-                Err(reason) => return answered(RecordChangeAnswer::again(reason)),
-            };
+        // that no serial can take is a `503` that keeps nothing. The row of a signed zone counts the
+        // serial of its versions, so the serial of its records moves by the scheme alone.
+        let is_signed = applying.locked().is_signed(zone);
+        let judged = match is_signed {
+            true => Ok((*applied, crate::command::witness::Written::Unjudged)),
+            false => (applying.locked()).judge_writer(zone, *applied, scheme, (serial_at, now)),
+        };
+        let (applied, written) = match judged {
+            Ok(judged) => judged,
+            Err(reason) => return answered(RecordChangeAnswer::again(reason)),
+        };
         // Step 10: the room for the checkpoint, then the checks across files.
         let carried = match applying.locked().room_after(
             id,
@@ -1164,26 +1197,29 @@ impl ConfigManager {
             }
             Ok((carried, None)) => carried,
         };
-        let zones = match self.set_with(&published, held, applied.zone.clone()) {
-            Ok(zones) => zones,
-            Err(super::updates::UpdateFailed::Refused { reason, .. }) => {
-                return store(Refusal {
-                    rule: "cross-file",
-                    status: 422,
-                    detail: reason,
-                    line: None,
-                });
+        // The set with a signed version is judged once its signatures are made.
+        let set = match is_signed {
+            true => Err(held),
+            false => {
+                let zones = match self.set_with(&published, held, applied.zone.clone()) {
+                    Ok(zones) => zones,
+                    Err(super::updates::UpdateFailed::Refused { reason, .. }) => {
+                        return store(Refusal::of_the_zone("cross-file", reason));
+                    }
+                    Err(failure) => {
+                        return answered(RecordChangeAnswer::again(failure.to_string()));
+                    }
+                };
+                // The list of each zone, decided as an update decides it, before anything of the
+                // change is written (`command/witness/lists.rs`).
+                let publish = crate::command::witness::lists::PublishedAs::Journal {
+                    id,
+                    base: zone,
+                    change: &applied.change,
+                };
+                Ok(applying.locked().listed(zones, publish))
             }
-            Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
         };
-        // The list of each zone, decided as an update decides it, before anything of the change is
-        // written (`command/witness/lists.rs`).
-        let publish = crate::command::witness::lists::PublishedAs::Journal {
-            id,
-            base: zone,
-            change: &applied.change,
-        };
-        let (zones, emptied) = applying.locked().listed(zones, publish);
         // Step 12: every bound of a row that writes a journal, before the journal is made, so a
         // change past one makes no journal (step 13). The start stays the authority. The bases
         // are read once for the request, under the lock, for the admission and for the start of
@@ -1228,6 +1264,29 @@ impl ConfigManager {
         // settlement.
         let Some(live) = self.live.as_ref() else {
             return answered(RecordChangeAnswer::again("no configuration is published"));
+        };
+        let (zones, emptied) = match set {
+            Ok(set) => set,
+            Err(held) => {
+                let write = signed::SignedRecords {
+                    submission,
+                    limits,
+                    bases: &bases,
+                    outcomes,
+                    published: &published,
+                    before: zone,
+                    applied,
+                    scheme,
+                    journal: bound,
+                    held,
+                    carried,
+                    now,
+                };
+                return match applying.locked().land_signed(live, write) {
+                    Ok(answer) => answered(answer),
+                    Err(refusal) => store(refusal),
+                };
+            }
         };
         answered(applying.locked().land(settle::Landing {
             submission,

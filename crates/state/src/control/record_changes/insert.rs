@@ -303,6 +303,22 @@ impl ControlStore {
         self.start_record_change_drawing(request, limits, bases, now, &mut rand::random, start)
     }
 
+    /// [`ControlStore::start_record_change`] of the command that [`RecordKey::command`] gives for
+    /// `drawn`, 16 random octets of the caller. The version of a signed zone names its command
+    /// before the row of it is written. An id that `commands` holds is [`StoreError::IdsTaken`].
+    pub fn start_record_change_as(
+        &self,
+        request: &RecordRequest<'_>,
+        limits: &RecordLimits,
+        bases: &JournalBases,
+        now: UnixSeconds,
+        drawn: [u8; 16],
+        start: impl FnOnce(&CommandId) -> RecordStart,
+    ) -> Result<RecordStarted, StoreError> {
+        let now = now.value();
+        self.start_record_change_drawing(request, limits, bases, now, &mut || drawn, start)
+    }
+
     /// What a start of `request` of `class` at `now` would meet before it writes, as the start
     /// meets it, with nothing written: [`RecordAdmission::Held`] where the row of the key
     /// answers, [`RecordAdmission::Bound`] with the first bound of `limits` in the start's order,
@@ -1464,6 +1480,21 @@ mod tests {
             "{refused:?}"
         );
         assert_eq!(counts(&store), before);
+
+        // A caller that drew the id itself gets no other one.
+        let start_as = |drawn| {
+            let bases = crate::JournalBases::new(Revision::new(4));
+            let at = UnixSeconds::new(100);
+            store.start_record_change_as(&request, &WIDE, &bases, at, drawn, unchanged)
+        };
+        let refused = start_as([0xcc; 16]);
+        assert!(
+            matches!(refused, Err(StoreError::IdsTaken { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(counts(&store), before);
+        let id = new_id(start_as([0xdd; 16]).unwrap());
+        assert_eq!(id, request.key.command([0xdd; 16]).unwrap());
     }
 
     /// Every row of the three tables of a change, each column quoted, in a fixed order.

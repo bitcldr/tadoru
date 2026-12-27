@@ -67,12 +67,18 @@ fn serve_in(root: &Path, write: &SignedServe) {
         .unwrap();
 }
 
-/// Give the zone in `dir` its signing policy, with the server stopped.
-fn signs(dir: &tempfile::TempDir) {
+/// The line of a zone whose records can expire.
+const EXPIRES: &str = "record_expiry = true\n";
+
+/// Give the zone in `dir` its signing policy, with the server stopped, and the lines `more` first.
+fn signs(dir: &tempfile::TempDir, more: &str) {
     offline(dir, NOW + 2, |manager| {
         let edit = by_file(
             "policy",
-            replace("zones/example-test/zone.toml", &signed_meta()),
+            replace(
+                "zones/example-test/zone.toml",
+                &format!("{more}{}", signed_meta()),
+            ),
         );
         let made = with_later_build(|| manager.submit(edit, UnixSeconds::new(NOW + 2)));
         made.unwrap();
@@ -88,13 +94,33 @@ impl Fixture {
     pub(in crate::command::signing) fn left_by<T>(
         leave: impl FnOnce(&ConfigManager) -> T,
     ) -> (Self, T) {
-        Self::left_and(leave, |_| {})
+        Self::left_and(leave, |_| {}, "")
     }
 
-    /// [`Fixture::left_by`], where `stopped` runs with the server stopped, before the policy.
+    /// [`Fixture::new`], where the zone keeps an expiry time of a record, and the server orders its
+    /// certificate with a record of the zone.
+    pub(in crate::command::signing) fn with_expiry() -> Self {
+        // Its own command, because a zone that waits for its first signature takes no such line.
+        let expires = |dir: &tempfile::TempDir| {
+            offline(dir, NOW + 2, |manager| {
+                let meta = format!("{EXPIRES}{}", crate::command::tests::ZONE_META);
+                let edit = by_file("expiry", replace("zones/example-test/zone.toml", &meta));
+                (manager.submit(edit, UnixSeconds::new(NOW + 2))).unwrap();
+                let node = "tls_listen = [\"127.0.0.1:8853\"]\nacme_terms_agreed = true\n\
+                            acme_challenge = \"dns-01\"\nacme_names = [\"example.test\"]\n";
+                let edit = by_file("node", replace(settings::node::FILE, node));
+                (manager.submit(edit, UnixSeconds::new(NOW + 2))).unwrap();
+            });
+        };
+        Self::left_and(|_| {}, expires, EXPIRES).0
+    }
+
+    /// [`Fixture::left_by`], where `stopped` runs with the server stopped, before the
+    /// policy, and `more` is what the file of the zone says beside the policy.
     fn left_and<T>(
         leave: impl FnOnce(&ConfigManager) -> T,
         stopped: impl FnOnce(&tempfile::TempDir),
+        more: &str,
     ) -> (Self, T) {
         let open = settings::open_signing_for_tests();
         let (dir, manager, _live) = serving();
@@ -111,7 +137,7 @@ impl Fixture {
         let left = leave(&manager);
         drop(manager);
         stopped(&dir);
-        signs(&dir);
+        signs(&dir, more);
         let octets = std::fs::read(state_root(&dir).join("zones/example-test/updates.jnl"));
         let octets = octets.unwrap();
         let read = zone::journal::outline(&octets).unwrap();
@@ -142,7 +168,7 @@ impl Fixture {
         let zone = zones.iter().find(|zone| *zone.id() == id()).unwrap();
         let zone = zone.clone();
         drop(manager);
-        signs(&dir);
+        signs(&dir, "");
         Self {
             dir,
             zone,
@@ -1168,6 +1194,7 @@ fn a_change_whose_frame_a_cut_kept_ends_with_its_receipt() {
                 .unwrap();
             assert_eq!(changed, 1);
         },
+        "",
     );
     let (manager, live) = fixture.start().unwrap();
     assert_eq!(answers(&live, APEX), WAITS);

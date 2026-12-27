@@ -23,7 +23,7 @@ use crate::command::applying::{Applying, Purpose};
 use crate::command::secondaries::Journalless;
 use crate::command::signing::guard::Bar;
 use crate::command::signing::published::Published;
-use crate::command::signing::write::{Client, SignedWrite};
+use crate::command::signing::write::{Client, Ends, NotWritten, SignedWrite};
 use crate::command::zone_files::{checkpoint, room};
 use crate::command::{Command, CommandError, ConfigManager, Payload, Run, summarize, witness};
 use replay::Step;
@@ -1489,7 +1489,10 @@ impl ConfigManager {
 
         if is_signed {
             let write = SignedWrite {
-                command,
+                command: &command.id,
+                digest: journal_digest(command),
+                // Its row stands since the lock.
+                begin: &|_| Some(Ends::Command(command.id.clone())),
                 published: &published,
                 before,
                 source: applied.zone,
@@ -1500,7 +1503,19 @@ impl ConfigManager {
                 carried,
                 now,
             };
-            return applying.locked().write_signed(live, write, client);
+            let wrote = applying.locked().write_signed(live, write, client);
+            return match (wrote, writer) {
+                (Ok(_), _) => Ok(UpdateDone::Applied),
+                // The record of a challenge is tried again, as where the files have no room.
+                (Err(NotWritten::Full(reason)), Writer::Acme(_)) => {
+                    Err(UpdateFailed::Waits { reason })
+                }
+                // No later try of it fits.
+                (Err(NotWritten::Large(reason)), Writer::Acme(_)) => {
+                    Err(UpdateFailed::refused(Rcode::REFUSED, reason))
+                }
+                (Err(why), _) => Err(why.into()),
+            };
         }
 
         let zones = self.set_with(&published, held, applied.zone)?;

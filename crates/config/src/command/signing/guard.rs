@@ -624,6 +624,20 @@ impl ConfigManager {
         }
     }
 
+    /// Whether the clients get a signed version of the zone `id` now.
+    pub(in crate::command) fn serves_signed(&self, id: &ZoneId) -> bool {
+        let published = self.live.as_ref().map(|live| live.snapshot());
+        published.is_some_and(|published| {
+            let mut zones = published.zones.iter();
+            zones.any(|zone| {
+                zone.id() == id
+                    && zone.enabled()
+                    && zone.explicit_stop().is_none()
+                    && zone.signed().is_some()
+            })
+        })
+    }
+
     /// The bar of the zone `id` by what the generations say of it, and whether that answer stays: a
     /// read that failed can work for the next step. Where nothing says which name the zone has, it
     /// is barred, because it can be a zone that was served signed. A server that protects no name

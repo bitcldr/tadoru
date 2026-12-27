@@ -8,22 +8,44 @@
 //! where the row of the witness is written, the zone behind it, which the serve gate moves past. A
 //! crash after the append leaves a frame that the next start replays and finishes the row from.
 
+use std::cell::Cell;
+
 use dns_proto::Serial;
 use tadoru_core::UnixSeconds;
 use tadoru_core::{CommandId, CommandState};
 
 use super::super::hooks;
-use super::super::updates::{Append, Bound, Head};
-use super::{ExpiryOutcome, SweepCrash, SweepFinished, SweepRecorded};
+use super::super::updates::{Append, Bound, Head, Held};
+use super::{ExpiryOutcome, SweepCheck, SweepCrash, SweepFinished, SweepRecorded};
+use crate::command::signing::write::{Client, Ends, NotWritten, Prepared, SignedWrite};
 use crate::command::witness::Written;
 use crate::command::{Command, ConfigManager};
 
-/// The outcome of a sweep that a test stopped for `reason` after its row of the ledger.
+/// The outcome of a sweep whose row waits at `received` for `reason`.
 fn crashed(reason: String) -> ExpiryOutcome {
     ExpiryOutcome::Failed {
         reason,
         recorded: SweepRecorded::Received,
     }
+}
+
+/// Log a sweep that is served, with its counts and the serial before and after.
+fn log_removed(
+    zone: &zone::ZoneId,
+    command: &CommandId,
+    (removed, left, bound): (usize, usize, usize),
+    (from, to): (Serial, Serial),
+) {
+    tracing::info!(
+        %zone,
+        %command,
+        removed,
+        from = from.value(),
+        to = to.value(),
+        left,
+        bound,
+        "removed the records of a zone at their expiry time"
+    );
 }
 
 /// What the writes of one sweep take, all decided under the locks before the row.
@@ -43,7 +65,102 @@ pub(super) struct Sweep<'a> {
     pub(super) now: i64,
 }
 
+/// A sweep of a signed zone, after each check that needs no signature.
+pub(super) struct SignedSweep<'a> {
+    pub(super) command: &'a Command,
+    pub(super) digest: [u8; 16],
+    pub(super) published: &'a settings::live::Snapshot,
+    pub(super) before: &'a zone::Zone,
+    pub(super) applied: zone::Applied,
+    pub(super) scheme: zone::SerialScheme,
+    pub(super) journal: Bound,
+    pub(super) held: Held,
+    pub(super) carried: crate::command::zone_files::room::Carried,
+    pub(super) now: i64,
+}
+
 impl crate::command::Locked<'_> {
+    /// Write `sweep`, which removes `removed` records and leaves `left` and `bound`, as an update of
+    /// a signed zone is written (`signing/write.rs`). Its row comes after the version is prepared
+    /// and before the frame. The serials are those that the clients get.
+    pub(super) fn write_signed_sweep(
+        &self,
+        live: &settings::live::Live,
+        sweep: SignedSweep<'_>,
+        (removed, left, bound): (usize, usize, usize),
+    ) -> ExpiryOutcome {
+        let (command, now) = (sweep.command, sweep.now);
+        let (id, from) = (sweep.before.id(), sweep.before.served_soa().serial);
+        let row = Cell::new(Ok(false));
+        let begin = |_: Prepared| match self.record_sweep(id, command, now) {
+            Ok(()) => {
+                row.set(Ok(true));
+                Some(Ends::Command(command.id.clone()))
+            }
+            Err(outcome) => {
+                row.set(Err(outcome));
+                None
+            }
+        };
+        let write = SignedWrite {
+            command: &command.id,
+            digest: sweep.digest,
+            begin: &begin,
+            published: sweep.published,
+            before: sweep.before,
+            source: sweep.applied.zone,
+            change: sweep.applied.change,
+            scheme: sweep.scheme,
+            journal: sweep.journal,
+            held: sweep.held,
+            carried: sweep.carried,
+            now,
+        };
+        let why = match self.write_signed(live, write, Client::OF_THE_SERVER) {
+            Ok(wrote) => {
+                let to = wrote.serial;
+                log_removed(id, &command.id, (removed, left, bound), (from, to));
+                return ExpiryOutcome::Removed {
+                    removed,
+                    from,
+                    to,
+                    left,
+                    bound,
+                    finished: SweepFinished::Activated,
+                };
+            }
+            Err(why) => why,
+        };
+        let refused = |check, reason| ExpiryOutcome::Refused {
+            check,
+            reason,
+            kept: removed.saturating_add(left).saturating_add(bound),
+        };
+        let has_row = match row.into_inner() {
+            Ok(has_row) => has_row,
+            Err(outcome) => return outcome,
+        };
+        match why {
+            NotWritten::Unknown(reason) => crashed(reason),
+            NotWritten::Later(reason) if has_row => ExpiryOutcome::Failed {
+                recorded: self.settle_failed(&command.id, &reason, now),
+                reason,
+            },
+            NotWritten::Later(reason) => ExpiryOutcome::Deferred { reason },
+            NotWritten::Broken(reason) => refused(SweepCheck::Rule, reason),
+            NotWritten::Large(reason) => refused(SweepCheck::Room, reason),
+            NotWritten::CrossFile(reason) => refused(SweepCheck::CrossFile, reason),
+            NotWritten::Full(reason) => ExpiryOutcome::Failed {
+                reason,
+                recorded: SweepRecorded::Nothing,
+            },
+            NotWritten::NotBegun => ExpiryOutcome::Failed {
+                reason: String::from("the sweep has no row"),
+                recorded: SweepRecorded::Nothing,
+            },
+        }
+    }
+
     /// The writes of `sweep`, which removes `removed` records and leaves `left` and `bound`.
     pub(super) fn write_sweep(
         &self,
@@ -71,33 +188,8 @@ impl crate::command::Locked<'_> {
                 recorded: SweepRecorded::Nothing,
             };
         }
-        let summary = crate::command::summarize(&command.payload);
-        let record = || {
-            hooks::sweep::record_fails()?;
-            self.control.record_without_revision(
-                &command.id,
-                &command.origin,
-                &command.acting,
-                &summary,
-                &[id.as_str()],
-                UnixSeconds::new(now),
-            )
-        };
-        let recorded = record();
-        match recorded {
-            Ok(state::Outcome::Recorded(())) => {}
-            Ok(state::Outcome::AlreadyRecorded(_)) => {
-                return ExpiryOutcome::Failed {
-                    reason: format!("the id {} of the sweep is recorded already", command.id),
-                    recorded: SweepRecorded::Nothing,
-                };
-            }
-            Err(error) => {
-                return ExpiryOutcome::Failed {
-                    reason: error.to_string(),
-                    recorded: SweepRecorded::Nothing,
-                };
-            }
+        if let Err(outcome) = self.record_sweep(id, command, now) {
+            return outcome;
         }
         if let Some(reason) = hooks::sweep::crash_after(SweepCrash::Ledger) {
             return crashed(reason);
@@ -182,16 +274,7 @@ impl crate::command::Locked<'_> {
             return crashed(reason);
         }
         let finished = self.finish_sweep(command, place, now);
-        tracing::info!(
-            zone = %id,
-            command = %command.id,
-            removed,
-            from = from.value(),
-            to = to.value(),
-            left,
-            bound,
-            "removed the records of a zone at their expiry time"
-        );
+        log_removed(id, &command.id, (removed, left, bound), (from, to));
         ExpiryOutcome::Removed {
             removed,
             from,
@@ -204,6 +287,38 @@ impl crate::command::Locked<'_> {
 }
 
 impl ConfigManager {
+    /// Write the row of the sweep `command` of zone `id`, or say why it has none.
+    fn record_sweep(
+        &self,
+        id: &zone::ZoneId,
+        command: &Command,
+        now: i64,
+    ) -> Result<(), ExpiryOutcome> {
+        let summary = crate::command::summarize(&command.payload);
+        let record = || {
+            hooks::sweep::record_fails()?;
+            self.control.record_without_revision(
+                &command.id,
+                &command.origin,
+                &command.acting,
+                &summary,
+                &[id.as_str()],
+                UnixSeconds::new(now),
+            )
+        };
+        let reason = match record() {
+            Ok(state::Outcome::Recorded(())) => return Ok(()),
+            Ok(state::Outcome::AlreadyRecorded(_)) => {
+                format!("the id {} of the sweep is recorded already", command.id)
+            }
+            Err(error) => error.to_string(),
+        };
+        Err(ExpiryOutcome::Failed {
+            reason,
+            recorded: SweepRecorded::Nothing,
+        })
+    }
+
     /// Set the row of sweep `id` `failed` with `reason`. `SweepRecorded::Received` where the ledger
     /// does not say that it took.
     fn settle_failed(&self, id: &CommandId, reason: &str, now: i64) -> SweepRecorded {

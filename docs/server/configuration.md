@@ -4612,7 +4612,21 @@ new record without its signature. The update fails with SERVFAIL, and changes no
 
 - The server does not trust its clock, or it cannot read the key of the zone.
 - The zone is too large for the signatures of one update.
-- A signed zone does not take the record, for example one with a TTL above 345600 seconds.
+
+If a signed zone does not take the record, for example one with a TTL above 345600 seconds, the update
+fails with REFUSED.
+
+The server signs three more changes of the records in the same way, before the change serves: a change
+through the API, the record of an ACME challenge, and the removal of a record at its expiry time. If
+the zone gets no new signature now, for example because the server does not trust its clock, nothing of
+the change is kept:
+
+- The API answers 503. Send the request again with the same key. A record that a signed zone does not
+  take gets 422 instead, and the key keeps that answer.
+- The next order of the certificate puts the record of the challenge in.
+- The server tries to remove the expired record again after a minute.
+
+The `serial` in the answer of the API is the one that a query for the SOA record gets.
 
 If the disk fails in the middle of an update, the server tries at once to end it: it takes the update out
 of the journal, or it serves the update. If that fails too, the server does not know the result. The

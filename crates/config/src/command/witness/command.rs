@@ -1317,10 +1317,11 @@ impl WitnessHandle<'_> {
     /// with `max_expire` as the largest EXPIRE that a secondary can hold, or the EXPIRE of its SOA.
     /// A zone with a served row is left to the start. On a zone that is frozen or
     /// `freeze-uncertain`, the serial is H. A signed zone is left out with its raise, because its
-    /// files hold the serial of the source and not the one that it served. After a loss of the facts
-    /// of the signing, a key file says that a name was served signed, before a start holds it. Where
-    /// a key file does not say its name, each stopped primary is left out with that reason. A zone
-    /// that cannot be written is left out with its reason, and the rest land in one audited command.
+    /// files hold the serial of the source and not the one that it served. After a loss of the
+    /// facts of the signing, a key file says that a name was served signed, before a start holds
+    /// it. Where a key file does not say its name, each stopped primary is left out with that
+    /// reason. A zone that cannot be written is left out with its reason, and the rest land in one
+    /// audited command.
     ///
     /// # Errors
     ///

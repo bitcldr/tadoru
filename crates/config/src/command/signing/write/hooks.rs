@@ -7,6 +7,8 @@ use std::cell::Cell;
 pub(in crate::command::signing) enum Step {
     /// The version is at `signed.next`.
     Version,
+    /// The row of the command is in the ledger.
+    Begun,
     /// The append returned, and the server did not take note of it.
     Append,
     /// The frame is in the journal.

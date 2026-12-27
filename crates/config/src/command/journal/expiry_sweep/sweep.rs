@@ -85,11 +85,12 @@ impl ZonesHandle<'_> {
         // The owed result first, as every writer of a journal.
         match applying
             .locked()
-            .tried_barrier(id, &|| self.manager.wall_now())
+            .write_barrier(id, &|| self.manager.wall_now())
         {
             Barrier::Open => {}
             Barrier::Owed { .. } => return ExpiryOutcome::Passed(PassedOver::Received),
             Barrier::Stopped { .. } => return ExpiryOutcome::Passed(PassedOver::Stopped),
+            Barrier::Waits { reason } => return ExpiryOutcome::Deferred { reason },
             // A secondary takes no `record_expiry`, so it turns no expiry time on.
             Barrier::Kind { .. } => return ExpiryOutcome::Passed(PassedOver::ExpiryOff),
         }
@@ -120,12 +121,18 @@ impl ZonesHandle<'_> {
             Ok(held) => held,
             Err(failure) => return failed(failure.to_string()),
         };
-        let swept = clock.with_limit(|limit| match limit {
+        let sweep = |limit| match limit {
             Ok(limit) => applying.locked().sweep_at(id, held, &limit, now.value()),
             Err(Blocked::Gate(gate)) => ExpiryOutcome::Blocked(ClockBlock::Gate(gate)),
             Err(Blocked::Held(end)) => ExpiryOutcome::Blocked(ClockBlock::Held(end)),
             Err(Blocked::Unsampled) => ExpiryOutcome::Blocked(ClockBlock::Unsampled),
-        });
+        };
+        // The write of a signed zone asks the same clock for the time of its signatures, and again
+        // right before its frame, so the clock is free there. A step since the limit refuses it.
+        let swept = match self.manager.signing_bar(id) {
+            None => clock.with_limit(sweep),
+            Some(_) => clock.with_limit(|limit| limit).map(sweep),
+        };
         let outcome = match swept {
             Ok(outcome) => outcome,
             Err(gone) => return ExpiryOutcome::Blocked(ClockBlock::Gone(gone)),
@@ -242,10 +249,14 @@ impl crate::command::Locked<'_> {
             Err(outcome) => return outcome,
         };
         let removed = removed_by(&applied.change);
-        // The serial counts from the row of the apex, before the room and the
-        // checks count it.
-        let (applied, written) = match self.judge_writer(before, applied, scheme, (serial_at, now))
-        {
+        // The serial counts from the row of the apex, before the room and the checks count it. The row
+        // of a signed zone counts the serial of its versions.
+        let is_signed = self.is_signed(before);
+        let judged = match is_signed {
+            true => Ok((applied, crate::command::witness::Written::Unjudged)),
+            false => self.judge_writer(before, applied, scheme, (serial_at, now)),
+        };
+        let (applied, written) = match judged {
             Ok(judged) => judged,
             Err(reason) => return failed(reason),
         };
@@ -273,25 +284,6 @@ impl crate::command::Locked<'_> {
             }
         }
         let serials = (before.soa().serial, applied.zone.soa().serial);
-        let zones = match self.set_with(&published, held, applied.zone) {
-            Ok(zones) => zones,
-            Err(super::super::updates::UpdateFailed::Refused { reason, .. }) => {
-                return ExpiryOutcome::Refused {
-                    check: SweepCheck::CrossFile,
-                    reason,
-                    kept: removed.saturating_add(kept_after),
-                };
-            }
-            Err(failure) => return failed(failure.to_string()),
-        };
-        // The list of differences of the zone, decided before anything is written, so the publish
-        // serves the difference of the sweep for IXFR.
-        let publish = crate::command::witness::lists::PublishedAs::Journal {
-            id,
-            base: before,
-            change: &applied.change,
-        };
-        let (zones, emptied) = self.listed(zones, publish);
         let command = Command {
             id: sweep_id(),
             origin: ChangeOrigin::Expiry {
@@ -323,6 +315,41 @@ impl crate::command::Locked<'_> {
         ) {
             return outcome;
         }
+        let counts = (removed, left, kept_bound);
+        if is_signed {
+            let write = write::SignedSweep {
+                command: &command,
+                digest,
+                published: &published,
+                before,
+                applied,
+                scheme,
+                journal: bound,
+                held,
+                carried,
+                now,
+            };
+            return self.write_signed_sweep(live, write, counts);
+        }
+        let zones = match self.set_with(&published, held, applied.zone) {
+            Ok(zones) => zones,
+            Err(super::super::updates::UpdateFailed::Refused { reason, .. }) => {
+                return ExpiryOutcome::Refused {
+                    check: SweepCheck::CrossFile,
+                    reason,
+                    kept: removed.saturating_add(kept_after),
+                };
+            }
+            Err(failure) => return failed(failure.to_string()),
+        };
+        // The list of differences of the zone, decided before anything is written, so the publish
+        // serves the difference of the sweep for IXFR.
+        let publish = crate::command::witness::lists::PublishedAs::Journal {
+            id,
+            base: before,
+            change: &applied.change,
+        };
+        let (zones, emptied) = self.listed(zones, publish);
         self.write_sweep(
             write::Sweep {
                 live,
@@ -338,7 +365,7 @@ impl crate::command::Locked<'_> {
                 emptied,
                 now,
             },
-            (removed, left, kept_bound),
+            counts,
         )
     }
 }
