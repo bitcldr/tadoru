@@ -170,9 +170,10 @@ The part also has the tables for DNSSEC signing. This build makes them and carri
 and a salvage. Nothing in this build signs a zone, so they stay empty. An archive carries them in the same copy, and
 [The serial witness](backup.md#the-serial-witness) says what a restore does with them.
 
-The tables for signing came with version 8 of the part. The first start of this build adds them to the state file and
-changes no row. A build from before version 8 then refuses that state file. The way back to that build is an archive
-that it made, restored into an empty state root.
+The tables for signing came with version 8 of the part. Version 9 adds the tables `signing_parent` and
+`signing_servers`, and columns to three of the older tables. The first start of this build makes these additions to the
+state file and deletes no row. A build from before version 9 then refuses that state file. The way back to that build
+is an archive that it made, restored into an empty state root.
 
 A damaged part `serials` has the effect of a lost one. A start makes a new state file with the part made again with
 the mark of a lost history, and moves the damaged file aside as `state.sqlite.damaged`. The accounts are copied

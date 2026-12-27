@@ -126,8 +126,9 @@ impl SerialWitness {
     ///
     /// # Errors
     ///
-    /// [`StoreError::SigningStale`] where the basis or the row is another one, or where the apex is
-    /// not served signed, and [`StoreError::SigningFull`] past [`super::MAX_WAITS`] or the rows of
+    /// [`StoreError::SigningStale`] where the basis or the row is another one, where the apex is
+    /// not served signed, or where `expect` is `None` and the zone is served with another key file
+    /// than `wait` names, and [`StoreError::SigningFull`] past [`super::MAX_WAITS`] or the rows of
     /// the parents. Each writes nothing.
     pub fn put_wait(
         &self,
@@ -140,6 +141,9 @@ impl SerialWitness {
             decide::stands(transaction, basis)?;
             served(transaction, &wait.apex)?;
             standing(transaction, &wait.apex, wait.kind, expect)?;
+            if expect.is_none() {
+                keyed(transaction, wait)?;
+            }
             let revision = write_wait(transaction, wait)?;
             if let Some(ttl) = ds_ttl {
                 larger_ttl(transaction, &wait.apex, Some(ttl))?;
@@ -157,7 +161,8 @@ impl SerialWitness {
     /// # Errors
     ///
     /// [`StoreError::SigningStale`] where the basis or the row is another one, where the apex is
-    /// not served signed, or where `wait` has another kind than [`WaitKind::Dnskey`], and
+    /// not served signed, where the zone is served with another key file than `wait` names, or
+    /// where `wait` has another kind than [`WaitKind::Dnskey`], and
     /// [`StoreError::SigningFull`] past [`super::MAX_WAITS`]. Each writes nothing.
     pub fn withdraw_ready(
         &self,
@@ -174,18 +179,33 @@ impl SerialWitness {
                     what: "kind of the wait",
                 });
             }
-            let cleared = transaction
-                .execute(
-                    "UPDATE served_signed SET ds_ready = NULL, ds_ready_at = NULL
-                     WHERE apex = ?1 AND ds_ready = ?2",
-                    params![wait.apex, key],
-                )
-                .map_err(|error| StoreError::failed("taking back a wait that ended", &error))?;
-            if cleared == 0 {
+            if !unready(transaction, &wait.apex, key)? {
                 return Ok(None);
             }
+            keyed(transaction, wait)?;
             standing(transaction, &wait.apex, wait.kind, expect)?;
             write_wait(transaction, wait).map(Some)
+        })
+    }
+
+    /// Take back that the first DS wait of `apex` ended with `key`, and write no wait: another
+    /// wait, of a change of the zone signing key, holds the row that the first DS wait needs, and
+    /// that row stays. It gives `false` where no first DS wait of the apex ended with `key`.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SigningStale`] where `basis` is not what stands or the apex is not served
+    /// signed. It writes nothing.
+    pub fn drop_ready(
+        &self,
+        basis: &SigningBasis,
+        apex: &[u8],
+        key: [u8; 32],
+    ) -> Result<bool, StoreError> {
+        self.signing_write(Length::Short, |transaction| {
+            decide::stands(transaction, basis)?;
+            served(transaction, apex)?;
+            unready(transaction, apex, key)
         })
     }
 
@@ -427,6 +447,36 @@ fn served(transaction: &Transaction<'_>, apex: &[u8]) -> Result<(), StoreError> 
             what: "zone that is served signed",
         }),
     }
+}
+
+/// Refuse a new row of a wait where the zone is served with another key file than the one that the
+/// wait was made for: another file was committed between the read of the caller and this write.
+fn keyed(transaction: &Transaction<'_>, wait: &SigningWait) -> Result<(), StoreError> {
+    let same: bool = transaction
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM served_signed WHERE apex = ?1 AND key IS ?2)",
+            params![wait.apex, wait.key_identity],
+            |row| row.get(0),
+        )
+        .map_err(|error| StoreError::failed("reading what is served signed", &error))?;
+    match same {
+        true => Ok(()),
+        false => Err(StoreError::SigningStale {
+            what: "key file of the zone",
+        }),
+    }
+}
+
+/// Take the end of the first DS wait with `key` off the zone, and say whether it was there.
+fn unready(transaction: &Transaction<'_>, apex: &[u8], key: [u8; 32]) -> Result<bool, StoreError> {
+    transaction
+        .execute(
+            "UPDATE served_signed SET ds_ready = NULL, ds_ready_at = NULL
+             WHERE apex = ?1 AND ds_ready = ?2",
+            params![apex, key],
+        )
+        .map(|cleared| cleared > 0)
+        .map_err(|error| StoreError::failed("taking back a wait that ended", &error))
 }
 
 /// A number for a write of a wait, which no write took before.

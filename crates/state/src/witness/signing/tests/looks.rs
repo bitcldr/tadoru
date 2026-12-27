@@ -127,7 +127,7 @@ fn a_row_that_replaces_another_is_not_the_one_that_was_read() {
 /// Break: keep the TTL in a write of its own, so a cut keeps the reset and loses the TTL.
 #[test]
 fn a_wait_and_the_ttl_that_reset_it_are_one_write() {
-    let (_dir, store) = store();
+    let (dir, store) = store();
     sign(&store, "a.test");
     let now = basis(&store, AFTER);
     let wait = a_wait("a.test");
@@ -135,11 +135,24 @@ fn a_wait_and_the_ttl_that_reset_it_are_one_write() {
     assert_eq!(rows(&store).parents[0].largest_ds_ttl, Some(60));
     let before = dump(&store.lock());
     let read = held_wait(&store);
-    store.fail_next_write();
+    // The TTL fails after the write of the wait. The trigger goes into the file, past the guard
+    // of the store's own connection.
+    let file = rusqlite::Connection::open(dir.path().join(sqlite_base::part::FILE)).unwrap();
+    file.execute_batch(
+        "CREATE TRIGGER no_ttl BEFORE UPDATE ON signing_parent
+         BEGIN SELECT RAISE(ABORT, 'a stop'); END",
+    )
+    .unwrap();
+    let later = SigningWait {
+        proved_ms: 500,
+        ..wait.clone()
+    };
     store
-        .put_wait(&now, &wait, Some(&read), Some(864_000))
+        .put_wait(&now, &later, Some(&read), Some(864_000))
         .unwrap_err();
+    file.execute_batch("DROP TRIGGER no_ttl").unwrap();
     assert_eq!(dump(&store.lock()), before);
+    assert_eq!(held_wait(&store), read);
     store
         .put_wait(&now, &wait, Some(&read), Some(864_000))
         .unwrap();
@@ -193,6 +206,8 @@ fn each_write_is_stale(
 /// Break: let a look that began before the end of the signing write rows that nothing deletes.
 #[test]
 fn a_look_after_the_end_of_signing_writes_nothing() {
+    // The wait of the apex stays here: the end of signing does not delete waits in this change.
+    // The change that makes it delete them lands together with this one, and has the test of it.
     let (_dir, store) = store();
     sign(&store, "a.test");
     let now = basis(&store, AFTER);
@@ -394,6 +409,92 @@ fn an_ended_first_ds_wait_is_taken_back_with_its_new_wait() {
     leave(&store, "a.test");
     let now = basis(&store, AFTER);
     assert!(is_stale(store.withdraw_ready(&now, [1; 32], &wait, None)));
+}
+
+/// A change of the zone signing key holds the row of the first DS wait, so the end goes alone.
+/// Break: write a first wait in that row.
+#[test]
+fn an_end_is_taken_back_without_a_wait() {
+    let (_dir, store) = store();
+    sign(&store, "a.test");
+    let now = basis(&store, AFTER);
+    let wait = SigningWait {
+        kind: WaitKind::Dnskey,
+        ..a_wait("a.test")
+    };
+    store.put_wait(&now, &wait, None, None).unwrap();
+    store
+        .end_wait(&now, &held_wait(&store), Some([1; 32]), AT)
+        .unwrap();
+    let rollover = SigningWait {
+        proved_ms: 500,
+        goal: 7,
+        ..wait
+    };
+    store.put_wait(&now, &rollover, None, None).unwrap();
+    let held = held_wait(&store);
+    let name = apex("a.test");
+
+    assert!(!store.drop_ready(&now, &name, [2; 32]).unwrap());
+    assert!(rows(&store).served_signed[0].ds_ready.is_some());
+    assert!(store.drop_ready(&now, &name, [1; 32]).unwrap());
+    assert_eq!(rows(&store).served_signed[0].ds_ready, None);
+    assert_eq!(held_wait(&store), held);
+    assert!(!store.drop_ready(&now, &name, [1; 32]).unwrap());
+
+    leave(&store, "a.test");
+    let now = basis(&store, AFTER);
+    assert!(is_stale(store.drop_ready(&now, &name, [1; 32])));
+}
+
+/// Another key file for the zone of `name`, which was signed by [`sign`].
+fn replace_key(store: &SerialWitness, name: &str) {
+    let on = BaseRow {
+        digest: Some([2; 32]),
+        ..base(6)
+    };
+    // A version that is signed with the other file takes the pointer.
+    let target = SigningTarget {
+        key_before: Some([5; 32]),
+        key_after: Some([6; 32]),
+        retired_name: Some(String::from("keys.retired-3.toml")),
+        ..signed(name, Some(on), 8)
+    };
+    store
+        .decides(&decision("keys", GENERATION, vec![target]), AT)
+        .unwrap();
+    store.settles(&command("keys"), &[apex(name)], AT).unwrap();
+}
+
+/// Another key file is committed between the read of the caller and its write. Break: leave the
+/// comparison of the key file out.
+#[test]
+fn a_new_wait_for_a_key_file_that_is_gone_is_not_written() {
+    let (_dir, store) = store();
+    sign(&store, "a.test");
+    let now = basis(&store, AFTER);
+    let wait = SigningWait {
+        kind: WaitKind::Dnskey,
+        ..a_wait("a.test")
+    };
+    store.put_wait(&now, &wait, None, None).unwrap();
+    store
+        .end_wait(&now, &held_wait(&store), Some([1; 32]), AT)
+        .unwrap();
+    replace_key(&store, "a.test");
+    let now = basis(&store, AFTER);
+    let before = dump(&store.lock());
+    assert!(is_stale(store.put_wait(&now, &wait, None, None)));
+    assert!(is_stale(store.withdraw_ready(&now, [1; 32], &wait, None)));
+    assert_eq!(dump(&store.lock()), before);
+    let current = SigningWait {
+        key_identity: Some([6; 32]),
+        ..wait
+    };
+    store
+        .withdraw_ready(&now, [1; 32], &current, None)
+        .unwrap()
+        .unwrap();
 }
 
 /// Break: make a row of a parent for a mark that is not there.
