@@ -220,8 +220,20 @@ fn an_account_that_is_off_stays_off_in_a_copy() {
     same(root.path(), "a salvage");
 }
 
+/// Make the state file of `root` the one of a build of version 7: its sessions have no time of a last use.
+fn as_version_7(root: &Path) {
+    Connection::open(root.join(FILE))
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE sessions DROP COLUMN last_used_at;
+             UPDATE schema_parts SET version = 7 WHERE part = 'auth';",
+        )
+        .unwrap();
+}
+
 /// Make the state file of `root` the one of a build of version 6: with no switch and no mark of an account.
 pub(super) fn as_version_6(root: &Path) {
+    as_version_7(root);
     Connection::open(root.join(FILE))
         .unwrap()
         .execute_batch(
@@ -258,7 +270,7 @@ fn accounts_of_before_the_switch_come_with_a_mark() {
                 |row| row.get(0),
             )
             .unwrap();
-        assert_eq!(version, 7, "{what}");
+        assert_eq!(version, crate::auth::newest(), "{what}");
         let accounts = AuthStore::open(root).unwrap().accounts().unwrap();
         assert_eq!(accounts.len(), 2, "{what}");
         assert!(
@@ -765,4 +777,36 @@ fn the_part_auth_opens_once_from_a_start() {
         "{refused}"
     );
     drop(store);
+}
+
+/// The part of version 7 comes through a start and through a restore of its archive. A start keeps its
+/// sessions, which take a last use, and a restore ends them. Break: leave the last migration out of the
+/// list of the part.
+#[test]
+fn sessions_of_version_7_take_a_last_use() {
+    let root = tempfile::tempdir().unwrap();
+    state_file(root.path()).unwrap();
+    with_a_session(root.path(), "alice");
+    as_version_7(root.path());
+    let directory = tempfile::tempdir().unwrap();
+    let part = snapshot(root.path(), directory.path());
+    let other = tempfile::tempdir().unwrap();
+    state_file(other.path()).unwrap();
+    restored(other.path(), Some(&part)).unwrap();
+
+    for (root, sessions, what) in [
+        (root.path(), vec![None], "a start"),
+        (other.path(), Vec::new(), "a restore"),
+    ] {
+        drop(open_at_start(root, &mut |_| {}).unwrap());
+        let used: Vec<Option<i64>> = Connection::open(root.join(FILE))
+            .unwrap()
+            .prepare("SELECT last_used_at FROM sessions")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(used, sessions, "{what}");
+    }
 }

@@ -329,6 +329,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 7,
         statements: in_use::MIGRATION_7,
     },
+    // When a session last proved its caller. The tokens have their column from version 7.
+    Migration {
+        version: 8,
+        statements: "ALTER TABLE sessions ADD COLUMN last_used_at INTEGER;",
+    },
 ];
 
 /// The version of the part that this build writes.
