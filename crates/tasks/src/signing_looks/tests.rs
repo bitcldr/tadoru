@@ -1383,6 +1383,36 @@ async fn what_a_read_owes_stands_until_a_later_look_writes_it() {
     }
 }
 
+/// What a read set after a look began stays for a later look, also where the read came before the
+/// look wrote what it owes.
+/// Break: a look pays what a later read set.
+#[test]
+fn a_look_does_not_pay_what_a_read_set_after_it_began() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::new();
+    let clock = host.clock(dir.path());
+    for is_later in [true, false] {
+        let mut begun = held(csk());
+        begun.waits = vec![first_wait(&begun.file, HOUR)];
+        let store = Disk::new(Some(begun));
+        let before = store.debts.last();
+        store.debts.unread(&own());
+        let (writes, _written) = mpsc::channel(1);
+        let zone = store.look();
+        let mut rows = rows::Rows::of(&zone);
+        let writer = rows::Writer {
+            store: Arc::clone(&store),
+            clock: Arc::clone(&clock),
+            zone: Arc::new(zone),
+            debts: store.debts.clone(),
+            began: if is_later { before } else { store.debts.last() },
+            writes,
+        };
+        writer.pay(&mut rows);
+        assert_eq!(store.debts.is_open(&own()), is_later);
+    }
+}
+
 /// The stop waits for a write that began, up to its bound, and the report says where one had not
 /// ended then.
 /// Breaks: the stop does not wait. It waits for ever. It does not say.
