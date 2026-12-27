@@ -286,10 +286,10 @@ enum Command {
         #[command(subcommand)]
         what: cli::AcmeCommand,
     },
-    /// Write, clear or list the secrets of this node, such as the password of a PKCS #12 file.
+    /// Write, clear or list the secrets of the server, such as the password of a PKCS #12 file.
     ///
     /// While the server runs, they ask it over the socket, as root or as the user of the server.
-    /// With the server stopped, `set` and `clear` write the file under the state root themselves,
+    /// With the server stopped, they use the files under the state root themselves,
     /// as the account that owns the state root.
     Secret {
         #[command(subcommand)]

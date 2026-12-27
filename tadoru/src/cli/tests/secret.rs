@@ -529,6 +529,87 @@ fn directory_at_the_name(roots: &Roots) -> String {
     )
 }
 
+/// With the server stopped, the list reads what a start would find: a line for each kind, with the
+/// client secret, and no value. It removes no temporary file of a write that stopped. The claim is
+/// held while it reads, so no server starts in between. A restore that did not finish refuses it.
+/// Break: open the files as a start does, or drop the claim before the read.
+#[test]
+fn the_list_of_a_stopped_server_reads_under_the_claim() {
+    let (_dir, roots) = stopped();
+    let root = roots.state.path.clone();
+    let shared = tadoru_core::SharedSecret::OidcClientSecret;
+    let files = Files::new(root.clone());
+    let value = tadoru_core::Secret::new("MARKER-st0p");
+    assert!(matches!(
+        files.write(shared, &value),
+        Outcome::Committed { .. }
+    ));
+    let temporary = root.join("secrets/shared/.oidc_client_secret.tmp");
+    std::fs::write(&temporary, "MARKER-st0p").unwrap();
+    let taken = std::rc::Rc::new(std::cell::Cell::new(false));
+    let seen = std::rc::Rc::clone(&taken);
+    let path = root.clone();
+    FILES_HOOK.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |_| {
+            let claim = crate::cli::take_existing(&path);
+            seen.set(matches!(claim, Err(state::StoreError::Owned { .. })));
+        }));
+    });
+    let said = list(&roots);
+    let text = said.result.unwrap();
+    assert!(taken.get(), "the claim was not held at the read");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 10, "{text}");
+    assert_eq!(lines[0], "tls_pkcs12_password (node): not set");
+    let client = "oidc_client_secret (cluster): set, changed 20";
+    assert!(lines[2].starts_with(client), "{text}");
+    assert_eq!(lines[9], "setup_token (node): not set");
+    assert!(!text.contains("MARKER"), "{text}");
+    assert!(temporary.exists(), "the list removed a file");
+
+    std::fs::write(root.join(state::backup::UNFINISHED), "a mark").unwrap();
+    let said = list(&roots);
+    let start = "a restore of this state root started and did not finish";
+    assert!(refused(&said).starts_with(start), "{said:?}");
+}
+
+/// A directory at the name of the client secret, and one that a start refuses: the words name
+/// `secrets/shared`, and the clear changes nothing. Break: name the directory of the node.
+#[test]
+fn a_directory_at_the_name_of_the_client_secret_is_named() {
+    let (_dir, roots) = stopped();
+    let shared = roots.state.path.join("secrets/shared");
+    let at = shared.join("oidc_client_secret");
+    std::fs::create_dir_all(&at).unwrap();
+    for directory in [&shared, &roots.state.path.join("secrets")] {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(directory, mode).unwrap();
+    }
+    let said = clear(&roots, tadoru_core::SharedSecret::OidcClientSecret);
+    let words = format!("a directory stands at {}, and", at.display());
+    assert!(refused(&said).contains(&words), "{said:?}");
+    assert!(at.exists());
+}
+
+/// The names that the command takes are the ones of both sets, and the refusal of another one names
+/// them all. Break: take the names of the node alone.
+#[test]
+fn the_command_takes_the_names_of_both_sets() {
+    for secret in ServerSecret::all() {
+        assert_eq!(secret_name(secret.name()), Ok(secret));
+    }
+    for wrong in [
+        "",
+        "tsig_keys",
+        "OIDC_CLIENT_SECRET",
+        "../node/tls_pkcs12_password",
+    ] {
+        let words = secret_name(wrong).unwrap_err();
+        let names = "tls_pkcs12_password, outbound_proxy_password, oidc_client_secret";
+        assert!(words.ends_with(names), "{words}");
+    }
+}
+
 /// The write of a value, its reader, and the start that reads it.
 #[path = "secret_value.rs"]
 mod value;

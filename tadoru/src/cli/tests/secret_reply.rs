@@ -24,19 +24,15 @@ fn the_words_of_the_server_read() {
     assert_eq!(
         entries(listed.as_bytes()),
         Some(vec![
-            Entry {
-                name: NodeSecret::TlsPkcs12Password,
-                set: true,
-                readable: true,
-                changed_at: Some(1_763_100_000),
-                reason: None,
+            Listed {
+                secret: ListedSecret::TlsPkcs12Password,
+                state: ListedState::Set {
+                    changed_at: Some(UnixSeconds::new(1_763_100_000)),
+                },
             },
-            Entry {
-                name: NodeSecret::OutboundProxyPassword,
-                set: true,
-                readable: false,
-                changed_at: None,
-                reason: Some(SecretFault::WrongMode),
+            Listed {
+                secret: ListedSecret::OutboundProxyPassword,
+                state: ListedState::Unreadable(ListedFault::File(SecretFault::WrongMode)),
             },
         ])
     );
@@ -50,6 +46,15 @@ fn the_words_of_the_server_read() {
         Some(Kind::Uncertain)
     );
     assert_eq!(kind(br#"{"type":"/problems/another"}"#), Some(Kind::Other));
+    // Fields that do not fit one another are no state of a secret.
+    for odd in [
+        r#""set":false,"readable":false,"reason":"link""#,
+        r#""set":true,"readable":false"#,
+        r#""set":true,"readable":true,"reason":"link""#,
+    ] {
+        let listed = list_with(&format!(r#"{{"name":"tsig_keys",{odd}}}"#));
+        assert_eq!(entries(listed.as_bytes()), None, "{odd}");
+    }
     let newer = list_with(r#"{"name":"a_newer_name","set":false,"readable":true}"#);
     assert_eq!(names(newer.as_bytes()), Some(vec!["a_newer_name"]));
 }
@@ -118,14 +123,13 @@ fn a_backslash_anywhere_refuses_the_answer() {
     assert_eq!(plain(br#"{"type":"x"}"#), Some(r#"{"type":"x"}"#));
 }
 
-/// Every word of the health reads as its fault, so a list of a server of this release always
+/// Every word of the list reads as its fault, so a list of a server of this release always
 /// reads. Break: drop a fault from `FAULTS`.
 #[test]
-fn every_fault_of_the_health_reads() {
+fn every_fault_of_the_list_reads() {
     let every = |fault: SecretFault| match fault {
-        // Of a shared secret alone, with the word of a link, so the list below does not hold it.
-        SecretFault::HardLink => fault,
         SecretFault::Link
+        | SecretFault::HardLink
         | SecretFault::NotAFile
         | SecretFault::WrongOwner
         | SecretFault::WrongMode
@@ -142,7 +146,10 @@ fn every_fault_of_the_health_reads() {
         | SecretFault::Unsettled => fault,
     };
     for fault in FAULTS {
-        assert_eq!(super::fault(every(fault).word()), Some(fault));
+        if let ListedFault::File(fault) = fault {
+            every(fault);
+        }
+        assert_eq!(super::fault(fault.word()), Some(fault));
     }
     let mut words: Vec<&str> = FAULTS.iter().map(|fault| fault.word()).collect();
     words.sort_unstable();

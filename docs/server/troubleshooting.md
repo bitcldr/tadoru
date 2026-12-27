@@ -3538,8 +3538,9 @@ WARN tadoru::secrets: a secret of the node is unreadable, so it counts as unread
 ```
 
 The health report, for a caller with a credential, names it in `secrets`, with the same word in
-`reason`. `GET /api/secrets` shows the word too. The server never changes the mode or the owner of a
-file or a directory of the secrets itself. Fix it, then restart the server:
+`reason`. `GET /api/secrets` and `tadoru secret list` show the word too. The server never changes
+the mode or the owner of a file or a directory of the secrets itself. Fix it, then restart the
+server:
 
 | `reason`                                                            | What to change                                                                                                  |
 | ------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
@@ -3577,8 +3578,9 @@ The table above has what to change for each `reason`. For the value, the reasons
 
 ### A key in the list of the secrets that is unreadable
 
-`GET /api/secrets` has an entry for the keys of the server too, such as `acme_account_key` and
-`self_signed_key`. The server looks at the files of a key and does not read them, so `readable` does not say that the key inside is good. Two reasons stand only in this list:
+`GET /api/secrets` and `tadoru secret list` have a line for the keys of the server too, such as
+`acme_account_key` and `self_signed_key`. The server looks at the files of a key and does not read
+them, so `readable` does not say that the key inside is good. Two reasons stand only in this list:
 
 | `reason`     | Means                                                                    | What to do                                                                  |
 | ------------ | ------------------------------------------------------------------------ | --------------------------------------------------------------------------- |

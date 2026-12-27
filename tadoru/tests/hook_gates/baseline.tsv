@@ -960,6 +960,7 @@ finding	b	tadoru/src/cli/rewrite.rs	rewrite_reporting	a statement under cfg(test
 finding	b	tadoru/src/cli/secret.rs	active_reader	a statement under cfg(test): let held
 finding	b	tadoru/src/cli/secret.rs	clear	a statement under cfg(test): FILES_HOOK.with
 finding	b	tadoru/src/cli/secret.rs	euid	a statement under cfg(test): if let Some
+finding	b	tadoru/src/cli/secret.rs	list	a statement under cfg(test): FILES_HOOK.with
 finding	b	tadoru/src/cli/secret.rs	open	a statement under cfg(test): hook
 finding	b	tadoru/src/cli/secret.rs	open	a statement under cfg(test): hook
 finding	b	tadoru/src/cli/secret.rs	seen_owner	a statement under cfg(test): if let Some

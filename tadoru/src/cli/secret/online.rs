@@ -15,16 +15,20 @@ use std::os::fd::BorrowedFd;
 use config::Roots;
 use hyper::Method;
 use rustix::fs::{Mode, OFlags};
-use tadoru_core::{NodeSecret, Secret};
+use tadoru_core::{Secret, ServerSecret};
 use zeroize::Zeroizing;
 
-use super::reply::{self, Entry, Failure, Kind, Reload};
+use super::reply::{self, Failure, Kind, Reload};
 use super::value::read_value;
 use super::{Change, Said, Stop, terminal};
 use crate::socket::held::{ANSWER_LIMIT, Answered, Cause, Held, Unanswered};
 
-/// The route of the list.
-const LIST: &str = "/api/node/secrets";
+/// The list of every secret, which `tadoru secret list` prints. A change of a shared secret asks it
+/// first.
+const EVERY: &str = "/api/secrets";
+/// The list of the secrets of the node. A change of one asks it first, so a server that has no
+/// shared secret still takes that change.
+const NODE: &str = "/api/node/secrets";
 
 /// The server of the state root, on the socket: the connection that was checked, and the runtime
 /// that drives it.
@@ -149,7 +153,7 @@ fn process(pid: Option<i32>) -> String {
 enum About {
     List,
     Ahead,
-    Change(NodeSecret, Change),
+    Change(ServerSecret, Change),
 }
 
 impl About {
@@ -188,8 +192,8 @@ impl Online {
     }
 
     /// The answer of the list, or the refusal that stops the command before anything else.
-    fn listed(&mut self, about: About, command: &str) -> Result<Answered, Stop> {
-        match self.ask(Method::GET, LIST, None, ANSWER_LIMIT) {
+    fn listed(&mut self, list: &str, about: About, command: &str) -> Result<Answered, Stop> {
+        match self.ask(Method::GET, list, None, ANSWER_LIMIT) {
             Ok(answered) if answered.status == 200 => Ok(answered),
             Ok(answered) => Err(Stop::failed(refused(&answered, about, command))),
             Err(Unanswered::NotSent(why) | Unanswered::MayHaveLeft(why)) => {
@@ -203,11 +207,11 @@ impl Online {
 
     /// `tadoru secret list` over the socket: one line for each secret.
     pub(super) fn list(mut self) -> Said {
-        let listed = self.listed(About::List, "tadoru secret list");
+        let listed = self.listed(EVERY, About::List, "tadoru secret list");
         self.close();
         Said::of(listed.and_then(|answered| {
             reply::entries(&answered.body)
-                .map(|entries| entries.iter().map(line).collect::<Vec<_>>().join("\n"))
+                .map(|listed| super::lines(&listed))
                 .ok_or_else(|| {
                     Stop::failed(
                         "the server answered the list with an answer that does not read. A \
@@ -221,7 +225,7 @@ impl Online {
     /// user, or knows no such secret, refuses before the value is asked.
     pub(super) fn set(
         mut self,
-        secret: NodeSecret,
+        secret: ServerSecret,
         input: BorrowedFd<'_>,
         prompt: BorrowedFd<'_>,
     ) -> Said {
@@ -252,7 +256,7 @@ impl Online {
     }
 
     /// `tadoru secret clear` over the socket.
-    pub(super) fn clear(mut self, secret: NodeSecret) -> Said {
+    pub(super) fn clear(mut self, secret: ServerSecret) -> Said {
         if let Err(stop) = self.known(secret, &Change::Clear.command(secret)) {
             self.close();
             return Said::of(Err(stop));
@@ -264,8 +268,8 @@ impl Online {
 
     /// Refuse a server that refuses the list, or that knows no secret of this name. Only the names
     /// are read, so a word of a newer server elsewhere in the list stops nothing.
-    fn known(&mut self, secret: NodeSecret, command: &str) -> Result<(), Stop> {
-        let answered = self.listed(About::Ahead, command)?;
+    fn known(&mut self, secret: ServerSecret, command: &str) -> Result<(), Stop> {
+        let answered = self.listed(list_of(secret), About::Ahead, command)?;
         let names = reply::names(&answered.body).ok_or_else(|| {
             Stop::failed(
                 "nothing changed: the server answered the list with an answer that does not read",
@@ -278,32 +282,17 @@ impl Online {
     }
 }
 
-/// The line of one secret of the list: the name, whether it is set and readable, the reason where
-/// it is not, and the time of its last change. Each word comes from a closed set of this command.
-fn line(entry: &Entry) -> String {
-    let mut line = format!("{}: ", entry.name);
-    line.push_str(match entry.set {
-        true => "set",
-        false => "not set",
-    });
-    if !entry.readable {
-        line.push_str(", unreadable");
-        if let Some(reason) = entry.reason {
-            line.push_str(&format!(" ({})", reason.word()));
-        }
+/// The list that has the name of `secret`, and is above its route.
+fn list_of(secret: ServerSecret) -> &'static str {
+    match secret {
+        ServerSecret::Node(_) => NODE,
+        ServerSecret::Shared(_) => EVERY,
     }
-    if let Some(at) = entry.changed_at {
-        line.push_str(&format!(
-            ", changed {}",
-            crate::cli::blocklist_status::when(at)
-        ));
-    }
-    line
 }
 
 /// The route of one secret.
-fn route_of(secret: NodeSecret) -> String {
-    format!("/api/node/secrets/{secret}")
+fn route_of(secret: ServerSecret) -> String {
+    format!("{}/{secret}", list_of(secret))
 }
 
 /// The body of a write of `value`, `{"value":"..."}`, in one buffer that is wiped at its drop. It
@@ -335,7 +324,7 @@ fn kind_of(answered: &Answered) -> Option<Kind> {
 }
 
 /// The words of a server that knows no secret of this name.
-fn older(secret: NodeSecret) -> String {
+fn older(secret: ServerSecret) -> String {
     format!(
         "the running server knows no secret {secret}: it is older than this command. Nothing \
          changed"
@@ -344,7 +333,7 @@ fn older(secret: NodeSecret) -> String {
 
 /// What a change did, from its answer.
 fn changed(
-    secret: NodeSecret,
+    secret: ServerSecret,
     change: Change,
     answered: Result<Answered, Unanswered>,
 ) -> Result<String, Stop> {
@@ -387,6 +376,11 @@ fn changed(
         (Reload::NextRequest, _) => Ok(format!(
             "{done}. The next request through the outbound proxy takes the change"
         )),
+        // The server says so of each change of a shared secret, which it stores and does not try.
+        (Reload::None, _) if matches!(secret, ServerSecret::Shared(_)) => Ok(match change {
+            Change::Set => format!("{done}. The server stored it and did not try it"),
+            Change::Clear => done,
+        }),
         (Reload::None, _) => Ok(format!(
             "{done}. No source of the running configuration reads it"
         )),
@@ -411,7 +405,7 @@ fn reason_words(reason: Option<Failure>) -> &'static str {
 }
 
 /// The words of a change whose result is not known, and what a list can and cannot say about it.
-fn not_known(secret: NodeSecret, change: Change, why: &str) -> String {
+fn not_known(secret: ServerSecret, change: Change, why: &str) -> String {
     let again = match change {
         Change::Set => {
             "Running this again writes the value that you give again, also over a change that \
@@ -439,15 +433,14 @@ fn refused(answered: &Answered, about: About, command: &str) -> String {
         // The socket's word, or a server that does not take it for these routes yet. The process
         // that answers was checked already.
         (401, _, _) => format!(
-            "{nothing}the server proved nobody for this. For the secrets of the node, it takes the \
-             word of root and of its own user on the socket, from the release that brought \
-             `tadoru secret` over the socket. Run this as one of them, as in `sudo -u tadoru \
+            "{nothing}the server proved nobody for this. For the secrets, it takes the word of root \
+             and of its own user on the socket, from the release that brought `tadoru secret` over \
+             the socket. Run this as one of them, as in `sudo -u tadoru \
              {command}`, or update the server"
         ),
         (404, Some(Kind::NotFound), About::Change(secret, _)) => older(secret),
         (404, Some(Kind::NotFound), _) => format!(
-            "{nothing}the running server has no list of the secrets of the node: it is older than \
-             this command"
+            "{nothing}the running server has no list of the secrets: it is older than this command"
         ),
         (429, _, _) | (_, Some(Kind::Busy), _) => format!(
             "{nothing}another change of a secret is running on the server, or a backup that copies \
@@ -467,6 +460,13 @@ fn refused(answered: &Answered, about: About, command: &str) -> String {
              its file with it or cannot serve with it, or the running outbound proxy cannot carry \
              it. The value of before stays"
         ),
+        (
+            _,
+            Some(Kind::Invalid | Kind::TooLong),
+            About::Change(ServerSecret::Shared(secret), _),
+        ) => format!(
+            "{nothing}the server refused the value: {secret} is 1 to 1024 bytes of printable ASCII"
+        ),
         (_, Some(Kind::Invalid | Kind::TooLong), _) => format!(
             "{nothing}the server refused the value: a secret is 1 to 1024 bytes of UTF-8, with no \
              NUL and no line break"
@@ -475,9 +475,9 @@ fn refused(answered: &Answered, about: About, command: &str) -> String {
             "{nothing}the server did not make the change: a step before it failed, or the server \
              is stopping, or its writer was busy. The log of the server says which"
         ),
-        (_, Some(Kind::Unavailable), _) => format!(
-            "{nothing}nothing on the server answers the secrets of the node, as while it stops"
-        ),
+        (_, Some(Kind::Unavailable), _) => {
+            format!("{nothing}nothing on the server answers the secrets, as while it stops")
+        }
         (_, Some(Kind::Uncertain), About::Change(secret, change)) => not_known(
             secret,
             change,

@@ -2,7 +2,7 @@
 
 `tadoru` with no subcommand runs the server. Every subcommand reads or changes something and then
 exits. Most of them work whether or not a server is running. Some need it running: `health`, `cache
-show`, the `blocking` commands and `secret list`. So do the `zone` commands `list`, `records`,
+show` and the `blocking` commands. So do the `zone` commands `list`, `records`,
 `change`, `create`, `delete`, `enable` and `disable`, which work on the zones of the running server.
 A `config` command that changes something goes through the server's socket where a server answers,
 and takes the [state root](glossary.md#state-root)'s lock where none does. The `accounts` commands
@@ -81,9 +81,9 @@ one command's own.
 | `cache show`        | Needs it. The cache is in the server's memory                   |
 | `cache flush`       | Needs it, except `--all`, which then deletes the snapshot       |
 | `acme rotate-account-key` | Refused. The server writes the ACME account itself       |
-| `secret set`        | Works. The server tries the value and writes it, sent over its socket |
+| `secret set`        | Works. The server writes the value, sent over its socket. It tries a password of the node first |
 | `secret clear`      | Works. The server clears the secret                             |
-| `secret list`       | Needs it. It reads which secrets the server holds               |
+| `secret list`       | Works. It asks the server over its socket, or reads the files with the server stopped |
 | `tsig list`, `tsig add`, `tsig remove` | Works. The server lists, adds or removes the TSIG key, sent over its socket |
 | `transfer identity` | Works. It asks the server over its socket, or reads the files with the server stopped. `--make` and `--replace` need the server running |
 | `health`            | Needs it. It reads the running server over the socket           |
@@ -1944,8 +1944,9 @@ command deletes it and rotates again with the old key.
 
 ## `tadoru secret`
 
-Write, clear or list the secrets of this node. A secret of the node is a file under
-`secrets/node/` of the state root, such as the password of a PKCS #12 file. While the server runs,
+Write, clear or list the secrets of the server. A secret of the node is a file under
+`secrets/node/` of the state root, such as the password of a PKCS #12 file. A secret that all nodes
+share is a file under `secrets/shared/`. While the server runs,
 the commands ask it over the socket, and the server makes the change. With the server stopped,
 `secret set` and `secret clear` write the file themselves. That is the way out where the server
 does not start because of a secret, for example after a restore of an older backup.
@@ -1961,13 +1962,18 @@ sudo -u tadoru tadoru secret list
 | `secret clear` | The name of the secret | None    |
 | `secret list`  | None                   | None    |
 
-The names are `tls_pkcs12_password`, the password of a PKCS #12 file, and
-`outbound_proxy_password`, the password of the user of the outbound proxy.
+The names that `set` and `clear` take are:
+
+- `tls_pkcs12_password`, the password of a PKCS #12 file. This node alone has it.
+- `outbound_proxy_password`, the password of the user of the outbound proxy. This node alone has it.
+- `oidc_client_secret`, the secret of this server as a client of an OpenID Connect provider. All
+  nodes share it. The server stores it and does not try it.
 
 `secret set` reads the value from standard input, never from the command line. From a file or a
 pipe it reads to the end, as in `tadoru secret set tls_pkcs12_password < password.txt`. It removes
 one final line break, `\n` or `\r\n`. The value is 1 to 1024 bytes of UTF-8, with no NUL and no
-other line break. No output of the command holds the value.
+other line break. An `oidc_client_secret` is 1 to 1024 bytes of printable ASCII. No output of the
+command holds the value.
 
 On a terminal, `secret set` asks for the value. It turns the echo off before the question shows, so
 the value is not shown, and it reads one line. Ctrl-C cancels: nothing is written, and the command
@@ -2002,7 +2008,8 @@ on these routes alone ([Accounts](accounts.md)). Another user is refused by the 
   no such `/proc`, as macOS. Run it with the server stopped there.
 - `secret set` asks for the list first. So a server that refuses this user, or knows no secret of
   that name, refuses before the value is asked. Then the server tries the value on a certificate
-  source that reads it, writes it, and reloads.
+  source that reads it, writes it, and reloads. An older server that has no shared secret gets no
+  value of one.
 - Once the command has asked the server, it never writes the file itself, whatever the answer.
 
 Each change prints what the server did with it:
@@ -2012,13 +2019,34 @@ Each change prints what the server did with it:
 | `The certificate opened with it, and serves the next handshake` | The certificate of `tls_pkcs12_file` serves with the new value  |
 | `The next request through the outbound proxy takes the change`  | A user of the outbound proxy is set, and the next request reads it |
 | `No source of the running configuration reads it`        | Nothing reads the secret now. The next source that does reads it         |
+| `The server stored it and did not try it`                | A shared secret is in place                                             |
 | `and that stays, but the reload after it failed`         | The value is in place, and the old certificate keeps serving. The command ends with 1 |
 
-`secret list` prints one line for each secret, such as `tls_pkcs12_password: set, changed 2026-11-18
-10:00:00 UTC`. A secret that the server cannot read says `unreadable`, with the word of the health
-report. [A secret of the node that is
-unreadable](troubleshooting.md#a-secret-of-the-node-that-is-unreadable) gives it. With the server
-stopped, `secret list` refuses, because the list comes from the server.
+### The list
+
+`secret list` prints one line for each kind of secret that no account holds, set or not:
+
+```
+tls_pkcs12_password (node): set, changed 2026-11-18 10:00:00 UTC
+outbound_proxy_password (node): not set
+oidc_client_secret (cluster): set, unreadable (wrong_mode)
+```
+
+The word after the name says which nodes have the secret: `node` for this node alone, and `cluster`
+for a secret that all nodes share. The other lines are the keys that the server keeps: `tsig_keys`,
+`acme_account_key`, `acme_certificate_key`, `self_signed_key`, `transfer_identity_key`,
+`zone_signing_keys` and `setup_token`. For these, the time is that of the newest file. No line holds
+a value or a path.
+
+A secret that does not read says `unreadable`, with a word for the reason. [A secret of the node that
+is unreadable](troubleshooting.md#a-secret-of-the-node-that-is-unreadable) gives each word. A line
+`not known (unfinished)` says that the look did not end in time. Run the command again.
+
+With the server stopped, `secret list` reads the files itself, under the lock of the state root. It
+says what the next start finds, and changes nothing. While a server starts or stops, it holds the
+lock and does not answer yet, so the command refuses. Run it again then.
+
+### The answers of a change
 
 A change that the server refuses, or never gets, says `nothing changed` and why, in the words of the
 command. It never prints the words of the server, which could hold what it was sent. A change whose

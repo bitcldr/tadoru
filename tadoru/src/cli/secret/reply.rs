@@ -12,8 +12,9 @@
 //!   command does not know is a fixed refusal, with no `unknown variant` that names it.
 //! - The error of the parser is dropped unread, with `ok()`. Nothing builds its `Display`.
 
+use api::secrets::{Listed, ListedFault, ListedSecret, ListedState};
 use serde_json::value::RawValue;
-use tadoru_core::{NodeSecret, SecretFault};
+use tadoru_core::{SecretFault, UnixSeconds};
 
 /// The text of an answer, where it is UTF-8 and holds no backslash.
 fn plain(body: &[u8]) -> Option<&str> {
@@ -70,60 +71,55 @@ pub(super) fn names(body: &[u8]) -> Option<Vec<&str>> {
         .collect()
 }
 
-/// One secret of the list, in the words of this command.
-#[derive(Debug, PartialEq, Eq)]
-pub(super) struct Entry {
-    pub(super) name: NodeSecret,
-    pub(super) set: bool,
-    pub(super) readable: bool,
-    pub(super) changed_at: Option<i64>,
-    pub(super) reason: Option<SecretFault>,
-}
-
-/// The list, or `None` where a field of it does not read, or holds a word that this command does
-/// not know.
-pub(super) fn entries(body: &[u8]) -> Option<Vec<Entry>> {
+/// The list, in the kinds and the words of this command, or `None` where a field of it does not
+/// read, holds a word that this command does not know, or does not fit the ones beside it.
+pub(super) fn entries(body: &[u8]) -> Option<Vec<Listed>> {
     raw_list(body)?
         .secrets
         .iter()
         .map(|entry| {
-            Some(Entry {
-                name: NodeSecret::from_name(word(entry.name)?)?,
-                set: flag(entry.set)?,
-                readable: flag(entry.readable)?,
-                changed_at: match entry.changed_at {
-                    None => None,
-                    Some(at) => Some(at.get().parse().ok()?),
-                },
-                reason: match entry.reason {
-                    None => None,
-                    Some(reason) => Some(fault(word(reason)?)?),
-                },
-            })
+            let name = word(entry.name)?;
+            let secret = ListedSecret::ALL
+                .into_iter()
+                .find(|secret| secret.name() == name)?;
+            let changed_at = match entry.changed_at {
+                None => None,
+                Some(at) => Some(UnixSeconds::new(at.get().parse().ok()?)),
+            };
+            let state = match (flag(entry.set)?, flag(entry.readable)?, entry.reason) {
+                (false, true, None) => ListedState::Unset,
+                (true, true, None) => ListedState::Set { changed_at },
+                (true, false, Some(reason)) => ListedState::Unreadable(fault(word(reason)?)?),
+                _ => return None,
+            };
+            Some(Listed { secret, state })
         })
         .collect()
 }
 
-/// Every word of the health, which the list gives as the reason of a secret that does not read.
-const FAULTS: [SecretFault; 15] = [
-    SecretFault::Link,
-    SecretFault::NotAFile,
-    SecretFault::WrongOwner,
-    SecretFault::WrongMode,
-    SecretFault::Empty,
-    SecretFault::TooLarge,
-    SecretFault::NotUtf8,
-    SecretFault::BadCharacter,
-    SecretFault::Unread,
-    SecretFault::DirectoryLink,
-    SecretFault::DirectoryNotADirectory,
-    SecretFault::DirectoryWrongOwner,
-    SecretFault::DirectoryWrongMode,
-    SecretFault::DirectoryUnread,
-    SecretFault::Unsettled,
+/// Every word that the list gives as the reason of a secret that does not read.
+const FAULTS: [ListedFault; 18] = [
+    ListedFault::File(SecretFault::Link),
+    ListedFault::File(SecretFault::HardLink),
+    ListedFault::File(SecretFault::NotAFile),
+    ListedFault::File(SecretFault::WrongOwner),
+    ListedFault::File(SecretFault::WrongMode),
+    ListedFault::File(SecretFault::Empty),
+    ListedFault::File(SecretFault::TooLarge),
+    ListedFault::File(SecretFault::NotUtf8),
+    ListedFault::File(SecretFault::BadCharacter),
+    ListedFault::File(SecretFault::Unread),
+    ListedFault::File(SecretFault::DirectoryLink),
+    ListedFault::File(SecretFault::DirectoryNotADirectory),
+    ListedFault::File(SecretFault::DirectoryWrongOwner),
+    ListedFault::File(SecretFault::DirectoryWrongMode),
+    ListedFault::File(SecretFault::DirectoryUnread),
+    ListedFault::File(SecretFault::Unsettled),
+    ListedFault::Missing,
+    ListedFault::Unfinished,
 ];
 
-fn fault(word: &str) -> Option<SecretFault> {
+fn fault(word: &str) -> Option<ListedFault> {
     FAULTS.into_iter().find(|fault| fault.word() == word)
 }
 

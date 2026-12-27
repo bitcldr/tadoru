@@ -119,12 +119,12 @@ fn the_password_of_the_proxy_is_written_with_the_server_stopped() {
     assert!(!file.exists());
     assert_eq!(std::fs::read(secret_file(&roots)).unwrap(), b"pkcs12");
 
-    assert_eq!(secret_name("outbound_proxy_password"), Ok(proxy));
+    assert_eq!(secret_name("outbound_proxy_password"), Ok(proxy.into()));
     assert_eq!(
         secret_name("outbound_proxy"),
         Err(String::from(
-            "no secret of the node is named so. The names are tls_pkcs12_password, \
-             outbound_proxy_password"
+            "no secret that this command writes is named so. The names are tls_pkcs12_password, \
+             outbound_proxy_password, oidc_client_secret"
         ))
     );
 }

@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use rustix::event::{PollFd, PollFlags, Timespec};
 use rustix::io::Errno;
 use rustix::termios::{LocalModes, OptionalActions, QueueSelector, Termios};
-use tadoru_core::{BadValue, NodeSecret};
+use tadoru_core::{BadValue, ServerSecret};
 use zeroize::Zeroizing;
 
 use super::value::{BUFFER, Read, Unread, trim, value_of};
@@ -113,7 +113,11 @@ impl Drop for TerminalMode<'_> {
 }
 
 /// Ask on a terminal, and say whether its echo may have stayed off, on every path.
-pub(super) fn terminal(input: BorrowedFd<'_>, prompt: BorrowedFd<'_>, secret: NodeSecret) -> Read {
+pub(super) fn terminal(
+    input: BorrowedFd<'_>,
+    prompt: BorrowedFd<'_>,
+    secret: ServerSecret,
+) -> Read {
     let mut echo_kept_off = false;
     let value = asked(input, prompt, secret, &mut echo_kept_off);
     Read {
@@ -139,7 +143,7 @@ enum Round {
 fn asked(
     input: BorrowedFd<'_>,
     prompt: BorrowedFd<'_>,
-    secret: NodeSecret,
+    secret: ServerSecret,
     kept_off: &mut bool,
 ) -> Result<tadoru_core::Secret, Unread> {
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -326,7 +330,7 @@ fn read_line(
 }
 
 /// Show the prompt, unbuffered and in full: the sign that the echo is off.
-fn ask(prompt: BorrowedFd<'_>, secret: NodeSecret) -> Result<(), Unread> {
+fn ask(prompt: BorrowedFd<'_>, secret: ServerSecret) -> Result<(), Unread> {
     // A test reads the mode here, at the moment of the prompt.
     #[cfg(test)]
     super::hook(&super::PROMPTED);

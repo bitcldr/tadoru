@@ -1,4 +1,5 @@
-//! `tadoru secret set`, `clear` and `list`.
+//! `tadoru secret set`, `clear` and `list`, for the secrets of this node and the ones that all
+//! nodes share.
 //!
 //! The lock of the state root and its owner choose the path, and the socket follows them:
 //!
@@ -10,7 +11,9 @@
 //!
 //! Either way, the process on the socket gets a request only where it is of the owner of the state
 //! root and holds its lock, so a process on the socket beside a free lock never
-//! gets a value. A command that went to the socket never falls back to the files (`online`).
+//! gets a value. A command that went to the socket never falls back to the files (`online`). The
+//! list goes the same way, so it never reads the files beside a server that starts, runs or stops,
+//! or below a restore that did not finish.
 //!
 //! With the server stopped, the command writes the file through [`Files`], in the order of a write
 //! of the secret task. It opens the state root once, and every step after goes through that
@@ -25,11 +28,12 @@ use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 use tadoru_core::Revision;
 
+use api::secrets::{Listed, ListedFault, ListedState, SecretScope};
 use clap::Subcommand;
 use config::Roots;
 use rustix::fs::{AtFlags, Mode, OFlags};
 use rustix::io::Errno;
-use tadoru_core::NodeSecret;
+use tadoru_core::{NodeSecret, ServerSecret};
 
 use crate::secrets::{Cause, Failed, Files, Outcome, Step};
 use online::Online;
@@ -49,31 +53,37 @@ mod value;
 /// What `tadoru secret` can do.
 #[derive(Debug, Clone, Subcommand)]
 pub enum SecretCommand {
-    /// Write a secret of this node. The value comes from standard input.
+    /// Write a secret of the server. The value comes from standard input.
     ///
     /// On a terminal the value is asked for and not shown. One final line break is removed. While
-    /// the server runs, the server tries the value and writes it.
+    /// the server runs, it writes the value. It tries a password of this node first. It does not
+    /// try oidc_client_secret.
     Set {
-        /// The name of the secret: tls_pkcs12_password or outbound_proxy_password.
+        /// The name of the secret: tls_pkcs12_password, outbound_proxy_password or
+        /// oidc_client_secret.
         #[arg(value_parser = secret_name)]
-        name: NodeSecret,
+        name: ServerSecret,
     },
-    /// Clear a secret of this node.
+    /// Clear a secret of the server.
     Clear {
-        /// The name of the secret: tls_pkcs12_password or outbound_proxy_password.
+        /// The name of the secret: tls_pkcs12_password, outbound_proxy_password or
+        /// oidc_client_secret.
         #[arg(value_parser = secret_name)]
-        name: NodeSecret,
+        name: ServerSecret,
     },
-    /// Say which secrets of this node are set and readable. It needs the server running.
+    /// Say which secrets of the server are set and readable, and which nodes have them.
+    ///
+    /// It has a line for each kind that no account holds, with the keys too. It shows no value.
     List,
 }
 
-/// The name of a secret, one of [`NodeSecret::ALL`].
-fn secret_name(name: &str) -> Result<NodeSecret, String> {
-    NodeSecret::from_name(name).ok_or_else(|| {
-        let names: Vec<&str> = NodeSecret::ALL.iter().map(|secret| secret.name()).collect();
+/// The name of a secret, one of [`ServerSecret::all`].
+fn secret_name(name: &str) -> Result<ServerSecret, String> {
+    let mut every = ServerSecret::all();
+    every.find(|secret| secret.name() == name).ok_or_else(|| {
+        let names: Vec<&str> = ServerSecret::all().map(ServerSecret::name).collect();
         format!(
-            "no secret of the node is named so. The names are {}",
+            "no secret that this command writes is named so. The names are {}",
             names.join(", ")
         )
     })
@@ -145,7 +155,7 @@ enum Change {
 }
 
 impl Change {
-    fn command(self, secret: NodeSecret) -> String {
+    fn command(self, secret: ServerSecret) -> String {
         match self {
             Self::Set => format!("tadoru secret set {secret}"),
             Self::Clear => format!("tadoru secret clear {secret}"),
@@ -156,10 +166,11 @@ impl Change {
 /// Write `secret` from `input`. `prompt` is where a terminal is asked.
 pub(crate) fn set(
     roots: &Roots,
-    secret: NodeSecret,
+    secret: impl Into<ServerSecret>,
     input: BorrowedFd<'_>,
     prompt: BorrowedFd<'_>,
 ) -> Said {
+    let secret = secret.into();
     let bound = match Bound::open(roots, &Change::Set.command(secret)) {
         Ok(Taken::Stopped(bound)) => bound,
         Ok(Taken::Running(online)) => return online.set(secret, input, prompt),
@@ -179,7 +190,7 @@ pub(crate) fn set(
     };
     // The try of the stopped server: the kind of the proxy of the active generation of the root
     // that is held, which the next start runs, must carry the value. No request tests it.
-    if secret == NodeSecret::OutboundProxyPassword
+    if secret == NodeSecret::OutboundProxyPassword.into()
         && let Err(stop) = bound.fits_the_proxy(roots, &value)
     {
         drop(value);
@@ -214,7 +225,8 @@ pub(crate) fn set(
 }
 
 /// Clear `secret`.
-pub(crate) fn clear(roots: &Roots, secret: NodeSecret) -> Said {
+pub(crate) fn clear(roots: &Roots, secret: impl Into<ServerSecret>) -> Said {
+    let secret = secret.into();
     let bound = match Bound::open(roots, &Change::Clear.command(secret)) {
         Ok(Taken::Stopped(bound)) => bound,
         Ok(Taken::Running(online)) => return online.clear(secret),
@@ -235,31 +247,53 @@ pub(crate) fn clear(roots: &Roots, secret: NodeSecret) -> Said {
     Said::of(result)
 }
 
-/// List the secrets, over the socket alone: the list is the book of a running server, and with the
-/// server stopped there is none.
+/// List the secrets: the answer of the running server, or, with the server stopped, what a start
+/// would find. The claim of the state root is held to the last look at a file.
 pub(crate) fn list(roots: &Roots) -> Said {
-    let path = &roots.state.path;
-    let root = match open_root(path) {
-        Ok(root) => root,
+    let bound = match Bound::open(roots, "tadoru secret list") {
+        Ok(Taken::Stopped(bound)) => bound,
+        Ok(Taken::Running(online)) => return online.list(),
         Err(stop) => return Said::of(Err(stop)),
     };
-    let owner = match owner_of(&root, path) {
-        Ok(owner) => owner,
-        Err(stop) => return Said::of(Err(stop)),
+    let files = bound.files();
+    #[cfg(test)]
+    FILES_HOOK.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook(&files);
+        }
+    });
+    let listed = files.map(|files| crate::secrets::list::stopped(&files));
+    drop(bound);
+    Said::of(listed.map(|listed| lines(&listed)))
+}
+
+/// One line for each kind of the list: its name, which nodes have it, whether it is set and
+/// readable, the reason where it is not, and the time of its last change. Each word comes from a
+/// closed set.
+fn lines(listed: &[Listed]) -> String {
+    let lines: Vec<String> = listed.iter().map(line).collect();
+    lines.join("\n")
+}
+
+fn line(Listed { secret, state }: &Listed) -> String {
+    let scope = match secret.scope() {
+        SecretScope::Node => "node",
+        SecretScope::Cluster => "cluster",
     };
-    let none = || {
-        format!(
-            "no server of this state root answers on {}. The list comes from a running server. \
-             With the server stopped, its next start reads each secret and says which does not \
-             read",
-            roots.runtime.path.join(crate::socket::SOCKET).display()
-        )
+    let state = match state {
+        ListedState::Unset => String::from("not set"),
+        ListedState::Set { changed_at: None } => String::from("set"),
+        ListedState::Set {
+            changed_at: Some(at),
+        } => format!(
+            "set, changed {}",
+            crate::cli::blocklist_status::when(at.value())
+        ),
+        // Whether it is set is not known.
+        ListedState::Unreadable(ListedFault::Unfinished) => String::from("not known (unfinished)"),
+        ListedState::Unreadable(fault) => format!("set, unreadable ({})", fault.word()),
     };
-    let reached = online::reach(roots, root.as_fd(), owner);
-    match online::refusal(reached, roots, owner, none, |error| error) {
-        Ok(online) => online.list(),
-        Err(stop) => Said::of(Err(stop)),
-    }
+    format!("{} ({scope}): {state}", secret.name())
 }
 
 /// The state root at `path`, opened once, following a link at its path as the server does.
@@ -296,7 +330,7 @@ fn owner_of(root: &OwnedFd, path: &Path) -> Result<u32, Stop> {
 }
 
 fn said_of_write(
-    secret: NodeSecret,
+    secret: ServerSecret,
     state_root: &Path,
     outcome: Outcome<Option<std::time::SystemTime>>,
 ) -> Result<String, Stop> {
@@ -316,7 +350,7 @@ fn said_of_write(
 }
 
 fn said_of_clear(
-    secret: NodeSecret,
+    secret: ServerSecret,
     state_root: &Path,
     outcome: Outcome<bool>,
 ) -> Result<String, Stop> {
@@ -343,7 +377,7 @@ fn said_of_clear(
 }
 
 /// The words of a change that did not take, under the state root `state_root`.
-fn unchanged(secret: NodeSecret, state_root: &Path, failed: Failed) -> String {
+fn unchanged(secret: ServerSecret, state_root: &Path, failed: Failed) -> String {
     let directory = matches!(
         failed,
         Failed {
@@ -356,7 +390,10 @@ fn unchanged(secret: NodeSecret, state_root: &Path, failed: Failed) -> String {
         // and this command removes no directory. The way out stays in the state
         // root, which the account that runs this can write.
         (true, _) => {
-            let at = state_root.join("secrets/node").join(secret.name());
+            let at = state_root
+                .join("secrets")
+                .join(secret.directory())
+                .join(secret.name());
             let away = state_root.join(format!("{secret}.moved"));
             format!(
                 "nothing changed: a directory stands at {}, and this command does not remove a \
@@ -369,15 +406,15 @@ fn unchanged(secret: NodeSecret, state_root: &Path, failed: Failed) -> String {
         }
         (false, Cause::Judged(_)) => format!(
             "nothing changed: {failed}. Nothing here changes the owner or the mode of a directory \
-             of the secrets: fix it as the server's troubleshooting page says for a secret of the \
-             node that is unreadable, then run this again"
+             of the secrets: fix it as the server's troubleshooting page says for a secret \
+             that is unreadable, then run this again"
         ),
         (false, Cause::System(_)) => format!("nothing changed: {failed}"),
     }
 }
 
 /// The words of a change whose result is not known.
-fn unknown(secret: NodeSecret, failed: Failed) -> String {
+fn unknown(secret: ServerSecret, failed: Failed) -> String {
     format!(
         "it is not known whether {secret} changed: {failed}. Run this again: the same change run \
          again ends in the same state"
@@ -643,11 +680,11 @@ impl Bound {
         &self,
         roots: &Roots,
         files: &Files,
-        secret: NodeSecret,
+        secret: ServerSecret,
         value: Option<&tadoru_core::Secret>,
     ) -> Result<front::secrets::OfflineHold, Stop> {
         use std::os::fd::AsRawFd as _;
-        if secret != NodeSecret::TlsPkcs12Password {
+        if secret != NodeSecret::TlsPkcs12Password.into() {
             return Ok(front::secrets::OfflineHold::nothing());
         }
         let held = rustix::io::fcntl_dupfd_cloexec(&self.root, 7).map_err(|errno| {

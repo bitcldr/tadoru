@@ -436,11 +436,11 @@ fn a_running_server_takes_the_commands_over_the_socket() {
     let (status, listed, list_errors) = run(&mut list, b"");
     assert_eq!(status.code(), Some(0), "{list_errors}");
     assert!(
-        listed.starts_with("tls_pkcs12_password: set, changed "),
+        listed.starts_with("tls_pkcs12_password (node): set, changed "),
         "{listed}"
     );
     assert!(
-        listed.contains("outbound_proxy_password: not set"),
+        listed.contains("outbound_proxy_password (node): not set"),
         "{listed}"
     );
     let mut clear = roots.command();

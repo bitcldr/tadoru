@@ -18,8 +18,10 @@ use std::time::{Duration, Instant};
 use super::*;
 use crate::cli::secret::{EUID, OWNER, clear, list, set};
 use config::{Decided, Source};
+use tadoru_core::NodeSecret;
 
 const NAME: NodeSecret = NodeSecret::TlsPkcs12Password;
+const CLIENT: tadoru_core::SharedSecret = tadoru_core::SharedSecret::OidcClientSecret;
 const MARKER: &str = "MARKER-0n1i";
 /// The list of a server that knows both secrets.
 const LISTED: &str = r#"{"secrets":[{"name":"tls_pkcs12_password","set":false,"readable":true},{"name":"outbound_proxy_password","set":false,"readable":true}]}"#;
@@ -552,7 +554,7 @@ fn each_answer_of_a_write_has_its_words_and_no_value() {
         ),
         (
             problem(503, "unavailable", MARKER),
-            Err("nothing changed: nothing on the server answers the secrets of the node"),
+            Err("nothing changed: nothing on the server answers the secrets"),
         ),
         (problem(503, "secret-uncertain", MARKER), Err(list)),
         (
@@ -774,6 +776,7 @@ fn a_server_that_does_not_hold_this_state_root_gets_nothing() {
     assert!(fake.finish().0.is_empty());
 
     std::fs::remove_file(socket_of(&roots)).unwrap();
+    let _server = crate::cli::tests::owned(&roots.state.path);
     lock_held_by(Some(me()));
     crate::socket::held::PEER_PID.with(|pid| pid.set(Some(1)));
     let fake = Fake::on(&roots, vec![answer(200, LISTED)]);
@@ -935,33 +938,34 @@ fn a_connection_that_ends_says_whether_the_write_left() {
     assert!(!roots.state.path.join("secrets").exists());
 }
 
-/// The list over the socket, one line for each secret, and its refusal with nobody on the socket.
-/// Break: print the body of the list.
+/// The list over the socket: one line for each kind, with the scope that this command knows, the
+/// time, the word of a fault, and a look that did not finish as not known. A held lock with nobody
+/// on the socket, as while a server starts or stops, refuses, and the files are not read. Break:
+/// print the body of the list, or read the files where nobody answers.
 #[test]
 fn the_list_over_the_socket_and_with_nobody_there() {
     let dir = tempfile::tempdir().unwrap();
     let roots = roots_in(dir.path());
+    let _server = crate::cli::tests::owned(&roots.state.path);
     let said = list(&roots);
-    assert_eq!(
-        refused(&said).0,
-        format!(
-            "no server of this state root answers on {}. The list comes from a running server. \
-             With the server stopped, its next start reads each secret and says which does not \
-             read",
-            socket_of(&roots).display()
-        )
-    );
-    let listed = r#"{"secrets":[{"name":"tls_pkcs12_password","set":true,"readable":true,"changed_at":1763100000},{"name":"outbound_proxy_password","set":true,"readable":false,"reason":"wrong_mode"}]}"#;
+    let (text, _) = refused(&said);
+    let start = "the state root is locked, and no server answers on ";
+    assert!(text.starts_with(start), "{text}");
+    let listed = r#"{"secrets":[{"name":"tls_pkcs12_password","scope":"node","set":true,"readable":true,"changed_at":1763100000,"command":"x"},{"name":"oidc_client_secret","set":true,"readable":false,"reason":"hard_link"},{"name":"tsig_keys","set":false,"readable":true},{"name":"zone_signing_keys","set":true,"readable":false,"reason":"unfinished"},{"name":"setup_token","set":true,"readable":false,"reason":"missing"}]}"#;
     let fake = Fake::on(&roots, vec![answer(200, listed)]);
     let said = list(&roots);
     assert_eq!(
         said.result.as_deref().map_err(|stop| &stop.text),
         Ok(
-            "tls_pkcs12_password: set, changed 2025-11-14 06:00:00 UTC\n\
-            outbound_proxy_password: set, unreadable (wrong_mode)"
+            "tls_pkcs12_password (node): set, changed 2025-11-14 06:00:00 UTC\n\
+            oidc_client_secret (cluster): set, unreadable (hard_link)\n\
+            tsig_keys (cluster): not set\n\
+            zone_signing_keys (cluster): not known (unfinished)\n\
+            setup_token (node): set, unreadable (missing)"
         )
     );
-    drop(fake.finish());
+    let (seen, _) = fake.finish();
+    assert_eq!(seen[0].path, "/api/secrets");
     for body in [
         format!("{{\"secrets\": \"{MARKER}\"}}"),
         format!(
@@ -979,6 +983,123 @@ fn the_list_over_the_socket_and_with_nobody_there() {
         assert!(!text.contains(MARKER), "{text}");
         drop(fake.finish());
     }
+}
+
+/// A shared secret goes to its own list and route, over one connection. The line of a write says
+/// that the server did not try the value. Break: send it to the route of the node, or say that no
+/// source of the configuration reads it.
+#[test]
+fn a_shared_secret_goes_to_its_own_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    let _server = crate::cli::tests::owned(&roots.state.path);
+    let shared = r#"{"secrets":[{"name":"oidc_client_secret","set":false,"readable":true}]}"#;
+    let steps = || vec![answer(200, shared), answer(200, r#"{"reload":"none"}"#)];
+    let fake = Fake::on(&roots, steps());
+    let (read, _probe) = input(&format!("{MARKER}\n"));
+    let said = set(&roots, CLIENT, read.as_fd(), std::io::stderr().as_fd());
+    assert_eq!(
+        said.result.as_deref().map_err(|stop| &stop.text),
+        Ok("oidc_client_secret is written. The server stored it and did not try it")
+    );
+    let (seen, more) = fake.finish();
+    assert_eq!(more, 0, "one connection");
+    let asked = |seen: &[Request]| -> Vec<String> {
+        let asked = seen.iter();
+        asked
+            .map(|request| format!("{} {}", request.method, request.path))
+            .collect()
+    };
+    let route = "/api/secrets/oidc_client_secret";
+    assert_eq!(asked(&seen), ["GET /api/secrets", &format!("PUT {route}")]);
+    let value = api::node_secrets::body::read(&seen[1].body).unwrap();
+    assert_eq!(value.expose(), MARKER);
+
+    std::fs::remove_file(socket_of(&roots)).unwrap();
+    let fake = Fake::on(&roots, steps());
+    let said = clear(&roots, CLIENT);
+    assert_eq!(
+        said.result.as_deref().map_err(|stop| &stop.text),
+        Ok("oidc_client_secret is not set now")
+    );
+    let (seen, _) = fake.finish();
+    assert_eq!(
+        asked(&seen),
+        ["GET /api/secrets", &format!("DELETE {route}")]
+    );
+    assert!(!roots.state.path.join("secrets").exists());
+}
+
+/// A server of before the shared secrets has no such list, or a list with no such name: it gets no
+/// value and no other request, and the value is not read. A value that a shared secret cannot hold
+/// goes to no server. Break: send the write whatever the list says.
+#[test]
+fn an_older_server_gets_no_value_of_a_shared_secret() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    let _server = crate::cli::tests::owned(&roots.state.path);
+    let (missing, named) = (problem(404, "not-found", "no"), answer(200, LISTED));
+    for (step, words) in [
+        (
+            missing,
+            "nothing changed: the running server has no list of the secrets",
+        ),
+        (
+            named,
+            "the running server knows no secret oidc_client_secret",
+        ),
+    ] {
+        let fake = Fake::on(&roots, vec![step]);
+        let (read, probe) = input("kept");
+        let said = set(&roots, CLIENT, read.as_fd(), std::io::stderr().as_fd());
+        let (text, _) = refused(&said);
+        assert!(text.starts_with(words), "{text}");
+        assert!(text.contains("it is older than this command"), "{text}");
+        assert_eq!(rustix::io::read(&probe, &mut [0u8; 8]).unwrap(), 4);
+        assert_eq!(fake.finish().0.len(), 1);
+        std::fs::remove_file(socket_of(&roots)).unwrap();
+    }
+    let shared = r#"{"secrets":[{"name":"oidc_client_secret","set":false,"readable":true}]}"#;
+    let fake = Fake::on(&roots, vec![answer(200, shared)]);
+    let (read, _probe) = input("\u{e9}");
+    let said = set(&roots, CLIENT, read.as_fd(), std::io::stderr().as_fd());
+    assert!(
+        refused(&said).0.starts_with("nothing changed: "),
+        "{said:?}"
+    );
+    assert_eq!(fake.finish().0.len(), 1);
+
+    // A server that refuses the value itself: the words are of this secret.
+    std::fs::remove_file(socket_of(&roots)).unwrap();
+    let bad = problem(422, "invalid-secret", MARKER);
+    let fake = Fake::on(&roots, vec![answer(200, shared), bad]);
+    let (read, _probe) = input("v");
+    let said = set(&roots, CLIENT, read.as_fd(), std::io::stderr().as_fd());
+    let words = "oidc_client_secret is 1 to 1024 bytes of printable ASCII";
+    assert!(refused(&said).0.contains(words), "{said:?}");
+    drop(fake.finish());
+}
+
+/// A server that stops after it took the connection of the list ends the command with a refusal:
+/// the lock is free by then and the files read, and no line of them comes.
+/// Break: read the files where the answer does not come.
+#[test]
+fn a_list_does_not_go_from_the_socket_to_the_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let roots = roots_in(dir.path());
+    let server = crate::cli::tests::owned(&roots.state.path);
+    let fake = Fake::on(&roots, vec![Step::TakeAndClose]);
+    let said = list(&roots);
+    drop(server);
+    let (text, _) = refused(&said);
+    assert!(
+        text.starts_with("the list of the secrets did not come"),
+        "{text}"
+    );
+    assert_eq!(fake.finish().0.len(), 1);
+    // The control: the files read now.
+    std::fs::remove_file(socket_of(&roots)).unwrap();
+    assert!(list(&roots).result.is_ok());
 }
 
 /// The state root of the child of [`a_child_server`].

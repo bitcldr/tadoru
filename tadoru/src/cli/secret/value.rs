@@ -4,7 +4,7 @@
 use std::os::fd::BorrowedFd;
 
 use rustix::io::Errno;
-use tadoru_core::{BadValue, NodeSecret, Secret};
+use tadoru_core::{BadValue, NodeSecret, Secret, ServerSecret};
 use zeroize::Zeroizing;
 
 use super::Stop;
@@ -48,17 +48,17 @@ impl Unread {
             )),
             Self::Echo(code) => Stop::failed(format!(
                 "nothing changed: the terminal did not turn its echo off{}, so the value is not \
-                 asked. Pipe it in, as in `tadoru secret set tls_pkcs12_password < file`",
+                 asked. Pipe it in, as in `tadoru secret set <name> < file`",
                 code_of(code)
             )),
             Self::Prompt(code) => Stop::failed(format!(
                 "nothing changed: the question could not be shown on the terminal{}. Pipe the \
-                 value in, as in `tadoru secret set tls_pkcs12_password < file`",
+                 value in, as in `tadoru secret set <name> < file`",
                 code_of(code)
             )),
             Self::Signals(code) => Stop::failed(format!(
                 "nothing changed: the signals of the terminal could not be handled{}, so the value \
-                 is not asked. Pipe it in, as in `tadoru secret set tls_pkcs12_password < file`",
+                 is not asked. Pipe it in, as in `tadoru secret set <name> < file`",
                 code_of(code)
             )),
             Self::Cancelled => Stop {
@@ -79,8 +79,9 @@ fn code_of(code: Option<i32>) -> String {
 pub(crate) fn read_value(
     input: BorrowedFd<'_>,
     prompt: BorrowedFd<'_>,
-    secret: NodeSecret,
+    secret: impl Into<ServerSecret>,
 ) -> Read {
+    let secret = secret.into();
     match std::io::IsTerminal::is_terminal(&input) {
         false => Read {
             value: read_bytes(input).and_then(|bytes| value_of(bytes, secret)),
@@ -122,8 +123,11 @@ pub(super) fn trim(bytes: &mut Zeroizing<Vec<u8>>) {
 }
 
 /// The bytes as a value of `secret`, or why they cannot be one.
-pub(super) fn value_of(bytes: Zeroizing<Vec<u8>>, secret: NodeSecret) -> Result<Secret, Unread> {
+pub(super) fn value_of(
+    bytes: Zeroizing<Vec<u8>>,
+    secret: impl Into<ServerSecret>,
+) -> Result<Secret, Unread> {
     let value = Secret::from_utf8(bytes).ok_or(Unread::NotUtf8)?;
-    secret.check(&value).map_err(Unread::Bad)?;
+    secret.into().check(&value).map_err(Unread::Bad)?;
     Ok(value)
 }
