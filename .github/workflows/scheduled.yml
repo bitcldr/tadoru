@@ -1101,7 +1101,8 @@ jobs:
     # took 12 seconds each on that machine, and the first one builds the image of Unbound from the
     # snapshot archive of Debian, which can be slow. No log of a run gave the margin with all of them,
     # so the limit is 85. The two forms with signed zones took 28 seconds on that machine, with the build of
-    # their test.
+    # their test. The two forms of the signing gate took about a minute each there, after a debug build of
+    # the binary that took 2 minutes.
     timeout-minutes: 85
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1217,6 +1218,23 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: ./tools/differential/run.sh --signed-zone-control
+
+      # The gate signs with a switch of the tests, so it takes a debug build with their hooks. A
+      # release build has no such switch.
+      - name: Build the debug binary that opens signing
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: cargo build -p tadoru --features settings/test-support
+
+      - name: Sign six zones under a parent of BIND, and validate each answer with delv
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: ./tools/differential/run.sh --signing-gate
+
+      - name: Check that a wrong DS record and a wrong trust anchor fail the validation
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
+        run: ./tools/differential/run.sh --signing-gate-control
 
   bounds:
     if: ${{ github.ref == 'refs/heads/main' && (github.event.schedule == '0 3 * * 0' || inputs.suite == 'all' || inputs.suite == 'bounds') }}

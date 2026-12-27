@@ -11,6 +11,9 @@ One more pair of forms compares this server with Unbound, where both resolve and
 One pair of forms starts no server and has two outside programs judge the signed zones of this one:
 [The signed zones under two outside programs](#the-signed-zones-under-two-outside-programs).
 
+One pair of forms has BIND hold the parent of zones that this server signs:
+[The zones that this server signs](#the-zones-that-this-server-signs).
+
 BIND runs in a container, so `cargo test` does not run it. `scheduled.yml` runs it each Sunday, and a run by hand
 selects the `differential` or `all` suite. `tadoru/tests/differential.rs` holds the fixture under `cargo test`: every file
 validates, the zones read as one set, and every question reads.
@@ -204,6 +207,33 @@ both, with no `zonemd` key, so it asks that parent. A second BIND on 127.0.0.1:5
 
 `--bind-signed-control` takes the NSEC record of one name, and its signature, out of the first zone. BIND serves the
 zone all the same. This server must refuse it for its chain and load the other zone. The exit status is 0 where it does.
+
+## The zones that this server signs
+
+```bash
+cargo build -p tadoru --features settings/test-support
+./tools/differential/run.sh --signing-gate
+./tools/differential/run.sh --signing-gate-control
+```
+
+`--signing-gate` holds the signing of this server to the validator of BIND. No user can turn signing on yet. So the
+run takes a debug binary with the hooks of the tests, `target/debug/tadoru` by default, and starts it with
+`TADORU_TEST_SIGNING=1`. A binary that does not open that switch ends the run. It needs cargo too.
+
+- A test of `signer` writes a key file for each of six zones below `gate.example`: RSA, P-256 and Ed25519, each
+  with NSEC and with NSEC3. The keys are test keys. This server signs the zones on 127.0.0.1:5300.
+- `dnssec-signzone` signs `gate.example`, with the DS records that `tadoru zone signing show` prints. One BIND
+  serves it on 127.0.0.1:5301.
+- A second BIND on 127.0.0.1:5302 forwards each name to the server of its zone and validates nothing. No query
+  leaves the host.
+- `delv` asks that BIND and has the key of `gate.example` as its one trust anchor, so it takes a child only through
+  its delegation. For each zone it must validate an address, a wildcard answer, a name that does not exist, a type
+  that does not exist, an empty non-terminal, a CNAME, a DNAME, a delegation with no DS record and the DNSKEY set
+  with the algorithm of the zone. Each denial of this server must use the chain that the zone names.
+
+`--signing-gate-control` changes one digit of one DS record. That zone must then fail each question, and the other
+five must pass. Then `delv` gets the anchor of another key, and each zone must fail. The exit status is 0 where
+both hold.
 
 ## The local root
 

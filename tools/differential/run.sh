@@ -164,6 +164,16 @@
 #                   each zone.
 #   --signed-zone-control
 #                   The control of --signed-zone: one fault at a time, which the programs must refuse.
+#   --signing-gate  This server signs six zones, one for each pair of RSA, P-256 or Ed25519 with NSEC or
+#                   NSEC3, with keys that a test of `signer` writes. BIND holds their parent with the DS
+#                   records that this server shows, and delv, with the key of that parent as its one
+#                   anchor, must validate each kind of answer through a resolver on 127.0.0.1:SECOND.
+#                   It takes a debug binary that opens signing, target/debug/tadoru by default:
+#                   cargo build -p tadoru --features settings/test-support. It needs cargo.
+#                   tools/differential/README.md has each step.
+#   --signing-gate-control
+#                   The control of --signing-gate: one digit of one DS record is changed, and that zone
+#                   alone must fail. Then delv gets the anchor of another key, and each zone must fail.
 #   --popular FILE  the popularity list of --unbound: a domain on each line, or RANK,DOMAIN, with the
 #                   most popular first. The repository has no copy of such a list.
 #   --top N         how many names of that list --unbound asks. Default 1000
@@ -209,6 +219,10 @@ XOT=""
 UNBOUND_RUN=""
 # `yes` in --signed-zone and `control` in its control.
 SIGNED=""
+# `yes` in --signing-gate and --signing-gate-control, and `control` in the second.
+GATE=""
+GATE_RUN=""
+BINARY_GIVEN=""
 POPULAR=""
 TOP=1000
 RECORD=""
@@ -253,7 +267,7 @@ form() {
 while [ $# -gt 0 ]; do
 	case "$1" in
 	-h | --help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-	--binary) BINARY="$2"; shift 2 ;;
+	--binary) BINARY="$2"; BINARY_GIVEN=1; shift 2 ;;
 	--ours) OURS="$2"; shift 2 ;;
 	--theirs) THEIRS="$2"; shift 2 ;;
 	--second) SECOND="$2"; shift 2 ;;
@@ -286,6 +300,8 @@ while [ $# -gt 0 ]; do
 	--unbound) form "$1"; UNBOUND_RUN=live; shift ;;
 	--signed-zone) form "$1"; SIGNED=yes; shift ;;
 	--signed-zone-control) form "$1"; SIGNED=control; shift ;;
+	--signing-gate) form "$1"; GATE=yes; shift ;;
+	--signing-gate-control) form "$1"; GATE=yes; GATE_RUN=control; shift ;;
 	--popular) POPULAR="$2"; shift 2 ;;
 	--top) TOP="$2"; shift 2 ;;
 	--record) RECORD="$2"; shift 2 ;;
@@ -296,7 +312,13 @@ done
 
 [ "$UNBOUND_RUN" = live ] || [ -z "$POPULAR$RECORD" ] || die "--popular and --record are options of --unbound"
 
-[ -n "$SIGNED" ] || [ -x "$BINARY" ] || die "$BINARY is not there. Run cargo build --release --bin tadoru first"
+# The gate signs with a switch of the tests, which a release build does not have.
+build_first="cargo build --release --bin tadoru"
+if [ -n "$GATE" ]; then
+	[ -n "$BINARY_GIVEN" ] || BINARY="$repo/target/debug/tadoru"
+	build_first="cargo build -p tadoru --features settings/test-support"
+fi
+[ -n "$SIGNED" ] || [ -x "$BINARY" ] || die "$BINARY is not there. Run $build_first first"
 [ "$OURS" != "$THEIRS" ] || die "--ours and --theirs are one port, so one server would answer both"
 [ -n "$SIGNED" ] || command -v dig >/dev/null || die "dig is needed to ask both servers"
 command -v docker >/dev/null || die "docker is needed to run BIND or Unbound"
@@ -459,6 +481,17 @@ if [ -n "$ZONEMD" ]; then
 	# shellcheck source=tools/differential/bind-zonemd.sh
 	. "$here/bind-zonemd.sh"
 	bind_zonemd
+	exit 0
+fi
+
+# The zones that this server signs, under BIND and delv: a run of its own, in signing-gate.sh, which
+# takes the helpers of bind-primary.sh.
+if [ -n "$GATE" ]; then
+	# shellcheck source=tools/differential/bind-primary.sh
+	. "$here/bind-primary.sh"
+	# shellcheck source=tools/differential/signing-gate.sh
+	. "$here/signing-gate.sh"
+	signing_gate
 	exit 0
 fi
 
