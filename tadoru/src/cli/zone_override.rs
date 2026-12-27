@@ -1,9 +1,10 @@
-//! `tadoru zone signing override`: a person ends the hold of a signed name with no proof of the parent
-//! zone. The command shows what stands and what the way risks, asks for the apex, and sends back the
+//! `tadoru zone signing override`: a person ends the hold of a signed name, or its signing, with no
+//! proof of the parent zone. The command shows what stands and what the way risks, asks for the apex, and sends back the
 //! `ask` of that preview, so the act is refused where something moved in between.
 //!
 //! While the server runs, it asks the two routes over the socket. With the server stopped, one manager
-//! gives the preview and does the act, under the lock of the state root.
+//! gives the preview and ends a hold, under the lock of the state root. Only a running server ends a
+//! signing, because that changes the zone.
 
 use std::io::{BufRead as _, Write as _};
 use std::sync::Arc;
@@ -30,7 +31,7 @@ pub struct Way {
     /// End the hold and serve the zone signed with its key file.
     #[arg(long)]
     serve: bool,
-    /// End the signing of the name. This version shows the way and cannot take it yet.
+    /// End the signing of the name and serve the zone with no signature. The server has to run.
     #[arg(long)]
     leave: bool,
     /// Delete a signed zone whose records do not read, and end its signing. This version shows the

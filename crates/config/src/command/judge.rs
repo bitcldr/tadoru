@@ -202,7 +202,12 @@ impl crate::command::Locked<'_> {
                     Payload::Thaw { thaw, .. } => std::slice::from_ref(thaw),
                     _ => &[],
                 };
-                self.guard_signing(before, &checked.zones, files, (thaws, Some(&command.id)))?
+                self.guard_signing(
+                    before,
+                    &checked.zones,
+                    files,
+                    (thaws, Some((&command.id, turn))),
+                )?
             }
         };
         // A hand edit of a dynamic zone is refused.

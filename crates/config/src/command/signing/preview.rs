@@ -36,6 +36,8 @@ const MOST_TEXT: usize = 4096;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
     pub apex: Name<'static>,
+    /// Whether a zone that asks for a signature is at the name.
+    pub is_signed: bool,
     /// Each way of an override, open or closed.
     pub ways: Vec<(OverrideWay, OfferedWay)>,
     /// What stands now, one fact in each line.
@@ -472,7 +474,7 @@ impl Stands {
     }
 
     /// Whether a zone that asks for a signature is there.
-    fn is_signed(&self) -> bool {
+    pub(super) fn is_signed(&self) -> bool {
         self.named
             .as_ref()
             .is_some_and(|(_, zone)| zone.kind == Kind::Primary && zone.policy.is_some())
@@ -493,6 +495,7 @@ impl Stands {
             (way, shown)
         });
         Preview {
+            is_signed: self.is_signed(),
             apex: self.apex,
             ways: ways.into(),
             lines,
@@ -613,6 +616,12 @@ impl Stands {
         }
         if self.is_signed() {
             self.serves()?;
+            if !self.runs {
+                return Err(String::from(
+                    "this way changes the zone and moves its serial, and only a running server does \
+                     that. Start the server first, and ask again",
+                ));
+            }
         } else if let (Some(_), Some(stop)) = (&self.named, &self.row_stop) {
             // The end of the hold of an unsigned zone does not need the zone to serve.
             return Err(stop.clone());

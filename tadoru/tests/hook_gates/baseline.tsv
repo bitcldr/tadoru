@@ -1367,7 +1367,7 @@ call	crates/config/src/command/signing/pairs.rs	guard_signing	command::signing::
 call	crates/config/src/command/signing/pairs.rs	place_name	command::signing::guard::hooks::permitted	not(test)
 call	crates/config/src/command/signing/preview.rs	preview_override	command::signing::preview::hooks::records_read	not(test)
 call	crates/config/src/command/signing/release.rs	carry_out	command::signing::turn::hooks::hold_ended	not(test)
-call	crates/config/src/command/signing/release.rs	judge_release	command::signing::preview::hooks::records_read	not(test)
+call	crates/config/src/command/signing/release.rs	judged_again	command::signing::preview::hooks::records_read	not(test)
 call	crates/config/src/command/signing/release.rs	publish_release	command::signing::turn::hooks::digested	not(test)
 call	crates/config/src/command/signing/release.rs	publish_release	command::signing::turn::hooks::digested	not(test)
 call	crates/config/src/command/signing/renew.rs	rename_next	command::signing::renew::hooks::before_settle	not(test)

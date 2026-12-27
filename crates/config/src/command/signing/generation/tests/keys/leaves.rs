@@ -11,6 +11,7 @@ use crate::command::signing::guard::STOP_OWED;
 use crate::command::signing::guard::hooks::permit;
 use state::CLEANUP_CANCELLED;
 
+mod asked;
 mod ended;
 
 /// The permission for `example.test` on this thread, until it drops.
@@ -180,7 +181,17 @@ fn each_way_out_ends_the_signing_of_the_name() {
             }
             let server = zoned.start();
             let refused = server.save("early", payload.clone()).unwrap_err();
-            assert!(refused.to_string().contains("yet"), "{case}: {refused}");
+            let says = "cannot end the signing of a zone";
+            assert!(refused.to_string().contains(says), "{case}: {refused}");
+            // An override can end the signing of a zone that stays, and the refusal names it.
+            let named = refused
+                .to_string()
+                .contains("override example.test. --leave");
+            assert_eq!(
+                named,
+                after == After::Zone || way == "the zone is off",
+                "{case}"
+            );
             assert_eq!(zoned.keys.loaded(), [CURRENT], "{case}");
 
             let permitted = Permitted::new();

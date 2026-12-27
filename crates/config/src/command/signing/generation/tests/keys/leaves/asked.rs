@@ -1,0 +1,505 @@
+//! An override that ends the signing of a zone which stays: what the person hears, what the zone
+//! serves, and what the audit has after each cut.
+
+use dns_proto::Name;
+use state::{AuditState, OverrideWay};
+use tadoru_core::rights::Authority;
+use tadoru_core::{Acting, ChangeOrigin};
+
+use super::*;
+use crate::command::signing::ask::AskId;
+use crate::command::signing::end_signing::NewEnd;
+use crate::command::signing::preview::{OfferedWay, OverrideError};
+use crate::command::signing::source_at::Found;
+
+const ENDED: &str = "the signing ended";
+
+fn by_admin() -> crate::command::By {
+    let origin = ChangeOrigin::Api {
+        user: String::from("ann"),
+    };
+    (
+        origin,
+        Authority::Socket,
+        Acting::session("a-1", "ann", "s-1", None),
+    )
+}
+
+impl Server {
+    /// The way `leave` of a new preview, or why it is closed.
+    fn offers(&self) -> Result<AskId, String> {
+        let signing = self.manager.zones().signing();
+        let shown = signing.preview_override("a-1", &name(APEX)).unwrap();
+        let mut ways = shown.ways.into_iter();
+        match ways.find(|(way, _)| *way == OverrideWay::Leave).unwrap().1 {
+            OfferedWay::Open { ask, .. } => Ok(ask),
+            OfferedWay::Closed { reason } => Err(reason),
+        }
+    }
+
+    fn end_by(
+        &self,
+        (command, actor, apex): (&str, &str, &Name<'_>),
+        ask: &AskId,
+    ) -> Result<String, OverrideError> {
+        self.manager.end_signing(&NewEnd {
+            command: &CommandId::new(command).unwrap(),
+            actor,
+            by: &by_admin(),
+            apex,
+            ask,
+        })
+    }
+
+    fn end(&self, ask: &AskId) -> Result<String, OverrideError> {
+        self.end_by(("leave", "a-1", &name(APEX)), ask)
+    }
+
+    /// Write that a person looked at each end of the signing and said that its DS record is gone.
+    fn says_the_record_is_gone(&self) {
+        let apex = wire(APEX);
+        let ledger = &self.manager.control;
+        let ends = ledger.open_ends(&apex).unwrap().unwrap();
+        let resume = state::NewOverride {
+            audit: [9; 16],
+            command: &CommandId::new("resume").unwrap(),
+            apex: &apex,
+            asked: OverrideWay::Resume,
+            actor: "a-1",
+            by: &by_admin().2,
+            shown: "s",
+            said: "w",
+        };
+        ledger.record_resume(&resume, ends.mark, at(30)).unwrap();
+        let end = state::OverrideEnd::Applied("gone");
+        ledger.end_override(&resume, end, at(31)).unwrap();
+    }
+
+    /// The state of the audit row of `command`, with what it says.
+    fn audit(&self, command: &str) -> Option<(AuditState, Option<String>)> {
+        let command = CommandId::new(command).unwrap();
+        let row = self.manager.control.signing_override(&command).unwrap();
+        row.map(|row| (row.state, row.result))
+    }
+}
+
+fn applied() -> Option<(AuditState, Option<String>)> {
+    Some((AuditState::Applied, Some(String::from(ENDED))))
+}
+
+/// The override ends the signing of a zone that serves and of one that is held. The zone serves with no
+/// signature, its `zone.toml` keeps each comment and each other key, the key file has its retired name,
+/// and the audit row is applied. A repeat gets the same answer, in the same process and after a start,
+/// and changes nothing. A repeat by another person, or for another name, is one of another command.
+/// Breaks: the audit row has no end. The table is taken out. A repeat is a new change. The answer does
+/// not compare the actor, the name or the way.
+#[test]
+fn a_person_ends_the_signing_of_a_zone() {
+    for is_held in [false, true] {
+        let zoned = Zoned::new();
+        let table = format!("# a word before\n{}\n# a word after\n", signed_for(14));
+        {
+            let server = zoned.start();
+            server.save("comments", replace(META, &table)).unwrap();
+        }
+        if is_held {
+            hold(&zoned.disk.dir, APEX);
+        }
+        let server = zoned.start();
+        let ask = server.offers().unwrap();
+        assert_eq!(server.end(&ask).as_deref(), Ok(ENDED), "{is_held}");
+        assert_eq!(server.audit("leave"), applied());
+        let case = format!("held: {is_held}");
+        zoned.has_left(&server, ("leave", &sentence()), &case);
+        zoned.serves_after(&server, After::Zone, &case);
+        let current = server.manager.generations.current().unwrap().unwrap();
+        let text = server
+            .manager
+            .running_text(current, std::path::Path::new(META))
+            .unwrap();
+        assert_eq!(text, table.replace("enabled = true", "enabled = false"));
+        let served = plain_serial(&server);
+
+        for server in [server, zoned.start()] {
+            assert_eq!(server.end(&ask).as_deref(), Ok(ENDED), "{case}");
+            assert_eq!(server.manager.generations.current().unwrap(), Some(current));
+            assert_eq!(plain_serial(&server), served, "{case}");
+            for (actor, apex) in [("a-2", APEX), ("a-1", "lab.test")] {
+                let other = server.end_by(("leave", actor, &name(apex)), &ask);
+                assert!(
+                    matches!(other, Err(OverrideError::OtherCommand(_))),
+                    "{other:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Each cut of the change ends at the same place for the clients, the ledger and the audit: with a later
+/// pass, after a start, and after two starts. Where the change goes back, both rows fail with its reason.
+/// Breaks: a generation is no receipt of an override, so a start writes that nothing was carried out.
+/// The record of the change goes before the audit row has its end.
+#[test]
+fn each_cut_gives_the_override_the_end_of_its_change() {
+    for cut in CUTS {
+        for starts in 0..3 {
+            for is_held in [false, true] {
+                let case = format!("{cut:?}, {starts}, held: {is_held}");
+                let zoned = Zoned::new();
+                if is_held {
+                    hold(&zoned.disk.dir, APEX);
+                }
+                let mut server = zoned.start();
+                let ask = server.offers().unwrap();
+                zoned.cut(cut);
+                let ended = server.end(&ask);
+                BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+                if matches!(cut, Cut::Key | Cut::Renamed) {
+                    assert_eq!(ended.as_deref(), Ok(ENDED), "{case}");
+                    assert_eq!(server.audit("leave"), applied(), "{case}");
+                } else {
+                    let open = matches!(ended, Err(OverrideError::NotSettled(_)));
+                    assert!(open, "{case}: {ended:?}");
+                    let audit = server.audit("leave");
+                    assert_eq!(audit, Some((AuditState::Received, None)), "{case}");
+                    let again = server.end(&ask);
+                    assert!(
+                        matches!(again, Err(OverrideError::NotSettled(_))),
+                        "{case}: {again:?}"
+                    );
+                }
+                if starts == 2 && cut != Cut::Ledger {
+                    drop(server);
+                    server = zoned.start();
+                }
+                zoned.repair(cut);
+                if starts > 0 {
+                    drop(server);
+                    server = zoned.start();
+                } else {
+                    super::super::super::starts::pass(&server, 90);
+                    if !facts(&zoned.disk).targets.is_empty() {
+                        server.manager.settle_signing(at(95));
+                    }
+                }
+                assert_eq!(server.audit("leave"), applied(), "{case}");
+                assert_eq!(server.end(&ask).as_deref(), Ok(ENDED), "{case}");
+                zoned.has_left(&server, ("leave", &sentence()), &case);
+                zoned.serves_after(&server, After::Zone, &case);
+            }
+        }
+    }
+}
+
+/// Make each end of an override fail in the ledger, or let it work again.
+fn stop_the_audit(zoned: &Zoned, stops: bool) {
+    zoned.disk.outside(match stops {
+        true => {
+            "CREATE TRIGGER no_audit BEFORE UPDATE ON signing_overrides
+             BEGIN SELECT RAISE(ABORT, 'the ledger takes no write, for a test'); END"
+        }
+        false => "DROP TRIGGER no_audit",
+    });
+}
+
+/// The audit row does not take its end. The record of the change then stays, the person hears that the
+/// override is not at its end, and the next pass ends the row. The record goes after that, or it stays for
+/// a key file that keeps its place. A start then ends a row that is still open too, although the ledger has
+/// the last sentence of the change.
+/// Breaks: the record goes first, so the next look says that nothing was carried out. A record that stays
+/// for its key file does not ask for the row.
+#[test]
+fn the_record_of_the_change_waits_for_the_audit() {
+    for (restarts, stays) in [(false, false), (true, false), (false, true), (true, true)] {
+        let zoned = Zoned::new();
+        let mut server = zoned.start();
+        let ask = server.offers().unwrap();
+        if stays {
+            let taken = KeyFileFault::NameTaken;
+            zoned.keys.fail("retire", taken, usize::MAX);
+        }
+        stop_the_audit(&zoned, true);
+        let ended = server.end(&ask);
+        assert!(
+            matches!(ended, Err(OverrideError::NotSettled(_))),
+            "{ended:?}"
+        );
+        assert!(zoned.disk.is_open());
+        assert_eq!(server.audit("leave"), Some((AuditState::Received, None)));
+        zoned.serves_after(&server, After::Zone, "before the end of the row");
+        stop_the_audit(&zoned, false);
+        if restarts {
+            drop(server);
+            server = zoned.start();
+        } else {
+            super::super::super::starts::pass(&server, 90);
+        }
+        assert_eq!(server.audit("leave"), applied(), "{restarts}, {stays}");
+        assert_eq!(zoned.disk.is_open(), stays, "{restarts}");
+        if stays {
+            zoned.disk.outside(
+                "UPDATE signing_overrides SET state = 'received', result = NULL, settled_at = NULL",
+            );
+            assert_eq!(server.audit("leave"), Some((AuditState::Received, None)));
+            drop(server);
+            let server = zoned.start();
+            assert_eq!(server.audit("leave"), applied(), "{restarts}");
+            assert!(zoned.disk.is_open(), "{restarts}");
+        }
+    }
+}
+
+/// The permission of an override is for its command, its name and its way alone, and it ends with the
+/// change. The same change by hand, a rollback and another command are refused as before, also right
+/// after the override of another name.
+/// Breaks: the permission is looked up by the name alone. It stays with the server. The way is not
+/// compared.
+#[test]
+fn a_permission_is_for_one_change() {
+    use crate::command::signing::turn::{Hands, Permit, Turn};
+    let own = CommandId::new("leave").unwrap();
+    let permit = |command: &str, apex: &str| Permit {
+        command: CommandId::new(command).unwrap(),
+        apex: name(apex),
+        hold: None,
+        audit: [7; 16],
+    };
+    let mut cases = vec![
+        ("another command", permit("other", APEX), 0),
+        ("another name", permit("leave", "lab.test"), 0),
+    ];
+    let hold_of = state::SigningHold {
+        apex: wire(APEX),
+        word: state::HoldWord::None,
+        restore: None,
+        since: at(1),
+    };
+    let with_hold = Permit {
+        hold: Some(hold_of),
+        ..permit("leave", APEX)
+    };
+    cases.push(("another hold", with_hold, 0));
+    // The table goes, or it is off. The last five ways are no end of a zone that stays.
+    cases.extend((2..ways().len()).map(|way| ("another way", permit("leave", APEX), way)));
+    for (what, permit, way) in cases {
+        let (says, payload, after) = ways().remove(way);
+        if after == After::NoRecords && says == "the zone is off" {
+            continue;
+        }
+        let zoned = Zoned::new();
+        let server = zoned.start();
+        let mut hands = Hands::whole();
+        let turn = Turn::new(&mut hands);
+        turn.permits(permit);
+        let mut tried = server
+            .manager
+            .hold_for_tried(crate::command::applying::Purpose::Command)
+            .unwrap();
+        let mut leave = command("leave", payload);
+        leave.id = own.clone();
+        let made = server.manager.apply_turn(
+            tried.generation().unwrap(),
+            leave,
+            tadoru_core::Again::Never,
+            at(20).value(),
+            &turn,
+        );
+        let refused = made.unwrap_err().to_string();
+        assert!(
+            refused.contains("cannot end the signing of a zone"),
+            "{what}, {says}: {refused}"
+        );
+        drop(tried);
+        assert!(server.serves().is_ok(), "{what}, {says}");
+        assert_eq!(zoned.keys.loaded(), [CURRENT], "{what}, {says}");
+    }
+}
+
+/// An override runs, and an edit by hand, a new table and a rollback come after it. Each one is judged
+/// after the end of the signing, and none has the permission. The zone signs again only with a new key,
+/// and once a person said that its old DS record is gone.
+/// Breaks: the permission stays after its turn. The end of the signing does not bar a new key.
+#[test]
+fn a_change_after_the_override_is_judged_on_its_own() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let before = server.manager.generations.current().unwrap().unwrap();
+    let ask = server.offers().unwrap();
+    server.end(&ask).unwrap();
+    let served = plain_serial(&server);
+    let back = server.save("back", Payload::Rollback { to: before });
+    let refused = back.unwrap_err();
+    assert!(refused.to_string().contains("signing"), "{refused}");
+    assert_eq!(plain_serial(&server), served);
+
+    zoned.keys.put(CURRENT, key(APEX).0);
+    let early = server.save("early", replace(META, &signed_for(14)));
+    let early = early.unwrap_err().to_string();
+    assert!(early.contains("old DS record"), "{early}");
+    server.says_the_record_is_gone();
+    server
+        .save("signs", replace(META, &signed_for(14)))
+        .unwrap();
+    let serial = server.serves().unwrap();
+    for (name, payload) in [
+        ("hand", replace(META, PLAIN)),
+        ("leave-again", replace(META, PLAIN)),
+    ] {
+        let refused = server.save(name, payload).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("cannot end the signing of a zone"),
+            "{refused}"
+        );
+    }
+    assert_eq!(server.serves(), Ok(serial));
+}
+
+/// A change that is refused after the audit row ends the row as failed with its reason, and nothing of
+/// the change is left. A refusal before that leaves no row. In both cases the zone stays signed.
+/// Breaks: the row stays open. The row comes before the look at what the person saw.
+#[test]
+fn a_refused_change_fails_the_override() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let ask = server.offers().unwrap();
+    let serial = server.serves();
+    zoned.keys.fail("read", STEP, usize::MAX);
+    let refused = server.end(&ask);
+    zoned.keys.heal();
+    let Err(OverrideError::Changed) = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(server.audit("leave"), None);
+    assert_eq!(server.serves(), serial);
+
+    let used = server.end(&ask);
+    assert_eq!(used, Err(OverrideError::Changed), "an answer counts once");
+
+    let ask = server.offers().unwrap();
+    zoned.keys.fail("current", STEP, usize::MAX);
+    let refused = server.end_by(("second", "a-1", &name(APEX)), &ask);
+    zoned.keys.heal();
+    let Err(OverrideError::Failed { problem, .. }) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(
+        server.audit("second"),
+        Some((AuditState::Failed, Some(problem.clone())))
+    );
+    assert_eq!(server.row("second").state, CommandState::Failed);
+    assert_eq!(server.serves(), serial);
+    assert!(!zoned.disk.is_open());
+    let again = server.end_by(("second", "a-1", &name(APEX)), &ask);
+    assert_eq!(again, refused);
+
+    let ask = server.offers().unwrap();
+    assert_eq!(
+        server
+            .end_by(("third", "a-1", &name(APEX)), &ask)
+            .as_deref(),
+        Ok(ENDED)
+    );
+}
+
+/// The hold of a name whose zone asks for no signature stays: the act is refused before its audit row.
+/// Break: the act makes a change that ends nothing.
+#[test]
+fn a_hold_with_no_signed_zone_does_not_end_here() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let permitted = Permitted::new();
+    server.save("plain", replace(META, PLAIN)).unwrap();
+    drop((permitted, server));
+    hold(&zoned.disk.dir, APEX);
+    let server = zoned.start();
+    let current = server.manager.generations.current().unwrap();
+    let ended = server.end(&server.offers().unwrap());
+    let Err(OverrideError::Refused(why)) = ended else {
+        panic!("{ended:?}");
+    };
+    assert!(why.contains("no zone at this name asks"), "{why}");
+    assert_eq!(server.audit("leave"), None);
+    assert_eq!(server.manager.generations.current().unwrap(), current);
+    assert!(plain_serial(&server).is_err(), "the hold ended");
+}
+
+/// Records that are not the ones that the person saw are refused by their digest, where no mark of a file
+/// says so. No row is written, and the zone stays signed.
+/// Break: the digest is not compared.
+#[test]
+fn records_that_the_person_did_not_see_end_no_signing() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let serial = server.serves();
+    let ask = server.offers().unwrap();
+    let ask = {
+        let applying = server.manager.hold_plain();
+        let asks = applying.locked().override_asks();
+        let now = std::time::Instant::now();
+        let mut kept = asks.take(&ask, now).unwrap();
+        let Found::Read(digest) = &mut kept.found else {
+            panic!("the records were not read");
+        };
+        digest[0] ^= 1;
+        asks.keep(kept, now)
+    };
+    assert_eq!(server.end(&ask), Err(OverrideError::Changed));
+    assert_eq!(server.audit("leave"), None);
+    assert_eq!(server.serves(), serial);
+}
+
+/// A restore ends the change at a step of it. The audit row then ends by the word of the restore, and with
+/// no word by what the change did. Where nothing says it, the end is unknown and stays so.
+/// Breaks: a change that nothing proves counts as failed, or as made.
+#[test]
+fn a_restore_that_ends_the_change_ends_the_override() {
+    let ended = Some(ENDED);
+    for (cut, made, state, says) in [
+        (Cut::Decided, "1", AuditState::Applied, ended),
+        (
+            Cut::Decided,
+            "0",
+            AuditState::Failed,
+            Some("a restore ended"),
+        ),
+        (Cut::Decided, "NULL", AuditState::Unknown, None),
+        (Cut::Rows, "1", AuditState::Applied, ended),
+        (Cut::Ledger, "NULL", AuditState::Applied, ended),
+    ] {
+        let case = format!("{cut:?}, {made}");
+        let zoned = Zoned::new();
+        let server = zoned.start();
+        let ask = server.offers().unwrap();
+        zoned.cut(cut);
+        let open = server.end(&ask);
+        assert!(
+            matches!(open, Err(OverrideError::NotSettled(_))),
+            "{case}: {open:?}"
+        );
+        drop(server);
+        zoned.repair(cut);
+        restored(&zoned.disk, made);
+        for start in ["first", "second"] {
+            let server = zoned.start();
+            let (own, answer) = server.audit("leave").unwrap();
+            assert_eq!(own, state, "{case}, {start}");
+            let fits = match (says, &answer) {
+                (Some(says), Some(answer)) => answer.contains(says),
+                (says, answer) => says.is_none() && answer.is_none(),
+            };
+            assert!(fits, "{case}, {start}: {answer:?}");
+            // The record also says that nothing signs with the key file at its place again.
+            assert_eq!(zoned.disk.is_open(), cut != Cut::Decided, "{case}, {start}");
+            let again = server.end(&ask);
+            let is_unknown = matches!(again, Err(OverrideError::NotKnown(_)));
+            assert_eq!(
+                is_unknown,
+                state == AuditState::Unknown,
+                "{case}: {again:?}"
+            );
+            assert_eq!(again.is_ok(), state == AuditState::Applied, "{case}");
+        }
+    }
+}

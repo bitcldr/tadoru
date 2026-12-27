@@ -427,8 +427,10 @@ fn a_receipt_goes_with_its_ledger() {
 /// the ledger, still open, so its receipt comes in. A change that began between the two has none, so
 /// its receipt stays out, and a new change with its command goes in. A row with another revision, and
 /// an audit row with another command, id, apex or way, are of another change. So is a command with no
-/// revision beside an override. Breaks: take each receipt of the archive. Leave one of the four parts
-/// of the audit row out.
+/// revision beside an override. A generation that ended a signing by an override also comes in where the
+/// row of the command has no such revision.
+/// Breaks: take each receipt of the archive. Leave one of the four parts of the audit row out. Ask a
+/// generation for its revision alone.
 #[test]
 fn a_receipt_comes_in_only_with_its_row_in_the_ledger() {
     let leave = leaves("b.test", None, None);
@@ -455,17 +457,29 @@ fn a_receipt_comes_in_only_with_its_row_in_the_ledger() {
         (asked("c", "b.test", OverrideWay::Leave, [7; 16]), false),
     ]
     .map(|(row, comes)| (DecisionKind::Leave, leave.clone(), None, row, comes));
-    for (kind, target, row, audit, comes) in cases.into_iter().chain(of_an_override) {
+    // A generation that ends a signing by an override comes in by its revision or by its audit row.
+    let ends_it = |asked, comes| (GENERATION, leave.clone(), Some(Some(10)), asked, comes);
+    let of_a_generation = [
+        ends_it(asked("c", "b.test", OverrideWay::Leave, [b'b'; 16]), true),
+        ends_it(asked("c", "b.test", OverrideWay::Serve, [b'b'; 16]), false),
+        ends_it(asked("c", "b.test", OverrideWay::Leave, [7; 16]), false),
+        ends_it(None, false),
+        (GENERATION, leave.clone(), Some(AFTER), None, true),
+    ];
+    let cases = cases.into_iter().chain(of_an_override);
+    for (kind, target, row, audit, comes) in cases.chain(of_a_generation) {
         for ends in [true, false] {
             let (_dir, local) = store();
             let (_copy_dir, copy) = store();
             let at = target.apex.clone();
             copy.decides(&decision("c", kind, vec![target.clone()]), AT)
                 .unwrap();
-            if ends && kind == DecisionKind::Leave {
+            if ends && kind != DecisionKind::Leave {
+                copy.settles(&command("c"), std::slice::from_ref(&at), AT)
+                    .unwrap();
+            }
+            if ends && target.retired_name.is_some() {
                 copy.cleans(&command("c"), &at, None).unwrap();
-            } else if ends {
-                copy.settles(&command("c"), &[at], AT).unwrap();
             }
             assert_eq!(states(&copy, "c").1.is_some(), ends);
             let (_ledger_dir, ledger) = ledger_with(row.map(|revision| ("c", revision)));
@@ -502,36 +516,53 @@ fn a_receipt_comes_in_only_with_its_row_in_the_ledger() {
 /// A restore ends each override of the ledger that comes in as unknown, where the witness of the archive
 /// has no receipt that fits it. One with a receipt stays for the next start, also where the restore ends
 /// that receipt. A receipt of this node counts for nothing, and a row with an end keeps it.
-/// Breaks: leave one of the four parts of the row out. Ask the witness of this node. End each row.
+/// The receipt can be the one of a generation, whose target then ends the signing of the name.
+/// Breaks: leave one of the four parts of the row out. Ask the witness of this node. End each row. Take
+/// each target of a generation that has a permission. Take no generation.
 #[test]
 fn an_override_of_an_archive_that_nothing_proves_ends_unknown() {
-    let of_archive = |ends: bool, audit: [u8; 16]| {
+    let of_archive = |kind: DecisionKind, fact, ends: bool, audit: [u8; 16]| {
         let (dir, copy) = store();
         let target = SigningTarget {
             permission: Some(Permission::asked(audit)),
-            ..leaves("b.test", None, None)
+            ..match fact {
+                SignedFact::End => leaves("b.test", None, None),
+                _ => stays("b.test", None),
+            }
         };
         let at = target.apex.clone();
-        copy.decides(&decision("c", DecisionKind::Leave, vec![target]), AT)
+        copy.decides(&decision("c", kind, vec![target]), AT)
             .unwrap();
-        if ends {
+        if ends && kind != DecisionKind::Leave {
+            copy.settles(&command("c"), std::slice::from_ref(&at), AT)
+                .unwrap();
+        }
+        if ends && fact == SignedFact::End {
             copy.cleans(&command("c"), &at, None).unwrap();
         }
         (dir, copy)
     };
-    for (name, at, asked, audit, fits) in [
+    let kinds = [
+        (DecisionKind::Leave, SignedFact::End),
+        (GENERATION, SignedFact::End),
+        (GENERATION, SignedFact::Keep),
+    ];
+    let rows = [
         ("c", "b.test", OverrideWay::Leave, [b'b'; 16], true),
         ("d", "b.test", OverrideWay::Leave, [b'b'; 16], false),
         ("c", "c.test", OverrideWay::Leave, [b'b'; 16], false),
         ("c", "b.test", OverrideWay::Serve, [b'b'; 16], false),
         ("c", "b.test", OverrideWay::Delete, [b'b'; 16], false),
         ("c", "b.test", OverrideWay::Leave, [7; 16], false),
-    ] {
+    ];
+    let cases = kinds.iter().flat_map(|kind| rows.map(|row| (*kind, row)));
+    for ((kind, fact), (name, at, asked, audit, fits)) in cases {
+        let fits = fits && fact == SignedFact::End;
         for ends in [Some(true), Some(false), None] {
-            let case = format!("{name} {at} {asked:?} {audit:?} {ends:?}");
+            let case = format!("{kind:?} {fact:?} {name} {at} {asked:?} {audit:?} {ends:?}");
             // This node has a receipt of its own in each case.
-            let (_dir, local) = of_archive(true, [9; 16]);
-            let copy = ends.map(|ends| of_archive(ends, [b'b'; 16]));
+            let (_dir, local) = of_archive(kind, fact, true, [9; 16]);
+            let copy = ends.map(|ends| of_archive(kind, fact, ends, [b'b'; 16]));
             let copy = copy.as_ref().map(|(_dir, copy)| copy);
             let (_ledger_dir, ledger) = ledger();
             asks(&ledger, "done", &apex("z.test"), asked, [1; 16]);
@@ -563,7 +594,9 @@ fn an_override_of_an_archive_that_nothing_proves_ends_unknown() {
                 if comes {
                     let is_whole = end.result == DecisionResult::Applied;
                     assert_eq!(is_whole, ends == Some(true), "{case}");
-                    assert!(is_whole || end.made == Some(true), "{case}: {end:?}");
+                    // Nothing here says which revision the archive ran.
+                    let made = (kind == DecisionKind::Leave).then_some(true);
+                    assert!(is_whole || end.made == made, "{case}: {end:?}");
                 } else {
                     assert_eq!(end.result, DecisionResult::Void, "{case}");
                 }

@@ -3,7 +3,7 @@
 use std::os::unix::fs::MetadataExt as _;
 use std::process::{Command, Stdio};
 
-use dns_proto::{Rcode, RecordType};
+use dns_proto::{RData, Rcode, RecordType};
 
 use crate::lists::{NEW, wire};
 use crate::resign::{META, RECORDS, put_key, signed_serial};
@@ -98,7 +98,7 @@ fn a_person_ends_the_hold_of_a_zone() {
     for options in [
         &["--serve"][..],
         &["--serve", "--confirm", "other.test"],
-        &["--leave", "--confirm", APEX],
+        &["--delete-zone", "--confirm", APEX],
     ] {
         let said = command(&root, options).expect_err("a refusal");
         assert!(
@@ -141,5 +141,56 @@ fn a_person_ends_the_hold_of_a_zone() {
     server.stop();
     let server = root.start();
     assert_eq!(signed_serial(&server), Some(next));
+    server.stop();
+}
+
+/// The serial of the zone, which answers with no key.
+fn plain_serial(server: &Whole<'_>) -> u32 {
+    let keys = server.ask(Over::Udp, APEX, RecordType::DNSKEY);
+    assert!(keys.rcode() == Rcode::NOERROR && keys.answers.is_empty());
+    let soa = server.ask(Over::Udp, APEX, RecordType::SOA);
+    let serial = soa.answers.iter().find_map(|record| match &record.rdata {
+        RData::Soa(soa) => Some(soa.serial.value()),
+        _ => None,
+    });
+    serial.expect("the SOA record")
+}
+
+/// `--leave` ends the signing of a zone that serves, once its person typed the name. The zone then
+/// answers with no signature and a later serial, also after a start, and the text of its `zone.toml`
+/// stays but for the one key. A stopped server closes the way and says how to go on.
+/// Breaks: the route takes the way to serve. The stopped command makes the act.
+#[test]
+fn a_person_ends_the_signing_of_a_zone() {
+    let witness = tempfile::NamedTempFile::new().expect("a file");
+    let line = format!("clock_synchronized_file = {:?}\n", witness.path());
+    let files = [
+        ("zones/example-test/zone.toml", META),
+        ("zones/example-test/records.zone", RECORDS),
+    ];
+    let mut root = Root::new(&line, &files);
+    root.variable("TADORU_TEST_SIGNING", String::from("1"));
+    put_key(&root.state());
+    let server = root.start();
+    let first = signed_serial(&server).expect("the first version");
+    server.stop();
+
+    let said = command(&root, &["--leave", "--confirm", APEX]).expect_err("a closed way");
+    assert!(said.contains("Start the server first"), "{said}");
+    assert!(own_acts(&root).is_empty());
+
+    let server = root.start();
+    let said = command(&root, &["--leave"]).expect_err("no name was typed");
+    assert!(said.contains("nothing was changed"), "{said}");
+    assert_eq!(signed_serial(&server), Some(first));
+    let said = command(&root, &["--leave", "--confirm", APEX]).expect("the end of the signing");
+    assert!(said.contains("the signing ended"), "{said}");
+    let last = plain_serial(&server);
+    assert!(last > first, "{last}");
+    server.stop();
+    assert_eq!(own_acts(&root), ["applied socket"]);
+
+    let server = root.start();
+    assert_eq!(plain_serial(&server), last);
     server.stop();
 }

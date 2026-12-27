@@ -778,6 +778,9 @@ impl Locked<'_> {
         let DecisionKind::Generation { revision, .. } = decision.head.kind else {
             return Ok(false);
         };
+        if self.waits_for_its_end(decision)? {
+            return Ok(false);
+        }
         let row = self.control.get(&decision.head.command)?;
         let row = row.filter(|row| row.revision == Some(Revision::new(revision)));
         Ok(row.is_none_or(|row| match row.state {
@@ -796,6 +799,7 @@ impl Locked<'_> {
     ) -> Result<(), Waits> {
         let command = &decision.head.command;
         let failed = self.say_result(decision, current, now)?;
+        self.end_override_of(decision, current, now)?;
         if let Some(revision) = failed {
             self.generations.discard(revision)?;
         }

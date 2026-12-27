@@ -5,7 +5,10 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
+use dns_proto::Name;
 use sha2::{Digest as _, Sha256};
+use state::{Permission, SigningHold};
+use tadoru_core::CommandId;
 use zone::{Zone, ZoneId};
 use zone_store::zone_clock::{Ask, SharedClock, SigningTime};
 
@@ -36,6 +39,17 @@ pub(crate) struct Turn<'h> {
     sizes: RefCell<Vec<SizeInput>>,
     works: RefCell<Vec<Work>>,
     ended: Cell<bool>,
+    permit: RefCell<Option<Permit>>,
+}
+
+/// What an override permits: its command ends the signing of its name, on the hold that the person saw.
+/// A turn keeps it, so it goes with the lock under which it was judged.
+pub(super) struct Permit {
+    pub(super) command: CommandId,
+    pub(super) apex: Name<'static>,
+    pub(super) hold: Option<SigningHold>,
+    /// The id of the audit row of the override.
+    pub(super) audit: [u8; 16],
 }
 
 impl<'h> Turn<'h> {
@@ -48,7 +62,28 @@ impl<'h> Turn<'h> {
             sizes: RefCell::default(),
             works: RefCell::default(),
             ended: Cell::default(),
+            permit: RefCell::default(),
         }
+    }
+
+    /// Let the change of this turn end one signing, by an override that has its audit row.
+    pub(super) fn permits(&self, permit: Permit) {
+        *self.permit.borrow_mut() = Some(permit);
+    }
+
+    /// The permission of `command` to end the signing of `apex` while `hold` stands, or `None` where the
+    /// override of this turn is about something else.
+    pub(super) fn permission(
+        &self,
+        command: &CommandId,
+        apex: &Name<'_>,
+        hold: Option<&SigningHold>,
+    ) -> Option<Permission> {
+        let permit = self.permit.borrow();
+        let permit = permit.as_ref().filter(|permit| {
+            permit.command == *command && permit.apex == *apex && permit.hold.as_ref() == hold
+        });
+        permit.map(|permit| Permission::asked(permit.audit))
     }
 
     /// The keys that the change brings for one of its zones.

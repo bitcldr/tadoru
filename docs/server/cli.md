@@ -72,7 +72,7 @@ one command's own.
 | `zone thaw`         | Works. The server reads the edit and thaws the zone             |
 | `zone clock resume` | Works. The server resumes its [zone clock](glossary.md#zone-clock)                        |
 | `zone signing show` | Works. It asks the server for the keys and the state of the signing |
-| `zone signing override` | Works. The server ends the hold of the name and serves the zone |
+| `zone signing override` | Works. The server ends the hold of the name, or the signing of its zone |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `zone journal settle-freeze` | Refused. It writes the journal and `state.sqlite`, which the server holds |
@@ -1355,9 +1355,9 @@ as it is, but it prints an unknown state of a DS record as `wait`. `--json` keep
 server. A script must accept such a value in each field that holds a code. It must treat an unknown
 state of a DS record as `wait`. In the JSON, the state `add now` is `add_now`.
 
-`zone signing override` ends the hold of a signed name. The server holds a name where nothing says
-which key the parent zone names, and the name then answers nothing. No program can know if the parent
-zone fits the key file, so a person decides.
+`zone signing override` ends the hold of a signed name, or its signing. The server holds a name where
+nothing says which key the parent zone names, and the name then answers nothing. No program can know if
+the parent zone fits the key file, so a person decides.
 
 ```bash
 tadoru zone signing override example.org --serve
@@ -1376,8 +1376,12 @@ the lines of one.
 | Option          | What it does |
 | --------------- | ------------ |
 | `--serve`       | It ends the hold. The zone serves its last signed version, where that one is whole and in its time. If not, the server signs the zone again with the key file |
-| `--leave`       | It is for the end of the signing of the name. This version shows the lines and does not take this way |
+| `--leave`       | It ends the signing. The zone then serves with no signature, and its `zone.toml` has `enabled = false` in `[signing]`. This way needs a running server. In this version it does not end the hold of a name whose zone asks for no signature |
 | `--delete-zone` | It is for a signed zone whose records do not read. This version shows the lines and does not take this way |
+
+Before you take `--leave`, remove the DS record from the parent zone, and wait until each cache dropped
+it. While a resolver that checks signatures still has that record, it refuses the zone. An edit of
+`zone.toml` cannot end a signing, and the refusal of such an edit names this command.
 
 The key file of a signing that ended signs nothing again, so `--serve` refuses it and says how to
 give the zone a new key.
@@ -1389,8 +1393,8 @@ again. If the answer of the server is lost, the command asks for it again and do
 With the server stopped, the command takes the lock of the state root until it ends. A server that
 you start in that time does not start. As each command that opens the state does, it brings the
 state up to the version of its build, also where you then type no name. The command makes no
-signature then, so it can only serve the last signed version. If the zone needs a new one, start the
-server and run the command there. The command also reads the [zone clock](glossary.md#zone-clock).
+signature then, so it can only serve the last signed version. If the zone needs a new one, or if you
+want `--leave`, start the server and run the command there. The command also reads the [zone clock](glossary.md#zone-clock).
 If that clock is in doubt, or steps while the command runs, the command refuses. Look at the clock
 of the host, then run `tadoru zone clock resume`. The zone answers from the next start of the
 server.

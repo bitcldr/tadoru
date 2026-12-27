@@ -842,7 +842,7 @@ fn another_number_of_keys_is_another_form() {
 #[test]
 fn a_refusal_of_another_form_names_each_value() {
     for refusal in [Refusal::OtherForm, Refusal::DenialNotServed] {
-        let said = refusal.says(&id("a"));
+        let said = refusal.says(&id("a"), &Name::from_text("a.test").unwrap());
         for value in ["algorithm", "split_keys", "denial"] {
             assert!(said.contains(value), "{value}: {said}");
         }

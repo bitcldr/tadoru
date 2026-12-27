@@ -160,12 +160,18 @@ async fn a_body_that_says_no_way_does_nothing() {
         let (status, _, text) = call(&router, asks(PATH, &body, None, Some(0))).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}: {text}");
     }
-    for body in [whole.clone(), but("ask", "x"), but("ask", "")] {
+    for body in [
+        whole.clone(),
+        but("ask", "x"),
+        but("ask", ""),
+        but("action", "leave"),
+    ] {
         let (status, _, text) = call(&router, asks(PATH, &body, None, Some(0))).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}: {text}");
         assert_eq!(code(&text), "signing-changed", "{body}");
     }
-    let (status, _, text) = call(&router, asks(PATH, &but("action", "leave"), None, Some(0))).await;
+    let (status, _, text) =
+        call(&router, asks(PATH, &but("action", "delete"), None, Some(0))).await;
     assert_eq!(status, StatusCode::CONFLICT, "{text}");
     assert_eq!(code(&text), "signing-refused");
 }
@@ -211,8 +217,10 @@ async fn an_answer_that_comes_late_names_the_command() {
     assert!(text.contains("Send the same request again"), "{text}");
 }
 
-/// A way that this build cannot carry out shows as closed and gives no `ask`, and the open one keeps
-/// its own. Break: the end of a signing shows as open.
+/// A way that this build cannot carry out shows as closed and gives no `ask`, and each open one keeps
+/// its own. The end of a signing is open only where a zone asks for a signature.
+/// Breaks: the end of a signing shows as closed, or as open for each held name. The deletion of a zone
+/// shows as open.
 #[test]
 fn a_way_that_nobody_carries_out_is_closed() {
     let ask = AskId::from_text(ASK).unwrap();
@@ -220,22 +228,34 @@ fn a_way_that_nobody_carries_out_is_closed() {
         ask,
         words: String::from("the risk"),
     };
-    let shown = OverrideShown::of(Preview {
-        apex: Name::from_text("a.test").unwrap(),
-        ways: vec![(OverrideWay::Serve, open()), (OverrideWay::Leave, open())],
-        lines: vec![String::from("the name is held")],
-    });
-    assert_eq!(
-        serde_json::to_value(shown).unwrap(),
-        json!({
-            "apex": "a.test.",
-            "lines": ["the name is held"],
-            "ways": [
-                {"action": "serve", "ask": ASK, "words": "the risk"},
-                {"action": "leave", "reason": NOT_HERE},
-            ],
-        })
-    );
+    for (is_signed, leave) in [
+        (
+            true,
+            json!({"action": "leave", "ask": ASK, "words": "the risk"}),
+        ),
+        (false, json!({"action": "leave", "reason": NO_SIGNED_ZONE})),
+    ] {
+        let shown = OverrideShown::of(Preview {
+            apex: Name::from_text("a.test").unwrap(),
+            is_signed,
+            ways: [OverrideWay::Serve, OverrideWay::Leave, OverrideWay::Delete]
+                .map(|way| (way, open()))
+                .into(),
+            lines: vec![String::from("the name is held")],
+        });
+        assert_eq!(
+            serde_json::to_value(shown).unwrap(),
+            json!({
+                "apex": "a.test.",
+                "lines": ["the name is held"],
+                "ways": [
+                    {"action": "serve", "ask": ASK, "words": "the risk"},
+                    leave,
+                    {"action": "delete", "reason": NOT_HERE},
+                ],
+            })
+        );
+    }
 }
 
 /// A key of the request names the command, and without one the `ask` does, so a request sent again

@@ -68,6 +68,15 @@ pub(in crate::command) struct NewRelease<'a> {
     pub(in crate::command) teller: Teller<'a>,
 }
 
+/// The command, the actor, the apex and the way of an override.
+pub(super) type Asked<'a> = (&'a CommandId, &'a str, &'a Name<'a>, OverrideWay);
+
+impl<'a> NewRelease<'a> {
+    fn asked(&self) -> Asked<'a> {
+        (self.command, self.actor, self.apex, OverrideWay::Serve)
+    }
+}
+
 /// The clock that a turn asks.
 #[derive(Clone, Copy)]
 enum Told<'a> {
@@ -177,7 +186,7 @@ impl Version {
 }
 
 /// `text` as the ledger takes it.
-fn bounded(text: &str) -> String {
+pub(super) fn bounded(text: &str) -> String {
     const MORE: &str = " [cut]";
     if text.len() <= MAX_TEXT {
         return text.to_owned();
@@ -302,7 +311,7 @@ impl Locked<'_> {
         let kept = match kept {
             Some(kept) => kept,
             None => {
-                if let Some(answer) = self.answer_to(ask)? {
+                if let Some(answer) = self.answer_to(ask.asked())? {
                     return Ok(Some(answer));
                 }
                 // A request sent again while this one signs with no lock finds no row yet.
@@ -338,19 +347,19 @@ impl Locked<'_> {
         self.carry_out(ask, kept, judged, version, clock).map(Some)
     }
 
-    /// The answer to the command of `ask` where the ledger knows it, or `None` for a new one.
-    fn answer_to(&self, ask: &NewRelease<'_>) -> Result<Option<String>, OverrideError> {
+    /// The answer to the override `asked` where the ledger knows its command, or `None` for a new one.
+    pub(super) fn answer_to(
+        &self,
+        (command, actor, apex, way): Asked<'_>,
+    ) -> Result<Option<String>, OverrideError> {
         let unknown = |error: StoreError| OverrideError::Unknown(error.to_string());
-        let command = ask.command;
         let Some(row) = self.control.signing_override(command).map_err(unknown)? else {
             return match self.control.get(command).map_err(unknown)? {
                 Some(_) => Err(OverrideError::OtherCommand(command.clone())),
                 None => Ok(None),
             };
         };
-        if (row.asked, &row.apex, &*row.actor)
-            != (OverrideWay::Serve, &apex_key(ask.apex), ask.actor)
-        {
+        if (row.asked, &row.apex, &*row.actor) != (way, &apex_key(apex), actor) {
             return Err(OverrideError::OtherCommand(command.clone()));
         }
         let result = row.result.unwrap_or_default();
@@ -381,40 +390,17 @@ impl Locked<'_> {
         taken: &Ask,
         turn: &Turn<'_>,
     ) -> Result<Option<Judged>, OverrideError> {
-        let apex = apex.clone().into_owned();
-        let mut stands = self.stands_again(&apex, taken)?;
-        let revision = stands.noted.revision;
-        let named = self.named_at(&apex, revision);
-        let Some(named) = named.map_err(OverrideError::Unknown)? else {
-            return Err(OverrideError::Changed);
-        };
-        let id = named.0.clone();
-        let records = self.records_of(&named, revision);
-        super::preview::hooks::records_read();
-        if let Records::NotRead(reason) = records {
-            return Err(OverrideError::Unknown(reason));
-        }
-        if stands.noted.files != Some(self.marks_of(&id)) {
-            return Err(OverrideError::Changed);
-        }
+        let (id, mut stands) = self.judged_again(apex, taken)?;
         let Records::Read {
             zone: source,
             key,
             head,
             ..
-        } = &records
+        } = &stands.records
         else {
             return Err(OverrideError::Changed);
         };
         let (source, key, head) = (Arc::clone(source), key.clone(), *head);
-        stands.records = records;
-        stands.named = Some(named);
-        if self.live.is_none() {
-            stands.times = self.served_times(&stands).map_err(OverrideError::Unknown)?;
-        }
-        stands
-            .judge(OverrideWay::Serve)
-            .map_err(OverrideError::Refused)?;
         let (Some(keys), Some(policy)) = (stands.key.take(), source.overrides().signing()) else {
             return Err(OverrideError::Changed);
         };
@@ -441,6 +427,41 @@ impl Locked<'_> {
             policy,
             stands,
         }))
+    }
+
+    /// What stands at `apex` now with the records read again, and its zone, where the person of `taken`
+    /// saw such a zone and their way is still open. The digest of the records is not compared.
+    pub(super) fn judged_again(
+        &self,
+        apex: &Name<'_>,
+        taken: &Ask,
+    ) -> Result<(ZoneId, Stands), OverrideError> {
+        let mut stands = self.stands_again(&apex.clone().into_owned(), taken)?;
+        let revision = stands.noted.revision;
+        let named = self.named_at(apex, revision);
+        let Some(named) = named.map_err(OverrideError::Unknown)? else {
+            return Err(OverrideError::Changed);
+        };
+        let id = named.0.clone();
+        let records = self.records_of(&named, revision);
+        super::preview::hooks::records_read();
+        if let Records::NotRead(reason) = records {
+            return Err(OverrideError::Unknown(reason));
+        }
+        if stands.noted.files != Some(self.marks_of(&id)) {
+            return Err(OverrideError::Changed);
+        }
+        let is_read = matches!(records, Records::Read { .. });
+        if is_read != matches!(taken.found, Found::Read(_)) {
+            return Err(OverrideError::Changed);
+        }
+        stands.records = records;
+        stands.named = Some(named);
+        if self.live.is_none() {
+            stands.times = self.served_times(&stands).map_err(OverrideError::Unknown)?;
+        }
+        stands.judge(taken.way).map_err(OverrideError::Refused)?;
+        Ok((id, stands))
     }
 
     /// The version that the zone of `judged` serves after its hold: the one of its row, where it is
@@ -689,13 +710,17 @@ impl Locked<'_> {
         } else {
             self.end_by_receipt(ask.command, now);
         }
-        self.answer_to(ask)?
+        self.answer_to(ask.asked())?
             .ok_or_else(|| OverrideError::NotSettled(format!("the override {}", ask.command)))
     }
 
     /// Write the audit row. Where the write failed, the row can be there all the same, and it then
     /// gets its end at once.
-    fn record_release(&self, row: &NewOverride<'_>, now: UnixSeconds) -> Result<(), OverrideError> {
+    pub(super) fn record_release(
+        &self,
+        row: &NewOverride<'_>,
+        now: UnixSeconds,
+    ) -> Result<(), OverrideError> {
         let error = match self.control.record_override(row, now) {
             Ok(()) => return Ok(()),
             Err(StoreError::OverrideOpen { apex }) => {
@@ -714,7 +739,12 @@ impl Locked<'_> {
     /// End the audit row of an override that changed nothing, for `problem`. Where the ledger does not
     /// take that, the command stays with the owner, and a later pass of the watcher ends it with words of
     /// its own. So the answer is no end yet, and the log keeps `problem`.
-    fn fails(&self, row: &NewOverride<'_>, problem: String, now: UnixSeconds) -> OverrideError {
+    pub(super) fn fails(
+        &self,
+        row: &NewOverride<'_>,
+        problem: String,
+        now: UnixSeconds,
+    ) -> OverrideError {
         let command = row.command.clone();
         let end = OverrideEnd::Failed(&problem);
         if let Err(error) = self.control.end_override(row, end, now) {

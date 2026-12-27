@@ -216,12 +216,13 @@ type Case = (
 );
 
 const NEEDS_SERVER: Result<&str, &str> = Err("only a running server makes them");
+const NEEDS_START: Result<&str, &str> = Err("Start the server first");
 const OPEN_SERVE: Result<&str, &str> = Ok("did not sign with this key file last");
 const OPEN_LEAVE: Result<&str, &str> = Ok("refuse the zone while the parent or a cache");
 const NOT_DELETED: Result<&str, &str> = Err("whose records do not read");
 
 /// The three ways of one held signed zone with a journal, with a running and with a stopped server.
-/// Only the wait for new signatures differs. A zone that waits for its signature has no conflict with
+/// Only the wait for new signatures and the end of the signing need the server. A zone that waits for its signature has no conflict with
 /// a forward yet, and the change that signs it checks that.
 /// Deletion is open only for a damaged journal of this zone, and for one that is not in its directory
 /// while the ledger knows changes of it.
@@ -243,7 +244,7 @@ fn the_records_decide_the_ways_with_and_with_no_server() {
             "readable",
             |_| {},
             |_| {},
-            [whole, [NEEDS_SERVER, OPEN_LEAVE, NOT_DELETED]],
+            [whole, [NEEDS_SERVER, NEEDS_START, NOT_DELETED]],
         ),
         (
             "frozen",
@@ -344,7 +345,7 @@ fn the_records_decide_the_ways_with_and_with_no_server() {
             "a conflict",
             a_cut_that_goes,
             forward,
-            [whole, [NEEDS_SERVER, OPEN_LEAVE, NOT_DELETED]],
+            [whole, [NEEDS_SERVER, NEEDS_START, NOT_DELETED]],
         ),
     ];
     for (case, leave, after, expected) in cases {
@@ -460,7 +461,7 @@ fn a_read_that_fails_offers_nothing() {
             Err(OverrideError::Unknown(why)) => assert!(why.contains("memory"), "{why}"),
             other => panic!("{other:?}"),
         }
-        assert!(says(&preview(&manager), LEAVE).is_ok());
+        assert!(preview_at(&manager, APEX).is_ok());
 
         let revision = manager.generations.current().unwrap().unwrap();
         let meta = manager.generations.directory(revision);
@@ -498,10 +499,13 @@ fn a_zone_that_is_off_is_not_a_missing_zone() {
     hold(&dir, "none.test");
     let (files, _) = keyed();
     let (server, _live) = running(&dir, &files);
-    for manager in [server, stopped(&dir, &files)] {
+    for (manager, runs) in [(server, true), (stopped(&dir, &files), false)] {
         let off = preview(&manager);
         assert!(says(&off, SERVE).is_err_and(|why| why.contains("Turn it on")));
-        assert!(says(&off, LEAVE).is_ok_and(|words| !words.contains("above the name")));
+        match says(&off, LEAVE) {
+            Ok(words) => assert!(runs && !words.contains("above the name"), "{words}"),
+            Err(why) => assert!(!runs && why.contains("Start the server first"), "{why}"),
+        }
         assert!(says(&off, DELETE).is_err());
         let lines = off.lines.join("\n");
         assert!(lines.contains("The zone example-test asks for a signature, is turned off"));
@@ -681,7 +685,7 @@ fn an_override_with_no_end_comes_first() {
     let (files, _) = keyed();
     let manager = stopped(&dir, &files);
     drop(received(&manager, 1, "other.test"));
-    assert!(says(&preview(&manager), LEAVE).is_ok());
+    assert!(preview_at(&manager, APEX).is_ok());
     drop(received(&manager, 2, APEX));
     for cleared in [false, true] {
         if cleared {
@@ -814,11 +818,12 @@ fn an_answer_ends_where_something_moved() {
         (fixture, dir)
     };
     let (files, _) = keyed();
-    let manager = stopped(&fixture.dir, &files);
+    let (manager, _live) = running(&fixture.dir, &files);
     let journal = dir.join("state/zones/example-test/updates.jnl");
     let again = |change: &dyn Fn()| {
         let leave = ask_of(&preview(&manager), LEAVE);
         change();
+        manager.witness_lock().as_mut().unwrap().reload().unwrap();
         let taken = take(&manager, "a", APEX, LEAVE, &leave);
         assert_eq!(taken, Err(OverrideError::Changed));
         assert_eq!(take(&manager, "a", APEX, LEAVE, &leave), taken, "used up");

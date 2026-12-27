@@ -97,10 +97,10 @@ replace where another admin came first. No route returns the key. The log names 
 
 The override of the signing of a name goes on with no proof of the parent zone, so it can make the
 name unreachable for clients that validate. `POST /api/zone-signing/override/check` shows what stands
-and the risk of each way, and `POST /api/zone-signing/override` takes one way. In this version the one
-way that it takes is to serve the zone signed again. To end the signing and to delete the zone are
-closed. Both routes need an admin. On
-the management socket, root and the user of the server use both with no account, because they can
+and the risk of each way, and `POST /api/zone-signing/override` takes one way: to serve the zone
+signed again, or to end its signing. In this version the way that deletes the zone is closed. A change
+of the configuration cannot end a signing on its own, so an account that can edit the zone and is no
+admin cannot do it either. Both routes need an admin. On the management socket, root and the user of the server use both with no account, because they can
 write the keys and the state of the signing on the disk already. A token or a session on the socket
 is judged by its role, so an operator's token there can do neither. The audit names the account, or
 `uid:N` for a caller on the socket, and keeps what the preview showed.

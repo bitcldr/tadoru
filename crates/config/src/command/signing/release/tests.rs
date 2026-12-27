@@ -682,7 +682,7 @@ fn ended_with(fixture: &Fixture, key: KeyFileId) {
 
 /// The key file of an ended signing signs nothing again, so it closes `--serve`, and the reason names
 /// the change of keys that retires the file. That is so with the server stopped too. An answer from
-/// before the end is not taken. `--leave` stays open, and another key file opens `--serve` again.
+/// before the end is not taken. `--leave` stays open while the server runs, and another key file opens `--serve` again.
 /// Breaks: the key file in place is read with no question. The act takes an answer from before the end.
 /// A stopped server finds no record, or fails because it holds no witness.
 #[test]
@@ -708,6 +708,9 @@ fn a_hold_does_not_end_with_the_key_of_an_ended_signing() {
                     let ended = reason.contains("the one of a signing that ended");
                     let new_key = "`tadoru zone signing on example-test --new-key`";
                     assert!(ended && reason.contains(new_key), "{case}: {reason}");
+                }
+                (OverrideWay::Leave, OfferedWay::Closed { reason })
+                    if case.starts_with("stopped") && reason.contains("Start the server first") => {
                 }
                 (OverrideWay::Leave, OfferedWay::Closed { reason })
                 | (OverrideWay::Serve, OfferedWay::Open { words: reason, .. }) => {

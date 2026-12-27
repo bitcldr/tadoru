@@ -394,7 +394,7 @@ struct Said {
 
 /// The keys of a zone that has none to read. The records and the digest of a source do not depend on
 /// its keys, and a version asks for its size with the keys that sign.
-const NO_KEYS: KeyShape = KeyShape {
+pub(super) const NO_KEYS: KeyShape = KeyShape {
     keys: 1,
     sign_keys: 1,
     sign_rest: 1,

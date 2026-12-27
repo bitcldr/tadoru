@@ -2489,8 +2489,9 @@ first one runs, and the first outcome after it, also after a restart. With no `I
 refused. An override that a restore ended with no proof of its outcome answers `signing-unknown`, also
 each later time. Ask for the preview again, because it says what stands now.
 
-In this version `serve` alone can be taken. `leave` and `delete` are closed and answer
-`signing-refused`. `answer` is text for a person.
+`leave` ends the signing of the zone as a new revision that turns its `[signing]` table off, under
+the same command. In this version `delete` is closed and answers `signing-refused`. `answer` is text
+for a person.
 
 Role: `admin`, or the server's own uid or root on the socket.
 
@@ -2543,7 +2544,8 @@ It changes nothing. The server keeps what it showed for 30 minutes or until its 
 
 A program can rely on `action`, on whether a way has `ask` or `reason`, and on the `ask` itself.
 `lines`, `words` and `reason` are text for a person, which another version can write in another way.
-In this version `serve` alone can be open, and `leave` and `delete` are closed.
+In this version `serve` and `leave` can be open, and `delete` is closed. `leave` is closed too for a
+held name with no zone that asks for a signature.
 
 Role: `admin`, or the server's own uid or root on the socket.
 
@@ -2586,7 +2588,7 @@ curl -s -X POST --unix-socket $S -H "$A" \
       "words": "This key file is the one that this node signed with last."
     },
     {
-      "action": "leave",
+      "action": "delete",
       "reason": "this server cannot do this yet"
     }
   ]

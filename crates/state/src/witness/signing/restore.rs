@@ -13,7 +13,7 @@ use tadoru_core::{CommandId, UnixSeconds};
 use super::decide::{self, drop_what_is_left, end, insert_head, insert_target};
 use super::{
     Cleanup, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, HoldWord, MAX_DECISIONS,
-    MAX_SIGNED_ROWS, MAX_TARGETS, Permission, RestoreId, SigningBasis, SigningDecision,
+    MAX_SIGNED_ROWS, MAX_TARGETS, Permission, RestoreId, SignedFact, SigningBasis, SigningDecision,
     SigningHold, SigningRows, StoredTarget, holds, in_use, looks, read, rollovers,
 };
 use crate::error::StoreError;
@@ -260,15 +260,14 @@ impl SerialWitness {
     }
 }
 
-/// The apex and the id of the audit row of each override that a decision names, by its command.
-type Overrides<'a> = BTreeMap<&'a str, Vec<(&'a [u8], [u8; 16])>>;
+/// Each target that a decision has by an override, by its command.
+type Overrides<'a> = BTreeMap<&'a str, Vec<&'a StoredTarget>>;
 
 fn overrides_of(receipts: &[(String, StoredTarget)]) -> Overrides<'_> {
     let mut overrides = Overrides::new();
-    for (command, StoredTarget { target, .. }) in receipts {
-        if let Some(audit) = target.permission.as_ref().and_then(Permission::audit) {
-            let named = (target.apex.as_slice(), audit);
-            overrides.entry(command).or_default().push(named);
+    for (command, stored) in receipts {
+        if audit_of(stored).is_some() {
+            overrides.entry(command).or_default().push(stored);
         }
     }
     overrides
@@ -285,55 +284,73 @@ enum Waits {
 }
 
 /// What `ledger` waits for of the decision `head`, by the row that it has. For a
-/// generation that is the command with the same revision. For another decision with an override it
-/// is an audit row with the same command, audit id, apex and way, which `overrides` names. For the
+/// generation that is the command with the same revision. For a decision with an override it is an
+/// audit row that one of its targets carried out, by [`carries_out`]. For the
 /// rest it is a command with no revision. A backup copies the ledger before the witness, so a
 /// decision that began between the two has no row there. Its receipt would wait for ever, and a new
 /// change with the same command would meet it.
 fn waits_for(
     head: &DecisionHead,
-    overrides: Option<&Vec<(&[u8], [u8; 16])>>,
+    overrides: Option<&Vec<&StoredTarget>>,
     ledger: &ControlStore,
 ) -> Result<Waits, StoreError> {
     let whole = |waits| if waits { Waits::ForAll } else { Waits::No };
     let revision =
         || -> Result<_, StoreError> { Ok(ledger.get(&head.command)?.map(|row| row.revision)) };
-    if let DecisionKind::Generation { revision: own, .. } = head.kind {
-        let found = revision()?.flatten();
-        return Ok(whole(found.is_some_and(|found| found.value() == own)));
+    if let DecisionKind::Generation { revision: own, .. } = head.kind
+        && revision()?
+            .flatten()
+            .is_some_and(|found| found.value() == own)
+    {
+        return Ok(Waits::ForAll);
     }
     let Some(overrides) = overrides else {
-        return Ok(whole(revision()? == Some(None)));
+        let is_generation = matches!(head.kind, DecisionKind::Generation { .. });
+        return Ok(whole(!is_generation && revision()? == Some(None)));
     };
-    let row = ledger.signing_override(&head.command)?.filter(|row| {
-        Some(row.asked) == way_of(head.kind)
-            && overrides.contains(&(row.apex.as_slice(), row.audit))
+    let row = ledger.signing_override(&head.command)?;
+    let row = row.filter(|row| {
+        overrides
+            .iter()
+            .any(|stored| carries_out(head, stored, row))
     });
     Ok(row.map_or(Waits::No, |row| Waits::For(row.apex)))
 }
 
-/// The way of the override that a decision of `kind` carries out.
-fn way_of(kind: DecisionKind) -> Option<OverrideWay> {
-    match kind {
-        DecisionKind::Release => Some(OverrideWay::Serve),
-        DecisionKind::Leave => Some(OverrideWay::Leave),
-        DecisionKind::Generation { .. } | DecisionKind::Keys => None,
-    }
+/// The id of the audit row by which a target was permitted.
+fn audit_of(stored: &StoredTarget) -> Option<[u8; 16]> {
+    stored
+        .target
+        .permission
+        .as_ref()
+        .and_then(Permission::audit)
+}
+
+/// Whether `stored` is the target of the decision `head` that carries out `row`: the command, the apex,
+/// the way and the id of the row are the same. A generation can end the signing of a name with the
+/// permission of an override, and then its target says so.
+fn carries_out(head: &DecisionHead, stored: &StoredTarget, row: &OverrideRow) -> bool {
+    let is_way = match head.kind {
+        DecisionKind::Release => row.asked == OverrideWay::Serve,
+        DecisionKind::Leave => row.asked == OverrideWay::Leave,
+        DecisionKind::Generation { .. } => {
+            row.asked == OverrideWay::Leave && stored.target.fact == SignedFact::End
+        }
+        DecisionKind::Keys => false,
+    };
+    is_way
+        && head.command == row.command
+        && stored.target.apex == row.apex
+        && audit_of(stored) == Some(row.audit)
 }
 
 impl SigningDecision {
-    /// The target of this receipt that carried out `row`: the command, the apex, the way and the id of
-    /// the row are the same. A receipt of another override of the same name says nothing.
+    /// The target of this receipt that carried out `row`. A receipt of another override of the same name
+    /// says nothing.
     #[must_use]
     pub fn carried_out(&self, row: &OverrideRow) -> Option<&StoredTarget> {
-        let is_own = self.head.command == row.command && way_of(self.head.kind) == Some(row.asked);
         let mut targets = self.targets.iter();
-        let fits = |stored: &&StoredTarget| {
-            let permission = stored.target.permission.as_ref();
-            stored.target.apex == row.apex
-                && permission.and_then(Permission::audit) == Some(row.audit)
-        };
-        is_own.then(|| targets.find(fits)).flatten()
+        targets.find(|stored| carries_out(&self.head, stored, row))
     }
 }
 

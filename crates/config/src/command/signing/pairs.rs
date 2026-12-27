@@ -17,11 +17,15 @@ use super::guard::{
     kind_of, meta_of, metas, same_meta,
 };
 use super::leave::Leaving;
-use super::transition::{self, Pair, Place, Refusal, Side};
+use super::transition::{self, Pair, Place, Refusal, Side, Way};
+use super::turn::Turn;
 use crate::command::witness::apex_key;
 use crate::command::zone_files::freeze;
 use crate::command::{CommandError, Locked};
 use crate::generation::{FileSet, ThawRecord};
+
+/// The command of a generation, and the turn that can permit it to end a signing.
+pub(in crate::command) type Asks<'a, 'h> = (&'a CommandId, &'a Turn<'h>);
 
 /// A zone that a generation touches, before and after it.
 struct Touched {
@@ -91,8 +95,8 @@ impl Locked<'_> {
     /// the replay ([`Locked::transitions`]). A zone of `thaws` is one that changes, also with the same
     /// files, because the frame of a thaw needs a decision.
     ///
-    /// Only the command `asks` can have a permission, for each name that leaves. With `None` no name
-    /// leaves.
+    /// Only the command `asks` can have a permission, from its turn and for one name. With `None` no
+    /// name leaves.
     ///
     /// # Errors
     ///
@@ -103,7 +107,7 @@ impl Locked<'_> {
         parent: Parent<'_>,
         zones: &zone::UncheckedZones,
         files: &FileSet,
-        (thaws, asks): (&[ThawRecord], Option<&CommandId>),
+        (thaws, asks): (&[ThawRecord], Option<Asks<'_, '_>>),
     ) -> Result<Policied<'_>, GuardRefused> {
         let mut found = Policied::default();
         if hooks::passes() {
@@ -161,7 +165,7 @@ impl Locked<'_> {
             }
         }
         for (name, at) in names.into_values() {
-            let asks = asks.map(|command| (command, parent.revision));
+            let asks = asks.map(|asks| (asks, parent.revision));
             self.place_name(name, &at, (protected, asks), &mut found)?;
         }
         Ok(found)
@@ -262,7 +266,7 @@ impl Locked<'_> {
         &'s self,
         name: &Name<'static>,
         at: &AtName<'_>,
-        (protected, asks): (&Protected, Option<(&CommandId, Revision)>),
+        (protected, asks): (&Protected, Option<(Asks<'_, '_>, Revision)>),
         found: &mut Policied<'s>,
     ) -> Result<(), GuardRefused> {
         let cause = protected.cause(name);
@@ -273,8 +277,14 @@ impl Locked<'_> {
             at.before
                 .is_some_and(|one| matches!(self.files_held(&one.id), freeze::Held::Frozen(_)))
         };
-        // No step says yet what the parent shows, and no person can ask.
-        let permitted = || asks.and_then(|_| hooks::permitted(name));
+        let hold = protected.hold(name);
+        // No step says yet what the parent shows, so an override alone permits it.
+        let by_override =
+            asks.and_then(|((command, turn), _)| turn.permission(command, name, hold.as_ref()));
+        let permitted = || {
+            let own = by_override.clone();
+            own.or_else(|| asks.and_then(|_| hooks::permitted(name)))
+        };
         let known = protected.knows_each_name();
         let placed = transition::place(&pair, known, renamed, is_frozen, permitted);
         let refused = |refusal: &Refusal| {
@@ -298,9 +308,13 @@ impl Locked<'_> {
             None => Ok(()),
             Some(Err(refusal)) => refused(&refusal),
             Some(Ok(Place::Leaves(way, permission))) => {
-                let (Some(before), Some(asks)) = (pair.before, asks) else {
+                let (Some(before), Some(((command, _), active))) = (pair.before, asks) else {
                     return refused(&Refusal::Leaves(way));
                 };
+                // The person was told that the zone goes on without a signature.
+                if by_override.is_some() && way != Way::Off {
+                    return refused(&Refusal::Leaves(way));
+                }
                 // Its key file is not retired before the change is made, and the name has one target.
                 let signs = |one: Option<&Touched>| {
                     let after = one.and_then(|one| one.after.as_ref());
@@ -309,8 +323,7 @@ impl Locked<'_> {
                 if signs(at.before) || signs(at.after) {
                     return refused(&Refusal::SignsAgain);
                 }
-                let hold = protected.hold(name);
-                let granted = self.grant(name, asks, hold, permission);
+                let granted = self.grant(name, (command, active), hold, permission);
                 found
                     .leaves
                     .push(Leaving::new(granted, before.id.clone(), name.clone(), &way));

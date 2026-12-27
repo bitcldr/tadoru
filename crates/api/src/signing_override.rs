@@ -32,6 +32,9 @@ pub const CHECK_PATH: &str = "/api/zone-signing/override/check";
 
 /// Why a way is closed that this build cannot carry out.
 const NOT_HERE: &str = "this server cannot do this yet";
+/// Why `leave` is closed for a held name with no zone that asks for a signature.
+const NO_SIGNED_ZONE: &str = "no zone at this name asks for a signature, and this server cannot end \
+                              the hold of such a name yet";
 
 /// The name to look at.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
@@ -61,7 +64,7 @@ pub struct OverrideAsked {
 pub enum OverrideAction {
     /// End the hold and serve the zone signed.
     Serve,
-    /// End the signing of the name.
+    /// End the signing of the name. Its zone then serves with no signature.
     Leave,
     /// Delete the zone, whose files do not read, and end its signing.
     Delete,
@@ -75,6 +78,15 @@ impl OverrideAction {
             OverrideWay::Leave => Some(Self::Leave),
             OverrideWay::Delete => Some(Self::Delete),
             OverrideWay::Resume => None,
+        }
+    }
+
+    /// The word of the action in the routes and in the log.
+    const fn word(self) -> &'static str {
+        match self {
+            Self::Serve => "serve",
+            Self::Leave => "leave",
+            Self::Delete => "delete",
         }
     }
 }
@@ -108,6 +120,7 @@ pub struct OverrideWayShown {
 
 impl OverrideShown {
     fn of(preview: Preview) -> Self {
+        let is_signed = preview.is_signed;
         let ways = preview.ways.into_iter().filter_map(|(way, offered)| {
             let action = OverrideAction::of(way)?;
             let closed = |reason| OverrideWayShown {
@@ -118,8 +131,11 @@ impl OverrideShown {
             };
             Some(match offered {
                 OfferedWay::Closed { reason } => closed(reason),
-                OfferedWay::Open { .. } if action != OverrideAction::Serve => {
+                OfferedWay::Open { .. } if action == OverrideAction::Delete => {
                     closed(NOT_HERE.to_owned())
+                }
+                OfferedWay::Open { .. } if action == OverrideAction::Leave && !is_signed => {
+                    closed(NO_SIGNED_ZONE.to_owned())
                 }
                 OfferedWay::Open { ask, words } => OverrideWayShown {
                     action,
@@ -190,7 +206,8 @@ fn name_of(text: &str) -> Result<Name<'static>, Problem> {
 ///
 /// A program can rely on `action`, on whether a way has `ask` or `reason`, and on the `ask` itself.
 /// `lines`, `words` and `reason` are text for a person, which another version can write in another way.
-/// In this version `serve` alone can be open, and `leave` and `delete` are closed.
+/// In this version `serve` and `leave` can be open, and `delete` is closed. `leave` is closed too for a
+/// held name with no zone that asks for a signature.
 ///
 /// Role: `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -208,7 +225,7 @@ fn name_of(text: &str) -> Result<Name<'static>, Problem> {
             body = OverrideShown,
             description = "What stands, and each way. A key that does not apply is absent, never null",
             headers(("cache-control" = String, description = "`no-store`, because the answer holds for this caller and this moment")),
-            example = json!({"apex": "example.org.", "lines": ["the name is held"], "ways": [{"action": "serve", "ask": "000102030405060708090a0b0c0d0e0f", "words": "This key file is the one that this node signed with last."}, {"action": "leave", "reason": "this server cannot do this yet"}]}),
+            example = json!({"apex": "example.org.", "lines": ["the name is held"], "ways": [{"action": "serve", "ask": "000102030405060708090a0b0c0d0e0f", "words": "This key file is the one that this node signed with last."}, {"action": "delete", "reason": "this server cannot do this yet"}]}),
         ),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "The body is not JSON, or `apex` is no name"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or none this server knows, and not the server's own uid or root on the socket"),
@@ -273,8 +290,9 @@ pub async fn check(
 /// refused. An override that a restore ended with no proof of its outcome answers `signing-unknown`, also
 /// each later time. Ask for the preview again, because it says what stands now.
 ///
-/// In this version `serve` alone can be taken. `leave` and `delete` are closed and answer
-/// `signing-refused`. `answer` is text for a person.
+/// `leave` ends the signing of the zone as a new revision that turns its `[signing]` table off, under
+/// the same command. In this version `delete` is closed and answers `signing-refused`. `answer` is text
+/// for a person.
 ///
 /// Role: `admin`, or the server's own uid or root on the socket.
 #[utoipa::path(
@@ -328,16 +346,20 @@ pub async fn decide(
         Ok(command) => command,
         Err(problem) => return problem.into_response(),
     };
-    if action != OverrideAction::Serve {
+    if action == OverrideAction::Delete {
         return refused(NOT_HERE).into_response();
     }
     let done = {
         let (own, apex) = (command.clone(), apex.clone());
-        let (actor, by) = (caller.id.clone(), caller.acting.clone());
+        let (actor, by) = (caller.id.clone(), caller.by());
         let named = Some((&command, crate::zone_freeze::SentAgain::AsItWas));
         crate::zone_freeze::run_as(&state, deadline, named, move |config| {
             let signing = config.zones().signing();
-            signing.release_hold(&own, (&actor, &by), &apex, &ask)
+            match action {
+                OverrideAction::Serve => signing.release_hold(&own, (&actor, &by.2), &apex, &ask),
+                OverrideAction::Leave => signing.end_signing(&own, (&actor, &by), &apex, &ask),
+                OverrideAction::Delete => Err(OverrideError::Refused(NOT_HERE.to_owned())),
+            }
         })
         .await
     };
@@ -347,7 +369,8 @@ pub async fn decide(
                 caller = %caller.name,
                 zone = %apex,
                 command = %command,
-                "a person ended the hold of a signed zone"
+                action = action.word(),
+                "a person took a way of the override of a signed zone"
             );
             no_store(OverrideDone {
                 apex: apex.to_string(),

@@ -229,7 +229,7 @@ fn changes() -> Vec<(&'static str, Payload)> {
 }
 
 /// The refusal of a generation that ends the signing of a zone.
-const REFUSED: &str = "this build cannot end the signing of a zone yet";
+const REFUSED: &str = "cannot end the signing of a zone";
 
 /// The refusal of a writer of a journal, and of a generation whose parent does not read.
 const BARRED: &str = "this build cannot change a signed zone yet";

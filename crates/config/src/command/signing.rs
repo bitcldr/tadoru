@@ -7,6 +7,7 @@ mod below;
 mod debt;
 mod decided;
 mod end;
+pub(in crate::command) mod end_signing;
 mod evidence;
 mod facts;
 mod first;

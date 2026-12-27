@@ -10,11 +10,12 @@
 use std::collections::BTreeSet;
 
 use state::{
-    DecisionHead, DecisionKind, DecisionResult, OverrideEnd, OverrideRow, OverrideWay,
+    AuditState, DecisionHead, DecisionKind, DecisionResult, OverrideEnd, OverrideRow, OverrideWay,
     SerialWitness, SigningBasis, SigningDecision, StoreError, TargetRow, TargetState,
 };
-use tadoru_core::{CommandId, UnixSeconds};
+use tadoru_core::{CommandId, Revision, UnixSeconds};
 
+use super::owed::was_made;
 use super::walk::Waits;
 use crate::command::applying::owner::State;
 use crate::command::witness::apex_shown;
@@ -31,6 +32,9 @@ fn not_carried_out(row: &OverrideRow) -> String {
 
 /// Why an override is `failed` whose receipt says no reason.
 const ENDED: &str = "a restore ended this before it was carried out";
+
+/// The answer of an override that ended a signing.
+const SIGNING_ENDED: &str = "the signing ended";
 
 /// What the receipt of an override says of its row.
 #[derive(Debug, PartialEq, Eq)]
@@ -71,11 +75,16 @@ fn judge(row: &OverrideRow, receipt: Option<&SigningDecision>) -> Verdict {
                     new.serial
                 )
             }
-            TargetRow::Unsigned(_) | TargetRow::Stays => String::from("the signing ended"),
+            TargetRow::Unsigned(_) | TargetRow::Stays => String::from(SIGNING_ENDED),
         });
     }
     let problem = stored.problem.as_ref().or(end.problem.as_ref());
     Verdict::Failed(problem.map_or_else(|| String::from(ENDED), Clone::clone))
+}
+
+/// Whether the generation of `decision` carries out `row`. Its end then gives the row its end.
+fn is_by_generation(row: &OverrideRow, decision: &SigningDecision) -> bool {
+    !is_receipt(decision.head.kind) && decision.carried_out(row).is_some()
 }
 
 impl Locked<'_> {
@@ -104,7 +113,8 @@ impl Locked<'_> {
 
     /// Make the row of the witness durable for each apex that an override with no end names, and for
     /// each one of a receipt. It runs at a start, before anything is published. A start with no
-    /// override writes nothing.
+    /// override writes nothing. An override that a generation carries out is left out, because the
+    /// recovery of that generation proves its rows, or holds the name.
     ///
     /// # Errors
     ///
@@ -112,8 +122,12 @@ impl Locked<'_> {
     /// publish nothing.
     pub(super) fn prove_overrides(&self, now: UnixSeconds) -> Result<(), CommandError> {
         let mut apexes: BTreeSet<Vec<u8>> = BTreeSet::new();
-        let received = self.received_overrides();
-        apexes.extend(received.into_iter().map(|row| row.apex));
+        for row in self.received_overrides() {
+            let decision = self.decision_of(&row.command)?;
+            if !decision.is_some_and(|decision| is_by_generation(&row, &decision)) {
+                apexes.insert(row.apex);
+            }
+        }
         for command in self.ended_receipts() {
             let receipt = self.decision_of(&command)?;
             let targets = receipt.into_iter().flat_map(|receipt| receipt.targets);
@@ -206,9 +220,53 @@ impl Locked<'_> {
         );
     }
 
+    /// The override that the generation of `decision` carries out, or `None` where it is of none.
+    fn override_of(&self, decision: &SigningDecision) -> Result<Option<OverrideRow>, StoreError> {
+        let row = self.control.signing_override(&decision.head.command)?;
+        Ok(row.filter(|row| is_by_generation(row, decision)))
+    }
+
+    /// Whether the override that the generation of `decision` carries out waits for its end.
+    pub(super) fn waits_for_its_end(&self, decision: &SigningDecision) -> Result<bool, StoreError> {
+        let row = self.override_of(decision)?;
+        Ok(row.is_some_and(|row| row.state == AuditState::Received))
+    }
+
+    /// Give the override that the generation of `decision` carries out its end, where `current` runs.
+    /// The end of the generation is proven. The record of the decision goes after this alone, because
+    /// nothing else says what became of the override.
+    pub(super) fn end_override_of(
+        &self,
+        decision: &SigningDecision,
+        current: Option<Revision>,
+        now: UnixSeconds,
+    ) -> Result<(), StoreError> {
+        let Some(row) = self.override_of(decision)? else {
+            return Ok(());
+        };
+        let head_end = decision.head.end.as_ref();
+        let problem = head_end.and_then(|end| end.problem.as_deref());
+        let is_known =
+            head_end.is_none_or(|end| end.result != DecisionResult::Void || end.made.is_some());
+        let end = match (was_made(decision, current), is_known) {
+            (true, _) => OverrideEnd::Applied(SIGNING_ENDED),
+            (false, true) => OverrideEnd::Failed(problem.unwrap_or(ENDED)),
+            // A restore ended the change, and nothing says which revision ran before it.
+            (false, false) => OverrideEnd::Unknown,
+        };
+        let ended = self.control.settle_override(&row, end, now)?;
+        tracing::info!(
+            command = row.command.as_str(),
+            zone = apex_shown(&ended.apex),
+            is_applied = ended.state == AuditState::Applied,
+            "the ledger has the end of an override that ends the signing of a zone"
+        );
+        Ok(())
+    }
+
     /// Give the override `command` its end by its receipt, and then let the receipt go. It can run
     /// twice. The rows of its apex are proven before it runs. `false` where neither store has an
-    /// override of that name.
+    /// override of that name, and where a generation carries it out, whose end then gives it.
     pub(super) fn settle_override(
         &self,
         command: &CommandId,
@@ -220,6 +278,10 @@ impl Locked<'_> {
         }
         let row = self.control.signing_override(command)?;
         let receipt = self.decision_of(command)?;
+        let own = row.as_ref().zip(receipt.as_ref());
+        if own.is_some_and(|(row, receipt)| is_by_generation(row, receipt)) {
+            return Ok(false);
+        }
         let receipt = receipt.filter(|receipt| is_receipt(receipt.head.kind));
         let fits = row.as_ref().zip(receipt.as_ref());
         let fits = fits.is_some_and(|(row, receipt)| receipt.carried_out(row).is_some());

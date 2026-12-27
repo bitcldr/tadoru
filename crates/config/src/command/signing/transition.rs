@@ -20,6 +20,7 @@ use super::key_look::says_nothing;
 use super::key_read::KeyRead;
 use super::lost::KEYS_DIR;
 use super::show::word_of;
+use crate::PrintedCommand;
 use crate::command::{CommandError, KeyFileFault};
 
 /// A zone at a name, in the generation of before or in the new one.
@@ -152,13 +153,24 @@ impl Refusal {
         CommandError::Invalid(ConfigError::invalid(
             &root.join(meta_of(id)),
             "signing",
-            format!("belongs to zone {id} at {name}, which {}", self.says(id)),
+            format!(
+                "belongs to zone {id} at {name}, which {}",
+                self.says(id, name)
+            ),
         ))
     }
 
     /// What a refusal says after the name of the zone.
-    fn says(&self, id: &ZoneId) -> String {
+    fn says(&self, id: &ZoneId, name: &Name<'_>) -> String {
         match self {
+            Self::Leaves(Way::Off) => format!(
+                "was served signed or is held. The change ends its signing, and an edit alone cannot \
+                 end the signing of a zone. Leave its [signing] table as it is. An admin ends the \
+                 signing with `{}`, which shows the risk first",
+                PrintedCommand::Leave {
+                    apex: &name.to_string()
+                }
+            ),
             Self::Leaves(way) => format!(
                 "was served signed or is held. The change {}, and this build cannot end the signing \
                  of a zone yet. Leave the zone and its [signing] table as they are",
