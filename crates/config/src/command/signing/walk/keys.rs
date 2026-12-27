@@ -11,18 +11,27 @@ use super::{
 };
 use crate::command::signing::owed::failed_with;
 use crate::command::signing::renew::shared;
+use crate::command::signing::rollover::Grounds;
 use crate::command::signing::turn::hooks;
 use crate::command::signing::unsettled::Open;
 use crate::command::{KeyFiles, Locked};
 
 /// How often one walk tries the rename of the key file. Each try after the first looks again.
 const TRIES: usize = 2;
+/// Why a step of a rollover fails that waited too long for its key file.
+const OLD_LOOK: &str = "its key file was not in place in time, and the last look at the servers is too \
+                        old now. The zone keeps its keys, and the next look judges the step again";
 
 impl Locked<'_> {
     /// Go on with the open change of keys `command`, once. `Ok` says that the store has its end.
+    ///
+    /// Where the new key file is not in its place and `grounds` do not stand any more, the change fails.
+    /// A server can show the old keys again since the last look, and the zone needs them then. Once the
+    /// new file is in its place, the change goes on.
     pub(in crate::command::signing) fn walk_keys(
         &self,
         command: &CommandId,
+        grounds: Grounds,
         now: UnixSeconds,
     ) -> Result<(), Waits> {
         let decision = self.decision(command)?;
@@ -62,8 +71,19 @@ impl Locked<'_> {
             Proof::Conflict(conflict) => return fails(conflict),
             Proof::Fits(step) => step,
         };
+        let clock = self.signing_clock.get().map(|clock| &**clock);
         let mut tries = 0;
         while step != KeyStep::None {
+            // The look can get too old between two tries.
+            if !grounds.still_stand(clock) {
+                return fails(Conflict {
+                    moved: step == KeyStep::Moved,
+                    ..Conflict::new(
+                        format!("zone {}: {OLD_LOOK}", target.zone_or_empty()),
+                        KeyStood::NotAfter,
+                    )
+                });
+            }
             tries += 1;
             step = match swap_keys(keys, target) {
                 Ok(()) => KeyStep::None,

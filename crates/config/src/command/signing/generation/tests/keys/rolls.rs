@@ -223,6 +223,15 @@ impl Server {
 
     /// A look at which each server is current, after the whole wait of the step that `file` holds.
     fn look(&self, file: &KeyFile) -> Look {
+        self.look_on(file, None)
+    }
+
+    /// The same, with the row `wait` that the step has already.
+    fn look_again(&self, file: &KeyFile, wait: &SigningWait) -> Look {
+        self.look_on(file, Some(wait))
+    }
+
+    fn look_on(&self, file: &KeyFile, held: Option<&SigningWait>) -> Look {
         let brought = self.served().brought.unwrap().serial;
         let seen = seen(file, brought);
         let judged = judge(file, Some(brought), &seen);
@@ -231,7 +240,7 @@ impl Server {
             signer::WaitKind::Dnskey => (WaitKind::Dnskey, lengths.dnskey),
             _ => (WaitKind::Signature, lengths.signature),
         };
-        let wait = self.put(&self.wait(kind, length), None);
+        let wait = self.put(&self.wait(kind, length), held);
         let waited = signer::Waited {
             kind: need.kind(),
             about: need.about(),
@@ -655,27 +664,173 @@ fn a_look_during_the_run_of_a_step_stops_it() {
     zone.is_clean("a run");
 }
 
-/// The server stops between the decision of a step and the name of its key file. The start ends the
-/// step, and with it the wait that the step rested on.
-/// Break: the row of the zone keeps the version that brought the key file before.
-#[test]
-fn a_start_ends_a_step_that_was_decided() {
+/// Where a step stops after its decision, and whether its key file is in place then.
+const CUTS: [(&str, bool); 4] = [
+    ("the old name", false),
+    ("the retired name", false),
+    ("the new name", false),
+    ("the sync of the new name", true),
+];
+
+/// A zone whose next step takes the old ZSK away, where `last` says so, or lets the new one sign.
+fn before_a_step(last: bool) -> (Zoned, Server) {
     let (zone, server) = begun();
+    if last {
+        server.step(&server.look(&zone.file())).unwrap();
+    }
+    (zone, server)
+}
+
+/// Decide the next step of `zone` by a new look and stop it at `cut`. `None` where the step has no such
+/// cut, because it retires no file.
+fn cut_at(zone: &Zoned, server: &Server, cut: &str) -> Option<Look> {
     let look = server.look(&zone.file());
-    zone.keys.fail("commit", STEP, usize::MAX);
+    if look.step.retires().is_none() && ["the old name", "the retired name"].contains(&cut) {
+        return None;
+    }
+    match cut {
+        "the old name" => zone.keys.fail("retire", STEP, usize::MAX),
+        "the retired name" => zone.keys.fail("retired", STEP, usize::MAX),
+        "the new name" => zone.keys.fail("commit", STEP, usize::MAX),
+        _ => zone.keys.fail_the_sync(),
+    }
     let open = server.step(&look).unwrap_err();
     let is_open = matches!(open, NotRolled::Keys(CommandError::NotSettled { .. }));
-    assert!(is_open, "{open:?}");
+    assert!(is_open, "{cut}: {open:?}");
     // The wait goes with the version, and not with the decision.
-    assert_eq!(server.waits(), [look.wait]);
-    drop(server);
-    zone.keys.heal();
-    let server = zone.start();
-    assert_eq!(zone.stage(), RolloverStage::ZskReplaced);
-    let brought = server.served().brought.unwrap().serial.value();
-    assert_eq!(server.serves(), Ok(brought));
-    assert_eq!(server.waits(), []);
-    zone.is_clean("after the start");
-    server.step(&server.look(&zone.file())).unwrap();
-    assert_eq!(zone.stage(), RolloverStage::Idle);
+    assert_eq!(server.waits(), std::slice::from_ref(&look.wait), "{cut}");
+    Some(look)
+}
+
+/// The key file of a zone, the names of its files, and what it serves.
+type Stands = (KeyFileId, Vec<String>, Result<u32, String>);
+
+fn stands(zone: &Zoned, server: &Server) -> Stands {
+    (zone.file().identity(), zone.keys.names(), server.serves())
+}
+
+/// The step that was cut failed: the ledger says so, the zone has all that it had `before`, and a new
+/// look takes the step.
+fn failed(zone: &Zoned, server: &Server, before: &Stands) {
+    let (command, _) = zone.steps().pop().unwrap();
+    assert_eq!(server.state(&command), CommandState::Failed);
+    assert_eq!(stands(zone, server), *before);
+    assert_eq!(zone.served_key(), Some(zone.file().identity()));
+    zone.is_clean("failed");
+    let [wait] = &server.waits()[..] else {
+        panic!("the wait of the step went with it");
+    };
+    let look = server.look_again(&zone.file(), wait);
+    server.step(&look).unwrap();
+    assert_ne!(zone.file().identity(), before.0);
+}
+
+/// The server stops between the decision of a step and the name of its key file. Days can go by until
+/// the start, and a server can show the old keys again in them, so the start fails the step. The zone
+/// has both keys, also where the old file had its retired name already. Once the new file is in its
+/// place, the start ends the step, and with it the wait that the step rested on.
+/// Breaks: a start goes on with each step. A start also fails a step whose file is in its place.
+/// The row of the zone keeps the version that brought the key file before.
+#[test]
+fn a_start_ends_a_decided_step_only_with_its_key_file_in_place() {
+    for (last, (cut, is_named)) in [false, true]
+        .into_iter()
+        .flat_map(|last| CUTS.map(|cut| (last, cut)))
+    {
+        let case = format!("{last}, {cut}");
+        let (zone, server) = before_a_step(last);
+        let before = stands(&zone, &server);
+        if cut_at(&zone, &server, cut).is_none() {
+            continue;
+        }
+        drop(server);
+        zone.keys.heal();
+        let server = zone.start();
+        if !is_named {
+            failed(&zone, &server, &before);
+            continue;
+        }
+        let stage = match last {
+            true => RolloverStage::Idle,
+            false => RolloverStage::ZskReplaced,
+        };
+        assert_eq!(zone.stage(), stage, "{case}");
+        let brought = server.served().brought.unwrap().serial.value();
+        assert_eq!(server.serves(), Ok(brought), "{case}");
+        assert_eq!(server.waits(), [], "{case}");
+        zone.is_clean(&case);
+    }
+}
+
+/// The disk takes no rename for a while, and the server runs on. The step goes on while its look is
+/// young, and fails once the look is too old.
+/// Breaks: a later try does not ask the age. A later try fails each step. The old file keeps its
+/// retired name.
+#[test]
+fn a_later_try_of_a_step_needs_a_young_look() {
+    for (cut, is_old) in [
+        ("the retired name", true),
+        ("the new name", true),
+        ("the new name", false),
+    ] {
+        let (zone, server) = before_a_step(true);
+        let before = stands(&zone, &server);
+        cut_at(&zone, &server, cut).unwrap();
+        zone.keys.heal();
+        OLD_AT.set(usize::from(is_old));
+        server.settle();
+        assert_eq!(OLD_AT.replace(0), 0, "{cut}");
+        if is_old {
+            failed(&zone, &server, &before);
+            continue;
+        }
+        assert_eq!(zone.stage(), RolloverStage::Idle, "{cut}");
+        assert_eq!(server.waits(), [], "{cut}");
+        zone.is_clean(cut);
+    }
+}
+
+/// The first try to name the key file fails, and the look gets too old before the second one. The step
+/// fails in the same call, and the old file has its name again.
+/// Breaks: the age is asked before the first try alone. The old file keeps its retired name.
+#[test]
+fn a_look_that_gets_too_old_between_two_tries_ends_the_step() {
+    // The judge asks the age once, the decision twice and the first try once. Then the second try does.
+    const SECOND_TRY: usize = 5;
+    for cut in ["retire", "retired", "commit"] {
+        let (zone, server) = before_a_step(true);
+        let before = stands(&zone, &server);
+        let look = server.look(&zone.file());
+        zone.keys.fail(cut, STEP, 1);
+        OLD_AT.set(SECOND_TRY);
+        let refused = server.step(&look).unwrap_err();
+        assert_eq!(OLD_AT.replace(0), 0, "{cut}");
+        let is_open = matches!(refused, NotRolled::Keys(CommandError::NotSettled { .. }));
+        assert!(!is_open, "{cut}: {refused:?}");
+        failed(&zone, &server, &before);
+    }
+}
+
+/// A start of a rollover rests on no look, so a later try of the same server ends it. The next start of
+/// the server fails it, and the rollover begins again.
+/// Breaks: a change with no look counts as one with an old look. The next start goes on with it.
+#[test]
+fn a_start_of_a_rollover_goes_on_in_its_own_run_alone() {
+    for restarts in [false, true] {
+        let zone = Zoned::split();
+        let mut server = zone.start();
+        server.ripen(&zone.file(), 90);
+        zone.keys.fail("commit", STEP, usize::MAX);
+        assert!(server.begin().is_err());
+        zone.keys.heal();
+        if restarts {
+            drop(server);
+            server = zone.start();
+            assert_eq!(zone.stage(), RolloverStage::Idle);
+            server.begin().unwrap();
+        } else {
+            server.settle();
+        }
+        assert_eq!(zone.stage(), RolloverStage::ZskPublished);
+    }
 }

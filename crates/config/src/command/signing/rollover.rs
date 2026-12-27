@@ -75,6 +75,47 @@ pub struct StepAsk<'a> {
     pub look: WaitLook,
 }
 
+/// How the name of each command starts that takes a step of a rollover. A start of the server knows such
+/// a step by it.
+const STEP_NAMES: &str = "zsk-rollover:";
+
+/// Whether what a decided change was judged on still stands. While the new key file is not in its place,
+/// the change can still fail, and then the zone goes on with the keys that it has.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Grounds {
+    /// Nothing that a server shows can take them away.
+    Stand,
+    /// This look, for as long as it is young.
+    Look(WaitLook),
+    /// A step of an earlier run. Nobody looked at the servers since, and nothing says how long that is.
+    Gone,
+}
+
+impl Grounds {
+    pub(super) fn of(rests_on: Option<&Rests>) -> Self {
+        match rests_on {
+            None | Some(Rests::Ready) => Self::Stand,
+            Some(Rests::Waited { look, .. }) => Self::Look(*look),
+        }
+    }
+
+    /// Those of the change `command`, which an earlier run decided.
+    pub(super) fn left(command: &CommandId) -> Self {
+        match command.as_str().starts_with(STEP_NAMES) {
+            true => Self::Gone,
+            false => Self::Stand,
+        }
+    }
+
+    pub(super) fn still_stand(self, clock: Option<&SharedClock>) -> bool {
+        match self {
+            Self::Stand => true,
+            Self::Look(look) => is_fresh(clock.and_then(|clock| clock.age_of(&look))),
+            Self::Gone => false,
+        }
+    }
+}
+
 /// What a step of a rollover rests on. It has to stand until the decision of the step is written.
 #[derive(Debug, Clone)]
 pub(in crate::command) enum Rests {
@@ -204,7 +245,7 @@ impl ConfigManager {
         };
         let no_file = || self.keys_refused(id, "the zone has no key file");
         let number: u128 = rand::random();
-        let command = CommandId::new(format!("zsk-rollover:{number:032x}"))
+        let command = CommandId::new(format!("{STEP_NAMES}{number:032x}"))
             .unwrap_or_else(|| unreachable!("letters, digits and two marks"));
         let done = self.change_keys(NewKeys {
             command,

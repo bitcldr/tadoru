@@ -168,7 +168,7 @@ impl Locked<'_> {
             );
             return;
         }
-        let walked = self.walk_keys(command, now);
+        let walked = self.walk_keys(command, work.grounds, now);
         let ended = match walked.and_then(|()| self.has_moved(command, now)) {
             Ok(has_moved) => {
                 let ended = self.finish_keys(command, now);

@@ -4576,6 +4576,9 @@ Before step 2 and before step 3, the server asks each name server of the zone. I
 new version, and until no cache has the old answers. That takes about 3 days, and then 7 days. The DS record at
 the parent stays the same.
 
+If the server stops in the middle of a step, or cannot write the key file for an hour, that step does not
+happen. The zone keeps its keys, and the server asks the name servers again before it takes the step.
+
 - Do not add a name server while such a change runs. If you must, let it take the zone from this server before
   you list it.
 - The server does not begin this change while the first DS record of the zone is not ready, while the zone is

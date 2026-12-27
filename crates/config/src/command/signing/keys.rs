@@ -28,7 +28,7 @@ use super::end::{self, Prepared};
 use super::guard::{Candidate, Protected, meta_of};
 use super::next_keys::{self, Ended, NextFile};
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
-use super::rollover::Rests;
+use super::rollover::{Grounds, Rests};
 use super::run::{self, RunInput, Same, SizeKey, SourceKey};
 use super::turn::Turn;
 use super::unsettled::Open;
@@ -139,6 +139,7 @@ pub(super) struct KeyWork {
     files: Ended,
     /// Whether the change has a version. One of a zone in a hold has none.
     signs: bool,
+    pub(super) grounds: Grounds,
     /// Whether the row of the zone is proven to name the version. The decision that says so can go
     /// before the clients have the version.
     has_moved: bool,
@@ -204,6 +205,7 @@ impl KeyWork {
                 to: target.key_after.map(KeyFileId::from_octets),
             },
             signs: matches!(target.row, TargetRow::Signed(_)),
+            grounds: Grounds::left(&decision.head.command),
             has_moved: false,
             head: None,
             made: None,
@@ -465,6 +467,7 @@ impl Locked<'_> {
                 to: Some(done.key),
             },
             signs: signed.is_some(),
+            grounds: Grounds::of(rests_on.as_ref()),
             has_moved: false,
             head: None,
             made: None,
@@ -1065,7 +1068,7 @@ impl Locked<'_> {
                         continue;
                     }
                     None => {
-                        self.walk_keys(&work.command, now)?;
+                        self.walk_keys(&work.command, work.grounds, now)?;
                         Stage::Publishing
                     }
                 },
