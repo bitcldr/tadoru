@@ -1,11 +1,13 @@
-//! An address of the provider.
+//! What the settings of a provider of logins can say: its addresses, its name, and the client that this
+//! server is there. The check of the settings and the requests both read them here, so a setting that is
+//! saved is one that a request can use.
 
 use std::fmt;
 use std::net::IpAddr;
 
-use tadoru_core::PeerName;
+use crate::PeerName;
 
-/// Why a text is no address that this crate takes.
+/// Why a text is no address that this server takes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum UrlProblem {
     #[error("it is longer than 2,048 characters")]
@@ -136,7 +138,7 @@ impl HttpsUrl {
 
     /// The host and the port, as the header `Host` has them: an IPv6 address in brackets, and the port
     /// where it is not 443.
-    pub(crate) fn authority(&self) -> String {
+    pub fn authority(&self) -> String {
         let host = match &self.peer {
             PeerName::Address(address @ IpAddr::V6(_)) => format!("[{address}]"),
             peer => peer.to_string(),
@@ -147,13 +149,13 @@ impl HttpsUrl {
         }
     }
 
-    pub(crate) fn has_query(&self) -> bool {
+    fn has_query(&self) -> bool {
         self.text.contains('?')
     }
 
     /// The address on the same host and port with `end` after its path, with one `/` at the end of
     /// the path taken off first. The address has no query.
-    pub(crate) fn below(&self, end: &str) -> Self {
+    fn below(&self, end: &str) -> Self {
         let (origin, path) = self.text.split_at(self.path_at);
         let path = path.strip_suffix('/').unwrap_or(path);
         Self {
@@ -161,6 +163,77 @@ impl HttpsUrl {
             ..self.clone()
         }
     }
+}
+
+/// The name of a provider: an `https` address with no query and no fragment.
+///
+/// It keeps its text as it came, because a provider and its tokens have to name it with the same
+/// octets, the `/` at the end too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Issuer(HttpsUrl);
+
+impl Issuer {
+    /// Read the issuer that somebody set.
+    pub fn parse(text: &str) -> Result<Self, UrlProblem> {
+        let url = HttpsUrl::parse(text)?;
+        if url.has_query() {
+            return Err(UrlProblem::Query);
+        }
+        Ok(Self(url))
+    }
+
+    /// The issuer as it was set.
+    pub fn as_str(&self) -> &str {
+        self.0.as_str()
+    }
+
+    /// The standard address of the metadata (OpenID Connect Discovery section 4.1): a `/` at the end of
+    /// the path goes before the rest is added.
+    pub fn metadata_url(&self) -> HttpsUrl {
+        self.0.below("/.well-known/openid-configuration")
+    }
+}
+
+/// How the client proves itself at the token endpoint (OpenID Connect Core section 9).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientAuth {
+    /// The id and the secret in the header of HTTP Basic.
+    Basic,
+    /// The id and the secret in the body.
+    Post,
+}
+
+/// The most octets of the id of a client.
+pub const CLIENT_ID_MAX: usize = 1024;
+/// The most scopes, and the most octets of one.
+pub const SCOPES_MAX: usize = 32;
+pub const SCOPE_MAX: usize = 256;
+/// The scope that makes a login one of OpenID Connect.
+pub const OPENID: &str = "openid";
+
+/// Whether `id` can be the id of a client.
+pub fn is_client_id(id: &str) -> bool {
+    (1..=CLIENT_ID_MAX).contains(&id.len()) && id.bytes().all(is_printable)
+}
+
+/// `VSCHAR` of RFC 6749 appendix A: ASCII with no control character.
+pub const fn is_printable(octet: u8) -> bool {
+    octet == b' ' || octet.is_ascii_graphic()
+}
+
+/// Whether `scope` is one scope (RFC 6749 section 3.3).
+pub fn is_scope(scope: &str) -> bool {
+    (1..=SCOPE_MAX).contains(&scope.len())
+        && scope
+            .bytes()
+            .all(|octet| octet.is_ascii_graphic() && octet != b'"' && octet != b'\\')
+}
+
+/// Whether a login can ask for `scopes`: not too many, each one a scope, and `openid` among them.
+pub fn are_scopes(scopes: &[String]) -> bool {
+    scopes.len() <= SCOPES_MAX
+        && scopes.iter().all(|scope| is_scope(scope))
+        && scopes.iter().any(|scope| scope == OPENID)
 }
 
 /// The host alone: a query can hold a value that no log line may hold.
@@ -199,3 +272,7 @@ fn read_port(text: &str) -> Result<u16, UrlProblem> {
         _ => Err(UrlProblem::Port),
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests;

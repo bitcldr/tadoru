@@ -2,10 +2,10 @@
 
 use std::fmt;
 
+use tadoru_core::login_provider::Issuer;
 use tadoru_core::{Clock, UnixSeconds};
 
 use crate::json::{Json, Members};
-use crate::metadata::Issuer;
 use crate::token::{TokenProblem, Verified};
 
 /// The room for two clocks that differ, in seconds.

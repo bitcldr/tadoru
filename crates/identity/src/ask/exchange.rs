@@ -17,6 +17,7 @@ use hyper::header::{
 use hyper::{Method, Request};
 use hyper_util::rt::TokioIo;
 use outbound::Stream;
+use tadoru_core::login_provider::HttpsUrl;
 use tadoru_core::{Destination, PeerName, ProxyKind, Route, Target};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -31,7 +32,6 @@ use zeroize::Zeroizing;
 use super::bounded::Bounded;
 use super::{AskDeadline, AskReason, AskWay, HandshakeProblem, ProviderClient};
 use crate::ANSWER_MAX;
-use crate::url::HttpsUrl;
 
 /// The most time for one address of a host, so that one that never answers leaves time for the next.
 const ADDRESS_TIME: Duration = Duration::from_secs(5);

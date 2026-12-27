@@ -1,39 +1,10 @@
 //! The metadata of the provider (OpenID Connect Discovery 1.0).
 
+use tadoru_core::login_provider::{ClientAuth, HttpsUrl, Issuer, UrlProblem};
+
 use crate::ANSWER_MAX;
-use crate::flow::ClientAuth;
 use crate::json::{Json, JsonProblem, Members};
 use crate::signature::Algorithm;
-use crate::url::{HttpsUrl, UrlProblem};
-
-/// The name of a provider: an `https` address with no query and no fragment.
-///
-/// It keeps its text as it came, because a provider and its tokens have to name it with the same
-/// octets, the `/` at the end too.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Issuer(HttpsUrl);
-
-impl Issuer {
-    /// Read the issuer that somebody set.
-    pub fn parse(text: &str) -> Result<Self, UrlProblem> {
-        let url = HttpsUrl::parse(text)?;
-        if url.has_query() {
-            return Err(UrlProblem::Query);
-        }
-        Ok(Self(url))
-    }
-
-    /// The issuer as it was set.
-    pub fn as_str(&self) -> &str {
-        self.0.as_str()
-    }
-
-    /// The standard address of the metadata (Discovery section 4.1): a `/` at the end of the path
-    /// goes before the rest is added.
-    pub fn metadata_url(&self) -> HttpsUrl {
-        self.0.below("/.well-known/openid-configuration")
-    }
-}
 
 /// A member of the metadata that this crate reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -10,20 +10,17 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use tadoru_core::login_provider::{
+    ClientAuth, HttpsUrl, Issuer, are_scopes, is_client_id, is_printable,
+};
 use tadoru_core::{Secret, UnixSeconds};
 
 use crate::form;
-use crate::metadata::{Issuer, Listed, Metadata};
+use crate::metadata::{Listed, Metadata};
 use crate::signature::sha256;
-use crate::url::HttpsUrl;
 
-/// The most octets of the id of the client.
-const CLIENT_ID_MAX: usize = 1024;
 /// The most octets of the secret of the client.
 const SECRET_MAX: usize = 4096;
-/// The most scopes, and the most octets of one.
-const SCOPES_MAX: usize = 32;
-const SCOPE_MAX: usize = 256;
 /// The most octets of the address that the browser is sent to.
 const ADDRESS_MAX: usize = 8192;
 /// The most octets of the query of the callback.
@@ -134,15 +131,6 @@ impl RedirectUri {
     }
 }
 
-/// How the client proves itself at the token endpoint (OpenID Connect Core section 9).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ClientAuth {
-    /// The id and the secret in the header of HTTP Basic.
-    Basic,
-    /// The id and the secret in the body.
-    Post,
-}
-
 /// The settings of one provider, as [`Registration::new`] takes them.
 pub struct RegistrationParts {
     pub mark: Mark,
@@ -164,25 +152,13 @@ pub struct Registration(RegistrationParts);
 
 impl Registration {
     pub fn new(parts: RegistrationParts) -> Result<Self, FlowProblem> {
-        let id = &parts.client_id;
-        if !(1..=CLIENT_ID_MAX).contains(&id.len()) || !id.bytes().all(printable) {
+        if !is_client_id(&parts.client_id) {
             return Err(FlowProblem::ClientId);
         }
         if !(1..=SECRET_MAX).contains(&parts.client_secret.len()) {
             return Err(FlowProblem::ClientSecret);
         }
-        // RFC 6749 section 3.3.
-        let scope = |scope: &String| {
-            (1..=SCOPE_MAX).contains(&scope.len())
-                && scope
-                    .bytes()
-                    .all(|octet| octet.is_ascii_graphic() && octet != b'"' && octet != b'\\')
-        };
-        let scopes = &parts.scopes;
-        if scopes.len() > SCOPES_MAX
-            || !scopes.iter().all(scope)
-            || !scopes.iter().any(|scope| scope == "openid")
-        {
+        if !are_scopes(&parts.scopes) {
             return Err(FlowProblem::Scopes);
         }
         Ok(Self(parts))
@@ -446,7 +422,7 @@ impl Provider {
         }
         // RFC 6749 appendix A.11.
         let code = code
-            .filter(|code| (1..=CODE_MAX).contains(&code.len()) && code.bytes().all(printable))
+            .filter(|code| (1..=CODE_MAX).contains(&code.len()) && code.bytes().all(is_printable))
             .ok_or(CallbackProblem::Code)?;
         Ok(Grant {
             provider: Arc::clone(self),
@@ -500,9 +476,4 @@ impl Grant {
     pub(crate) fn spent(self) -> (Arc<Provider>, LoginStart) {
         (self.provider, self.start)
     }
-}
-
-/// `VSCHAR` of RFC 6749 appendix A: ASCII with no control character.
-fn printable(octet: u8) -> bool {
-    octet == b' ' || octet.is_ascii_graphic()
 }

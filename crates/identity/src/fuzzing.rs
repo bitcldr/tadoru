@@ -7,11 +7,12 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::Value;
+use tadoru_core::login_provider::Issuer;
 use tadoru_core::{Clock, UnixSeconds};
 
 use crate::claims::{Confirmation, Expected, ExpectedConfirmation, IdToken, PersonGroups};
 use crate::keys::KeySet;
-use crate::metadata::{Issuer, Metadata};
+use crate::metadata::Metadata;
 use crate::redemption::{add_userinfo, tokens};
 use crate::signature::{Algorithm, PublicKey};
 use crate::token::{Verified, verify};

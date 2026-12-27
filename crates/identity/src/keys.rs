@@ -4,10 +4,11 @@ use std::fmt;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use tadoru_core::login_provider::Issuer;
 
 use crate::ANSWER_MAX;
 use crate::json::{Json, JsonProblem, Members};
-use crate::metadata::{Issuer, Metadata};
+use crate::metadata::Metadata;
 use crate::signature::{Algorithm, PublicKey};
 
 /// The most keys of a set, those that cannot be used too.

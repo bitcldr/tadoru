@@ -30,7 +30,6 @@ mod signature;
 #[cfg(test)]
 mod tests;
 mod token;
-mod url;
 
 pub use ask::{
     AskDeadline, AskProblem, AskReason, AskStep, AskWay, HandshakeProblem, ProviderClient,
@@ -39,17 +38,17 @@ pub use claims::{
     Claim, Confirmation, Expected, ExpectedConfirmation, IdToken, Person, PersonGroups,
 };
 pub use flow::{
-    CallbackProblem, ClientAuth, EndpointsDigest, FlowProblem, Grant, LoginStart, Mark, Provider,
-    Purpose, RedirectUri, Registration, RegistrationParts, Verifier,
+    CallbackProblem, EndpointsDigest, FlowProblem, Grant, LoginStart, Mark, Provider, Purpose,
+    RedirectUri, Registration, RegistrationParts, Verifier,
 };
 pub use json::JsonProblem;
 pub use keys::{KeyProblem, KeySet, KeySetProblem};
-pub use metadata::{Field, Issuer, Listed, Metadata, MetadataProblem};
+pub use metadata::{Field, Listed, Metadata, MetadataProblem};
 pub use redemption::{
     CheckedPerson, OauthError, ProviderKeys, Redemption, TokensProblem, UserinfoProblem,
 };
+pub use tadoru_core::login_provider::{ClientAuth, HttpsUrl, Issuer, UrlProblem};
 pub use token::{Kid, TokenProblem, check_confirmation, check_id_token};
-pub use url::{HttpsUrl, UrlProblem};
 
 /// The most octets of an answer of the provider that a reader takes.
 pub const ANSWER_MAX: usize = 256 * 1024;

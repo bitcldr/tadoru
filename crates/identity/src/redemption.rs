@@ -9,16 +9,16 @@ use std::sync::Arc;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
+use tadoru_core::login_provider::{ClientAuth, HttpsUrl};
 use tadoru_core::{Clock, Secret, UnixSeconds};
 use zeroize::Zeroizing;
 
 use crate::claims::{Confirmation, Expected, ExpectedConfirmation, IdToken, Person, PersonGroups};
-use crate::flow::{ClientAuth, Grant, LoginStart, Mark, Provider, Purpose};
+use crate::flow::{Grant, LoginStart, Mark, Provider, Purpose};
 use crate::form;
 use crate::json::{Json, JsonProblem, Members};
 use crate::keys::KeySet;
 use crate::token::{TokenProblem, check_confirmation, check_id_token};
-use crate::url::HttpsUrl;
 
 /// The most characters of an access token, which goes into a header.
 const ACCESS_TOKEN_MAX: usize = 16 * 1024;
