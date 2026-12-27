@@ -8,6 +8,7 @@ use state::{Permission, SigningRows, TargetState};
 use super::*;
 use crate::command::applying::owner::State;
 use crate::command::signing::guard::hooks::permit;
+use state::CLEANUP_CANCELLED;
 
 mod ended;
 
@@ -556,20 +557,22 @@ fn the_rows_say_what_is_owed_after_each_cut() {
     }
 }
 
-/// End the open change `leave` as a restore does: each target that is owed failed, and each cleanup
-/// that is left is cancelled.
+/// End the open change `leave` as a restore does: each target that is owed failed, and the key file of
+/// each cleanup that is left stays out of use.
 fn restored(disk: &Disk, made: &str) {
     disk.outside(&format!(
         "UPDATE signing_targets SET state = 'failed', problem = 'a restore ended it'
           WHERE state = 'owed';
-         UPDATE signing_targets SET cleanup = 'none' WHERE cleanup = 'left';
+         UPDATE signing_targets SET cleanup = 'stays', key_note = '{CLEANUP_CANCELLED}'
+          WHERE cleanup = 'left';
          UPDATE signing_decisions SET ended_at = 1, result = 'void', made = {made}"
     ));
 }
 
 /// A restore ends the change at each step of it. The ledger then says whether the change was made: by
-/// the word of the restore, and with no word by what the change did. The record goes, no other change
-/// waits, and no key file is touched.
+/// the word of the restore, and with no word by what the change did. No other change waits, and no key
+/// file is touched. The record goes, but for the one of a key file that is still at its place: nothing
+/// signs with that file again.
 /// Breaks: each void change counts as failed. The pointer of now says it, against the word of the
 /// restore. The start pays a debt that the restore cancelled.
 #[test]
@@ -633,10 +636,20 @@ fn the_ledger_says_whether_a_change_that_a_restore_ended_was_made() {
             if says.starts_with("cancelled") {
                 assert!(problem.contains(RETIRED), "{case}: {problem}");
             }
-            assert!(!zoned.disk.is_open(), "{case}, {start}");
+            let is_kept = cut != Cut::Decided && names.iter().any(|name| name == CURRENT);
+            assert_eq!(zoned.disk.is_open(), is_kept, "{case}, {start}");
             assert!(held(&server).is_empty(), "{case}, {start}");
             assert_eq!(zoned.keys.names(), names, "{case}, {start}");
             server.update(start, 7).unwrap();
+            if is_kept {
+                let table = replace(META, &signed_for(14));
+                let refused = server.save(&format!("table-{start}"), table).unwrap_err();
+                let says = refused.to_string();
+                assert!(
+                    says.contains("is the one of a signing that ended"),
+                    "{says}"
+                );
+            }
         }
     }
 }

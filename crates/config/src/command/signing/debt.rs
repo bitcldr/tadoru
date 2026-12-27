@@ -10,8 +10,9 @@ use std::sync::Arc;
 use dns_proto::Name;
 use signer::KeyFileId;
 use state::{
-    Cleanup, DebtEnd, DecisionHead, DecisionKind, DecisionResult, MAX_TEXT, SerialWitness,
-    SignedFact, SigningDecision, SigningRows, SigningTarget, StoredTarget, TargetState,
+    CLEANUP_CANCELLED, Cleanup, DebtEnd, DecisionHead, DecisionKind, DecisionResult, MAX_TEXT,
+    SerialWitness, SignedFact, SigningDecision, SigningRows, SigningTarget, StoredTarget,
+    TargetState,
 };
 use tadoru_core::{CommandId, UnixSeconds};
 use zone::ZoneId;
@@ -126,6 +127,14 @@ fn said_of(
         }
         (Cleanup::Done, None) => String::from("It had no key file"),
         (Cleanup::Missing, _) => format!("Key file missing: {path} was not there"),
+        // A cut after the rename leaves the file with its retired name, and the restore can have put
+        // another file at the first one. So this says where it can be.
+        (Cleanup::Stays, Some(name)) if target.key_note.as_deref() == Some(CLEANUP_CANCELLED) => {
+            format!(
+                "A restore cancelled the cleanup of the zone. Its key file can be at {path} or have the \
+                 name {name}, and nothing signs with it again"
+            )
+        }
         (Cleanup::Stays, _) => format!(
             "Its key file stays at {path}: {}",
             target
@@ -133,8 +142,7 @@ fn said_of(
                 .as_deref()
                 .unwrap_or("no reason is recorded")
         ),
-        // A cut after the rename leaves the file with its retired name, and the restore can have put
-        // another file at the first one. So this says where it can be.
+        // An earlier build wrote this for a cleanup that a restore cancelled.
         (Cleanup::None, Some(name)) if is_void => format!(
             "A restore cancelled the cleanup of the zone. Its key file can be at {path} or have the \
              name {name}"

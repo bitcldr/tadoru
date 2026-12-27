@@ -43,18 +43,44 @@ pub(super) const TARGETS: &str = "command, apex, name, zone_id, base_serial, bas
                                   evidence_at, audit, retired_name, cleanup, state, problem, \
                                   key_note, end_sequence, end_checksum";
 
+/// The cleanup of a target once nothing goes on with it. The key file of a signing that ended stays: a
+/// record names it by its identity, or by the reason that it stays.
+macro_rules! cleanup_over {
+    () => {
+        "CASE WHEN cleanup <> 'left' THEN cleanup \
+              WHEN state = 'done' AND (key_before IS NOT NULL OR key_note IS NOT NULL) THEN 'stays' \
+              ELSE 'none' END"
+    };
+}
+pub(super) const CLEANUP_OVER: &str = cleanup_over!();
+
+/// The reason of the key file that [`CLEANUP_OVER`] says.
+macro_rules! key_note_over {
+    () => {
+        "CASE WHEN cleanup <> 'left' THEN key_note \
+              WHEN state <> 'done' THEN NULL \
+              WHEN key_before IS NULL THEN key_note \
+              ELSE COALESCE(key_note, 'a restore cancelled its cleanup') END"
+    };
+}
+pub(super) const KEY_NOTE_OVER: &str = key_note_over!();
+
 /// [`TARGETS`] of a target as a receipt: what is left is over, and the frames and the evidence, which
 /// can be 64 MiB, are not read. The id of the audit row stays: a start settles that row by it. The
 /// journal stays with its end, and the reason of a key file with the cleanup that says that it stays.
-const RECEIPTS: &str = "command, apex, name, zone_id, base_serial, base_digest, base_version, row, \
+const RECEIPTS: &str = concat!(
+    "command, apex, name, zone_id, base_serial, base_digest, base_version, row, \
                         serial, digest, digest_version, max_expire, fact, ends_hold, \
                         hold_restore, source, key_before, key_after, \
                         CASE WHEN end_sequence IS NULL THEN NULL ELSE journal END, \
-                        NULL, NULL, NULL, NULL, NULL, audit, retired_name, \
-                        CASE cleanup WHEN 'left' THEN 'none' ELSE cleanup END, \
-                        CASE state WHEN 'owed' THEN 'failed' ELSE state END, problem, \
-                        CASE cleanup WHEN 'left' THEN NULL ELSE key_note END, end_sequence, \
-                        end_checksum";
+                        NULL, NULL, NULL, NULL, NULL, audit, retired_name, ",
+    cleanup_over!(),
+    ", \
+                        CASE state WHEN 'owed' THEN 'failed' ELSE state END, problem, ",
+    key_note_over!(),
+    ", end_sequence, \
+                        end_checksum"
+);
 
 /// The octets of the longest name in wire form, and of the longest word of a column with room.
 const MAX_APEX: usize = 255;

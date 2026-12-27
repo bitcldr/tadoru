@@ -7,7 +7,7 @@ use rusqlite::{Connection, Transaction, params};
 use sqlite_base::part::{self, Part};
 use tadoru_core::{CommandId, UnixSeconds};
 
-use super::read::{self, frame_octets};
+use super::read::{self, CLEANUP_OVER, KEY_NOTE_OVER, frame_octets};
 use super::{
     BaseRow, Cleanup, DebtEnd, DecisionEnd, DecisionHead, DecisionKind, DecisionResult, Frames,
     FramesOf, JournalEnd, KeyStood, MAX_ALL_FRAMES, MAX_DECISIONS, MAX_EVIDENCE, MAX_FRAMES,
@@ -1299,19 +1299,21 @@ fn go_on_with_keys(
     Ok(())
 }
 
-/// Take away all that is left of `command`: each owed target is failed, and no cleanup is left. The
-/// reason of a key file that was to stay goes with its cleanup.
+/// Take away all that is left of `command`: each owed target is failed, and no cleanup is left. The key
+/// file of a signing that ended stays then, for the reason that it has or for [`super::CLEANUP_CANCELLED`]: its
+/// record is all that says that nothing signs with it again.
 pub(super) fn drop_what_is_left(
     transaction: &Transaction<'_>,
     command: &CommandId,
 ) -> Result<(), StoreError> {
     transaction
         .execute(
-            "UPDATE signing_targets SET
-                 state = CASE state WHEN 'owed' THEN 'failed' ELSE state END,
-                 cleanup = CASE cleanup WHEN 'left' THEN 'none' ELSE cleanup END,
-                 key_note = CASE cleanup WHEN 'left' THEN NULL ELSE key_note END
-             WHERE command = ?1 AND (state = 'owed' OR cleanup = 'left')",
+            &format!(
+                "UPDATE signing_targets SET
+                     state = CASE state WHEN 'owed' THEN 'failed' ELSE state END,
+                     cleanup = {CLEANUP_OVER}, key_note = {KEY_NOTE_OVER}
+                 WHERE command = ?1 AND (state = 'owed' OR cleanup = 'left')"
+            ),
             [command.as_str()],
         )
         .map(drop)

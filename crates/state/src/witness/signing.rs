@@ -75,6 +75,9 @@ pub const MAX_EVIDENCE: usize = 4 * 1024;
 pub const MAX_PROBLEM: usize = 1024;
 /// The octets of the reason why a key file stays. A longer one is cut.
 pub const MAX_KEY_NOTE: usize = 1024;
+/// [`SigningTarget::key_note`] of a key file whose cleanup a restore cancelled. The file is at its place
+/// or has its retired name already.
+pub const CLEANUP_CANCELLED: &str = "a restore cancelled its cleanup";
 /// The octets of the name of a retired key file.
 pub const MAX_RETIRED_NAME: usize = 128;
 /// The octets of the id of the zone of a target.
@@ -303,7 +306,7 @@ words! {
 words! {
     /// What is left of the key file and the signed file after an end of signing.
     Cleanup {
-        /// The target ends no signing, or a restore or a failure took its cleanup away.
+        /// The target ends no signing or has no key file, and a restore or a failure took its cleanup away.
         None = "none",
         Left = "left",
         Done = "done",

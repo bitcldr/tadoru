@@ -239,8 +239,8 @@ fn a_hold_of_an_archive_keeps_its_word_in_a_later_restore() {
 }
 
 /// This node as the source: an open end of signing, cut before the key file is retired,
-/// then a restore, with a copy in the archive and with none. The decision ends void with no cleanup,
-/// so no start retires the key file. Breaks: leave the cleanup, and the read refuses the decision.
+/// then a restore, with a copy in the archive and with none. The decision ends void with a key file that
+/// stays, so no start retires it. Breaks: leave the cleanup, and the read refuses the decision.
 /// Run the step only with a copy, and the decision stays open.
 #[test]
 fn a_restore_ends_the_open_leave_of_this_node() {
@@ -267,7 +267,7 @@ fn a_restore_ends_the_open_leave_of_this_node() {
         assert_eq!(
             states(&local, "leave"),
             (
-                vec![(TargetState::Done, Cleanup::None)],
+                vec![(TargetState::Done, Cleanup::Stays)],
                 Some(DecisionResult::Void)
             )
         );
@@ -349,7 +349,7 @@ fn the_decisions_of_an_archive_come_in_as_receipts_with_its_ledger() {
         DecisionResult::Void
     );
     assert_eq!(leave.head.end.as_ref().unwrap().at, LATER);
-    assert_eq!(leave.targets[0].cleanup, Cleanup::None);
+    assert_eq!(leave.targets[0].cleanup, Cleanup::Stays);
     assert_eq!(
         leave.targets[0].target.permission,
         Some(Permission::asked([b'a'; 16]))
@@ -1002,4 +1002,60 @@ fn a_restore_past_the_servers_of_an_apex_marks_the_list() {
     let held = rows(&local);
     assert_eq!(held.servers.len(), MAX_SERVERS_OF_APEX);
     assert!(held.parents[0].lost.is_some());
+}
+
+/// The key file of a signing that ended stays out of use after a restore, by the record of either side,
+/// also where its cleanup did not end before. A record with no key file and one of a target that did not
+/// end its signing keep none.
+/// Breaks: the restore takes the cleanup away. The receipt of the archive has none. A target that failed
+/// keeps the key file.
+#[test]
+fn a_restore_keeps_the_key_file_of_an_ended_signing_out_of_use() {
+    let names = ["left", "stays", "bare", "owed"];
+    let at = |name: &str| apex(&format!("{name}.test"));
+    let g = command("g");
+    for is_archive in [false, true] {
+        let (_dir, node) = store();
+        let (_copy_dir, copy) = store();
+        let from = if is_archive { &copy } else { &node };
+        let targets = names.map(|name| {
+            let mut target = unsigned(&format!("{name}.test"), None, 3, SignedFact::End);
+            target.permission = Some(Permission::asked([6; 16]));
+            if name != "bare" {
+                target.key_before = Some([5; 32]);
+                target.retired_name = Some(String::from("keys.retired-3.toml"));
+            }
+            target
+        });
+        let new = decision("g", GENERATION, targets.to_vec());
+        from.decides(&new, AT).unwrap();
+        from.settles(&g, &[at("left"), at("stays"), at("bare")], AT)
+            .unwrap();
+        let taken = String::from("its name is taken");
+        let why = DebtEnd::Stays(taken.clone());
+        from.clean(&g, &at("stays"), &why, &basis(from, AFTER), AT)
+            .unwrap();
+        let (_ledger_dir, ledger) = ledger_with([("g", AFTER)]);
+        let restore = restore_of(ID, false, &|_, _| HoldWord::None);
+        merged_with(&node, &copy, &ledger, &restore, LATER);
+
+        let targets = node.decision(&g).unwrap().unwrap().targets;
+        let kept = |name: &str| {
+            let own = targets.iter().find(|stored| stored.target.apex == at(name));
+            let own = own.unwrap();
+            let note = own.target.key_note.as_deref();
+            (own.cleanup, own.target.key_before, note)
+        };
+        let key = Some([5; 32]);
+        let cancelled = Some(crate::witness::CLEANUP_CANCELLED);
+        assert_eq!(
+            kept("left"),
+            (Cleanup::Stays, key, cancelled),
+            "{is_archive}"
+        );
+        let taken = Some(taken.as_str());
+        assert_eq!(kept("stays"), (Cleanup::Stays, key, taken), "{is_archive}");
+        assert_eq!(kept("bare"), (Cleanup::None, None, None), "{is_archive}");
+        assert_eq!(kept("owed"), (Cleanup::None, key, None), "{is_archive}");
+    }
 }

@@ -48,12 +48,12 @@ impl Zoned {
 
     /// Make each look at the place of the key file fail from the end of the next save on. The first call
     /// for the prepared file after the pointer is of that end.
-    fn fail_the_looks_after_the_pointer(&self) {
+    fn fail_the_looks_after_the_pointer(&self, fault: KeyFileFault) {
         let keys = self.keys.clone();
         BEFORE_POINTER.with(|hook| {
             *hook.borrow_mut() = Some(Box::new(move |_| {
                 let own = keys.clone();
-                keys.before("discard", move || own.fail("confirm", STEP, usize::MAX));
+                keys.before("discard", move || own.fail("confirm", fault, usize::MAX));
             }));
         });
     }
@@ -315,7 +315,7 @@ fn a_change_of_keys_waits_for_the_look_at_its_new_file() {
     drop(permitted);
     zoned.keys.put(CURRENT, key(APEX).0);
     let there = zoned.keys.identity(CURRENT);
-    zoned.fail_the_looks_after_the_pointer();
+    zoned.fail_the_looks_after_the_pointer(STEP);
     let table = replace(META, &signed_for(14));
     let mut makes = |base: &KeyBase<'_>| Ok(new_file(APEX, base.revision));
     server
@@ -331,6 +331,35 @@ fn a_change_of_keys_waits_for_the_look_at_its_new_file() {
     server.manager.settle_signing(at(96));
     assert!(!zoned.disk.is_open());
     assert!(server.serves().is_ok());
+}
+
+/// No later look says whether the new key file is at its place, so the change is over, and the record of
+/// the ended signing does not name another key file. It counts for each file there, as before.
+/// Break: a look that failed for good names the key file as the new one.
+#[test]
+fn a_look_that_fails_for_good_names_no_key_file() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let permitted = Permitted::new();
+    zoned.keys.put(CURRENT, key("other.test").0);
+    server.save("leave", replace(META, PLAIN)).unwrap();
+    drop(permitted);
+    zoned.keys.put(CURRENT, key(APEX).0);
+    let there = zoned.keys.identity(CURRENT);
+    zoned.fail_the_looks_after_the_pointer(KeyFileFault::NameTaken);
+    let table = replace(META, &signed_for(14));
+    let mut makes = |base: &KeyBase<'_>| Ok(new_file(APEX, base.revision));
+    server
+        .save_keys_as_asked("fresh", table, ("k", there), &mut makes)
+        .unwrap();
+    BEFORE_POINTER.with(|hook| hook.borrow_mut().take());
+    server.manager.settle_signing(at(90));
+    let store = state::testing::witness(&state_root(&zoned.disk.dir)).unwrap();
+    let decision = |name: &str| store.decision(&CommandId::new(name).unwrap()).unwrap();
+    assert!(decision("fresh").is_none());
+    let kept = decision("leave").unwrap();
+    assert_eq!(kept.targets[0].cleanup, state::Cleanup::Stays);
+    assert_eq!(kept.targets[0].target.key_before, None);
 }
 
 /// A zone whose key file is gone ends its signing. The prepared key file beside it goes with the
@@ -362,7 +391,7 @@ fn a_record_is_looked_at_after_a_start_put_a_key_back() {
     let mut makes = |base: &KeyBase<'_>| Ok(new_file(APEX, base.revision));
     let asked = ("k", Some(zoned.from));
     let table = replace(META, &signed_for(14));
-    zoned.fail_the_looks_after_the_pointer();
+    zoned.fail_the_looks_after_the_pointer(STEP);
     server
         .save_keys_as_asked("fresh", table, asked, &mut makes)
         .unwrap();

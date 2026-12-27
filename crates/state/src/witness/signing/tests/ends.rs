@@ -600,11 +600,9 @@ fn a_receipt_of_an_archive_keeps_each_value_that_a_start_asks_for() {
     assert_eq!(stays.end, Some(end_at(5)));
     assert_eq!(target_of(&node, "stays"), receipt(stays, Cleanup::Stays));
     assert_eq!(target_of(&node, "gone"), receipt(gone, Cleanup::None));
-    let left = SigningTarget {
-        key_note: None,
-        ..left
-    };
-    assert_eq!(target_of(&node, "left"), receipt(left, Cleanup::None));
+    // Its cleanup did not end, and it keeps the reason for which its key file was to stay.
+    assert_eq!(left.key_note.as_deref(), Some(NOTE));
+    assert_eq!(target_of(&node, "left"), receipt(left, Cleanup::Stays));
     assert_eq!(made_of(&node, "stays"), (DecisionResult::Applied, None));
     assert_eq!(made_of(&node, "left"), (DecisionResult::Void, Some(true)));
     assert_eq!(rows(&node).decisions.len(), 3);
