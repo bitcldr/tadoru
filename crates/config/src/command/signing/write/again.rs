@@ -50,15 +50,7 @@ impl Locked<'_> {
         let command = &work.command;
         if !work.has_frame() {
             self.take_back(id, work)?;
-            let now = UnixSeconds::new(self.wall_now());
-            if let Err(error) = self.control.fail_unwritten(command, TAKEN_BACK, now) {
-                tracing::warn!(
-                    command = command.as_str(),
-                    error = error.to_string(),
-                    "the ledger did not take the end of an update that is not in its zone, so the \
-                     next start ends it"
-                );
-            }
+            self.ends_unwritten(command, TAKEN_BACK);
             tracing::info!(
                 zone = id.as_str(),
                 command = command.as_str(),
@@ -76,6 +68,19 @@ impl Locked<'_> {
         Ok(())
     }
 
+    /// End `command`, whose frame is not on the disk, as `failed`. The zone waits for nothing of it.
+    pub(in crate::command::signing) fn ends_unwritten(&self, command: &CommandId, problem: &str) {
+        let now = UnixSeconds::new(self.wall_now());
+        if let Err(error) = self.control.fail_unwritten(command, problem, now) {
+            tracing::warn!(
+                command = command.as_str(),
+                error = error.to_string(),
+                "the ledger did not take the end of a change that is not in its zone, so the next \
+                 start ends it"
+            );
+        }
+    }
+
     fn end_served(&self, command: &CommandId, work: &JournalWork) -> Result<(), End> {
         match self.end_update(command, work.place, work.now) {
             Ok(()) => Ok(()),
@@ -89,10 +94,7 @@ impl Locked<'_> {
     /// the append ran.
     pub(super) fn take_back(&self, id: &ZoneId, work: &JournalWork) -> Result<(), End> {
         let mut written = work.journal.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = written.before;
-        if let Err(error) = written.journal.retract(&before) {
-            return waits(error.to_string());
-        }
+        written.take_back().map_err(End::Waits)?;
         let header = &work.file.header;
         self.discard_prepared(id, (header.version(), header.made()));
         self.owe(id, None);

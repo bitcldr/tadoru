@@ -23,7 +23,7 @@ thread_local! {
         const { Cell::new(None) };
 }
 
-pub(super) fn after(step: Step) {
+pub(in crate::command::signing) fn after(step: Step) {
     if STOP_AFTER.get() == Some(step) {
         STOP_AFTER.set(None);
         panic!("a stop after {step:?}, for a test");

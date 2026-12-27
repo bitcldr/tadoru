@@ -797,7 +797,8 @@ twice or bring back a record that you deleted. So the server refuses a hand edit
 such a zone. Three edits count: a save of a `*.zone` file, a new or a deleted `*.zone` file, and a
 new `name` in `zone.toml`. It refuses it from an editor, `tadoru config edit`, `tadoru config apply`
 and `tadoru zone import --replace` alike. A change of the rest of `zone.toml`, such as an update
-rule, is taken. Edit such a zone in three steps, with the server stopped:
+rule, is taken. Edit such a zone in three steps, with the server stopped. For a signed zone, let the
+server run:
 
 ```bash
 tadoru zone freeze home-arpa

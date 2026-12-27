@@ -160,7 +160,7 @@ impl ConfigManager {
         tried.clear(&id, tadoru_core::Again::Never, |row| {
             self.ask_stored(&by.1, row, false)
         })?;
-        self.thaw_refusal(zone)?;
+        self.frozen_refusal(zone)?;
         self.owed_refusal(zone)?;
         let (origin, acting) = (by.0.clone(), by.2.clone());
         let summary = format!("zone thaw {zone}, refused");

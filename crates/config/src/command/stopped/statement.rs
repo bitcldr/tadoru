@@ -942,7 +942,7 @@ impl ConfigManager {
             Ok(Bound::None) => return Err(fail(format!("zone {id} has no journal to append to"))),
             Err(failure) => return Err(fail(failure.to_string())),
         };
-        let (place, _) = match journal.append_freeze(command, serial, now) {
+        let (place, _) = match journal.append_freeze(command, serial, now, true) {
             Ok(appended) => appended,
             Err(Append::Io { reason, .. }) => {
                 return Err(JournalCommandError::Unfinished(format!(

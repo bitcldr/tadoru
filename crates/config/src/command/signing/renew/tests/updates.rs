@@ -18,6 +18,8 @@ use crate::command::signing::write::hooks::{STOP_AFTER, Step};
 use crate::command::tests::replace;
 use crate::command::{Client, DoubtShare, UpdatesWaiting, ZoneState};
 
+mod freezes;
+
 /// The shares in the doubt of the one zone of these tests.
 #[derive(Clone, Default)]
 struct Shares(
@@ -189,7 +191,12 @@ const NO_ROW: &str = "CREATE TRIGGER no_row BEFORE UPDATE ON witness \
 
 /// Run `sql` on the state file, as another program does.
 fn state(fixture: &Fixture, sql: &str) {
-    let state = rusqlite::Connection::open(fixture.root().join(state::STATE_FILE)).unwrap();
+    in_state(&fixture.root(), sql);
+}
+
+/// [`state`] on the state root `root`.
+fn in_state(root: &std::path::Path, sql: &str) {
+    let state = rusqlite::Connection::open(root.join(state::STATE_FILE)).unwrap();
     state.execute_batch(sql).unwrap();
 }
 

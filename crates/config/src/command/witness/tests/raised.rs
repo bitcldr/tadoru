@@ -12,7 +12,6 @@ use super::signed::{accept, left_out, put_row, raise};
 use super::sweeps::clock_with;
 use super::thaws::{freeze, thaw};
 use super::*;
-use crate::command::signing::guard::hooks::with_later_build;
 use crate::command::signing::guard::tests::{adopted, signed_meta};
 use crate::command::signing::lost::tests::Keys;
 use crate::command::signing::renew::Renewed;
@@ -141,8 +140,7 @@ fn a_frozen_signed_zone_far_past_its_head_comes_back() {
     let (dir, key) = restored(HEAD, HEAD);
     raise(&dir, "copy.test", Serial::new(HEAD + 1), None).unwrap();
     let (manager, live, _) = signs_in(&dir, &key, NOW + 50);
-    // No freeze of a signed zone is taken yet. A restore can bring one.
-    with_later_build(|| freeze(&manager, "copy-test", NOW + 60));
+    freeze(&manager, "copy-test", NOW + 60);
     drop((manager, live));
 
     assert!(checked(&dir, &preflight_of(&[("copy.test", FAR)]), false).is_empty());

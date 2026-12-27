@@ -864,27 +864,32 @@ impl Locked<'_> {
                 continue;
             };
             // A generation reads the journal of each zone, and this one can hold a frame of an update
-            // that no client sees.
-            let is_journal = matches!(self.unsettled().of(&id), Some(Open::Journal(_)));
-            if is_journal || self.changes_zone(payload, &id) {
-                if let Some(command) = self.unsettled().command_of(&id) {
-                    return Err(CommandError::NotSettled { command });
-                }
-                let again = match (is_journal, self.zone_book().is_stopped(&id)) {
-                    (true, false) => {
-                        "the result of its last update is not known, and the server tries again \
-                         each minute: "
-                    }
-                    (true, true) => "the result of its last update is not known: ",
-                    (false, _) => "",
-                };
-                return Err(CommandError::Storage(StoreError::Failed {
-                    operation: "ending the last write of a signed zone",
-                    problem: format!("zone {id}: {again}{why}"),
-                }));
+            // or of a freeze that nobody sees.
+            if self.unsettled().is_uncertain(&id) || self.changes_zone(payload, &id) {
+                return Err(self.still_owes(&id, &why));
             }
         }
         Ok(())
+    }
+
+    /// The refusal of a change that waits for the end of an earlier one of the zone `id`.
+    pub(super) fn still_owes(&self, id: &ZoneId, why: &str) -> CommandError {
+        if let Some(command) = self.unsettled().command_of(id) {
+            return CommandError::NotSettled { command };
+        }
+        let is_uncertain = self.unsettled().is_uncertain(id);
+        let again = match (is_uncertain, self.zone_book().is_stopped(id)) {
+            (true, false) => {
+                "the result of its last update or freeze is not known, and the server tries again \
+                 each minute: "
+            }
+            (true, true) => "the result of its last update is not known: ",
+            (false, _) => "",
+        };
+        CommandError::Storage(StoreError::Failed {
+            operation: "ending the last write of a signed zone",
+            problem: format!("zone {id}: {again}{why}"),
+        })
     }
 
     /// Whether `payload` gives the zone `id` other files. A rollback names no file, so the files of
@@ -928,6 +933,7 @@ impl Locked<'_> {
             Some(Open::Release(work)) => return self.settle_release(live, id, &work),
             Some(Open::Rename(file)) => file,
             Some(Open::Journal(work)) => return self.settle_journal(live, id, &work),
+            Some(Open::Freeze(work)) => return self.settle_freeze(id, &work),
         };
         let Some(zone) = self.may_act(&live.snapshot(), id)? else {
             return Ok(());

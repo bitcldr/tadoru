@@ -1425,7 +1425,8 @@ refuses while a command waits that the next start settles. While the server runs
 to it over the socket. The server first waits for the updates of the zone that it already took, at
 most for the deadline of a query. So they apply before the freeze. There a second run on a frozen
 zone is refused, because a freeze whose answer was lost can have landed. With the server stopped,
-the command takes the state root itself. While the zone is frozen, `config edit`, `config apply` and
+the command takes the state root itself. The exception is a zone that is or was served signed, which
+takes a freeze only from a running server. While the zone is frozen, `config edit`, `config apply` and
 `zone import --replace` refuse to change its files. Edit them in the configuration root with an
 editor instead.
 
@@ -1453,7 +1454,7 @@ tadoru zone freeze home-arpa
 
 `zone thaw` ends the freeze. It reads every file of the directory of the zone in the configuration
 root, and checks the zone that they make. It makes that the zone in a new revision, and appends the
-thaw to the journal. The zone then takes updates again, except a signed zone, which takes none.
+thaw to the journal. The zone then takes updates again.
 Where the records changed, the serial in the SOA record must be ahead of the serial of the freeze,
 so a secondary takes the change. The command refuses a change at the serial of the freeze, and names
 both serials. With `--serial-bump`, it moves the serial for you instead. The SOA line of

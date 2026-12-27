@@ -38,6 +38,21 @@ pub(super) enum Open {
     Journal(Arc<JournalWork>),
     /// A person ended its hold, and the clients do not have its version yet.
     Release(Arc<ReleaseWork>),
+    /// A freeze of the zone wrote its frame or can have written it, and nobody has the freeze. Only a
+    /// take-back ends it.
+    Freeze(Arc<FreezeWork>),
+}
+
+/// A freeze that is not at its end.
+pub(super) struct FreezeWork {
+    pub(super) command: CommandId,
+    pub(super) journal: Mutex<Written>,
+}
+
+impl std::fmt::Debug for FreezeWork {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("FreezeWork").field(&self.command).finish()
+    }
 }
 
 /// The version of an update that is not at its end.
@@ -70,6 +85,13 @@ pub(super) struct Written {
 }
 
 impl Written {
+    /// Prove that no frame of the append that it was made for is on the disk.
+    pub(super) fn take_back(&mut self) -> Result<(), String> {
+        let before = self.before;
+        let taken = self.journal.retract(&before);
+        taken.map_err(|error| error.to_string())
+    }
+
     pub(super) fn of(journal: OpenJournal) -> Self {
         Self {
             before: journal.end(),
@@ -161,7 +183,7 @@ impl Unsettled {
         match self.held().get(id)? {
             Open::Keys(work) => Some(work.command.clone()),
             Open::Release(work) => Some(work.command.clone()),
-            Open::Row(_) | Open::Rename(_) | Open::Journal(_) => None,
+            Open::Row(_) | Open::Rename(_) | Open::Journal(_) | Open::Freeze(_) => None,
         }
     }
 
@@ -186,10 +208,19 @@ impl Unsettled {
         self.held().keys().cloned().collect()
     }
 
-    /// Each zone with an update whose result is not known.
+    /// Whether nobody knows how the journal of the zone `id` ends.
+    pub(super) fn is_uncertain(&self, id: &ZoneId) -> bool {
+        matches!(
+            self.held().get(id),
+            Some(Open::Journal(_) | Open::Freeze(_))
+        )
+    }
+
+    /// Each zone with an update or a freeze whose result is not known.
     pub(in crate::command) fn uncertain(&self) -> BTreeSet<ZoneId> {
         let held = self.held();
-        let journal = (held.iter()).filter(|(_, open)| matches!(open, Open::Journal(_)));
+        let journal =
+            (held.iter()).filter(|(_, open)| matches!(open, Open::Journal(_) | Open::Freeze(_)));
         journal.map(|(id, _)| id.clone()).collect()
     }
 
@@ -215,7 +246,7 @@ impl Unsettled {
             .map(|(_, open)| match open {
                 Open::Row(work) => adds(&work.version, &work.source),
                 Open::Journal(work) => adds(&work.version, &work.source),
-                Open::Rename(_) => 0,
+                Open::Rename(_) | Open::Freeze(_) => 0,
                 Open::Keys(work) => work.adds(),
                 Open::Release(work) => work.adds(),
             })
@@ -301,7 +332,7 @@ impl Unsettled {
     pub(super) fn takes_a_row(&self) -> bool {
         let waits = |open: &&Open| match open {
             Open::Row(_) | Open::Journal(_) => true,
-            Open::Rename(_) => false,
+            Open::Rename(_) | Open::Freeze(_) => false,
             Open::Release(_) => true,
             Open::Keys(work) => work.has_a_version(),
         };

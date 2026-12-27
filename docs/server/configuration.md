@@ -4618,6 +4618,10 @@ counts the zone as `unsettled`, with the reason. Make sure that the disk is heal
 again at each update of the zone and each minute, and needs no restart. The zone then has the update
 whole or not at all.
 
+If the disk fails in the middle of a freeze of the zone, the server takes the freeze out of the journal in
+the same way. The freeze then fails, and the zone is not frozen. While that does not work, the zone is
+`unsettled` too.
+
 If the [serial witness](glossary.md#serial-witness) then has a serial of the zone that this server did not
 write, the zone stops. A query then gets SERVFAIL, and an update still gets no answer. Make sure that no
 other program writes the state root, then restart the server.
@@ -4629,11 +4633,15 @@ says, then start the server. It signs the files of the zone, and the next update
 This needs a ledger that knows no change that the files do not have, and no update that waits for its
 result. In each other case the zone stays stopped, and `tadoru health` gives the reason.
 
+To edit the records of a signed zone by hand, run `tadoru zone freeze` and `tadoru zone thaw` with the server
+running. The freeze writes `records.zone` with your records alone, and with their own serial. The signatures
+stay on the server. A frozen zone goes on with its answers, and the server renews its signatures. A held zone
+takes a freeze too, and answers SERVFAIL as before.
+
 These changes of a zone that was served signed are refused in this release:
 
 - The end of the signing: no `[signing]` table, or `enabled = false` in it.
 - Another `kind`, another name, another zone id for the same name, or a delete of the zone.
-- `tadoru zone freeze`.
 - A new key, another `algorithm`, another `split_keys` or another `denial`. If a new adoption of the files
   brought another `algorithm` or another `split_keys` than the key file has, you can put the old value back.
 - A record with a TTL above 345600 seconds, which is 4 days. The first signature of a zone refuses it too.

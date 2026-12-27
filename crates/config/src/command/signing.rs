@@ -8,6 +8,7 @@ mod decided;
 mod end;
 mod evidence;
 mod facts;
+mod freeze;
 pub(super) mod generation;
 pub(super) mod guard;
 mod holds;

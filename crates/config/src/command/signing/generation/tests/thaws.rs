@@ -18,9 +18,9 @@ use crate::command::applying::owner::State;
 use crate::command::hooks::{CRASH_BEFORE, CrashBefore};
 use crate::command::journal::updates::{Head, history_of};
 use crate::command::signing::admission::{Asker, Until};
-use crate::command::signing::guard::hooks::with_later_build;
 use crate::command::signing::run::{TurnBudget, hooks as runs};
 use crate::command::signing::turn::hooks as turns;
+use crate::command::signing::write::hooks::{STOP_AFTER, Step};
 use crate::command::{Freeze, Thaw, ThawSerial};
 
 /// What the thaw finds.
@@ -90,8 +90,7 @@ impl Frozen {
     fn with_keys(is: Is, has_keys: bool) -> Self {
         let (disk, serial) = Disk::signed();
         let server = disk.start(T0);
-        // No freeze of a signed zone is taken yet. A restore can bring one.
-        with_later_build(|| freeze(&server));
+        freeze(&server);
         drop(server);
         let file = disk.dir.path().join("config").join(RECORDS);
         if is != Is::Same {
@@ -537,7 +536,7 @@ fn thaws_apart(case: &Apart) {
         let last = u8::try_from(edit + 2).unwrap();
         server.edit(&format!("e-{edit}"), *serial, last).unwrap();
     }
-    with_later_build(|| freeze(&server));
+    freeze(&server);
     drop(server);
     if let Some(to) = case.raised {
         let manager = ConfigManager::open(&roots_of(&disk.dir)).unwrap();
@@ -582,16 +581,15 @@ fn thaws_apart(case: &Apart) {
 fn crashed_freeze() -> Disk {
     let (disk, _) = Disk::signed();
     let server = disk.start(T0);
-    FAIL_NEXT_SYNC.set(true);
-    KEEP_NEXT_TAIL.set(true);
+    STOP_AFTER.set(Some(Step::Append));
     let by = (
         crate::command::tests::by_hand(),
         Authority::Socket,
         tadoru_core::Acting::server(),
     );
     let name = CommandId::new("freeze").unwrap();
-    let made = with_later_build(|| server.manager.zones().freeze(&id(), name, by, at(15)));
-    made.unwrap_err();
+    let freeze = || server.manager.zones().freeze(&id(), name, by, at(15));
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(freeze)).unwrap_err();
     assert_eq!(server.state("freeze"), CommandState::Received);
     disk
 }
@@ -673,12 +671,38 @@ fn a_start_leaves_the_update_of_a_held_zone() {
         ZoneId::new("lab-test").unwrap(),
         CommandId::new("f").unwrap(),
     );
-    let refused = with_later_build(|| server.manager.zones().freeze(&lab, name, by, at(15)));
+    let refused = server.manager.zones().freeze(&lab, name, by, at(15));
     let refused = refused.unwrap_err().to_string();
     assert!(
         refused.contains("after the hold of the zone ends"),
         "{refused}"
     );
+}
+
+/// A held zone with no signing policy takes a freeze too, and its update is in the file then.
+/// Break: only a zone with a policy takes a freeze.
+#[test]
+fn a_held_zone_with_no_policy_can_be_frozen() {
+    let disk = Disk::new();
+    let server = disk.start(T0);
+    server.update("u1", 7).unwrap();
+    drop(server);
+    hold(&disk.dir, "lab.test");
+    let server = disk.start(T0);
+    let by = (
+        crate::command::tests::by_hand(),
+        Authority::Socket,
+        tadoru_core::Acting::server(),
+    );
+    let (lab, name) = (
+        ZoneId::new("lab-test").unwrap(),
+        CommandId::new("f").unwrap(),
+    );
+    let made = server.manager.zones().freeze(&lab, name, by, at(15));
+    assert!(matches!(made, Ok(Freeze::Made(_))), "{made:?}");
+    let file = disk.dir.path().join("config/zones/lab-test/records.zone");
+    let text = std::fs::read_to_string(file).unwrap();
+    assert!(text.contains("192.0.2.7"), "{text}");
 }
 
 /// The serial and the state of the row of `example.test`, where it has one.
@@ -943,7 +967,7 @@ fn no_order_of_faults_loses_or_repeats_a_frame() {
             let what = draw(7);
             steps.push(what);
             let case = format!("{seed}, {steps:?}");
-            with_later_build(|| freeze_as(&server, &format!("f-{step}")));
+            freeze_as(&server, &format!("f-{step}"));
             let host = u8::try_from(draw(200)).unwrap() + 10;
             let text = records_at(APEX, step + 2, host);
             std::fs::write(&file, &text).unwrap();

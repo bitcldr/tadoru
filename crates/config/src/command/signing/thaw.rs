@@ -6,6 +6,7 @@ use zone::{Zone, ZoneId};
 use super::guard::{Candidate, Kind, Named, Protected};
 use crate::command::journal::updates::Head;
 use crate::command::{CommandError, ConfigManager};
+use settings::error::ConfigError;
 
 impl Protected {
     /// Whether the hold of its name is all that stops the primary `candidate`, with a policy or with
@@ -18,16 +19,28 @@ impl Protected {
 }
 
 impl ConfigManager {
-    /// Refuse the thaw of `zone` where no decision can take it: with the server stopped, and for a
-    /// name that was served signed, is not held and has no signing policy. A running server decides
-    /// the thaw of a zone with a policy and of a held primary, and the guard of its generation judges
-    /// the edit.
+    /// Refuse the freeze or the thaw of `zone` where the signing does not take it: with the server
+    /// stopped, and for a name that was served signed, is not held and has no signing policy. A
+    /// running server takes a zone with a policy and a held primary: a freeze changes no record, and
+    /// the guard of the generation of a thaw judges the edit.
     ///
     /// # Errors
     ///
-    /// As [`ConfigManager::signing_refusal`].
-    pub(in crate::command) fn thaw_refusal(&self, zone: &ZoneId) -> Result<(), CommandError> {
-        let served = self.served_zone(zone).filter(|_| self.serves_a_set());
+    /// As [`ConfigManager::signing_refusal`]. With the server stopped, the words say to start it.
+    pub(in crate::command) fn frozen_refusal(&self, zone: &ZoneId) -> Result<(), CommandError> {
+        if !self.serves_a_set() {
+            return self.signing_refusal(zone).map_err(|refused| match self.signing_bar(zone) {
+                Some(reason) => CommandError::Invalid(ConfigError::invalid(
+                    &self.roots.config.path,
+                    "signing",
+                    format!(
+                        "{reason} with the server stopped. Start the server, then run this again"
+                    ),
+                )),
+                None => refused,
+            });
+        }
+        let served = self.served_zone(zone);
         let takes = |served: Named| {
             let is_held = || {
                 let protected = self.protected();

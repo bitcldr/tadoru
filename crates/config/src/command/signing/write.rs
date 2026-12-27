@@ -41,8 +41,8 @@ mod again;
 #[cfg(test)]
 pub(super) mod hooks;
 #[cfg(not(test))]
-mod hooks {
-    pub(super) enum Step {
+pub(super) mod hooks {
+    pub(in crate::command::signing) enum Step {
         Version,
         Append,
         Frame,
@@ -50,7 +50,7 @@ mod hooks {
         Served,
     }
 
-    pub(super) fn after(_: Step) {}
+    pub(in crate::command::signing) fn after(_: Step) {}
 }
 
 /// What the applier asks about the client of an update.

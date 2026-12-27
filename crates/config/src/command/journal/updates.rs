@@ -1051,7 +1051,8 @@ impl ZonesHandle<'_> {
 }
 
 /// Why a signed zone is unsettled while the result of an update is not known.
-const UNCERTAIN: &str = "the server does not know the result of the last update of the zone. It \
+const UNCERTAIN: &str = "the server does not know the result of the last update or \
+    freeze of the zone. It \
     tries again each minute. Until a try works, the zone takes no update and gets no new signature, \
     and the server takes no change of the configuration. Make sure that the disk is healthy";
 

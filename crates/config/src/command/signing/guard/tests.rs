@@ -1262,16 +1262,21 @@ fn an_unsigned_server_reads_no_file_for_the_guard() {
 
 /// Each file that calls an append, the count of its calls, and the guard that stands before them.
 /// A new call fails the test below until its guard is written here.
-const APPENDS: [(&str, usize, &str); 8] = [
+const APPENDS: [(&str, usize, &str); 9] = [
     (
         "command/journal/updates/append.rs",
-        6,
+        7,
         "`tried_barrier`, which each writer of a change calls right after its lock",
     ),
     (
         "command/prune/journal_prune.rs",
         3,
         "`tried_barrier`, before the copy of the journal takes the place of the journal",
+    ),
+    (
+        "command/signing/freeze.rs",
+        1,
+        "`frozen_refusal`: `freeze_locked` calls it",
     ),
     (
         "command/signing/source.rs",
@@ -1296,13 +1301,13 @@ const APPENDS: [(&str, usize, &str); 8] = [
     ),
     (
         "command/zone_files/freeze.rs",
-        1,
-        "`signing_refusal`, under both locks of a freeze",
+        2,
+        "`frozen_refusal`, under both locks of a freeze",
     ),
     (
         "command/zone_files/thaw.rs",
         1,
-        "`signing_refusal`, right after the lock of a thaw",
+        "`frozen_refusal`, right after the lock of a thaw",
     ),
 ];
 

@@ -109,7 +109,8 @@ impl ConfigManager {
             applying.locked().nothing_open()?;
             // A zone that owes the result of a change of records tries it first, and is in the
             // way where it stays owed, so the refusal is kept under no key.
-            self.signing_refusal(zone)?;
+            self.frozen_refusal(zone)?;
+            applying.locked().settle_for_freeze(zone)?;
             applying.locked().tried_refusal(zone)?;
             if let Err(error) = applying.locked().refused_at_once(zone) {
                 return Err(self.kept_refusal(
@@ -130,7 +131,9 @@ impl ConfigManager {
         // now, so its word is asked again.
         let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Command, None)?;
         tried.locked().nothing_open()?;
-        self.signing_refusal(zone)?;
+        self.frozen_refusal(zone)?;
+        // An end that the clients wait for comes first, and no key keeps this refusal.
+        tried.locked().settle_for_freeze(zone)?;
         self.owed_refusal(zone)?;
         let answer = tried.locked().refused_at_once(zone).and_then(|revision| {
             self.freeze_locked(
@@ -239,14 +242,12 @@ impl crate::command::Locked<'_> {
     /// unfinished command, and a live snapshot of another revision.
     fn refused_at_once(&self, zone: &zone::ZoneId) -> Result<Revision, CommandError> {
         // A freeze after a thaw that waits for the start would follow the freeze before it.
-        if let Some((waiting, _)) = self.zones().waiting_thaw()?
-            && waiting == *zone
+        if let Some(waits) = self.thaw_waits()?
+            && waits.zone == *zone
         {
-            return Err(refused(
-                self,
-                zone,
-                "a thaw of the zone waits for the start to append it. Start the server first",
-            ));
+            let first =
+                "a thaw of the zone waits for the start to append it. Start the server first";
+            return Err(refused(self, zone, waits.left.as_deref().unwrap_or(first)));
         }
         if let Some(reason) = self.zone_book().stop_reason(zone) {
             return Err(refused(
@@ -397,14 +398,31 @@ impl ConfigManager {
         let bound = self
             .bound(zone, revision.value())
             .map_err(|failure| fail(failure.to_string()))?;
-        let mut journal = match bound {
+        let journal = match bound {
             Bound::Journal(journal) => journal,
             Bound::None => self
                 .made_journal(zone, revision.value())
                 .map_err(|failure| fail(failure.to_string()))?,
         };
-        let held = journal.place();
-        let (place, history) = match journal.append_freeze(&id, serial, now) {
+        let (held, header_base) = (journal.place(), journal.header_base());
+        let is_signed = self.signing_bar(zone).is_some();
+        let appended = match is_signed {
+            true => (tried.locked()).append_freeze(zone, journal, (&id, serial, now)),
+            false => { journal }.append_freeze(&id, serial, now, true),
+        };
+        let (place, history) = match appended {
+            // The zone owes the end of this freeze, and a later turn takes its frame back.
+            Err(Append::Io { reason, .. }) if is_signed => {
+                return Err(refused(
+                    self,
+                    zone,
+                    &format!(
+                        "the server does not know whether the freeze is on the disk: {reason}. It \
+                         tries again each minute to take the freeze back. Make sure that the disk is \
+                         healthy"
+                    ),
+                ));
+            }
             Ok(appended) => appended,
             // A write to the disk that failed can leave the freeze whole or not at all, so the
             // zone is unsettled, as after such an append of an update. The row stays at
@@ -456,7 +474,7 @@ impl ConfigManager {
                 place,
                 history,
                 revision: revision.value(),
-                header_base: journal.header_base(),
+                header_base,
             },
         );
         // As an update: the freeze is on the disk and served, so a ledger that does not finish the

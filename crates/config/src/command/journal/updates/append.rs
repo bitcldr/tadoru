@@ -26,12 +26,15 @@ fn append_error(error: zone_store::journal::JournalFileError) -> Append {
 
 impl OpenJournal {
     /// Append the freeze of the zone at `serial` as the next transaction, made by `command` at
-    /// `now`, synced, and give its place in the journal and the digest of the journal after it.
+    /// `now`, synced, and give its place in the journal and the digest of the journal after it. With
+    /// `cuts`, an error cuts the file back, and without it only [`Self::retract`] says that the
+    /// freeze is not there.
     pub(in crate::command) fn append_freeze(
         &mut self,
         command: &tadoru_core::CommandId,
         serial: Serial,
         now: i64,
+        cuts: bool,
     ) -> Result<(JournalPlace, [u8; 32]), Append> {
         let sequence = self.journal.sequence().checked_add(1).ok_or_else(|| {
             Append::Refused("the journal is at the highest sequence there is".to_string())
@@ -42,8 +45,16 @@ impl OpenJournal {
             u64::try_from(now).unwrap_or(0),
             command_digest(command),
         );
-        let checksum = self.journal.append(&transaction).map_err(append_error)?;
-        self.history = history_step(self.history, sequence, &checksum);
+        let group = (self.journal)
+            .encode(std::slice::from_ref(&transaction))
+            .map_err(append_error)?;
+        let checksums = match cuts {
+            true => self.journal.append_encoded(group),
+            false => self.journal.append_signed(group),
+        };
+        for checksum in checksums.map_err(append_error)? {
+            self.history = history_step(self.history, sequence, &checksum);
+        }
         Ok((
             JournalPlace {
                 journal: self.id,
