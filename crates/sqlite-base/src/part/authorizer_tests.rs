@@ -54,6 +54,7 @@ const TABLES: [(Part, &[&str]); 5] = [
             "signing_overrides",
             "acts",
             "command_values",
+            "audit_clock",
         ],
     ),
     (

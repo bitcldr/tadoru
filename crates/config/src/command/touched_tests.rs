@@ -396,20 +396,30 @@ fn an_admin_alone_changes_three_settings() {
     let toml = |file, before, after| between(&set(&[(file, before)]), &set(&[(file, after)]));
     let resolver = part(Section::Resolver, Level::Modify);
     let node = part(Section::Node, Level::Modify);
-    let days = "[audit]\ndays = 30\n";
+    let days = "[audit]\nkeep_days = 30\n";
     for (after, touched) in [
-        ("audit.days = 30 # the same\n", vec![resolver.clone()]),
-        ("[audit]\ndays = 3\n", vec![resolver.clone(), admin(false)]),
+        ("audit.keep_days = 30 # the same\n", vec![resolver.clone()]),
+        (
+            "[audit]\nkeep_days = 31\n",
+            vec![resolver.clone(), admin(false)],
+        ),
         ("max_retries = 3\n", vec![resolver.clone(), admin(false)]),
         // It does not parse, so the check of the set refuses it and says why.
         ("[audit\n", vec![resolver.clone()]),
     ] {
         assert_eq!(toml("server.toml", days, after), touched, "{after}");
     }
-    // Nobody can say what it was, and no build let such a setting run.
+    // To leave the default out is no change, and to go back to it is one.
+    for text in ["[audit]\n", "[audit]\nkeep_days = 365\n"] {
+        assert_eq!(
+            toml("server.toml", "max_retries = 3\n", text),
+            vec![resolver.clone()]
+        );
+    }
+    // Nobody can say what it was, so the default can be a change too.
     assert_eq!(
         toml("server.toml", "[audit\n", "max_retries = 3\n"),
-        vec![resolver.clone()]
+        [resolver.clone(), admin(false)]
     );
     assert_eq!(
         toml("server.toml", "[audit\n", days),
@@ -425,9 +435,10 @@ fn an_admin_alone_changes_three_settings() {
         [admin(true)]
     );
 
-    // Through the applier. No build reads the setting yet, so the word of the kernel comes past the
-    // check and meets the refusal of an unknown key.
+    // Through the applier. No build reads the setting of the console yet, so the word of the kernel comes
+    // past the check and meets the refusal of an unknown key.
     let (_dir, manager) = two_zones();
+    let first = manager.generations.current().unwrap().unwrap();
     for (file, text, proof) in [
         ("server.toml", days, false),
         ("node.toml", "console_url = \"https://a.test\"\n", true),
@@ -444,9 +455,18 @@ fn an_admin_alone_changes_three_settings() {
                 (true, Err(CommandError::NotAllowed { missing })) => {
                     assert_eq!(missing, admin(true));
                 }
-                (false, Err(CommandError::Invalid(_))) => {}
+                (false, Err(CommandError::Invalid(_))) if file == "node.toml" => {}
+                (false, Ok(_)) if file == "server.toml" => {}
                 (_, other) => panic!("{name}: {other:?}"),
             }
+        }
+        // A rollback to before the days changes them too, and any other edit leaves them.
+        if file == "server.toml" {
+            let days = |word| on(&word, "days-back", Payload::Rollback { to: first });
+            let other = format!("max_retries = 3\n{text}");
+            passes(&manager, on(&operator, "other", replace(file, &other)));
+            assert_eq!(missing(&manager, days(operator)), admin(false));
+            passes(&manager, days(role(Role::Admin)));
         }
     }
 }
@@ -632,13 +652,19 @@ fn the_right_comes_before_each_answer_of_the_state() {
 }
 
 /// An operator keeps the way out of a damaged revision: a rollback, with a file that is not what was
-/// recorded and with no directory at all, over `server.toml` and over `node.toml`. A target that holds
-/// a setting of an admin is refused still. Break: take a file that does not read for a changed setting.
+/// recorded and with no directory at all, over `server.toml` and over `node.toml`. The configuration in
+/// force says the days of the audit then, so a target with other days asks for an admin still. Breaks:
+/// take a file that does not read for a changed setting, or for the default.
 #[test]
 fn an_operator_goes_back_from_a_damaged_revision() {
     for file in ["server.toml", "node.toml"] {
         for gone in [false, true] {
             let (_dir, manager) = manager();
+            let live = std::sync::Arc::new(settings::live::Live::starting());
+            let manager = manager.with_live(live);
+            let days = replace("server.toml", "[audit]\nkeep_days = 400\n");
+            let other = submit(&manager, "other", days);
+            submit(&manager, "same", replace("server.toml", "# no days\n"));
             let first = submit(&manager, "first", replace(file, "# the first\n"));
             let second = submit(&manager, "second", replace(file, "# the second\n"));
             let running = manager.generations.directory(second);
@@ -655,6 +681,17 @@ fn an_operator_goes_back_from_a_damaged_revision() {
                 missing(&manager, on(&few, "few", back())),
                 Touched::Section(..)
             ));
+            assert_eq!(
+                missing(
+                    &manager,
+                    on(
+                        &role(Role::Operator),
+                        "days",
+                        Payload::Rollback { to: other }
+                    )
+                ),
+                Touched::AdminOnly { proof: false }
+            );
             passes(&manager, on(&role(Role::Operator), "back", back()));
         }
     }
@@ -1052,10 +1089,18 @@ fn a_change_from_an_unknown_state_takes_every_right() {
         let few = account(&all_but.collect::<Vec<_>>(), &[]);
         assert!(ask(&few, &touched()).is_err(), "{section:?}");
     }
-    let audit = set(&[("server.toml", "[audit]\n")]);
-    let asked = manager.touched_from_unknown(current, &Side::of_set(&audit));
-    assert!(ask(&role(Role::Operator), &asked).is_err());
+    let audit = set(&[("server.toml", "[audit]\nkeep_days = 30\n")]);
+    let asked = |files| manager.touched_from_unknown(current, &Side::of_set(files));
+    assert!(ask(&role(Role::Operator), &asked(&audit)).is_err());
+    // The default is a change where the revision ran with other days, or where its file does not read.
     let running = manager.generations.directory(current.unwrap());
+    let own = std::fs::read(running.join("server.toml")).unwrap();
+    for text in ["[audit]\nkeep_days = 3650\n", "[audit\n"] {
+        std::fs::write(running.join("server.toml"), text).unwrap();
+        assert!(ask(&role(Role::Operator), &touched()).is_err(), "{text}");
+    }
+    std::fs::write(running.join("server.toml"), own).unwrap();
+    assert!(ask(&role(Role::Operator), &touched()).is_ok());
     std::fs::write(running.join("sign-in.toml"), "").unwrap();
     assert!(ask(&role(Role::Operator), &touched()).is_err());
     assert!(ask(&Authority::Socket, &touched()).is_ok());

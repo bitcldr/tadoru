@@ -370,7 +370,7 @@ fn an_upgraded_ledger_keeps_every_row_as_it_was() {
             [["Text(\"change\")", "Null", "Null", "Null", "Null"]]
         );
     }
-    assert_eq!(version(&path), 29);
+    assert_eq!(version(&path), 30);
     let results = [
         (1, "pending"),
         (2, "applied"),
@@ -475,7 +475,8 @@ fn every_shape_of_today_comes_across() {
 /// and a ledger that the open makes has the schema of an upgraded one, row for row. The open runs
 /// migration 24 after it, which gives the two indexes of the prune the origin `expiry`, 25 and
 /// 26, which add tables and two indexes of the commands, 27, which adds columns to them, 28,
-/// which adds the table of the acts, and 29, which adds the values of a change.
+/// which adds the table of the acts, 29, which adds the values of a change, and 30, which adds the
+/// index of the old changes.
 /// Breaks: an index or a trigger not made again; one made with another text; the two of
 /// migration 11 made before the ten of migration 10.
 #[test]
@@ -511,11 +512,17 @@ fn the_schema_after_the_rebuild_is_the_schema_before_it() {
             "signing_cleared",
             "acts",
             "command_values",
+            "audit_clock",
         ]
         .contains(&table.as_str())
             && *name != "command_values_of_a_failure"
             && !name.starts_with("commands_signing_acts")
+            && !name.starts_with("commands_words")
+            && *name != "commands_refused_changes"
     });
+    // Migration 30 makes this index again, without the cleared rows.
+    let mut expected = expected;
+    expected.retain(|(_, name, _, _)| *name != "commands_refused_changes");
     assert_eq!(found, expected);
     let tables = master(
         &connection,
@@ -835,14 +842,14 @@ fn an_older_build_refuses_the_ledger() {
             error,
             StoreError::PartFromTheFuture {
                 part: "control",
-                found: 29,
+                found: 30,
                 known: 22,
                 ..
             }
         ),
         "{error:?}"
     );
-    assert_eq!(version(&path), 29);
+    assert_eq!(version(&path), 30);
     assert_eq!(schema(&Connection::open(&path).unwrap()), before);
 }
 
@@ -902,7 +909,7 @@ fn a_table_in_the_way_stops_the_migration_and_leaves_22_whole() {
     }
     let store = crate::state_file::testing::control(dir.path()).unwrap();
     assert_eq!(rows(&store.lock_for_tests()), before);
-    assert_eq!(version(&path), 29);
+    assert_eq!(version(&path), 30);
 }
 
 /// Where [`a_kill_before_the_commit_leaves_22_whole`] says, in a child process: the steps of the
@@ -1004,7 +1011,7 @@ fn a_kill_before_the_commit_leaves_22_whole() {
     }
     let store = crate::state_file::testing::control(dir.path()).unwrap();
     assert_eq!(rows(&store.lock_for_tests()), before);
-    assert_eq!(version(&path), 29);
+    assert_eq!(version(&path), 30);
 }
 
 /// A row that breaks a `CHECK` of today, as a hand edit or damage leaves it, comes across as it
@@ -1153,7 +1160,7 @@ fn a_value_of_another_class_stops_the_migration_and_leaves_22_whole() {
         }
         damaged(mend);
         migrated(&path).unwrap();
-        assert_eq!(version(&path), 29, "{damage}");
+        assert_eq!(version(&path), 30, "{damage}");
         drop(crate::state_file::testing::control(dir.path()).unwrap());
     }
 }
@@ -1237,7 +1244,7 @@ fn the_rebuild_gives_its_space_back() {
         .unwrap();
     let store = crate::state_file::testing::control(held.path()).unwrap();
     assert!(size(held.path(), &wal) > 0);
-    assert_eq!(version(&path), 29);
+    assert_eq!(version(&path), 30);
     drop(reader);
     drop(store);
 }

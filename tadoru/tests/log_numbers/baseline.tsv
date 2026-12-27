@@ -367,6 +367,7 @@ crates/tasks/src/anchors.rs	%file	2
 crates/tasks/src/anchors.rs	?interval	1
 crates/tasks/src/anchors.rs	?limit	1
 crates/tasks/src/anchors.rs	?retry	1
+crates/tasks/src/audit_clean.rs	%error	1
 crates/tasks/src/expiry_sweep/task.rs	%error	3
 crates/tasks/src/expiry_sweep/task.rs	%reason	1
 crates/tasks/src/expiry_sweep/task.rs	%zone	4

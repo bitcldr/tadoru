@@ -842,7 +842,7 @@ async fn a_change_is_judged_on_the_word_of_its_caller() {
 
     // An operator goes back over the zone, and not over a setting of an admin.
     group_of(&state, &id, Role::Operator, &Grants::default());
-    let audit = String::from("[audit]\ndays = 3\n");
+    let audit = String::from("[audit]\nkeep_days = 30\n");
     let (status, body) = send("PUT", "/api/server", "text/plain", audit.clone()).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     assert!(body.contains("needs an admin"), "{body}");

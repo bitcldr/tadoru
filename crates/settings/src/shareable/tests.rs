@@ -200,6 +200,7 @@ fn every_setting_has_one_row() {
                 table_rows(SERVER, "negative_trust_anchor"),
             ),
             checked::<raw::ZoneDefaults>("server.toml.zones", zones),
+            checked::<raw::Audit>("server.toml.audit", table_rows(SERVER, "audit")),
             checked::<raw::ZoneTransfer>("server.toml.zones.transfer", transfer),
             checked::<raw::TransferAllow>(
                 "server.toml.zones.transfer.allow",

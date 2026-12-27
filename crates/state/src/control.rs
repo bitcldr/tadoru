@@ -22,7 +22,9 @@ use crate::open::Migration;
 use crate::part_lock::{PartLock, Taken};
 
 mod acts;
+mod clearing;
 pub use acts::{Act, ActAction, ActId, ActOutcome, NewAct};
+pub use clearing::{AuditClock, CLEAR_BATCH, Cleaned, REASON_GONE};
 mod values;
 pub use values::MAX_VALUES_BYTES;
 mod audit_rows;
@@ -522,6 +524,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 29,
         statements: values::MIGRATION_29,
     },
+    // The end of the time that the audit keeps an entry.
+    Migration {
+        version: 30,
+        statements: clearing::MIGRATION_30,
+    },
 ];
 
 /// The query of [`ControlStore::last_failure`]. It names the condition of the index
@@ -529,7 +536,8 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
 const LAST_FAILURE: &str =
     "SELECT id, revision, origin, actor, summary, state, problem, generation,
         received_at, finished_at
-     FROM commands WHERE state = ?1 AND revision IS NOT NULL
+     FROM commands INDEXED BY commands_refused_changes
+     WHERE state = ?1 AND revision IS NOT NULL AND cleared_at IS NULL
      ORDER BY received_at DESC, revision DESC LIMIT 1";
 
 /// The query of [`ControlStore::revisions`]. `UNIQUE` on `revision` indexes it, so SQLite reads
@@ -546,11 +554,18 @@ const REVISIONS_BEFORE: &str = "SELECT id, revision, origin, actor, summary, sta
      FROM commands WHERE revision IS NOT NULL AND revision < ?2
      ORDER BY revision DESC LIMIT ?1";
 
+/// The query of [`ControlStore::history`], as [`REVISIONS_BEFORE`] without the rows that lost their
+/// words.
+const HISTORY: &str = "SELECT id, revision, origin, actor, summary, state, problem,
+        generation, received_at, finished_at, changes
+     FROM commands INDEXED BY commands_words_by_revision WHERE revision IS NOT NULL AND revision < ?2 AND cleared_at IS NULL
+     ORDER BY revision DESC LIMIT ?1";
+
 /// The query of [`ControlStore::audit`]. It names the condition of the index `commands_audit`,
 /// so SQLite reads that index.
 const AUDIT: &str = "SELECT id, revision, origin, actor, summary, state, problem, generation,
         received_at, finished_at
-     FROM commands WHERE received_at >= ?1
+     FROM commands INDEXED BY commands_audit WHERE received_at >= ?1 AND cleared_at IS NULL
        AND (revision IS NOT NULL OR origin <> 'dynamic-update')
      ORDER BY received_at DESC, revision DESC LIMIT ?2";
 
@@ -2236,6 +2251,24 @@ impl ControlStore {
             None => statement.query_map(params![limit], row_with_changes),
         }
         .map_err(|error| StoreError::failed("reading the revisions", &error))?;
+        collect(rows)
+    }
+
+    /// The revisions that a person sees, as [`ControlStore::revisions`] reads them, without the rows that
+    /// lost their words.
+    pub fn history(
+        &self,
+        before: Option<Revision>,
+        limit: usize,
+    ) -> Result<Vec<Recorded>, StoreError> {
+        let failed = |error| StoreError::failed("reading the history", &error);
+        let limit = limit.min(MAX_AUDIT_ROWS) as i64;
+        let before = before.and_then(|before| i64::try_from(before.value()).ok());
+        let connection = self.lock();
+        let mut statement = connection.prepare(HISTORY).map_err(failed)?;
+        let rows = statement
+            .query_map(params![limit, before.unwrap_or(i64::MAX)], row_with_changes)
+            .map_err(failed)?;
         collect(rows)
     }
 

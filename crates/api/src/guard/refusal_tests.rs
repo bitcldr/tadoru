@@ -157,6 +157,11 @@ async fn no_error_names_a_hidden_part() {
         CommandError::Invalid(about(own).with_rule(settings::Rule::ZoneUnloaded)),
         CommandError::Frozen(about(own)),
         CommandError::ZoneState(about("zones/mine").from_its_file()),
+        // The fixed words in place of a reason that went with the days of the audit.
+        CommandError::AlreadyFailed {
+            id: id(),
+            problem: String::from(state::REASON_GONE),
+        },
     ] {
         let told = serde_json::to_value(caller.told(&served.state, &error)).unwrap();
         let full = serde_json::to_value(admin.told(&served.state, &error)).unwrap();

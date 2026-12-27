@@ -292,6 +292,22 @@ fn used(dir: &std::path::Path) -> ControlStore {
 
 /// What undoes each migration of the prune, newest first, to take a ledger back to `version`.
 fn back_to(connection: &rusqlite::Connection, version: usize) {
+    if version < 30 {
+        connection
+            .execute_batch(
+                "DROP TABLE audit_clock;
+                 DROP INDEX acts_by_action;
+                 DROP INDEX commands_words;
+                 DROP INDEX commands_words_by_row;
+                 DROP INDEX commands_words_by_revision;
+                 DROP INDEX commands_refused_changes;
+                 CREATE INDEX commands_refused_changes ON commands (state, received_at, revision)
+              WHERE revision IS NOT NULL;
+                 ALTER TABLE commands DROP COLUMN cleared_at;
+                 UPDATE schema_parts SET version = 29 WHERE part = 'control';",
+            )
+            .unwrap();
+    }
     if version < 29 {
         connection
             .execute_batch(
@@ -895,7 +911,7 @@ fn a_build_before_24_refuses_a_ledger_of_this_build_and_changes_nothing() {
         matches!(
             refused,
             Err(StoreError::PartFromTheFuture {
-                found: 29,
+                found: 30,
                 known: 23,
                 ..
             })
@@ -923,7 +939,7 @@ fn a_build_before_14_refuses_a_ledger_of_this_build() {
         matches!(
             refused,
             Err(StoreError::PartFromTheFuture {
-                found: 29,
+                found: 30,
                 known: 13,
                 ..
             })

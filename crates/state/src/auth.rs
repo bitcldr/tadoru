@@ -318,6 +318,11 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 5,
         statements: "ALTER TABLE account_changes ADD COLUMN was TEXT;",
     },
+    // The end of the time that the audit keeps the acts of the sessions.
+    Migration {
+        version: 6,
+        statements: session_acts::MIGRATION_6,
+    },
 ];
 
 /// The version of the part that this build writes.
@@ -2300,7 +2305,7 @@ fn allowed_display(display: &str) -> Result<(), StoreError> {
 
 pub(crate) mod groups;
 mod session_acts;
-pub use session_acts::{SessionAct, SessionAction};
+pub use session_acts::{SESSION_ACTS_OF_AN_ACCOUNT, SessionAct, SessionAction};
 
 #[cfg(any(test, feature = "test-support"))]
 pub(crate) mod older;

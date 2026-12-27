@@ -275,3 +275,34 @@ fn guessed_logins_are_a_row_of_the_server() {
     );
     assert_eq!((rows[0].how, rows[0].client), (Some(WayIn::Server), None));
 }
+
+/// Old acts go by their time, then the oldest ones past the bound of an account, and a full account
+/// takes no row of another. Break: count the rows of all accounts together, or take the newest.
+#[test]
+fn old_acts_go_and_a_flood_of_one_account_takes_no_other() {
+    let (dir, store) = store();
+    let connection = Connection::open(dir.path().join(FILE)).unwrap();
+    connection
+        .execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2500)
+             INSERT INTO session_acts (at, action, object, actor, actor_name, how)
+             SELECT 1000 + i, 'login', 'a-1', 'a-1', 'alice', 'session' FROM n;
+             INSERT INTO session_acts (at, action, object, actor, actor_name, how)
+             VALUES (10, 'login', 'a-2', 'a-2', 'bob', 'session'),
+                    (20, 'login', 'a-2', 'a-2', 'bob', 'session');",
+        )
+        .unwrap();
+    drop(connection);
+    let before = UnixSeconds::new(20);
+    let bound = super::SESSION_ACTS_OF_AN_ACCOUNT;
+    assert!(store.session_acts_due(before).unwrap());
+    assert_eq!(store.clean_session_acts(before).unwrap(), (1, 999));
+    assert_eq!(store.clean_session_acts(before).unwrap(), (0, 501));
+    assert_eq!(store.clean_session_acts(before).unwrap(), (0, 0));
+    assert!(!store.session_acts_due(before).unwrap());
+    let left = store.session_acts(5_000).unwrap();
+    assert_eq!(left.len(), bound + 1);
+    assert_eq!(left.iter().filter(|act| act.account == "a-2").count(), 1);
+    let oldest = left.iter().rfind(|act| act.account == "a-1");
+    assert_eq!(oldest.unwrap().at, UnixSeconds::new(1_000 + 1_501));
+}

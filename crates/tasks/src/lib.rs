@@ -4,6 +4,7 @@
 
 pub mod aname;
 pub mod anchors;
+pub mod audit_clean;
 pub mod auth_log;
 pub mod expiry_sweep;
 pub mod learned;

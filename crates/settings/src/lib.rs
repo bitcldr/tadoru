@@ -8,6 +8,7 @@
 //! on what it reads. Each event of this crate keeps its target under `config::`, so a filter
 //! `config` of an operator covers it.
 
+pub mod audit;
 pub mod below_signed;
 pub mod blocking;
 pub mod catalog;

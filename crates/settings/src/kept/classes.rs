@@ -258,7 +258,10 @@ const SERVER: &[(&str, Class)] = &[
     ("forward", Table(FORWARD)),
     ("negative_trust_anchor", Table(ANCHOR)),
     ("zones", Table(ZONE_DEFAULTS)),
+    ("audit", Table(AUDIT)),
 ];
+
+const AUDIT: &[(&str, Class)] = &[("keep_days", Plain)];
 
 const FORWARD: &[(&str, Class)] = &[
     ("suffix", Plain),

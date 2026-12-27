@@ -1,5 +1,7 @@
 //! The prunes of a tick: the rounds, and the arms for the record changes, the audit, the ledger and the journals.
+//! The clean-up of the audit has a task of its own.
 
+pub(super) mod audit_clean;
 pub(super) mod audit_prune;
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
 mod hooks;

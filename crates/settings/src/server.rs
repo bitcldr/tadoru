@@ -91,6 +91,7 @@ pub struct Server {
     stats_retention_days: u32,
     keep_one_row_in: u32,
     zone_defaults: crate::zone_defaults::ZoneDefaults,
+    audit: crate::audit::Audit,
 }
 
 /// How a question no zone and no `[[forward]]` covers is answered.
@@ -476,6 +477,11 @@ impl Server {
         &self.zone_defaults
     }
 
+    /// How long the server keeps who did what (`[audit]`).
+    pub fn audit(&self) -> crate::audit::Audit {
+        self.audit
+    }
+
     /// Milliseconds a resolution can be given. Below 100 nothing finishes, and
     /// above 10000 every client has given up first.
     const DEADLINE_MS: (u64, u64) = (100, 10_000);
@@ -668,7 +674,7 @@ impl Server {
     /// Each limit names the const its check reads, so the two cannot hold two numbers. The test in
     /// `rules.rs` holds each limit to [`Server::validate`]. A bound that another setting moves, such
     /// as `upstream_timeout_ms` at most `resolution_deadline_ms`, has its fixed part here alone, and
-    /// the description says the rest. `zones` is a table, and its keys have rules of their own.
+    /// the description says the rest. `zones` and `audit` are tables, and their keys have rules of their own.
     /// Every setting of this file applies at once.
     pub const RULES: &'static [Rule] = &[
         Rule::of("forwarders", &[Limit::MostItems(Self::MAX_FORWARDERS)]),
@@ -1031,6 +1037,7 @@ impl Server {
             stats_retention_days,
             keep_one_row_in: unrouted::keep_one_row_in(raw.keep_one_row_in, file, &defaults)?,
             zone_defaults: crate::zone_defaults::ZoneDefaults::validate(raw.zones, file)?,
+            audit: crate::audit::Audit::validate(raw.audit, file)?,
         };
         Ok(Unrouted {
             server,
@@ -1801,6 +1808,7 @@ impl Default for Server {
             stats_retention_days: 1826,
             keep_one_row_in: 1,
             zone_defaults: crate::zone_defaults::ZoneDefaults::default(),
+            audit: crate::audit::Audit::default(),
         }
     }
 }
@@ -2238,6 +2246,7 @@ impl From<&Server> for raw::Server {
             keep_one_row_in: Some(server.keep_one_row_in),
             // Always written, so `GET /api/server` names the defaults a zone gets.
             zones: Some(raw::ZoneDefaults::from(&server.zone_defaults)),
+            audit: Some(raw::Audit::from(server.audit)),
         }
     }
 }

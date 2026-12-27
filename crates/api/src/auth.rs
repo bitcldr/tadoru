@@ -250,8 +250,9 @@ impl Caller {
             Refused::Frozen(inner) | Refused::Exists(inner) | Refused::Missing(inner) => {
                 self.views_file(state, &inner.file)
             }
-            Refused::AlreadyFailed { .. }
-            | Refused::NotSettled { .. }
+            // The words that stand in place of a reason that the server no longer keeps name nothing.
+            Refused::AlreadyFailed { problem, .. } => problem == state::REASON_GONE,
+            Refused::NotSettled { .. }
             | Refused::Busy
             | Refused::Storage(_)
             | Refused::Downgrade { .. } => false,

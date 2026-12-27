@@ -104,6 +104,7 @@ impl Store {
                     "signing_overrides",
                     "acts",
                     "command_values",
+                    "audit_clock",
                     "query_log_store",
                     "query_log_ids",
                     "query_log_redactions",

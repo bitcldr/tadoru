@@ -1265,6 +1265,24 @@ const SERVER: &str = r#"#: server.toml - how this server resolves.
 
 #: }}}
 
+#: The audit {{{
+
+#: How long the server keeps who did what. An admin alone changes this table,
+#: and it stands below every setting above, because a setting written after
+#: [audit] belongs to it.
+
+# [audit]
+
+#: How many days the audit keeps an entry. After that, an act and a login go,
+#: and a change of the configuration loses its values and who made it. A
+#: change of an account stays. It applies with no restart.
+#:
+#: Between 30 and 3650 days.
+
+# keep_days = 365
+
+#: }}}
+
 #: Zone defaults {{{
 
 #: The values a zone of yours gets where nobody wrote one. They are a table of
@@ -2103,15 +2121,15 @@ mod tests {
         // buffers are not among the 59, for the reason `root_hints` gives below: they have no default, so the file names them
         // in prose.
         assert_eq!(keys(&uncomment(ConfigFile::Node.default_text())).len(), 59);
-        // `root_hints` is not among the 55 of the server. Its default is the list built into the server, which
+        // `root_hints` is not among the 56 of the server. Its default is the list built into the server, which
         // has no spelling in the file, so the file documents it in prose and `From` leaves it out.
         // That is the blind spot above, taken on purpose, and the manual's row for it is held by
-        // `raw::the_manual_names_every_setting`. `zones` is one of the 55, a table, and its own
+        // `raw::the_manual_names_every_setting`. `zones` and `audit` are two of the 56, tables, and the own
         // keys are counted next: sixteen, without `name_server`, `ns_ttl` and `notify_key`, which
         // have no default either.
         assert_eq!(
             keys(&uncomment(ConfigFile::Server.default_text())).len(),
-            55
+            56
         );
         let written: toml::Table =
             toml::from_str(&uncomment(ConfigFile::Server.default_text())).expect("valid TOML");
@@ -2233,7 +2251,9 @@ mod tests {
         fn ranges(rules: &[Rule]) -> Vec<(&'static str, i64, i64)> {
             let mut ranges = Vec::new();
             for rule in rules {
-                let setting = rule.setting.strip_prefix("zones.").unwrap_or(rule.setting);
+                let setting = rule.setting;
+                let setting = setting.strip_prefix("zones.").unwrap_or(setting);
+                let setting = setting.strip_prefix("audit.").unwrap_or(setting);
                 for limit in rule.limits {
                     if let Limit::Range { least, most } = *limit {
                         ranges.push((setting, least, most));
@@ -2244,6 +2264,7 @@ mod tests {
         }
 
         let mut server = ranges(Server::RULES);
+        server.extend(ranges(crate::audit::RULES));
         // `expire` is at least `refresh` plus `retry`, so its prose states the floor in words
         // rather than as a number. Its top is a number, and stays under test.
         let mut floor_in_words = Vec::new();

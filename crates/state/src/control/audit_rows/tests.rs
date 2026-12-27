@@ -77,16 +77,6 @@ fn a_row_holds_the_facts_of_its_command() {
         store.commands_page(None, 10, true).unwrap(),
         std::slice::from_ref(change)
     );
-    let plan: String = store
-        .lock()
-        .query_row(
-            "EXPLAIN QUERY PLAN SELECT revision, summary FROM commands WHERE revision < 9
-             ORDER BY revision DESC LIMIT 5",
-            [],
-            |row| row.get(3),
-        )
-        .unwrap();
-    assert!(plan.contains("SEARCH commands USING INDEX"), "{plan}");
     assert_eq!(change.at, UnixSeconds::new(50));
     assert_eq!((change.origin.as_str(), change.keys), ("api", false));
     assert_eq!(
@@ -103,6 +93,40 @@ fn a_row_holds_the_facts_of_its_command() {
     let one = store.command_row_of(Revision::new(1)).unwrap();
     assert_eq!(one.as_ref(), Some(change));
     assert_eq!(store.command_row_of(Revision::new(2)).unwrap(), None);
+}
+
+/// Each page seeks its place in an index with no cleared row, and sorts nothing. Break: read the index of
+/// all the revisions, or the table.
+#[test]
+fn a_page_seeks_its_place_and_passes_no_cleared_row() {
+    let (_dir, store) = store();
+    let connection = store.lock();
+    for (query, plan) in [
+        (
+            super::page_query(true),
+            "SEARCH commands USING INDEX commands_words_by_revision (revision<?)",
+        ),
+        (
+            super::page_query(false),
+            "SEARCH commands USING INDEX commands_words_by_row (cleared_at=? AND rowid<?)",
+        ),
+        (
+            super::super::HISTORY
+                .replace("?2", "?1")
+                .replace("LIMIT ?1", "LIMIT ?2"),
+            "SEARCH commands USING INDEX commands_words_by_revision (revision>? AND revision<?)",
+        ),
+    ] {
+        let mut statement = connection
+            .prepare(&format!("EXPLAIN QUERY PLAN {query}"))
+            .unwrap();
+        let steps: Vec<String> = statement
+            .query_map([9, 5], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(steps, [plan]);
+    }
 }
 
 /// A word that this build does not know is a row, and does not end the page. Break: read the origin

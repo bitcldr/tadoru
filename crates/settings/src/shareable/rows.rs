@@ -204,7 +204,11 @@ pub(super) const SERVER: &[Row] = &[
     row("forward", Rule::Table(FORWARD)),
     row("negative_trust_anchor", Rule::Table(NEGATIVE_TRUST_ANCHOR)),
     row("zones", Rule::Table(ZONE_DEFAULTS)),
+    row("audit", Rule::Table(AUDIT)),
 ];
+
+/// `[audit]`.
+const AUDIT: &[Row] = &[row("keep_days", Rule::Value)];
 
 /// One `[[forward]]`.
 const FORWARD: &[Row] = &[

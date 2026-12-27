@@ -2524,6 +2524,47 @@ header yet.
 Where the file documents no `# [zones]`, the header and the key go right above the first block.
 `{"zones.default_ttl": null}` takes the key out of the table, and the header `[zones]` stays.
 
+### How long the audit keeps an entry
+
+The audit says who changed what, when and from which address. The table `[audit]` says how many days
+an entry stays:
+
+```toml
+[audit]
+keep_days = 365
+```
+
+| Setting     | Default | Range           | What it is                                    |
+| ----------- | ------- | --------------- | --------------------------------------------- |
+| `audit`     |         | A table         | How long the server keeps who did what        |
+| `keep_days` | `365`   | 30 to 3650 days | The days after which an entry goes            |
+
+Only an administrator can change it, also through
+a rollback. A new value acts at once, and the server cleans up every ten minutes.
+
+After that time:
+
+- An old change of the configuration loses who made it, their address, its description, and its old and
+  new values. If it was refused, it loses the reason too. The audit and the history no longer list it.
+  Its number, its state and the names of the files that it changed stay in the state file, because the
+  server reads them at a start.
+- An old act, such as a flush of the cache or a login, is deleted. An entry with the action
+  `audit-pruned` says what a clean-up took.
+
+A change whose revision you can still go back to keeps everything, whatever its age. The entries of the
+accounts, of the serial witness and of an override of the signing stay too. A change of records has its own
+time of 90 days.
+
+A clean-up also takes the oldest acts of one kind past 20,000, and the oldest entries of the sessions of one
+account past 1,000: logins, logouts, ended sessions and alarms about guessed passwords. So a flood of one kind takes no entry of another. Between two clean-ups there can be more.
+
+A wrong clock does not empty the audit. The server takes nothing until it ran for a day with a clock that
+did not jump. The day starts again after a jump of more than an hour, and after the server was off for more
+than two days. A restart alone keeps the time.
+
+An old entry can still be in a backup, because the archive keeps what the audit had
+when you made it.
+
 ## `blocking.toml`: the lists this server blocks from
 
 This file is shared, and it holds mostly entries rather than settings. A fresh install ships it

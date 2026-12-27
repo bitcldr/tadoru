@@ -39,7 +39,8 @@ pub struct SigningHandle<'a> {
     pub(in crate::command) manager: &'a ConfigManager,
 }
 
-/// The rows of the acts that are no command. It writes no revision and takes no lock of the applier.
+/// What a person reads of the audit, the rows of the acts that are no command, and the clean-up of both.
+/// It writes no revision. The clean-up alone takes the lock of the applier.
 #[derive(Clone, Copy)]
 pub struct ActsHandle<'a> {
     pub(in crate::command) manager: &'a ConfigManager,
@@ -72,6 +73,15 @@ impl ActsHandle<'_> {
         self.manager
             .control
             .commands_page(Some(below), limit, revisions)
+    }
+
+    /// [`ConfigManager::revisions`] without those that lost their words: what a person sees.
+    pub fn history(
+        self,
+        before: Option<Revision>,
+        limit: usize,
+    ) -> Result<Vec<state::Recorded>, StoreError> {
+        self.manager.control.history(before, limit)
     }
 
     /// The command `id`, as the list has it.

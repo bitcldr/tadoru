@@ -1154,7 +1154,13 @@ fn each_setting_has_a_full_row_that_the_schema_agrees_with() {
     let page = std::fs::read_to_string(server().join("configuration.md"))
         .expect("the configuration page reads");
     // The keys that hold a table of their own, or a nested list of them, under their own headings.
-    let own_table = ["zones", "forward", "negative_trust_anchor", "transfer"];
+    let own_table = [
+        "zones",
+        "forward",
+        "negative_trust_anchor",
+        "transfer",
+        "audit",
+    ];
     let parts = [
         ("Node", part_of(&page, "## `node.toml`", "## `server.toml`")),
         (

@@ -34,6 +34,16 @@ pub(super) const MIGRATION_4: &str = "
     CREATE INDEX session_acts_by_account ON session_acts (object, seq);
 ";
 
+/// Migration 6 of the accounts: the read of the oldest acts.
+pub(super) const MIGRATION_6: &str = "CREATE INDEX session_acts_by_time ON session_acts (at, seq);";
+
+/// The most acts of the sessions of one account that stay, whatever their age. So a flood of logins at
+/// one account takes no row of another.
+pub const SESSION_ACTS_OF_AN_ACCOUNT: usize = 1_000;
+
+/// The most rows that one clean-up deletes.
+const CLEAN_BATCH: usize = 1_000;
+
 const _: () = assert!(
     super::MAX_TEXT <= 1024,
     "the bound of the schema of `session_acts`"
@@ -228,6 +238,66 @@ impl AuthStore {
                 Ok(stands)
             },
             |recorded| *recorded,
+        )
+    }
+
+    /// Whether an act of a session is from before `before`, or an account has more than its bound.
+    pub fn session_acts_due(&self, before: UnixSeconds) -> Result<bool, StoreError> {
+        let most = i64::try_from(SESSION_ACTS_OF_AN_ACCOUNT).unwrap_or(i64::MAX);
+        self.locked()
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM session_acts WHERE at < ?1)
+                     OR EXISTS (SELECT 1 FROM session_acts GROUP BY object HAVING count(*) > ?2)",
+                params![before.value(), most],
+                |row| row.get(0),
+            )
+            .map_err(|error| StoreError::failed("looking for old acts of the sessions", &error))
+    }
+
+    /// Delete the acts of the sessions from before `before`, then those past the bound of their account,
+    /// the oldest first, at most a batch in all: how many went for each reason.
+    pub fn clean_session_acts(&self, before: UnixSeconds) -> Result<(usize, usize), StoreError> {
+        let failed = |error| StoreError::failed("deleting the old acts of the sessions", &error);
+        let count = |rows: usize| i64::try_from(rows).unwrap_or(i64::MAX);
+        self.write(
+            |transaction| {
+                let old = transaction
+                    .execute(
+                        "DELETE FROM session_acts WHERE seq IN
+                           (SELECT seq FROM session_acts WHERE at < ?1 ORDER BY at, seq LIMIT ?2)",
+                        params![before.value(), count(CLEAN_BATCH)],
+                    )
+                    .map_err(failed)?;
+                if old >= CLEAN_BATCH {
+                    return Ok((old, 0));
+                }
+                let full: Vec<(String, i64)> = transaction
+                    .prepare(
+                        "SELECT object, count(*) FROM session_acts GROUP BY object
+                         HAVING count(*) > ?1 ORDER BY object",
+                    )
+                    .map_err(failed)?
+                    .query_map(params![count(SESSION_ACTS_OF_AN_ACCOUNT)], |row| {
+                        Ok((row.get(0)?, row.get(1)?))
+                    })
+                    .map_err(failed)?
+                    .collect::<Result<_, _>>()
+                    .map_err(failed)?;
+                let mut extra = 0;
+                for (account, rows) in full {
+                    let left = count(CLEAN_BATCH.saturating_sub(old + extra));
+                    let past = rows.saturating_sub(count(SESSION_ACTS_OF_AN_ACCOUNT));
+                    extra += transaction
+                        .execute(
+                            "DELETE FROM session_acts WHERE seq IN
+                               (SELECT seq FROM session_acts WHERE object = ?1 ORDER BY seq LIMIT ?2)",
+                            params![account, past.min(left)],
+                        )
+                        .map_err(failed)?;
+                }
+                Ok((old, extra))
+            },
+            |(old, extra)| old + extra > 0,
         )
     }
 

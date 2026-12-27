@@ -284,7 +284,9 @@ pub(super) async fn revisions(
     let config = std::sync::Arc::clone(&state.config);
     let read = tokio::task::spawn_blocking(move || {
         let rows = config
-            .revisions(before.map(Revision::new), limit)
+            .acts()
+            .history(before.map(Revision::new), limit)
+            .map_err(config::CommandError::from)
             .map(|rows| {
                 rows.into_iter()
                     // A record that names a file under a name the walk skips is one a rollback

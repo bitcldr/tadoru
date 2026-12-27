@@ -707,6 +707,20 @@ pub struct Server {
     /// its ZONEMD record. The rest act on `POST /api/zones`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub zones: Option<ZoneDefaults>,
+    /// How long the server keeps who did what. An admin alone changes it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audit: Option<Audit>,
+}
+
+/// `[audit]` of `server.toml`: how long the server keeps who did what.
+#[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Audit {
+    /// How many days the audit keeps an entry. 30 to 3650, and 365 by default. After that, an act
+    /// and a login go, and a change of the configuration loses its values and who made it, from
+    /// where and why. A change of an account stays. It applies to the next clean-up, with no
+    /// restart, and a lower number takes what is older then.
+    pub keep_days: Option<u32>,
 }
 
 /// `[zones]` of `server.toml`: the defaults of a zone.
@@ -1887,6 +1901,13 @@ mod tests {
         out
     }
 
+    /// The keys of `[audit]`, and the name of the table.
+    fn audit_keys() -> Vec<String> {
+        let mut out = vec![String::from("audit")];
+        out.extend(settings(&Audit { keep_days: None }));
+        out
+    }
+
     /// The one default a `[[negative_trust_anchor]]` has, which is its probe.
     ///
     /// The other three keys have none. An entry with no suffix or no end is refused, and a note is
@@ -2092,7 +2113,12 @@ mod tests {
             String::from("action"),
             source_action_default(),
         ));
-        forward.chain(zones).chain(source).collect()
+        let audit = std::iter::once((
+            "### How long the audit keeps an entry",
+            String::from("keep_days"),
+            crate::audit::Audit::default().keep_days().to_string(),
+        ));
+        forward.chain(zones).chain(source).chain(audit).collect()
     }
 
     /// The action of a source that leaves `action` out, as TOML text.
@@ -2256,6 +2282,7 @@ mod tests {
             .chain(clients_keys())
             .chain(zones_keys())
             .chain(zone_defaults_keys())
+            .chain(audit_keys())
             .chain(forward_keys())
             .chain(negative_anchor_keys())
         {
@@ -2308,6 +2335,7 @@ mod tests {
             .chain(clients_keys())
             .chain(zones_keys())
             .chain(zone_defaults_keys())
+            .chain(audit_keys())
             .chain(forward_keys())
             .chain(negative_anchor_keys())
             .collect();

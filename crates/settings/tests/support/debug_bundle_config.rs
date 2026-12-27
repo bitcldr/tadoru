@@ -158,7 +158,7 @@ const KNOWN: [&str; 16] = [
 const KEYS: &str = "\
     acme_challenge acme_contact acme_directory acme_dns01_skip acme_http_listen acme_names \
     acme_terms_agreed action addresses advertise_encrypted aggressive_nsec aging algorithm allow \
-    allow_recursion answer_ttl_seconds api_client_header api_listen api_trust arrived_on block \
+    allow_recursion answer_ttl_seconds api_client_header api_listen api_trust arrived_on audit block \
     block_report block_v4 block_v6 blocking bypass cache_bytes cache_snapshot_minutes canary \
     case_randomization catalog catalog_epoch catalog_groups catalog_leaving client \
     client_certificate clock_grace_minutes clock_grace_names clock_synchronized_file \
@@ -168,7 +168,7 @@ const KEYS: &str = "\
     encrypted_allow_recursion exceptions exclude_ports expire failure_ttl file format forward \
     forwarder_concurrency forwarder_retries forwarder_timeout_ms forwarders from group groups \
     hedge http3_listen http_client_header http_help_page http_listen http_path http_socket \
-    http_trust https_listen id invert ipv6 keep_one_row_in key kind lame_interval_minutes \
+    http_trust https_listen id invert ipv6 keep_days keep_one_row_in key kind lame_interval_minutes \
     latency_alpha left_out line listen local_zones log_file_days log_file_mib log_format log_level \
     log_local_time log_resolution_errors max_compiled_bytes max_concurrent_resolutions \
     max_count_drift_percent max_invalid_percent max_members max_refresh max_retries max_retry \

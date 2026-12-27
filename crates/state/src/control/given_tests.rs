@@ -158,14 +158,23 @@ fn a_row_of_the_version_before_has_no_facts() {
         .record(&id("a"), &api("alice"), &alice(), "one", NOW)
         .unwrap();
     store.close().unwrap();
-    let drops = ["actor_id", "how", "credential", "client", "actor_name"]
-        .map(|name| format!("ALTER TABLE commands DROP COLUMN {name}; "))
-        .concat();
+    let drops = [
+        "actor_id",
+        "how",
+        "credential",
+        "client",
+        "actor_name",
+        "cleared_at",
+    ]
+    .map(|name| format!("ALTER TABLE commands DROP COLUMN {name}; "))
+    .concat();
     run(
         dir.path(),
         &format!(
-            "{drops} DROP TABLE acts; DROP TRIGGER command_values_of_a_failure; \
-             DROP TABLE command_values; UPDATE schema_parts SET version = 26 WHERE part = 'control';"
+            "DROP INDEX commands_words; DROP INDEX commands_words_by_row; \
+             DROP INDEX commands_words_by_revision; DROP INDEX commands_refused_changes; {drops} DROP TABLE audit_clock; DROP TABLE acts; DROP TRIGGER command_values_of_a_failure; \
+             DROP TABLE command_values; CREATE INDEX commands_refused_changes ON commands (state, received_at, revision)
+              WHERE revision IS NOT NULL; UPDATE schema_parts SET version = 26 WHERE part = 'control';"
         ),
     );
     let store = crate::state_file::testing::control(dir.path()).unwrap();

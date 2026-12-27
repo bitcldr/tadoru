@@ -601,6 +601,7 @@ pub(crate) use ids::summarize;
 pub use ids::{command_id, command_id_against, command_id_for_key, command_id_salted};
 pub use pair::{Facts, Pointer, Row, Transactions};
 pub use payload::Payload;
+pub use prune::audit_clean::CleanFailure;
 pub use prune::audit_prune::AUDIT_BATCH;
 pub use prune::journal_prune::Pruned;
 pub use prune::prune_rounds::{

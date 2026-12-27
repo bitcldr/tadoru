@@ -67,7 +67,7 @@ pub use auth::groups::{
 };
 pub use auth::{
     Account, AccountAction, AccountChange, AuthStore, Change, Changed, LogCut, Removed, Replaced,
-    Session, SessionAct, SessionAction, SetUp, Token, TokenKind,
+    SESSION_ACTS_OF_AN_ACCOUNT, Session, SessionAct, SessionAction, SetUp, Token, TokenKind,
 };
 /// The guards of the hooks of a test build that damage the ledger.
 #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
@@ -91,6 +91,7 @@ pub use control::{
     SettledRecordChange,
 };
 pub use control::{ApexText, KeysKind, KeysRow};
+pub use control::{AuditClock, CLEAR_BATCH, Cleaned, REASON_GONE};
 pub use error::StoreError;
 pub use open::DATABASE_MODE;
 pub use open::descriptors_of;

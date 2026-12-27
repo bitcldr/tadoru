@@ -5,7 +5,7 @@
 
 mod accounts;
 use tadoru_core::UnixSeconds;
-use tasks::{aname, anchors, auth_log};
+use tasks::{aname, anchors, audit_clean, auth_log};
 mod cache_routes;
 mod challenges;
 mod cli;
@@ -1919,6 +1919,9 @@ fn serve_and_stop(
             checkpoints_stop,
             prune_warnings,
         )));
+        opened
+            .runtime
+            .spawn(audit_clean::task(&manager, &opened.auth));
     };
 
     let routes = spawn_routes(&opened.runtime, &path.service, &snapshots, &reloading);

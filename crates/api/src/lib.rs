@@ -2363,8 +2363,8 @@ mod tests {
     }
 
     /// The body of `PATCH /api/server` has a schema of its own, which lists each key of `[zones]`
-    /// by its dotted name and no `zones` object, so a client built from the schema sends what the
-    /// route takes. `GET` still answers with the object.
+    /// and `[audit]` by its dotted name and neither object, so a client built from the schema sends
+    /// what the route takes. `GET` still answers with the objects.
     #[test]
     fn the_patch_body_names_the_dotted_keys() {
         use utoipa::OpenApi as _;
@@ -2376,6 +2376,8 @@ mod tests {
         assert!(patch.contains_key("zones.default_ttl"), "{patch:?}");
         assert!(patch.contains_key("zones.query_from"), "{patch:?}");
         assert!(!patch.contains_key("zones"), "{patch:?}");
+        assert!(patch.contains_key("audit.keep_days"), "{patch:?}");
+        assert!(!patch.contains_key("audit"), "{patch:?}");
         assert!(patch.contains_key("max_retries"), "{patch:?}");
         assert!(
             schemas["Server"]["properties"]

@@ -74,6 +74,7 @@ fn each_setting_has_a_class() {
         keys_of::<raw::NegativeTrustAnchor>(),
     );
     holds(server, "zones", keys_of::<raw::ZoneDefaults>());
+    holds(server, "audit", keys_of::<raw::Audit>());
     holds(blocking, "", keys_of::<raw::Blocking>());
     holds(blocking, "source", keys_of::<raw::Source>());
     holds(blocking, "block", keys_of::<raw::Entry>());

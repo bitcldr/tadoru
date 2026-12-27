@@ -1364,7 +1364,7 @@ impl utoipa::PartialSchema for ServerPatch {
         if let RefOr::T(Schema::Object(object)) = &mut file {
             object.description = Some(String::from(
                 "The body of `PATCH /api/server`: the settings of `server.toml` to change, with \
-                 each key of `[zones]` by its dotted name. A key that the body leaves out stays \
+                 each key of `[zones]` and of `[audit]` by its dotted name. A key that the body leaves out stays \
                  as it is, and a key sent as `null` goes back to its default. `forward` and \
                  `negative_trust_anchor` take the whole list and replace every block of it: the \
                  comment lines above each block stay by place, and those inside a block are \
@@ -1373,6 +1373,14 @@ impl utoipa::PartialSchema for ServerPatch {
                  transfers the same way, as `[[zones.transfer.allow]]` blocks after every other \
                  key of `[zones]`. The table `zones.transfer` is not sent by its own name.",
             ));
+            object.properties.remove("audit");
+            if let RefOr::T(Schema::Object(audit)) =
+                <settings::raw::Audit as utoipa::PartialSchema>::schema()
+            {
+                for (key, value) in audit.properties {
+                    object.properties.insert(format!("audit.{key}"), value);
+                }
+            }
             object.properties.remove("zones");
             if let RefOr::T(Schema::Object(zones)) =
                 <settings::raw::ZoneDefaults as utoipa::PartialSchema>::schema()

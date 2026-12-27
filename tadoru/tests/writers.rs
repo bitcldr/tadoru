@@ -2243,6 +2243,14 @@ const PART_WRITES: &[PartWrite] = &[
                 "a test of the routes of the TSIG keys that builds a store for a login",
             ),
             (
+                "crates/config/src/command/prune/audit_clean.rs",
+                "the clean-up of the acts of the sessions, which runs under the lock of the applier",
+            ),
+            (
+                "crates/tasks/src/audit_clean.rs",
+                "the task that runs that clean-up",
+            ),
+            (
                 "crates/tasks/src/auth_log.rs",
                 "the retry of the cut of the log of the store",
             ),

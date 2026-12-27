@@ -474,6 +474,12 @@ const FAULTS: &[Fault] = &[
         setting: "zones.name_server",
         problem: "is the root, and a name server has a name of its own",
     },
+    Fault {
+        keys: &["audit"],
+        toml: r#"audit = { keep_days = 29 }"#,
+        setting: "audit.keep_days",
+        problem: "29 days is outside 30 to 3650 days",
+    },
 ];
 
 fn refused(text: &str) -> ConfigError {

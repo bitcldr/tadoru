@@ -34,7 +34,8 @@ pub struct Health {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub upstreams: Option<usize>,
-    /// The newest change that was refused, when there is one.
+    /// The newest change that was refused, when there is one that the audit still keeps. It can go
+    /// with the days of the audit too, not only after a later change.
     ///
     /// A monitoring system asks this: something tried to change the
     /// configuration and the server would not have it. Without it, a refusal

@@ -382,6 +382,7 @@ mod tests {
     enum Table {
         File,
         Zones,
+        Audit,
         Forward,
         Anchor,
         Node,
@@ -398,9 +399,10 @@ mod tests {
     }
 
     impl Table {
-        const ALL: [Self; 15] = [
+        const ALL: [Self; 16] = [
             Self::File,
             Self::Zones,
+            Self::Audit,
             Self::Forward,
             Self::Anchor,
             Self::Node,
@@ -420,6 +422,7 @@ mod tests {
             match self {
                 Self::File => Server::RULES,
                 Self::Zones => zone_defaults::RULES,
+                Self::Audit => crate::audit::RULES,
                 Self::Forward => raw::Forward::RULES,
                 Self::Anchor => raw::NegativeTrustAnchor::RULES,
                 Self::Node => Node::RULES,
@@ -458,6 +461,7 @@ mod tests {
                 Self::UpdateAllow => zone_file(text).map(drop),
                 Self::File
                 | Self::Zones
+                | Self::Audit
                 | Self::Forward
                 | Self::Anchor
                 | Self::ZoneTransfer
@@ -470,6 +474,7 @@ mod tests {
         fn key(self, setting: &str) -> &str {
             match self {
                 Self::Zones => setting.strip_prefix("zones.").unwrap_or(setting),
+                Self::Audit => setting.strip_prefix("audit.").unwrap_or(setting),
                 Self::File
                 | Self::Forward
                 | Self::Anchor
@@ -505,6 +510,7 @@ mod tests {
             match self {
                 Self::File
                 | Self::Zones
+                | Self::Audit
                 | Self::Node
                 | Self::Blocking
                 | Self::Clients
@@ -532,6 +538,7 @@ mod tests {
             match self {
                 Self::File | Self::Node | Self::Blocking | Self::Clients => lines.to_string(),
                 Self::Zones => format!("[zones]\n{lines}"),
+                Self::Audit => format!("[audit]\n{lines}"),
                 Self::Forward => {
                     let to = to.unwrap_or("[\"192.0.2.1\"]");
                     format!("[[forward]]\nsuffix = \"home.lan\"\nto = {to}\n{lines}")
@@ -1202,6 +1209,7 @@ mod tests {
         for table in [
             Table::File,
             Table::Zones,
+            Table::Audit,
             Table::Node,
             Table::Blocking,
             Table::Entry,
@@ -1319,6 +1327,8 @@ mod tests {
     fn each_setting_has_one_rule() {
         let mut file = properties::<raw::Server>();
         assert!(file.remove("zones"), "raw::Server has no [zones]");
+        assert!(file.remove("audit"), "raw::Server has no [audit]");
+        covers(Table::Audit, properties::<raw::Audit>());
         covers(Table::File, file);
         covers(Table::Zones, properties::<raw::ZoneDefaults>());
         covers(Table::Forward, properties::<raw::Forward>());

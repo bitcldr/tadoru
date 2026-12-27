@@ -1,7 +1,8 @@
 //! The commands as the audit lists them: one page of narrow rows, in the order of the writes.
 //!
 //! A row here holds words and not the types of [`super::Recorded`], so a row of an older or a later
-//! build is a row of the page and never the end of it.
+//! build is a row of the page and never the end of it. No read here gives a row that lost its words
+//! ([`super::clearing`]).
 
 use rusqlite::{OptionalExtension, params};
 use tadoru_core::{CommandId, Revision, UnixSeconds, WayIn};
@@ -52,14 +53,8 @@ impl ControlStore {
     ) -> Result<Vec<CommandRow>, StoreError> {
         let failed = |error| StoreError::failed("reading a page of the commands", &error);
         let limit = i64::try_from(limit.min(MAX_AUDIT_ROWS)).unwrap_or(i64::MAX);
-        let place = if revisions { "revision" } else { "rowid" };
         let connection = self.lock();
-        let mut statement = connection
-            .prepare(&format!(
-                "SELECT {place}, {COLUMNS} FROM commands WHERE {place} < ?1
-                 ORDER BY {place} DESC LIMIT ?2"
-            ))
-            .map_err(failed)?;
+        let mut statement = connection.prepare(&page_query(revisions)).map_err(failed)?;
         let rows = statement
             .query_map(params![before.unwrap_or(i64::MAX), limit], read)
             .map_err(failed)?;
@@ -70,7 +65,9 @@ impl ControlStore {
     pub fn command_row(&self, id: &CommandId) -> Result<Option<CommandRow>, StoreError> {
         self.lock()
             .query_row(
-                &format!("SELECT rowid, {COLUMNS} FROM commands WHERE id = ?1"),
+                &format!(
+                    "SELECT rowid, {COLUMNS} FROM commands WHERE id = ?1 AND cleared_at IS NULL"
+                ),
                 params![id.as_str()],
                 read,
             )
@@ -85,7 +82,10 @@ impl ControlStore {
         };
         self.lock()
             .query_row(
-                &format!("SELECT rowid, {COLUMNS} FROM commands WHERE revision = ?1"),
+                &format!(
+                    "SELECT rowid, {COLUMNS} FROM commands
+                     WHERE revision = ?1 AND cleared_at IS NULL"
+                ),
                 params![revision],
                 read,
             )
@@ -98,7 +98,8 @@ impl ControlStore {
     pub fn changes_of(&self, id: &CommandId) -> Result<Option<String>, StoreError> {
         self.lock()
             .query_row(
-                "SELECT changes FROM commands WHERE id = ?1 AND revision IS NOT NULL",
+                "SELECT changes FROM commands WHERE id = ?1 AND revision IS NOT NULL
+                   AND cleared_at IS NULL",
                 params![id.as_str()],
                 |row| row.get(0),
             )
@@ -106,6 +107,21 @@ impl ControlStore {
             .map(Option::flatten)
             .map_err(|error| StoreError::failed("reading what a change changed", &error))
     }
+}
+
+/// The query of [`ControlStore::commands_page`]. The named index holds no cleared row, so a page costs what
+/// it holds, however many rows below it lost their words.
+fn page_query(revisions: bool) -> String {
+    let (place, index) = if revisions {
+        ("revision", "commands_words_by_revision")
+    } else {
+        ("rowid", "commands_words_by_row")
+    };
+    format!(
+        "SELECT {place}, {COLUMNS} FROM commands INDEXED BY {index}
+         WHERE {place} < ?1 AND cleared_at IS NULL
+         ORDER BY {place} DESC LIMIT ?2"
+    )
 }
 
 fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<CommandRow> {

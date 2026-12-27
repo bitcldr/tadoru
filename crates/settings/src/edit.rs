@@ -1140,7 +1140,11 @@ fn names_a_table(path: &Path, setting: &str) -> bool {
         .collect::<Vec<_>>()
         .join(".");
     let rules: &[&[crate::rules::Rule]] = match path.file_name().and_then(std::ffi::OsStr::to_str) {
-        Some(crate::server::FILE) => &[crate::server::Server::RULES, crate::zone_defaults::RULES],
+        Some(crate::server::FILE) => &[
+            crate::server::Server::RULES,
+            crate::zone_defaults::RULES,
+            crate::audit::RULES,
+        ],
         Some(crate::node::FILE) => &[crate::node::Node::RULES],
         Some(crate::blocking::FILE) => &[crate::blocking::Blocking::RULES],
         Some(crate::clients::FILE) => &[crate::clients::RULES],
