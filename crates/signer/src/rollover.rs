@@ -433,6 +433,12 @@ impl JudgedRollover {
 }
 
 impl RolloverStep {
+    /// The file that this step takes a private key out of, so the caller keeps that file under another
+    /// name. `None` where the new file has each key.
+    pub fn retires(&self) -> Option<KeyFileId> {
+        (self.change == Change::Drop).then_some(self.about.file)
+    }
+
     /// The file after this step, with `revision`, which the caller took under the lock of the zone. It
     /// refuses another file than the one that the step was judged on.
     pub fn apply(self, file: KeyFile, revision: u64) -> Result<KeyFile, RolloverError> {

@@ -28,6 +28,7 @@ use super::end::{self, Prepared};
 use super::guard::{Candidate, Protected, meta_of};
 use super::next_keys::{self, Ended, NextFile};
 use super::renew::{End, Filed, NotRenewed, Read, not_made, refused, shared, waits};
+use super::rollover::{self, Rests};
 use super::run::{self, RunInput, Same, SizeKey, SourceKey};
 use super::turn::Turn;
 use super::unsettled::Open;
@@ -64,6 +65,8 @@ pub(in crate::command) struct NewKeys<'a> {
     /// is for a zone with no key file, and for a new file with each private key of the one in place,
     /// which goes over it. Each other change with `None` is refused.
     pub(in crate::command) retires: Option<KeyFileId>,
+    /// What a step of a rollover rests on, which is looked at again with the decision.
+    pub(in crate::command) rests_on: Option<Rests>,
     /// Refuses where the reason for the change is gone. It is asked under the lock of the applier
     /// each time that the change starts from a base, before anything is written.
     pub(in crate::command) judge: &'a mut dyn FnMut(&KeyBase<'_>) -> Result<(), CommandError>,
@@ -349,7 +352,7 @@ impl ConfigManager {
         }))
     }
 
-    fn keys_refused(&self, id: &ZoneId, why: &str) -> CommandError {
+    pub(super) fn keys_refused(&self, id: &ZoneId, why: &str) -> CommandError {
         CommandError::Invalid(ConfigError::invalid(
             &self.roots.config.path.join(meta_of(id)),
             "signing",
@@ -376,6 +379,7 @@ impl Locked<'_> {
         let (kind, what, retires) = (ask.kind, ask.what, ask.retires);
         let (command, id) = (ask.command.clone(), ask.zone.clone());
         let (origin, acting) = (ask.origin.clone(), ask.acting.clone());
+        let rests_on = ask.rests_on.clone();
         let now = UnixSeconds::new(self.wall_now());
         let refused = |end| self.keys_stay(&id, end);
         self.settle_zone(&id)?;
@@ -410,7 +414,7 @@ impl Locked<'_> {
         }
         let mut signed = match before.is_held {
             true => None,
-            false => Some(self.signed_by(&command, &before, &file, turn)?),
+            false => Some(self.signed_by(ask, &before, &file, turn)?),
         };
         let done = KeysChanged {
             key: file.identity(),
@@ -475,7 +479,7 @@ impl Locked<'_> {
         };
         // It stands before the write, so no way out of the write loses it.
         self.owe(&id, work.at(Stage::Deciding(String::new())));
-        match self.decide_keys(&decision, &before, signed.as_ref(), now) {
+        match self.decide_keys(&decision, (&before, &file), signed.as_ref(), rests_on, now) {
             Ok(Ok(())) => self.owe(&id, work.at(Stage::Walking)),
             Ok(Err(error)) => match self.keys_decided(&work, now) {
                 Ok(true) => self.owe(&id, work.at(Stage::Walking)),
@@ -657,12 +661,12 @@ impl Locked<'_> {
     /// is on the disk.
     fn signed_by(
         &self,
-        command: &CommandId,
+        ask: &NewKeys<'_>,
         before: &Before,
         file: &Arc<KeyFile>,
         turn: &Turn<'_>,
     ) -> Result<Signed, CommandError> {
-        let signed = self.signed_in(command, before, file, turn);
+        let signed = self.signed_in(ask, before, file, turn);
         match signed.map_err(|end| self.keys_stay(before.read.zone.id(), end))? {
             Ok(Some(signed)) => Ok(signed),
             Ok(None) => Err(CommandError::Busy),
@@ -698,7 +702,7 @@ impl Locked<'_> {
     /// asks for work with no lock.
     fn signed_in(
         &self,
-        command: &CommandId,
+        ask: &NewKeys<'_>,
         before: &Before,
         file: &Arc<KeyFile>,
         turn: &Turn<'_>,
@@ -722,9 +726,11 @@ impl Locked<'_> {
         };
         let (size, digest) = (sizes.size, sizes.digest);
         // A signed zone can change its keys at any size, or it keeps a key that is not safe any more.
-        let served = match zone.signed() {
-            Some(_) => usize::MAX,
-            None => zone.served_count(),
+        // The start of a rollover on its day is no such change, and it adds a record.
+        let served = match (zone.signed(), &ask.rests_on) {
+            (Some(_), Some(Rests::Ready)) => 0,
+            (Some(_), _) => usize::MAX,
+            (None, _) => zone.served_count(),
         };
         Sources::takes(file, &read.policy, &size, served).map_err(not_made)?;
         sizes.takes.map_err(|error| not_made(error.into()))?;
@@ -755,7 +761,7 @@ impl Locked<'_> {
                 .unwrap_or_else(|| read.published.server.zone_defaults().serial()),
             is_filed,
             change: Change::Decision {
-                command: String::from(command.as_str()),
+                command: String::from(ask.command.as_str()),
             },
             size,
         };
@@ -814,32 +820,54 @@ impl Locked<'_> {
         Ok(made)
     }
 
-    /// Write `decision`. A version goes in under one more look at the clock, at which it still holds.
-    /// The outer error says that nothing was written.
+    /// Write `decision`, which gives the zone `file`. A version goes in under one more look at the
+    /// clock, at which it still holds. So does what the step of a rollover rests on, and no look takes
+    /// that back until the write returned. The outer error says that nothing was written.
     fn decide_keys(
         &self,
         decision: &NewDecision,
-        before: &Before,
+        (before, file): (&Before, &KeyFile),
         signed: Option<&Signed>,
+        rests_on: Option<Rests>,
         now: UnixSeconds,
     ) -> Result<Result<(), StoreError>, End> {
-        let active = before.read.active;
-        let write = || self.on_store(active, |store, basis| store.decide(decision, basis, now));
+        let apex = apex_key(before.read.zone.apex());
+        let fact = match &rests_on {
+            Some(rests) => Some(rests.fact(&apex, file)?),
+            None => None,
+        };
+        let write = || {
+            self.on_store(before.read.active, |store, basis| match fact {
+                Some(fact) => store.decide_resting(decision, fact, basis, now),
+                None => store.decide(decision, basis, now),
+            })
+        };
         let Some(signed) = signed else {
-            return Ok(write());
+            return match rests_on {
+                // A zone in a hold takes no step of a rollover.
+                Some(_) => refused(NotRenewed::NotSettled),
+                None => Ok(write()),
+            };
         };
         let Some(clock) = self.signing_clock.get() else {
             return refused(NotRenewed::ClockStopped);
         };
-        self.signing_time(
-            clock,
-            signed.newest_inception,
-            &[signed.new.at],
-            |last| match signed.new.times.hold_at(last.wall()) {
-                true => Ok(write()),
-                false => refused(NotRenewed::NotMade(NotMade::Times)),
-            },
-        )
+        let since = [signed.new.at];
+        self.signing_moment(clock, signed.newest_inception, &since, |last, look| {
+            if !signed.new.times.hold_at(last.wall()) {
+                return refused(NotRenewed::NotMade(NotMade::Times));
+            }
+            let marks = match &rests_on {
+                Some(rests) => rests
+                    .hold(&self.renewal_marks.old_seen, look)
+                    .or_else(waits)?,
+                None => None,
+            };
+            rollover::hooks::before_write();
+            let written = write();
+            drop(marks);
+            Ok(written)
+        })
     }
 
     /// Whether the store has the decision of `work`.

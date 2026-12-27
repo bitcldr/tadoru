@@ -621,7 +621,7 @@ pub use signing::looks::{LookKeyFault, LookNotWritten, LookRead, LookUnread, Sig
 pub use signing::preview::{OfferedWay, OverrideError, Preview};
 pub use signing::renew::{NotRenewed, Renewed};
 pub use signing::renewals::{Renewal, RenewalDue, RenewalState, SeenVersions, TryAgain};
-pub use signing::rollover::seen::OldMark;
+pub use signing::rollover::{NotRolled, StepAsk, seen::OldMark};
 pub use signing::show::{
     DsState, KeyFaultKind, LongExpire, PublicKey, ShowError, ShownState, SignWarning, SigningShown,
     SigningStop, shown_with_no_server,
@@ -814,9 +814,6 @@ pub struct ConfigManager {
     gone_versions: Mutex<Vec<Arc<zone::Zone>>>,
     /// What the task of the renewals asks of the open work, with no gate.
     renewal_marks: signing::Marks,
-    /// Which looks saw the old keys of a zone again. It has its own lock, which a look takes with no
-    /// gate.
-    old_seen: signing::OldSeen,
     /// The zones whose edits by hand wait for that clock, from the last pass of the watcher.
     clock_waits: Mutex<std::collections::BTreeSet<zone::ZoneId>>,
     /// The frame of the ledger arm of the prunes for this process (`command/prune/ledger_prune.rs`), set
@@ -945,7 +942,6 @@ impl ConfigManager {
             admission: signing::Admission::new(),
             gone_versions: Mutex::default(),
             renewal_marks: signing::Marks::default(),
-            old_seen: signing::OldSeen::default(),
             clock_waits: Mutex::default(),
             ledger_frame: Mutex::default(),
             witness: Mutex::default(),

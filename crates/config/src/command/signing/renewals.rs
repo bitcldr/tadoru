@@ -16,6 +16,7 @@ use super::admission::Until;
 use super::guard::{Candidate, Protected};
 use super::next_keys::is_temporary;
 use super::renew::NotRenewed;
+use super::rollover::seen::OldSeen;
 use super::run::{Same, TurnBudget};
 use super::show::LongExpire;
 use super::version::NotMade;
@@ -31,6 +32,8 @@ pub(in crate::command) struct Marks {
     lost: Mutex<BTreeSet<ZoneId>>,
     /// Counted, so a change builds a new view of the zones.
     uncertain: Counted<BTreeSet<ZoneId>>,
+    /// Which looks saw the old keys of a zone again. A step of a rollover reads it with the gate held.
+    pub(super) old_seen: OldSeen,
 }
 
 impl Marks {
@@ -338,7 +341,7 @@ impl ConfigManager {
 }
 
 /// Whether nothing stops or holds the zone, and the facts of its signing are known.
-fn is_free(zone: &Zone, facts: Option<&Protected>) -> bool {
+pub(super) fn is_free(zone: &Zone, facts: Option<&Protected>) -> bool {
     zone.explicit_stop().is_none()
         && facts.is_some_and(|facts| facts.knows_each_name() && facts.is_settled(zone.apex()))
 }

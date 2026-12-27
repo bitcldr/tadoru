@@ -102,7 +102,7 @@ impl OldSeen {
 
 /// The marks while no look sets one.
 #[derive(Debug)]
-pub(super) struct HeldMarks<'a>(MutexGuard<'a, Marks>);
+pub(in crate::command::signing) struct HeldMarks<'a>(MutexGuard<'a, Marks>);
 
 impl HeldMarks<'_> {
     /// Whether the step that rests on `wait` has to wait for another look.
@@ -118,13 +118,13 @@ impl SigningHandle<'_> {
     ///
     /// It can wait for the write of one decision, so the caller holds no other lock.
     pub fn saw_old(self, wait: &SigningWait) -> OldMark {
-        self.manager.old_seen.set(wait)
+        self.manager.renewal_marks.old_seen.set(wait)
     }
 
     /// Take `mark` away, because the row of its wait begins again on the disk. A mark that another look
     /// set again stays.
     pub fn old_written(self, mark: &OldMark) {
-        self.manager.old_seen.written(mark);
+        self.manager.renewal_marks.old_seen.written(mark);
     }
 
     /// The marks that stand for the zone at `apex`, whose rows of now are `waits`. A mark whose row is
@@ -133,7 +133,7 @@ impl SigningHandle<'_> {
     /// The next look asks it first. For each mark, it starts the wait again and then counts what it saw
     /// itself, in one write, so no time from before the old keys counts.
     pub fn old_marks(self, apex: &[u8], waits: &[SigningWait]) -> Vec<OldMark> {
-        self.manager.old_seen.of_waits(apex, waits)
+        self.manager.renewal_marks.old_seen.of_waits(apex, waits)
     }
 }
 

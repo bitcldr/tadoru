@@ -22,7 +22,7 @@ use zone_store::signed_zones::{
     PlaceError, PlacedError, PrepareError, SealError, SettleError, Settled, SignedUnread, Which,
     discard_next, place, prepare, read, read_header, seal, set_aside, settle, settle_placed,
 };
-use zone_store::zone_clock::{Ask, NoSigning, SharedClock, SigningTime};
+use zone_store::zone_clock::{Ask, NoSigning, SharedClock, SigningTime, WaitLook};
 
 use super::admission::{Asker, NoPass};
 use super::guard::Candidate;
@@ -439,12 +439,23 @@ impl Locked<'_> {
         since: &[SigningTime],
         f: impl FnOnce(SigningTime) -> Result<T, End>,
     ) -> Result<T, End> {
+        self.signing_moment(clock, newest_inception, since, |at, _| f(at))
+    }
+
+    /// [`Self::signing_time`], where `f` also gets the look at the clock for the waits.
+    pub(super) fn signing_moment<T>(
+        &self,
+        clock: &SharedClock,
+        newest_inception: Option<std::time::SystemTime>,
+        since: &[SigningTime],
+        f: impl FnOnce(SigningTime, &WaitLook) -> Result<T, End>,
+    ) -> Result<T, End> {
         let ask = Ask {
             newest_inception,
             since,
         };
         let done = clock.with_signing_time(ask, |moment| match moment.signing {
-            Ok(at) => f(at),
+            Ok(at) => f(at, &moment.wait),
             Err(why) => refused(NotRenewed::Clock(why)),
         });
         done.unwrap_or_else(|_| refused(NotRenewed::ClockStopped))

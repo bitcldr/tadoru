@@ -54,7 +54,12 @@ fn a_key_is_due_after_its_days() {
     }
     // The clock went back after the look.
     assert!(!due(&file, &of(-1), Some(90)));
-    assert!(!due(&file, &of(i64::MIN / DAY), Some(90)));
+    // No clock gives this time, and it says nothing of the age.
+    let mut far = of(0);
+    if let Some(seen) = &mut far.zsk {
+        seen.since = UnixSeconds::new(i64::MIN);
+    }
+    assert!(!due(&file, &far, Some(90)));
 }
 
 /// After a change of keys, and before the next look, the row has the old key with its old time. That
@@ -82,19 +87,65 @@ fn only_the_active_zsk_of_the_served_key_file_is_due() {
     };
     assert!(!due(&read, &elsewhere, Some(90)));
 
+    // The new ZSK is the first key of the file, and signs nothing yet.
     let active = RolloverState::Active;
-    let (old, new) = (
-        key(KeyRole::Zsk, active),
-        key(KeyRole::Zsk, RolloverState::Incoming),
-    );
-    let digest = new.key().dnskey().clone();
-    let rolling = file(KeyMode::KskZsk, vec![new, key(KeyRole::Ksk, active), old]);
-    let found = rolling.keys().iter().find(|key| key.state() == active);
-    assert!(found.is_some_and(|key| *key.key().dnskey() != digest));
+    let plain = two_keys();
+    let old = signer::active_zsk(&plain);
+    let mut keys = plain.into_keys();
+    keys.insert(0, key(KeyRole::Zsk, RolloverState::Incoming));
+    let rolling = file(KeyMode::KskZsk, keys);
     let of_active = signer::active_zsk(&rolling);
+    assert!(old.is_some() && of_active == old);
     assert!(due(&rolling, &served(&rolling, of_active, 400), Some(90)));
 
     let single = file(KeyMode::Csk, vec![key(KeyRole::Csk, active)]);
     assert_eq!(signer::active_zsk(&single), None);
     assert!(!due(&single, &served(&single, None, 400), Some(90)));
+}
+
+/// A new key whose tag a key of the zone has is made again, and a start that never gets another tag
+/// ends. Each other refusal ends it at once.
+/// Breaks: the first such tag ends the start. The tries have no end.
+#[test]
+fn a_start_makes_another_key_for_a_taken_tag() {
+    let (apex, zone) = (Name::from_text("a.test").unwrap(), two_keys());
+    let mut octets = tempfile::NamedTempFile::new().unwrap();
+    zone.write_to(octets.as_file()).unwrap();
+    let mut held = Vec::new();
+    std::io::Seek::rewind(&mut octets).unwrap();
+    std::io::Read::read_to_end(&mut octets, &mut held).unwrap();
+    let read = || Ok(KeyFile::read_from(&apex, &mut held.as_slice()).unwrap());
+    let tags: Vec<u16> = (zone.keys().iter())
+        .map(|key| key.key().dnskey().key_tag())
+        .collect();
+    let made = |is_taken: bool| loop {
+        let key = key(KeyRole::Zsk, RolloverState::Incoming);
+        if tags.contains(&key.key().dnskey().key_tag()) == is_taken {
+            return key;
+        }
+    };
+    for (taken, is_made) in [(0, true), (1, true), (2, true), (8, false)] {
+        let mut calls = 0;
+        let started = started(
+            read,
+            |_| {
+                calls += 1;
+                Ok(made(calls <= taken))
+            },
+            2,
+        );
+        assert_eq!(started.is_ok(), is_made, "{taken}");
+        assert_eq!(calls, (taken + 1).min(MOST_KEYS_MADE), "{taken}");
+    }
+    let mut calls = 0;
+    let old = started(
+        read,
+        |_| {
+            calls += 1;
+            Ok(made(false))
+        },
+        1,
+    );
+    assert!(old.is_err() && calls == 1);
+    assert!(new_zsk(SigningAlgorithm::RsaSha256).is_err());
 }

@@ -23,6 +23,7 @@ mod debts;
 mod doubts;
 mod firsts;
 mod keeps;
+mod rolls;
 mod turns;
 
 const CURRENT: &str = "keys.toml";
@@ -476,6 +477,7 @@ impl Server {
             kind: KeysKind::NewKey,
             what,
             retires,
+            rests_on: None,
             judge,
             make,
         })

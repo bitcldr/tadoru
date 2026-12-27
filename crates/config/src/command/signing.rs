@@ -28,8 +28,6 @@ pub(in crate::command) mod release;
 pub(super) mod renew;
 pub(super) mod renewals;
 mod retired_keys;
-// The task that rolls the keys comes later, and it asks for these.
-#[allow(dead_code)]
 pub(in crate::command) mod rollover;
 mod run;
 pub(super) mod show;
@@ -46,4 +44,3 @@ pub(in crate::command) mod write;
 
 pub(in crate::command) use admission::Admission;
 pub(in crate::command) use renewals::Marks;
-pub(in crate::command) use rollover::seen::OldSeen;

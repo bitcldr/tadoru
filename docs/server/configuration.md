@@ -4564,6 +4564,33 @@ at most half of `signature_days` less one day: 14 days for the default of 30, an
 is not refused. The log then warns that `the EXPIRE of a signed zone is too long for its signature_days`, with
 the two values in seconds.
 
+A zone with `split_keys = true` has two keys. The key signing key (KSK) signs the key set, and the DS record at
+the parent names it. The zone signing key (ZSK) signs the rest. The server replaces the ZSK by itself after
+`zsk_days`, in three steps:
+
+1. The new ZSK comes into the key set. The old one still signs.
+2. The new ZSK signs. The old one stays in the key set.
+3. The old ZSK goes. Its key file stays in the state root under another name.
+
+Before step 2 and before step 3, the server asks each name server of the zone. It waits until each one has the
+new version, and until no cache has the old answers. That takes about 3 days, and then 7 days. The DS record at
+the parent stays the same.
+
+- Do not add a name server while such a change runs. If you must, let it take the zone from this server before
+  you list it.
+- The server does not start while the first DS record of the zone is not ready, while the zone is frozen or
+  stopped, or where the zone has no room for one more key.
+- The server makes no RSA key. A zone with `rsasha256` keeps its ZSK until you import a new one.
+- A private zone gets this change too, where its name is reserved for local use. Such names are `internal`,
+  `home.arpa`, `test`, `local`, and the reverse zones of private and link-local addresses. The server then asks
+  the name servers of the zone, the targets of `notify`, and the servers of the last 7 days. If the zone is
+  below another private zone, such as `lab.corp.internal`, name each of its servers in the zone itself. The
+  server does not ask the zone above.
+- If the name is not reserved, such as `corp.lan`, the change waits, and both keys stay. The same is true where
+  a forward or a stub covers the zone above. Use one key there, or set `zsk_days = 0`.
+
+The audit log names each step as a change of the keys by the server, with the origin `signing`.
+
 The server does not sign with a clock that it cannot trust, for example right after a start. A save is
 then refused. An edit by hand of a signed zone waits, and the watcher takes it once the clock is good.
 The edit also waits where it needs no new signature. If you delete the directory of another zone at the

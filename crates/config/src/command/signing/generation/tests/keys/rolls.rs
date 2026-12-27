@@ -1,0 +1,654 @@
+//! The change of the key that signs a zone, step by step: what each step needs, and what is left where
+//! one is refused, also where a look at the servers comes in the middle of it.
+
+use std::net::SocketAddr;
+use std::time::Duration;
+
+use dns_proto::Serial;
+use signer::{
+    KeysSeen, Lengths, ParentSeen, RolloverFacts, RolloverStage, RolloverStep, SeenServers,
+    SoaSeen, ZoneAnswers,
+};
+use state::{SerialWitness, ServedSigned, SigningBasis, SigningWait, WaitKind};
+use zone::sign::{Covered, ZoneKey as _};
+use zone_store::zone_clock::{Ask, WaitLook};
+
+use super::super::turns::outside;
+use super::turns::hold_now;
+use super::*;
+use crate::command::signing::guard::hooks::with_later_build;
+use crate::command::signing::rollover::hooks::{BEFORE_WRITE, OLD_AT};
+use crate::command::signing::rollover::{NotRolled, StepAsk};
+use crate::command::signing::version::hooks::with_most;
+
+type Taken = Result<KeyFileId, NotRolled>;
+
+/// What one look found, with what the caller has after it.
+struct Look {
+    step: RolloverStep,
+    seen: SeenServers<ZoneAnswers>,
+    wait: SigningWait,
+    at: WaitLook,
+}
+
+impl Zoned {
+    /// A zone that a KSK and a ZSK sign, with a ZSK for 90 days.
+    fn split() -> Self {
+        let disk = Disk::new();
+        let key = |role| {
+            let made = StoredKey::generate(
+                NewKeyAlgorithm::EcdsaP256Sha256,
+                role,
+                RolloverState::Active,
+            );
+            made.unwrap()
+        };
+        let (apex, keys) = (Name::from_text(APEX).unwrap(), [KeyRole::Ksk, KeyRole::Zsk]);
+        let algorithm = NewKeyAlgorithm::EcdsaP256Sha256.into();
+        let keys = keys.map(key).into();
+        let file = KeyFile::new(1, &apex, algorithm, KeyMode::KskZsk, keys).unwrap();
+        disk.keys.put(&id(), &octets_of(&file));
+        let server = disk.start(T0);
+        server.save("policy", split_for(90)).unwrap();
+        let serial = server.serves().unwrap();
+        drop(server);
+        let keys = Store::of(&disk);
+        let from = keys.identity(CURRENT).unwrap();
+        Self {
+            disk,
+            keys,
+            serial,
+            from,
+        }
+    }
+
+    fn file(&self) -> KeyFile {
+        let apex = Name::from_text(APEX).unwrap();
+        KeyFile::read_from(&apex, &mut self.keys.octets(CURRENT).unwrap().as_slice()).unwrap()
+    }
+
+    fn stage(&self) -> RolloverStage {
+        let seen = SeenServers {
+            whole: true,
+            servers: Vec::new(),
+        };
+        judge(&self.file(), None, &seen).stage()
+    }
+
+    /// The state and the words of each step that the ledger has, with its origin.
+    fn steps(&self) -> Vec<(String, String)> {
+        let file = state_root(&self.disk.dir).join(state::STATE_FILE);
+        let store = rusqlite::Connection::open(file).unwrap();
+        let mut rows = store
+            .prepare(
+                "SELECT id, origin FROM commands WHERE id LIKE 'zsk-rollover:%' ORDER BY rowid",
+            )
+            .unwrap();
+        let rows = rows
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+}
+
+/// The policy of a zone with two keys, whose ZSK is due after `days`.
+fn split_for(days: u16) -> Payload {
+    let keys = format!("split_keys = true\nzsk_days = {days}\n");
+    replace(META, &(signed_for(14) + &keys))
+}
+
+fn judge(
+    file: &KeyFile,
+    brought: Option<Serial>,
+    zone: &SeenServers<ZoneAnswers>,
+) -> signer::JudgedRollover {
+    let parent = ParentSeen {
+        now: SeenServers {
+            whole: false,
+            servers: Vec::new(),
+        },
+        largest_ttl: None,
+    };
+    let facts = RolloverFacts {
+        file,
+        brought,
+        goal: None,
+        zone,
+        parent: &parent,
+        stated: &[],
+        lengths: Lengths::default(),
+    };
+    signer::judge_rollover(&facts).unwrap()
+}
+
+/// One server with the version `serial` that `file` signs.
+fn seen(file: &KeyFile, serial: Serial) -> SeenServers<ZoneAnswers> {
+    let of = |which: &dyn Fn(&StoredKey) -> bool| -> Vec<_> {
+        let keys = file.keys().iter().filter(|key| which(key));
+        keys.map(|key| key.key().dnskey().clone()).collect()
+    };
+    let rest = of(&|key| key.signs(Covered::Rest));
+    let soa = Some(SoaSeen {
+        serial,
+        signed_by: rest.clone(),
+    });
+    let shown = ZoneAnswers {
+        keys: Some(KeysSeen {
+            keys: of(&|_| true),
+            signed_by: of(&|key| key.signs(Covered::Keys)),
+        }),
+        denial_signed_by: Some(rest),
+        soa: [soa.clone(), soa],
+    };
+    SeenServers {
+        whole: true,
+        servers: vec![(SocketAddr::from(([192, 0, 2, 53], 53)), shown)],
+    }
+}
+
+impl Server {
+    fn on_basis<T>(
+        &self,
+        call: impl FnOnce(&SerialWitness, &SigningBasis) -> Result<T, StoreError>,
+    ) -> T {
+        let held = self.manager.witness_lock();
+        held.as_ref().unwrap().on_signing(None, call).unwrap()
+    }
+
+    fn served(&self) -> ServedSigned {
+        let rows = self.on_basis(|store, _| store.read_all());
+        let mut served = rows.signing.served_signed.into_iter();
+        served.find(|row| row.apex == wire(APEX)).unwrap()
+    }
+
+    fn waits(&self) -> Vec<SigningWait> {
+        self.on_basis(|store, _| store.read_all()).signing.waits
+    }
+
+    fn put(&self, wait: &SigningWait, expect: Option<&SigningWait>) -> SigningWait {
+        let write =
+            |store: &SerialWitness, basis: &SigningBasis| store.put_wait(basis, wait, expect, None);
+        let revision = self.on_basis(write);
+        SigningWait {
+            revision,
+            ..wait.clone()
+        }
+    }
+
+    /// A wait of the version of now, which proved all of `length`.
+    fn wait(&self, kind: WaitKind, length: Duration) -> SigningWait {
+        let served = self.served();
+        let length = u64::try_from(length.as_millis()).unwrap();
+        SigningWait {
+            apex: served.apex,
+            kind,
+            restore: self.on_basis(|_, basis| Ok(basis.restore)),
+            key_identity: served.key,
+            serial: served.brought.map(|brought| brought.serial.value()),
+            needed_ms: length,
+            proved_ms: length,
+            boot_id: [7; 16],
+            boot_ms: 1,
+            goal: 0,
+            revision: 0,
+        }
+    }
+
+    /// Have the first DS wait end with the KSK of `file`, and the ZSK be `days` days old.
+    fn ripen(&self, file: &KeyFile, days: i64) {
+        self.get_ready(file);
+        self.age(file, days);
+    }
+
+    fn get_ready(&self, file: &KeyFile) {
+        let wait = self.put(&self.wait(WaitKind::Dnskey, Duration::ZERO), None);
+        let ready = signer::first_ds_key(file).unwrap();
+        self.on_basis(|store, basis| store.end_wait(basis, &wait, Some(ready), at(20)));
+    }
+
+    fn age(&self, file: &KeyFile, days: i64) {
+        let zsk = signer::active_zsk(file).unwrap();
+        let own = *file.identity().octets();
+        // An hour of room, because the clock of the host goes on in the test.
+        let since = self.manager.wall_now() - days * 24 * 60 * 60 - 60 * 60;
+        let since = UnixSeconds::new(since);
+        self.on_basis(|store, basis| store.note_zsk(basis, &wire(APEX), own, zsk, since));
+    }
+
+    fn look_at_the_clock(&self) -> WaitLook {
+        let clock = self.manager.signing_clock.get().unwrap();
+        let look = clock.with_signing_time(Ask::default(), |moment| moment.wait);
+        look.unwrap()
+    }
+
+    /// A look at which each server is current, after the whole wait of the step that `file` holds.
+    fn look(&self, file: &KeyFile) -> Look {
+        let brought = self.served().brought.unwrap().serial;
+        let seen = seen(file, brought);
+        let judged = judge(file, Some(brought), &seen);
+        let (need, lengths) = (judged.needs()[0].clone(), Lengths::default());
+        let (kind, length) = match need.kind() {
+            signer::WaitKind::Dnskey => (WaitKind::Dnskey, lengths.dnskey),
+            _ => (WaitKind::Signature, lengths.signature),
+        };
+        let wait = self.put(&self.wait(kind, length), None);
+        let waited = signer::Waited {
+            kind: need.kind(),
+            about: need.about(),
+            length,
+            proved: length,
+            clock: signer::ClockSays::MayEnd,
+        };
+        let signer::NextStep::Step { step, .. } = judged.next(&[waited]) else {
+            panic!("no step");
+        };
+        Look {
+            step,
+            seen,
+            wait,
+            at: self.look_at_the_clock(),
+        }
+    }
+
+    fn begin(&self) -> Taken {
+        self.manager.zones().signing().start_zsk_rollover(&id())
+    }
+
+    fn step(&self, look: &Look) -> Taken {
+        self.step_of(look, &look.step, look.at)
+    }
+
+    fn step_of(&self, look: &Look, step: &RolloverStep, at: WaitLook) -> Taken {
+        let ask = StepAsk {
+            zone: &id(),
+            step,
+            seen: &look.seen,
+            lengths: Lengths::default(),
+            wait: &look.wait,
+            look: at,
+        };
+        self.manager.zones().signing().take_zsk_step(&ask)
+    }
+}
+
+/// A zone in the first step of a rollover, with its server.
+fn begun() -> (Zoned, Server) {
+    let zone = Zoned::split();
+    let server = zone.start();
+    server.ripen(&zone.file(), 90);
+    server.begin().unwrap();
+    assert_eq!(zone.stage(), RolloverStage::ZskPublished);
+    (zone, server)
+}
+
+/// A whole rollover with a start of the server after each step. Each step serves a version of its own,
+/// which the row of the zone names as the one that brought the key file, and ends the wait of the step
+/// before. The KSK and the end of the first DS wait stay. The old ZSK is in no key file of the zone in
+/// the end, but its file has a retired name. The ledger says that the server did each step.
+/// Breaks: the last step names no file to retire. The step before last retires one. A step ends the
+/// first DS wait. The origin is the one of a person.
+#[test]
+fn a_whole_rollover_goes_step_by_step() {
+    let zone = Zoned::split();
+    let mut server = zone.start();
+    let first = zone.file();
+    let old = signer::active_zsk(&first);
+    server.ripen(&first, 90);
+    let ready = server.served().ds_ready;
+    assert!(ready.is_some());
+    let mut serial = server.serves().unwrap();
+    let stages = [
+        (RolloverStage::ZskPublished, 3, true, 0),
+        (RolloverStage::ZskReplaced, 3, false, 0),
+        (RolloverStage::Idle, 2, false, 1),
+    ];
+    for (number, (stage, keys, is_old, retired)) in stages.into_iter().enumerate() {
+        let done = match number {
+            0 => server.begin(),
+            _ => server.step(&server.look(&zone.file())),
+        };
+        drop(server);
+        server = zone.start();
+        assert_eq!(zone.stage(), stage);
+        let (file, served) = (zone.file(), server.served());
+        assert_eq!(done.unwrap(), file.identity(), "{stage:?}");
+        assert_eq!(file.keys().len(), keys, "{stage:?}");
+        assert_eq!(signer::active_zsk(&file) == old, is_old, "{stage:?}");
+        let now = server.serves().unwrap();
+        assert!(now > serial, "{stage:?}");
+        serial = now;
+        assert_eq!(served.key, Some(*file.identity().octets()), "{stage:?}");
+        let brought = served.brought.map(|brought| brought.serial.value());
+        assert_eq!(brought, Some(serial), "{stage:?}");
+        assert_eq!(served.ds_ready, ready, "{stage:?}");
+        assert_eq!(server.waits(), [], "{stage:?}");
+        let names = zone.keys.names().len();
+        assert_eq!(names, 1 + retired, "{stage:?}");
+        zone.is_clean(&format!("{stage:?}"));
+    }
+    let ends = zone.file();
+    assert_eq!(signer::first_ds_key(&ends), signer::first_ds_key(&first));
+    let mut words = Vec::new();
+    for (command, origin) in zone.steps() {
+        assert_eq!(origin, "signing");
+        assert_eq!(server.state(&command), CommandState::Activated);
+        let row = KeysRow::of(&server.row(&command)).unwrap();
+        assert_eq!(row.kind, KeysKind::ZskRollover);
+        words.push((row.what, row.retired.is_some()));
+    }
+    let said = [
+        ("start a rollover of the ZSK", false),
+        ("sign with the new ZSK", false),
+        ("take the old ZSK away", true),
+    ];
+    assert_eq!(
+        words,
+        said.map(|(what, retires)| (String::from(what), retires))
+    );
+    // The audit lists each one as a change of the keys.
+    let page = server.manager.control.commands_page(None, 100, false);
+    let mut listed = page.unwrap();
+    listed.retain(|row| row.origin == "signing");
+    assert!(listed.len() == 3 && listed.iter().all(|row| row.keys));
+    // Nothing says how old the new key is until the next look.
+    assert!(matches!(server.begin(), Err(NotRolled::NotDue)));
+}
+
+/// A start with no reason leaves no row in the ledger and no key file. The same zone starts once the
+/// reason is there.
+/// Breaks: the days are not asked. The first DS is not asked, or another key counts for it. A frozen
+/// zone starts. A held one does. The bound on the records is the one of a change that a person needs.
+#[test]
+fn a_start_asks_for_its_reason() {
+    for case in [
+        "young", "no days", "no ds", "other ds", "frozen", "held", "held now", "large", "runs",
+    ] {
+        let zone = Zoned::split();
+        let mut server = zone.start();
+        let file = zone.file();
+        match case {
+            "no ds" => server.age(&file, 400),
+            "young" => server.ripen(&file, 89),
+            "other ds" => {
+                server.get_ready(&new_split(&file));
+                server.age(&file, 90);
+            }
+            _ => server.ripen(&file, 90),
+        }
+        let mut most = usize::MAX;
+        match case {
+            "no days" => drop(server.save("days", split_for(0)).unwrap()),
+            "frozen" => {
+                let by = (
+                    crate::command::tests::by_hand(),
+                    crate::command::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                );
+                let name = CommandId::new("freeze").unwrap();
+                let made =
+                    with_later_build(|| server.manager.zones().freeze(&id(), name, by, at(15)));
+                assert!(matches!(made, Ok(crate::command::Freeze::Made(_))));
+            }
+            "held" => {
+                drop(server);
+                hold(&zone.disk.dir, APEX);
+                server = zone.start();
+            }
+            "held now" => {
+                let file = state_root(&zone.disk.dir).join(state::STATE_FILE);
+                hold_now(&server, &file);
+            }
+            "large" => most = server.zone().served_count(),
+            "runs" => drop(server.begin().unwrap()),
+            _ => {}
+        }
+        let (rows, names) = (zone.steps(), zone.keys.names());
+        let refused = with_most(most, || server.begin());
+        let Err(refused) = refused else {
+            panic!("{case}: it started");
+        };
+        let is_it = match case {
+            "young" | "no days" => matches!(refused, NotRolled::NotDue),
+            "no ds" | "other ds" => matches!(refused, NotRolled::DsNotReady),
+            "frozen" | "held" | "held now" => matches!(refused, NotRolled::NotFree),
+            "runs" => matches!(refused, NotRolled::Runs),
+            _ => matches!(&refused, NotRolled::Keys(why) if why.to_string().contains("records")),
+        };
+        assert!(is_it, "{case}: {refused:?}");
+        assert_eq!(zone.steps(), rows, "{case}");
+        assert_eq!(zone.keys.names(), names, "{case}");
+        // The new DNSKEY record alone is what did not fit.
+        if case == "large" {
+            with_most(most + 1, || server.begin()).unwrap();
+        }
+    }
+}
+
+/// A key file with another KSK and another ZSK.
+fn new_split(file: &KeyFile) -> KeyFile {
+    let algorithm = NewKeyAlgorithm::EcdsaP256Sha256;
+    let key = |role| StoredKey::generate(algorithm, role, RolloverState::Active).unwrap();
+    let keys = vec![key(KeyRole::Ksk), key(KeyRole::Zsk)];
+    KeyFile::new(1, file.apex(), algorithm.into(), KeyMode::KskZsk, keys).unwrap()
+}
+
+/// A look takes the end of the first DS wait back while a start is on its way. The start is not decided:
+/// its file goes, and the zone keeps its keys.
+/// Break: the decision of a start rests on nothing.
+#[test]
+fn a_start_is_not_decided_once_the_first_ds_is_not_ready() {
+    let zone = Zoned::split();
+    let server = Arc::new(zone.start());
+    let file = zone.file();
+    server.ripen(&file, 90);
+    let own = Arc::clone(&server);
+    let ready = signer::first_ds_key(&file).unwrap();
+    zone.keys.before("prepare", move || {
+        own.on_basis(|store, basis| store.drop_ready(basis, &wire(APEX), ready));
+    });
+    let refused = server.begin().unwrap_err();
+    assert!(matches!(refused, NotRolled::Keys(_)), "{refused:?}");
+    assert_eq!(server.serves(), Ok(zone.serial));
+    assert_eq!(zone.keys.identity(CURRENT), Some(zone.from));
+    let [(command, _)] = &zone.steps()[..] else {
+        panic!("one row");
+    };
+    assert_eq!(server.state(command), CommandState::Failed);
+    zone.is_clean("not ready");
+    assert!(matches!(server.begin(), Err(NotRolled::DsNotReady)));
+}
+
+/// A step whose look, wait or key file is another one now needs another look. It leaves no row in the
+/// ledger and no file, and the version stays. The next look gives the step.
+/// Breaks: the wait is not compared. The step is not judged again. The time of the wait is not asked.
+/// The age of the look is not asked. The mark is not asked. The clock is not asked.
+#[test]
+fn a_step_that_was_judged_on_something_else_needs_another_look() {
+    for case in [
+        "other wait",
+        "short",
+        "old server",
+        "other step",
+        "old look",
+        "mark",
+        "clock",
+        "frozen",
+    ] {
+        let (zone, mut server) = begun();
+        if case == "clock" {
+            drop(server);
+            let keys = zone.keys.clone();
+            server = zone.disk.start_with(Clock::Assumed, T0, keys);
+        }
+        let (file, serial) = (zone.file(), server.serves());
+        let mut look = server.look(&file);
+        let (mut mark, mut step) = (None, look.step.clone());
+        let signing = || server.manager.zones().signing();
+        match case {
+            "other wait" => drop(server.put(&look.wait, Some(&look.wait))),
+            "short" => {
+                let short = SigningWait {
+                    proved_ms: look.wait.needed_ms - 1,
+                    ..look.wait.clone()
+                };
+                look.wait = server.put(&short, Some(&look.wait));
+            }
+            "old server" => {
+                let before = Serial::new(zone.serial);
+                look.seen = seen(&file, before);
+            }
+            "other step" => {
+                let (other, on) = begun();
+                step = on.look(&other.file()).step;
+            }
+            "old look" => OLD_AT.set(1),
+            "mark" => mark = Some(signing().saw_old(&look.wait)),
+            "frozen" => {
+                let by = (
+                    crate::command::tests::by_hand(),
+                    crate::command::Authority::Socket,
+                    tadoru_core::Acting::server(),
+                );
+                let name = CommandId::new("freeze").unwrap();
+                let made =
+                    with_later_build(|| server.manager.zones().freeze(&id(), name, by, at(15)));
+                assert!(made.is_ok());
+            }
+            _ => {}
+        }
+        let (rows, names) = (zone.steps(), zone.keys.names());
+        let refused = server.step_of(&look, &step, look.at).unwrap_err();
+        let is_it = match case {
+            "frozen" => matches!(refused, NotRolled::NotFree),
+            _ => matches!(refused, NotRolled::LookAgain(_)),
+        };
+        assert!(is_it, "{case}: {refused:?}");
+        assert_eq!(zone.steps(), rows, "{case}");
+        assert_eq!(zone.keys.names(), names, "{case}");
+        assert_eq!(server.serves(), serial, "{case}");
+        assert_eq!(zone.file().identity(), file.identity(), "{case}");
+        if let Some(mark) = mark {
+            // The look starts the wait again, and then the mark goes.
+            let again = server.put(&look.wait, Some(&look.wait));
+            signing().old_written(&mark);
+            look.wait = again;
+        }
+        if matches!(case, "other step" | "old look" | "mark") {
+            server.step(&look).unwrap();
+            assert_eq!(zone.stage(), RolloverStage::ZskReplaced, "{case}");
+        }
+    }
+}
+
+/// What comes between the check of a step and its decision stops the step: a mark, another write of the
+/// wait, and the hour of the look. Its file goes, and the row says that it failed. The keys and the
+/// version stay, and a later look gives the step.
+/// Breaks: the decision asks for no mark. It asks for no wait. It asks for no age.
+#[test]
+fn a_step_is_not_decided_once_a_look_takes_it_back() {
+    for case in ["mark", "wait", "age"] {
+        let (zone, server) = begun();
+        let server = Arc::new(server);
+        let (file, serial) = (zone.file(), server.serves());
+        let look = server.look(&file);
+        let (own, wait) = (Arc::clone(&server), look.wait.clone());
+        zone.keys.before("prepare", move || match case {
+            "mark" => drop(own.manager.zones().signing().saw_old(&wait)),
+            "wait" => drop(own.put(&wait, Some(&wait))),
+            _ => OLD_AT.set(1),
+        });
+        let refused = server.step(&look).unwrap_err();
+        assert!(matches!(refused, NotRolled::Keys(_)), "{case}: {refused:?}");
+        assert_eq!(server.serves(), serial, "{case}");
+        assert_eq!(zone.file().identity(), file.identity(), "{case}");
+        let (command, _) = zone.steps().pop().unwrap();
+        assert_eq!(server.state(&command), CommandState::Failed, "{case}");
+        zone.is_clean(case);
+
+        let signing = server.manager.zones().signing();
+        for mark in signing.old_marks(&wire(APEX), &server.waits()) {
+            signing.old_written(&mark);
+        }
+        let look = Look {
+            wait: server.waits().pop().unwrap(),
+            ..look
+        };
+        server.step(&look).unwrap();
+        assert_eq!(zone.stage(), RolloverStage::ZskReplaced, "{case}");
+    }
+}
+
+/// A look that sees the old keys while the decision of a step is written waits for that write. So the
+/// step is decided first, and the mark is about a wait that is gone: it stops no later step.
+/// Breaks: the guard goes before the write. A mark stops each step of the apex.
+#[test]
+fn a_look_waits_for_the_decision_that_is_on_its_way() {
+    let (zone, server) = begun();
+    let look = server.look(&zone.file());
+    let (own, wait) = (Arc::clone(&server.manager), look.wait.clone());
+    let (tells, told) = std::sync::mpsc::channel();
+    BEFORE_WRITE.set(Some(Box::new(move || {
+        let sees = std::thread::spawn(move || {
+            drop(own.zones().signing().saw_old(&wait));
+            // The step can be at its end, and then nobody listens.
+            tells.send(()).ok();
+        });
+        let slow = Duration::from_millis(200);
+        BEFORE_WRITE.set(Some(Box::new(move || sees.join().unwrap())));
+        let is_there = told.recv_timeout(slow);
+        assert!(is_there.is_err(), "the mark came before the decision");
+    })));
+    server.step(&look).unwrap();
+    BEFORE_WRITE.take().unwrap()();
+    assert_eq!(zone.stage(), RolloverStage::ZskReplaced);
+    let signing = server.manager.zones().signing();
+    let next = server.look(&zone.file());
+    server.step(&next).unwrap();
+    assert_eq!(zone.stage(), RolloverStage::Idle);
+    assert_eq!(signing.old_marks(&wire(APEX), &server.waits()), []);
+}
+
+/// A look sees the old keys while the signatures of a step are made with no lock. The next turn asks
+/// again, so nothing is written.
+/// Break: a step is judged at its first turn alone.
+#[test]
+fn a_look_during_the_run_of_a_step_stops_it() {
+    let (zone, server) = begun();
+    let look = server.look(&zone.file());
+    let rows = zone.steps();
+    let wait = look.wait.clone();
+    let (_hooked, runs) = outside(move |manager, _| {
+        drop(manager.zones().signing().saw_old(&wait));
+    });
+    let refused = server.step(&look).unwrap_err();
+    assert!(matches!(refused, NotRolled::LookAgain(_)), "{refused:?}");
+    assert_eq!(runs.get(), 1);
+    assert_eq!(zone.steps(), rows);
+    assert_eq!(zone.stage(), RolloverStage::ZskPublished);
+    zone.is_clean("a run");
+}
+
+/// The server stops between the decision of a step and the name of its key file. The start ends the
+/// step, and with it the wait that the step rested on.
+/// Break: the row of the zone keeps the version that brought the key file before.
+#[test]
+fn a_start_ends_a_step_that_was_decided() {
+    let (zone, server) = begun();
+    let look = server.look(&zone.file());
+    zone.keys.fail("commit", STEP, usize::MAX);
+    let open = server.step(&look).unwrap_err();
+    let is_open = matches!(open, NotRolled::Keys(CommandError::NotSettled { .. }));
+    assert!(is_open, "{open:?}");
+    // The wait goes with the version, and not with the decision.
+    assert_eq!(server.waits(), [look.wait]);
+    drop(server);
+    zone.keys.heal();
+    let server = zone.start();
+    assert_eq!(zone.stage(), RolloverStage::ZskReplaced);
+    let brought = server.served().brought.unwrap().serial.value();
+    assert_eq!(server.serves(), Ok(brought));
+    assert_eq!(server.waits(), []);
+    zone.is_clean("after the start");
+    server.step(&server.look(&zone.file())).unwrap();
+    assert_eq!(zone.stage(), RolloverStage::Idle);
+}

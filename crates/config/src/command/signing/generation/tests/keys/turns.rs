@@ -30,7 +30,7 @@ enum Between {
 }
 
 /// Hold the zone in the store `file` while `server` serves it, so its records stay in memory.
-fn hold_now(server: &Server, file: &std::path::Path) {
+pub(super) fn hold_now(server: &Server, file: &std::path::Path) {
     let store = rusqlite::Connection::open(file).unwrap();
     let holds = "INSERT INTO signing_holds (apex, name, word, restore_id, since)
                  VALUES (?1, 'example.test', 'none', NULL, 1)";
