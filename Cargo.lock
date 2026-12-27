@@ -3127,6 +3127,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "signer",
  "state",
  "tadoru-core",
  "tempfile",

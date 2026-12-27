@@ -26,6 +26,8 @@ zone-store.workspace = true
 pipeline.workspace = true
 # The client that asks the primaries of a stub and sends each NOTIFY.
 resolver.workspace = true
+# The key file of a signed zone, and what its servers show for a wait.
+signer.workspace = true
 # The zones, the ANAME owners and the stubs of a revision.
 zone.workspace = true
 # The spawn, the timers, the select and the stop of each task. `JoinError` too, which `ended` turns

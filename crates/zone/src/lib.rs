@@ -3065,7 +3065,7 @@ impl Zone {
     /// The records at `name`, with the NS and DS sets of a cut and the glue, as [`Zone::holds`]
     /// holds them: every record that the zone serves there, a glue record and a record below a cut
     /// included.
-    pub(crate) fn held_at(&self, name: &Name<'_>) -> impl Iterator<Item = &Record<'static>> {
+    pub fn held_at(&self, name: &Name<'_>) -> impl Iterator<Item = &Record<'static>> {
         self.parts_at(&key_of(name), true).iter()
     }
 

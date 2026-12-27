@@ -16,6 +16,9 @@ mod signing;
 pub mod snapshots;
 pub mod updates;
 pub mod zone_clock;
+// Its caller is the task of the waits, which comes later.
+#[allow(dead_code)]
+mod zone_seen;
 
 /// Seconds since the Unix epoch, for the rows the command log stamps.
 ///
