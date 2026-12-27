@@ -37,6 +37,9 @@ GATE_TORN=ed-nsec
 GATE_COPIED=(p256-nsec ed-nsec3)
 GATE_DAYS=14
 GATE_LATER=10
+# The copied zone of the restore, and the roots of the server that a command of gate_ours takes.
+GATE_RESTORED=p256-nsec
+GATE_ROOTS=""
 # This server with its clock forward, in a container.
 GATE_OURS="$GATE_NAMES-ours-$$"
 ROOT_CONTAINERS+=("$GATE_OURS")
@@ -71,9 +74,12 @@ gate_tool() {
 		--entrypoint "$tool" "$GATE_TOOLS" "$@"
 }
 
+# A command of this server, on the roots below GATE_ROOTS: those of the run, or those of the new
+# machine of the restore.
 gate_ours() {
-	"$BINARY" --config-dir "$SCRATCH/config" --state-dir "$SCRATCH/state" \
-		--runtime-dir "$SCRATCH/run" "$@"
+	local roots=${GATE_ROOTS:-$SCRATCH}
+	TADORU_TEST_SIGNING=1 "$BINARY" --config-dir "$roots/config" --state-dir "$roots/state" \
+		--runtime-dir "$roots/run" "$@"
 }
 
 # The configuration of this server: the six children, each signed, with a name for each kind of
@@ -469,6 +475,7 @@ signing_gate_secondary() {
 		echo "$name: BIND, a secondary, has serial ${first[$zone]}, whose signatures end at ${ends[$zone]}"
 	done
 
+	gate_backup
 	kill "$PID"
 	wait "$PID" || fail "this server did not stop well"
 	PID=""
@@ -526,6 +533,89 @@ signing_gate_secondary() {
 	done
 }
 
+# The backup of this server, before it signs a version that the backup does not have.
+gate_backup() {
+	(umask 077 && echo "a passphrase of this run alone" >"$SCRATCH/passphrase")
+	gate_ours backup --output "$SCRATCH/backup.tar.gz" --passphrase-file "$SCRATCH/passphrase" >/dev/null ||
+		fail "this server wrote no backup"
+}
+
+# End the hold of the restored zone NAME, as a person does, and print what the command says.
+gate_serve() {
+	gate_ours zone signing override "$1." --serve --confirm "$1." 2>&1
+}
+
+gate_bind_kept() {
+	log_has "$CONTAINER" "zone $1/IN: serial number \($2\) received from primary 127\.0\.0\.1#$OURS < ours \($3\)"
+}
+
+# The old machine signs a version far past the backup, and BIND takes it. A new machine then gets the
+# backup. Its raise of the serial is below what BIND holds, so BIND keeps its copy, until a raise to
+# the serial of that copy. The restored zone keeps its key, so the DS record of the parent holds.
+signing_gate_restore() {
+	local zone=$GATE_RESTORED name=$GATE_RESTORED.$GATE_PARENT dir ds far raised serial past said
+	dir="$SCRATCH/config/zones/$(gate_id "$zone")"
+	ds=$(gate_ds "$zone") || fail "this server shows no signing of $name"
+	# A source with a new serial and no other change gives no new version.
+	sed -i '2s/ SOA ns admin 1 / SOA ns admin 50000 /' "$dir/records.zone"
+	echo 'far IN TXT "far"' >>"$dir/records.zone"
+	gate_start_ours_later "$SCRATCH"
+	wait_for $((WAIT + 60)) gate_reached "$THEIRS" "$zone" 50000 ||
+		fail "BIND holds serial '$(serial_of "$THEIRS" "$name")' of $name, and not the far version"
+	far=$(serial_of "$THEIRS" "$name")
+	gate_stop_ours_later
+
+	GATE_ROOTS="$SCRATCH/new"
+	mkdir -p "$GATE_ROOTS"
+	said=$(gate_ours restore "$SCRATCH/backup.tar.gz" --passphrase-file "$SCRATCH/passphrase" --yes 2>&1) || {
+		echo "$said" >&2
+		fail "the backup did not restore"
+	}
+	raised=$(grep -Eo "witness raise $name\. [0-9]+" <<<"$said" | head -1 | awk '{ print $NF }')
+	[ -n "$raised" ] || fail "the restore names no raise of $name: $said"
+	[ "$raised" -lt "$far" ] || die "the raise $raised is not below the serial $far of the copy of BIND"
+
+	gate_start_ours_later "$GATE_ROOTS"
+	wait_for "$WAIT" status_is "$OURS" "$name" SERVFAIL || fail "the restored zone $name answers before its raise"
+	if said=$(gate_serve "$name"); then fail "the hold of $name ended with no raise: $said"; fi
+	grep -q 'witness raise' <<<"$said" || fail "the refusal names no raise: $said"
+	echo "$name: restored on a new machine, the zone answers SERVFAIL, and no person can end the hold before the raise"
+	gate_stop_ours_later
+
+	gate_ours zone witness raise "$name." "$raised" >/dev/null || fail "the raise of $name to $raised failed"
+	gate_start_ours_later "$GATE_ROOTS"
+	wait_for "$WAIT" status_is "$OURS" "$name" SERVFAIL || fail "the raise alone ended the hold of $name"
+	said=$(gate_serve "$name") || fail "the hold of $name did not end: $said"
+	wait_for "$WAIT" holds "$OURS" "$name" || fail "this server does not serve $name after the hold"
+	serial=$(serial_of "$OURS" "$name")
+	[ "$serial" -gt "$raised" ] && [ "$serial" -lt "$far" ] ||
+		fail "the serial $serial of $name is not between the raise $raised and the copy of BIND at $far"
+	[ "$(gate_ds "$zone")" = "$ds" ] || fail "the DS record of $name changed with the restore"
+	# BIND asks no primary after a NOTIFY whose SOA record is older than its copy, and it logs the two
+	# serials only where it asks. A NOTIFY with no SOA record makes it ask.
+	dig +opcode=notify +norec +time=5 +tries=1 @127.0.0.1 -p "$THEIRS" "$name" SOA >/dev/null ||
+		fail "BIND did not answer a NOTIFY of $name"
+	wait_for $((WAIT + 60)) gate_bind_kept "$name" "$serial" "$far" ||
+		fail "BIND does not say that serial $serial of $name is older than its copy at $far"
+	serial_is "$THEIRS" "$name" "$far" || fail "BIND did not keep its copy of $name at $far"
+	echo "$name: after the raise to $raised this server serves serial $serial, and BIND keeps its copy at $far"
+	gate_stop_ours_later
+
+	gate_ours zone witness raise "$name." "$far" >/dev/null || fail "the raise of $name to $far failed"
+	gate_start_ours_later "$GATE_ROOTS"
+	wait_for $((WAIT + 60)) gate_reached "$THEIRS" "$zone" $((far + 1)) ||
+		fail "BIND holds serial '$(serial_of "$THEIRS" "$name")' of $name, and none past $far"
+	past=$(serial_of "$THEIRS" "$name")
+	gate_stop_ours_later
+	GATE_ROOTS=""
+	# The resolver has the answers of the renewed copy in its cache, so it starts again.
+	gate_start_later "$SECOND_CONTAINER" "$SCRATCH/named-resolver.conf"
+	wait_for "$WAIT" status_is "$SECOND" "$GATE_PARENT" NOERROR || fail "the resolver does not answer"
+	gate_judge "$zone"
+	[ "$FAILED" = 0 ] || fail "$FAILED answers of the restored zone $name do not validate"
+	echo "$name: after the raise to $far BIND takes serial $past, and all $PASSED answers validate"
+}
+
 signing_gate() {
 	local build zone judged=0 passed=0 failed=0
 	command -v cargo >/dev/null || die "cargo is needed to write the key files"
@@ -567,4 +657,5 @@ signing_gate() {
 	echo "delv takes all $passed answers of the $judged zones that this server signs"
 	kill -0 "$PID" 2>/dev/null || fail "this server stopped"
 	signing_gate_secondary
+	signing_gate_restore
 }

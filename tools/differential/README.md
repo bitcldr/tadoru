@@ -247,6 +247,17 @@ goes on with a renewal of their signatures and no other change:
   signatures.
 - `delv` must validate the nine answers from the renewed copy of BIND, with this server stopped again.
 
+The run ends with the restore of a backup, with BIND as a secondary of `p256-nsec` that is ahead of the new
+server:
+
+- This server writes a backup before the renewal, with a passphrase for the key files. After the backup it takes
+  the source serial 50000 and one new record, and BIND takes that version.
+- `tadoru restore` puts the backup into empty roots. The zone answers SERVFAIL, and `tadoru zone signing override
+  --serve` is refused until `tadoru zone witness raise` ran with the serial that the restore names.
+- That serial is below the one of BIND, so BIND keeps its copy and logs the two serials.
+- After a raise to the serial of BIND, BIND must take the next serial. The DS records of the zone are the same as
+  before the backup, and `delv` must validate the nine answers from that copy.
+
 `--signing-gate-control` changes one digit of one DS record. That zone must then fail each question, and the other
 five must pass. Then `delv` gets the anchor of another key, and each zone must fail. Then this server starts again
 with the clock one day forward, so no signature is due, and it and BIND must keep each serial. The exit status is 0

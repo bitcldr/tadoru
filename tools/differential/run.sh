@@ -169,7 +169,9 @@
 #                   records that this server shows, and delv, with the key of that parent as its one
 #                   anchor, must validate each kind of answer through a resolver on 127.0.0.1:SECOND.
 #                   Then BIND, a secondary of two of the zones, must follow a renewal of their
-#                   signatures alone, with the clock 10 days forward by faketime.
+#                   signatures alone, with the clock 10 days forward by faketime. Last, a backup is
+#                   restored on empty roots while BIND is ahead of it: BIND keeps its copy until a raise
+#                   of the serial to its own.
 #                   It takes a debug binary that opens signing, target/debug/tadoru by default:
 #                   cargo build -p tadoru --features settings/test-support. It needs cargo.
 #                   tools/differential/README.md has each step.
