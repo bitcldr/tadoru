@@ -312,11 +312,12 @@ HTTP on the same machine works in every browser. A bridge or a proxy in front of
 `api.sock` must pass `Host` on as the browser sent it. `socat` and Caddy do. With nginx, add
 `proxy_set_header Host $http_host;`, because nginx sends the name of its upstream by default. A
 proxy that changes `Host` to `localhost` or `127.0.0.1` lets a page that makes its own name resolve to `127.0.0.1`
-act as an operator with no login. A bridge can run as the user of the server, or as root. Then each
-program that reaches the bridge and sends none of these headers acts as an operator too. So bind
-such a bridge to `127.0.0.1`, or run it as another user. On a bridge at `127.0.0.1`, each program
-and each user of that machine can still write a secret and read the list of the secrets. On a
-machine with other users, do not run the bridge as root or as the user of the server. If you put a
+act as an operator with no login. Do not run a bridge as root or as the user of the server. Each
+program that reaches such a bridge acts as an operator with no login, and can also write a secret and
+read the list of the secrets. An address of `127.0.0.1` does not help: each program and each user of
+that machine reaches it. Give the clients the TCP listener `api_listen` instead, where each one logs
+in. If you need a bridge, run it as a user of its own, which the server does not trust: each client
+then sends a credential. If you put a
 TLS proxy in front of `api.sock`, make the proxy add `Secure` to the cookie, or the browser sends it
 to any plain HTTP port of the same host name. With nginx 1.19.3 or later, that is
 `proxy_cookie_flags tadoru_session secure;`. With Caddy, it is `header_down Set-Cookie
