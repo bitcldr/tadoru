@@ -8,7 +8,8 @@
 # SECOND_CONTAINER, ROOT_CONTAINERS, SCRATCH, PID, WAIT, and GATE_RUN: empty for the run, `control`
 # for its control. tools/differential/README.md says what each step checks.
 #
-# After the zones, the run has the same BIND, a secondary of two of them, follow a renewal of their
+# After the zones, the run has the same BIND, a secondary of two of them, take 100 updates of each, and
+# dnssec-verify judges the zone at each serial. Then BIND, a secondary of two others, follows a renewal of their
 # signatures and nothing else. A signature is due when half of its days are over, so the run moves the
 # clock of each program that reads it forward, with faketime in the container of the tools. It cannot
 # go back: the server refuses to sign where its clock reads earlier than its build.
@@ -40,6 +41,12 @@ GATE_LATER=10
 # The copied zone of the restore, and the roots of the server that a command of gate_ours takes.
 GATE_RESTORED=p256-nsec
 GATE_ROOTS=""
+# The children that take GATE_UPDATES updates each, one for each chain, with BIND as a secondary. No other
+# step uses their serial or their files.
+GATE_UPDATED=(ed-nsec p256-nsec3)
+# The key of the client that sends them.
+GATE_KEY=client.gate.test
+GATE_UPDATES=100
 # This server with its clock forward, in a container.
 GATE_OURS="$GATE_NAMES-ours-$$"
 ROOT_CONTAINERS+=("$GATE_OURS")
@@ -63,6 +70,7 @@ gate_faked() {
 	echo 'export LD_PRELOAD=$(echo /usr/lib/*/faketime/libfaketime.so.1) FAKETIME=+'"$GATE_LATER"'d FAKETIME_DONT_FAKE_MONOTONIC=1; exec "$@"'
 }
 gate_is_copied() { [[ " ${GATE_COPIED[*]} " == *" $1 "* ]]; }
+gate_is_updated() { [[ " ${GATE_UPDATED[*]} " == *" $1 "* ]]; }
 
 # Run a tool of BIND in a container with no network, on the directory of the parent, as the user of
 # the run.
@@ -85,7 +93,7 @@ gate_ours() {
 # The configuration of this server: the six children, each signed, with a name for each kind of
 # answer that the run asks for.
 gate_write_config() {
-	local zone dir part
+	local zone dir part parts
 	mkdir -p "$SCRATCH/config/zones" "$SCRATCH/state" "$SCRATCH/run"
 	cp -R "$here/config/." "$SCRATCH/config/"
 	sed -i.orig "s/^listen = .*/listen = [\"127.0.0.1:$OURS\"]/" "$SCRATCH/config/node.toml"
@@ -112,6 +120,16 @@ gate_write_config() {
 				echo '[[transfer.allow]]'
 				echo 'from = ["127.0.0.1"]'
 			fi
+			if gate_is_updated "$zone"; then
+				echo
+				echo '[[transfer.allow]]'
+				echo 'from = ["127.0.0.0/8"]'
+				echo
+				echo '[[update.allow]]'
+				echo "key = [\"$GATE_KEY\"]"
+				echo "names = [\"$zone.$GATE_PARENT\", \"*.$zone.$GATE_PARENT\"]"
+				echo 'types = ["*"]'
+			fi
 		} >"$dir/zone.toml"
 		# notify is a key of the zone, so it stands before the first table.
 		! gate_is_copied "$zone" || sed -i "1a notify = [\"127.0.0.1:$THEIRS\"]" "$dir/zone.toml"
@@ -130,9 +148,14 @@ gate_write_config() {
 			ns.child IN A 192.0.2.5
 		END
 		# A renewal changes each signature, and the server keeps a difference only where it is smaller
-		# than the whole zone (RFC 1995 section 5). So a copied zone has more data than signatures.
-		! gate_is_copied "$zone" || for part in $(seq 10 49); do
-			printf 'bulk IN TXT "%s %0200d"\n' "$part" 0
+		# than the whole zone (RFC 1995 section 5). So a zone that BIND copies has more data than signatures.
+		# An updated zone has room for the differences of a group.
+		parts=0
+		! gate_is_copied "$zone" || parts=40
+		! gate_is_updated "$zone" || parts=240
+		for part in $(seq "$parts"); do
+			# BIND takes 100 records in one set.
+			printf 'bulk%s IN TXT "%s %0200d"\n' $((part / 60)) "$part" 0
 		done >>"$dir/records.zone"
 	done
 }
@@ -252,12 +275,14 @@ gate_parent_conf() {
 		gate_options "$THEIRS"
 		echo '    recursion no;'
 		echo '    transfer-source 127.0.0.1;'
+		# This server gives one address two transfers at once and refuses the third.
+		echo '    transfers-per-ns 1;'
 		echo '};'
 		echo 'controls { };'
 		echo "zone \"$GATE_PARENT\" { type primary; file \"/zones/parent.zone\"; };"
-		for zone in "${GATE_COPIED[@]}"; do
+		for zone in "${GATE_COPIED[@]}" "${GATE_UPDATED[@]}"; do
 			echo "zone \"$zone.$GATE_PARENT\" { type secondary; primaries { 127.0.0.1 port $OURS; };" \
-				"file \"/copies/$zone.db\"; };"
+				"allow-transfer { 127.0.0.1; }; file \"/copies/$zone.db\"; };"
 		done
 	} >"$SCRATCH/named-parent.conf"
 	chmod 644 "$SCRATCH/named-parent.conf"
@@ -460,6 +485,133 @@ signing_gate_no_renewal() {
 	gate_stop_ours_later
 }
 
+# Whether BIND takes the updates up to AT as one group. This server starts six transfers a minute for one
+# address, so a transfer for each update needs more than half an hour. Each group but the last one ends with a
+# cut in place, so BIND is compared where a name has lost its signatures.
+gate_group_ends() { [ $(($1 % 20)) = 14 ] || [ "$1" = "$GATE_UPDATES" ]; }
+
+# The transfers of the zone with the id ID to BIND that the log of this server names, one to a line.
+gate_transfers() { grep -E "sent a zone transfer zone=$1 .* client=127\.0\.0\.1 " "$SCRATCH/tadoru.log" || true; }
+
+# This server sent BIND the zone ID from the serial FROM to the serial TO as COUNT differences.
+gate_sent() { gate_transfers "$1" | grep -q " serial=$3 .* kind=\"ixfr-incremental\" from=$2 differences=$4 "; }
+
+# The lines of nsupdate for the update AT of the zone NAME, whose clients have SERIAL. The first five of
+# ten add a name, take it away, make a name, put a cut above it, and take the cut away. The name below the
+# cut is glue then, so an update that does not name it takes its signatures away. The seventh gives the address
+# of the sixth another lifetime. Each twentieth asks for a serial of its own, with another RETRY.
+gate_change() {
+	local at=$1 name=$2 serial=$3 last=$(($1 % 200 + 1)) block=$((($1 - 1) / 10))
+	case $((at % 10)) in
+	1 | 6) echo "update add a$at.$name. 300 IN A 192.0.2.$last" ;;
+	2) echo "update delete a$((at - 1)).$name. A" ;;
+	3) echo "update add host.cut$block.$name. 300 IN A 192.0.2.$last" ;;
+	4) echo "update add cut$block.$name. 300 IN NS host.cut$block.$name." ;;
+	5) echo "update delete cut$block.$name. NS" ;;
+	7) echo "update add a$((at - 1)).$name. $((at + 300)) IN A 192.0.2.$at" ;;
+	8) echo "update add *.w$at.$name. 300 IN TXT \"$at\"" ;;
+	9) echo "update add leaf.e$at.$name. 300 IN AAAA 2001:db8::$last" ;;
+	0)
+		if [ $((at % 20)) = 0 ]; then
+			echo "update add $name. 300 IN SOA ns.$name. admin.$name. $((serial + 1000)) 3600 $((600 + at)) 432000 300"
+		else
+			echo "update add $name. 300 IN TXT \"$at\""
+		fi
+		;;
+	esac
+}
+
+# Write the zone NAME of the server on 127.0.0.1:PORT to FILE, one record to a line, asked from SOURCE.
+gate_copy_of() {
+	dig +noall +answer +onesoa +time=10 +tries=1 -b "$3" @127.0.0.1 -p "$1" "$2" AXFR |
+		awk 'NF > 4 && $0 !~ /^;/' >"$4"
+}
+
+# BIND takes the zone NAME up to SERIAL. This server sends one address one NOTIFY in 15 seconds, so the run
+# sends its own, and again where the transfers of the minute were used up.
+gate_followed() {
+	local end=$(($(date +%s) + WAIT + 60))
+	while [ "$(date +%s)" -lt "$end" ]; do
+		dig +opcode=notify +norec +time=5 +tries=1 @127.0.0.1 -p "$THEIRS" "$1" SOA >/dev/null || return 1
+		! wait_for 5 serial_is "$THEIRS" "$1" "$2" || return 0
+	done
+	return 1
+}
+
+# The records of FILE in one order, with one space between the fields.
+gate_sorted() { awk '{ $1 = $1; print }' "$1" | sort; }
+
+# Whether dnssec-verify takes each file of $SCRATCH/parent/updates that starts with ZONE. It prints how
+# many files it took, and the report of each one that it refuses.
+gate_verified() {
+	# shellcheck disable=SC2016
+	gate_tool sh -c 'taken=0 bad=0
+for file in updates/"$1"-*; do
+	if said=$(dnssec-verify -q -z -o "$2" "$file" 2>&1); then taken=$((taken + 1)); else
+		bad=1; echo "$file: $said" >&2
+	fi
+done
+echo "$taken"; exit "$bad"' sh "$1" "$2"
+}
+
+# BIND takes GATE_UPDATES updates of each zone of GATE_UPDATED in order, by the differences alone, and
+# dnssec-verify judges the zone at each serial.
+signing_gate_updates() {
+	local zone name id at serial next held from taken file torn
+	mkdir -p "$SCRATCH/parent/updates"
+	# A rule by address never covers the SOA, so the client signs with a key that this server makes.
+	(umask 077 && gate_ours tsig add "$GATE_KEY" >"$SCRATCH/update.key") || fail "this server did not make the key $GATE_KEY"
+	for zone in "${GATE_UPDATED[@]}"; do
+		name=$zone.$GATE_PARENT
+		id=$(gate_id "$zone")
+		serial=$(serial_of "$OURS" "$name")
+		[ -n "$serial" ] || fail "this server gives no serial of $name"
+		wait_for "$WAIT" serial_is "$THEIRS" "$name" "$serial" || fail "BIND has no copy of $name at serial $serial"
+		held=$serial from=0
+		for at in $(seq "$GATE_UPDATES"); do
+			{
+				echo "server 127.0.0.1 $OURS"
+				echo "zone $name"
+				gate_change "$at" "$name" "$serial"
+				echo send
+			} | nsupdate -v -k "$SCRATCH/update.key" || fail "this server did not take the update $at of $name"
+			next=$(serial_of "$OURS" "$name")
+			if [ $((at % 20)) = 0 ]; then
+				[ "$next" = $((serial + 1000)) ] || fail "the update $at of $name asks for serial $((serial + 1000)), and the zone has '$next'"
+			else
+				[ "$next" = $((serial + 1)) ] || fail "the update $at of $name moved serial $serial to '$next'"
+			fi
+			serial=$next
+			file="$SCRATCH/parent/updates/$zone-$(printf '%03d' "$at")"
+			# Each copy has a source of its own, because the limit of the transfers counts by address.
+			gate_copy_of "$OURS" "$name" "127.1.$at.1" "$file"
+			[ "$(awk '$4 == "SOA" { print $7 }' "$file")" = "$serial" ] || fail "this server gave no whole copy of $name at serial $serial"
+			gate_group_ends "$at" || continue
+			gate_followed "$name" "$serial" ||
+				fail "BIND holds serial '$(serial_of "$THEIRS" "$name")' of $name after the update $at, and not $serial"
+			gate_copy_of "$THEIRS" "$name" 127.0.0.1 "$SCRATCH/theirs"
+			diff <(gate_sorted "$file") <(gate_sorted "$SCRATCH/theirs") >&2 || fail "BIND and this server differ in $name at serial $serial"
+			wait_for 5 gate_sent "$id" "$held" "$serial" $((at - from)) ||
+				fail "this server did not send BIND $name from serial $held to $serial as $((at - from)) differences: $(gate_transfers "$id")"
+			held=$serial from=$at
+		done
+		taken=$(gate_verified "$zone" "$name") || fail "dnssec-verify refuses a copy of $name"
+		[ "$taken" = "$GATE_UPDATES" ] || fail "dnssec-verify judged $taken copies of $name, not $GATE_UPDATES"
+		# The first copy is the one whole transfer.
+		[ "$(gate_transfers "$id" | grep -vc 'kind="ixfr-incremental"' || true)" = 1 ] ||
+			fail "BIND took $name whole after its first copy: $(gate_transfers "$id")"
+		echo "$name: BIND took $GATE_UPDATES updates by IXFR, up to serial $serial, and dnssec-verify takes the zone at each serial"
+	done
+	# The control: one address of one copy is another one, so its signature is wrong.
+	zone=${GATE_UPDATED[0]}
+	file="$SCRATCH/parent/updates/torn-$zone"
+	awk '$4 == "A" && $1 == www { $5 = "203.0.113.1" } { print }' www="www.$zone.$GATE_PARENT." \
+		"$SCRATCH/parent/updates/$zone-$GATE_UPDATES" >"$file"
+	if torn=$(gate_verified torn "$zone.$GATE_PARENT" 2>&1); then fail "dnssec-verify takes a copy with a changed address: $torn"; fi
+	grep -q "No correct .* signature for www\.$zone\.$GATE_PARENT A$" <<<"$torn" || fail "dnssec-verify refuses the changed copy for another reason: $torn"
+	echo "the control holds: dnssec-verify refuses a copy with one changed address"
+}
+
 # A BIND secondary keeps each copied zone with this server stopped, then follows a renewal of this
 # server: new signatures and no other change, over a transfer that a NOTIFY brought.
 signing_gate_secondary() {
@@ -619,6 +771,7 @@ signing_gate_restore() {
 signing_gate() {
 	local build zone judged=0 passed=0 failed=0
 	command -v cargo >/dev/null || die "cargo is needed to write the key files"
+	command -v nsupdate >/dev/null || die "nsupdate is needed to update the signed zones"
 	answers "$SECOND" && die "something already answers on 127.0.0.1:$SECOND. Stop it, or move the port"
 	build=(docker build -q -t "$IMAGE")
 	[ -n "$BASE" ] && build+=(--build-arg "BASE=$BASE")
@@ -656,6 +809,7 @@ signing_gate() {
 	[ "$judged" = "$GATE_COUNT" ] || die "the run judged $judged zones, not $GATE_COUNT"
 	echo "delv takes all $passed answers of the $judged zones that this server signs"
 	kill -0 "$PID" 2>/dev/null || fail "this server stopped"
+	signing_gate_updates
 	signing_gate_secondary
 	signing_gate_restore
 }

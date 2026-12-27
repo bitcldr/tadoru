@@ -231,7 +231,22 @@ run takes a debug binary with the hooks of the tests, `target/debug/tadoru` by d
   that does not exist, an empty non-terminal, a CNAME, a DNAME, a delegation with no DS record and the DNSKEY set
   with the algorithm of the zone. Each denial of this server must use the chain that the zone names.
 
-Then BIND, which holds the parent, is also a secondary of two of the zones, `p256-nsec` and `ed-nsec3`. The run
+Then BIND, which holds the parent, takes 100 updates of `ed-nsec` and 100 of `p256-nsec3`, as a secondary of
+both:
+
+- `nsupdate` sends one update after the other: new names, a name that goes, a lifetime, a wildcard, and a cut above
+  a name, which the next update takes away. Each update must move the served serial by one. Each twentieth has an SOA
+  that asks for a serial 1000 ahead, and the zone must serve exactly that one.
+- The run keeps a copy of the zone at each serial, and `dnssec-verify` must take all 100 copies of each zone. It must
+  refuse a copy with one changed address.
+- BIND takes the updates in groups of at most 20, after a NOTIFY of the run, because this server starts six transfers
+  a minute for one address. Each group but the last one ends with a cut in place. BIND must then hold the same records
+  as this server. The log of this server must name one transfer for each group, from the serial before it, with one
+  difference for each update, and no whole transfer after the first copy.
+- The run does not compare BIND at each serial, so it does not show two wrong differences of one group that cancel each
+  other. A test of the crate `config` applies each difference strictly.
+
+BIND is also a secondary of two more zones, `p256-nsec` and `ed-nsec3`. The run
 goes on with a renewal of their signatures and no other change:
 
 - BIND takes each zone by AXFR. With this server stopped, `delv` must validate the same nine answers from the copy.
