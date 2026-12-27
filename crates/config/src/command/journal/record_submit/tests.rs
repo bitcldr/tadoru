@@ -215,7 +215,7 @@ pub(super) fn start(
 }
 
 /// [`start`] under the limits `limits`, with the bases that the manager gives.
-pub(super) fn start_within(
+pub(in crate::command) fn start_within(
     manager: &ConfigManager,
     sent: &RecordSubmission,
     (now, limits): (i64, &state::RecordLimits),

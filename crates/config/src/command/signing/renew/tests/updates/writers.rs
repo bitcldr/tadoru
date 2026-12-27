@@ -3,11 +3,16 @@
 
 use tadoru_core::acme::AcmeOutcome;
 
+use super::checkpoints::{is_made, tick};
 use super::*;
 use crate::command::journal::acme::AcmeRecord;
 use crate::command::journal::expiry_sweep::{ExpiryOutcome, SweepRecorded};
-use crate::command::journal::record_submit::tests::{adds, submission_of};
-use crate::command::journal::record_submit::{RecordChangeAnswer, RecordChangeOutcome};
+use crate::command::journal::record_submit::tests::{
+    adds, pending, start_within, submission, submission_of,
+};
+use crate::command::journal::record_submit::{
+    RECORD_LIMITS, RecordChangeAnswer, RecordChangeOutcome,
+};
 
 mod ends;
 mod runs;
@@ -505,4 +510,32 @@ fn a_record_that_takes_no_signature_is_refused_for_good() {
     assert!(matches!(server.change("k1", lists), Heard::Out(_)));
     assert_eq!(frames(&fixture), earlier);
     assert_eq!(server.run.serves(), Ok(serial));
+}
+
+/// The changes through the API of a signed zone come to their bound. One tick of the timer folds
+/// them, and the next change starts.
+/// Break: the timer drops a signed zone.
+#[test]
+fn a_checkpoint_gives_the_changes_of_a_signed_zone_their_room_back() {
+    let (_fixture, _keys, server, _) = Records.ready();
+    let manager = &server.run.manager;
+    server.is_due_at_one();
+    for (key, count) in [("k1", 1), ("k2", 2)] {
+        let heard = server.change(key, adds(count));
+        assert!(matches!(heard, Heard::In(_)), "{key}: {heard:?}");
+    }
+    // The change at the end of the journal stays in the way, also in the files.
+    let limits = state::RecordLimits {
+        zone_pinned: std::num::NonZeroU64::new(2).unwrap(),
+        ..RECORD_LIMITS
+    };
+    let starts = |key: &str| {
+        let sent = submission("example-test", key, None, "op");
+        start_within(manager, &sent, (NOW + 80, &limits), |_| pending())
+    };
+    assert_eq!(starts("k3"), state::RecordStarted::PinnedZone);
+    assert_eq!(server.due(), (1, 0));
+    assert!(is_made(&tick(manager, 1).unwrap()));
+    let next = starts("k3");
+    assert!(matches!(next, state::RecordStarted::New(_)), "{next:?}");
 }

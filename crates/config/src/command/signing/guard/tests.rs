@@ -1243,6 +1243,47 @@ fn no_command_of_a_stopped_server_changes_the_journal_of_a_signed_zone() {
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
 }
 
+/// A zone that was served signed, with no policy and no hold, takes no checkpoint of the running
+/// server, by hand or by the timer. It leaves the queue with no failure, and its journal stays.
+/// Break: the timer asks for no bar.
+#[test]
+fn a_zone_that_lost_its_policy_leaves_the_queue_of_the_checkpoints() {
+    use std::time::{Duration, Instant};
+
+    let (dir, manager, _live) = crate::command::journal::updates::tests::serving();
+    let first = update("u1", add("w", 3));
+    let zones = manager.zones();
+    zones.submit_update(first, UnixSeconds::new(101)).unwrap();
+    let Some(crate::command::journal::updates::Head::At { place, .. }) = manager.head(&id()) else {
+        panic!("the zone has no head");
+    };
+    drop(manager);
+    let file = crate::command::journal::updates::tests::journal(&dir);
+    let bytes = std::fs::read(&file).unwrap();
+    serve_signed(&dir, "example.test");
+    let (manager, _live) = start(&dir);
+    crate::set_checkpoint_limits_for_tests(&manager, 0, u64::MAX);
+    manager.note_due(&id(), place, Instant::now());
+    let by_hand = (
+        crate::command::tests::by_hand(),
+        tadoru_core::rights::Authority::Socket,
+        tadoru_core::Acting::server(),
+    );
+    let (at, now) = (UnixSeconds::new(NOW + 20), Instant::now());
+    let refused = manager.zones().checkpoint(&id(), by_hand, at).unwrap_err();
+    assert!(refused.to_string().contains(BARRED), "{refused}");
+    let later = now + Duration::from_secs(60);
+    assert!(
+        manager
+            .zones()
+            .run_one_due_checkpoint(at, later, false)
+            .is_none()
+    );
+    let books = manager.checkpoints.lock().unwrap();
+    assert!(books.due.is_empty() && books.failed.is_empty());
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}
+
 /// The look at the zones before a generation reads no `zone.toml` of the parent on a server that
 /// signs nothing, also for a zone whose file changed.
 #[test]
@@ -1273,7 +1314,8 @@ const APPENDS: [(&str, usize, &str); 9] = [
     (
         "command/prune/journal_prune.rs",
         3,
-        "`tried_barrier`, before the copy of the journal takes the place of the journal",
+        "`tried_barrier`, or `frozen_refusal` for a signed zone, before the copy of the journal takes \
+         the place of the journal",
     ),
     (
         "command/signing/freeze.rs",

@@ -407,8 +407,8 @@ fn each_writer_answers_a_zone_that_its_try_stops() {
 
 /// Each writer of the journal of a zone that this server signs, or that it served signed, is refused
 /// before anything runs: no frame, no call of the ledger, and the row and its result stay. The
-/// refusal is no stop of the zone. The signing refuses no freeze and no thaw of a zone with a policy, so
-/// there the change that has no end refuses them. A prune says nothing, so the result that stays is its
+/// refusal is no stop of the zone. The signing refuses no freeze, no thaw and no checkpoint of a zone with
+/// a policy, so there the change that has no end refuses them. A prune says nothing, so the result that stays is its
 /// proof.
 /// Break: a writer that the signing refuses runs.
 #[test]
@@ -429,12 +429,14 @@ fn no_writer_runs_for_a_signed_zone() {
             let wrote = write(&owing, writer);
             // Each writer by its name, so one that opens needs a line of its own.
             let says = match (case, writer) {
-                (_, "update" | "acme" | "record change" | "checkpoint") => {
+                (_, "update" | "acme" | "record change") => Some("cannot change a signed zone"),
+                ("a policy", "freeze") => Some("has not settled"),
+                ("a policy", "thaw" | "checkpoint") => {
+                    Some("owes the result of the change of records")
+                }
+                ("served signed", "freeze" | "thaw" | "checkpoint") => {
                     Some("cannot change a signed zone")
                 }
-                ("a policy", "freeze") => Some("has not settled"),
-                ("a policy", "thaw") => Some("owes the result of the change of records"),
-                ("served signed", "freeze" | "thaw") => Some("cannot change a signed zone"),
                 (_, "prune") => None,
                 _ => panic!("{what} has no expectation"),
             };
@@ -459,10 +461,10 @@ fn no_writer_runs_for_a_signed_zone() {
     }
 }
 
-/// The same where the zone owes nothing, so no refusal comes from an owed result. A freeze alone writes:
-/// one frame, and the zone is frozen. A thaw finds that the zone is not frozen. For each other writer the
-/// journal and the revision stay.
-/// Breaks: a writer that the signing refuses runs. The freeze is refused.
+/// The same where the zone owes nothing, so no refusal comes from an owed result. A freeze writes one
+/// frame, and the zone is frozen. A checkpoint makes a revision, and the journal stays. A thaw finds that
+/// the zone is not frozen. For each other writer the journal and the revision stay.
+/// Breaks: a writer that the signing refuses runs. The freeze or the checkpoint is refused.
 #[test]
 fn no_writer_runs_for_a_signed_zone_that_owes_nothing() {
     use crate::command::signing::guard::tests::sign_live;
@@ -479,8 +481,7 @@ fn no_writer_runs_for_a_signed_zone_that_owes_nothing() {
         let says = match writer {
             // This process has no serial witness, so the zone gets no signed version.
             "update" | "acme" | "record change" => Some("no new signed version"),
-            "checkpoint" => Some("cannot change a signed zone"),
-            "freeze" | "thaw" | "prune" => None,
+            "checkpoint" | "freeze" | "thaw" | "prune" => None,
             _ => panic!("{writer} has no expectation"),
         };
         match says {
@@ -496,11 +497,10 @@ fn no_writer_runs_for_a_signed_zone_that_owes_nothing() {
         assert_eq!(zone.frozen().is_some(), is_freeze, "{writer}");
         let is_same = std::fs::read(&file).unwrap() == journal;
         assert_eq!(is_same, !is_freeze, "{writer}");
-        if !is_freeze {
-            // The checkpoint that a freeze makes first is a revision of its own.
-            let now = owing.manager.generations.current().unwrap();
-            assert_eq!(now, revision, "{writer}");
-        }
+        // A freeze makes a checkpoint first.
+        let is_same = owing.manager.generations.current().unwrap() == revision;
+        let makes_one = matches!(writer, "freeze" | "checkpoint");
+        assert_eq!(is_same, !makes_one, "{writer}");
     }
 }
 
@@ -520,11 +520,11 @@ fn the_try_of_a_signed_zone_reads_no_clock() {
     assert!(owing.owed());
 }
 
-/// The tick takes a signed zone that is due off its queue, with no failure noted, and the zone
-/// that is due after it takes its checkpoint in the same tick.
+/// The tick takes a zone that was served signed and has no policy off its queue, with no failure noted,
+/// and the zone that is due after it takes its checkpoint in the same tick.
 #[test]
-fn the_tick_passes_over_a_signed_zone() {
-    let (_dir, manager, live) = crate::command::journal::updates::tests::serving();
+fn the_tick_passes_over_a_zone_that_was_served_signed() {
+    let (dir, manager, _live) = crate::command::journal::updates::tests::serving();
     crate::command::journal::updates::tests::add_room_zone(&manager);
     for change in [
         update("u0", add("z", 9)),
@@ -538,16 +538,14 @@ fn the_tick_passes_over_a_signed_zone() {
     let other = zone::ZoneId::new("other-test").unwrap();
     due_for_room(&manager, &example());
     due_for_room(&manager, &other);
-    crate::command::signing::guard::tests::sign_live(&live, &example());
+    crate::command::signing::guard::tests::serve_signed(&dir, "example.test");
     let ticked = manager.zones().run_one_due_checkpoint(
         UnixSeconds::new(130),
         std::time::Instant::now(),
         false,
     );
-    // The generation of the other zone is refused by the served policy, which its file does not
-    // hold. That it was chosen is what this test asks.
     assert!(
-        matches!(&ticked, Some((zone, _)) if *zone == other),
+        matches!(&ticked, Some((zone, Ok(_))) if *zone == other),
         "{ticked:?}"
     );
     let checkpoints = manager.checkpoints.lock().unwrap();

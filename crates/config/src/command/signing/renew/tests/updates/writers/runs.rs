@@ -4,6 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Instant;
 
+use super::super::checkpoints::{is_made, keyed, tick};
 use super::*;
 use crate::command::ConfigManager;
 use crate::command::signing::admission::{Asker, Until};
@@ -394,5 +395,43 @@ fn a_write_whose_runs_never_fit_writes_nothing() {
         drop(hooked);
         let heard = server.writes(writer);
         assert!(matches!(heard, Heard::In(_)), "{writer:?}: {heard:?}");
+    }
+}
+
+/// A checkpoint comes in the first run of each writer, by hand or by the timer, with an update of
+/// before in the journal. The writer lands once with a second run, and a restart serves the same.
+/// Break: a checkpoint takes the place of the zone in the list.
+#[test]
+fn each_writer_lands_beside_a_checkpoint() {
+    for writer in ALL {
+        for by_timer in [false, true] {
+            let says = (writer, by_timer);
+            let (fixture, keys, server, _) = ready(writer);
+            server.is_due_at_one();
+            server.updates("n");
+            let (serial, earlier) = (server.run.serves().unwrap(), frames(&fixture));
+            let own = Rc::clone(&server);
+            let (hooked, runs) = outside(move |manager, run| {
+                if run > 1 {
+                    return;
+                }
+                let made = match by_timer {
+                    true => tick(manager, 1).unwrap(),
+                    false => keyed(manager, "c").map(|done| done.checkpointed),
+                };
+                assert!(is_made(&made), "{says:?}: {made:?}");
+                assert_eq!(own.run.serves(), Ok(serial), "{says:?}");
+            });
+            let heard = server.writes(writer);
+            drop(hooked);
+            assert!(matches!(heard, Heard::In(_)), "{says:?}: {heard:?}");
+            assert_eq!(runs.get(), 2, "{says:?}");
+            assert_eq!(frames(&fixture), earlier + 1, "{says:?}");
+            assert!(server.took_of(writer) && server.has("n"), "{says:?}");
+            drop(server);
+            let server = Updated::of(&fixture, &keys);
+            assert_eq!(server.run.serves(), Ok(serial + 1), "{says:?}");
+            assert!(server.took_of(writer) && server.has("n"), "{says:?}");
+        }
     }
 }

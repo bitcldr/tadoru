@@ -4758,6 +4758,11 @@ running. The freeze writes `records.zone` with your records alone, and with thei
 stay on the server. A frozen zone goes on with its answers, and the server renews its signatures. A held zone
 takes a freeze too, and answers SERVFAIL as before.
 
+The server writes the changes of a signed zone into its `records.zone` by itself, as
+[The checkpoint](zones.md#the-checkpoint) says. The file then has your records alone, with their own serial.
+The answers, the signatures and the serial that clients see stay as they are. `tadoru zone checkpoint` does it
+at once, with the server running. With the server stopped, a signed or a held zone takes no checkpoint.
+
 These changes of a zone that was served signed are refused in this release:
 
 - The end of the signing: no `[signing]` table, or `enabled = false` in it.

@@ -163,7 +163,7 @@ impl ConfigManager {
         self.frozen_refusal(zone)?;
         // A freeze that is not at its end can still be taken back, so nothing says yet whether the zone
         // is frozen. No key keeps this refusal.
-        tried.locked().settle_for_freeze(zone)?;
+        tried.locked().settle_for_files(zone)?;
         self.owed_refusal(zone)?;
         let (origin, acting) = (by.0.clone(), by.2.clone());
         let summary = format!("zone thaw {zone}, refused");

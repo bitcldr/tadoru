@@ -110,7 +110,7 @@ impl ConfigManager {
             // A zone that owes the result of a change of records tries it first, and is in the
             // way where it stays owed, so the refusal is kept under no key.
             self.frozen_refusal(zone)?;
-            applying.locked().settle_for_freeze(zone)?;
+            applying.locked().settle_for_files(zone)?;
             applying.locked().tried_refusal(zone)?;
             if let Err(error) = applying.locked().refused_at_once(zone) {
                 return Err(self.kept_refusal(
@@ -134,7 +134,7 @@ impl ConfigManager {
         self.frozen_refusal(zone)?;
         // An end that the clients wait for comes first, and no key keeps this refusal. A write that
         // needs a run is not at its end either.
-        tried.locked().settle_for_freeze(zone)?;
+        tried.locked().settle_for_files(zone)?;
         if tried.locked().unsettled().has_run(zone) {
             return Err(CommandError::Busy);
         }

@@ -21,13 +21,13 @@ use crate::command::{CommandError, Locked};
 const TAKEN_BACK: &str = "the disk failed at the write of the freeze, so the zone is not frozen";
 
 impl Locked<'_> {
-    /// End what an earlier change of the zone `id` left, before a freeze or a thaw of it.
+    /// End what an earlier change of the zone `id` left, before a freeze, a thaw or a checkpoint of it.
     ///
     /// # Errors
     ///
-    /// The change that is not at its end. Nothing is recorded for the freeze or the thaw then, so the
-    /// same one goes through later.
-    pub(in crate::command) fn settle_for_freeze(&self, id: &ZoneId) -> Result<(), CommandError> {
+    /// The change that is not at its end. Nothing is recorded for the command then, so the same one
+    /// goes through later. A write that is in its run owes nothing yet.
+    pub(in crate::command) fn settle_for_files(&self, id: &ZoneId) -> Result<(), CommandError> {
         self.end_again();
         match self.settle_open(id) {
             // Its records, its journal and its row have no part in that change.
@@ -60,9 +60,9 @@ impl Locked<'_> {
         Err(self.still_owes(id, waits.as_deref().unwrap_or(why)))
     }
 
-    /// Refuse a freeze or a thaw of `zone` while the ledger holds an unfinished command of a revision,
-    /// or of the zone: a start settles it first, and a frame before it can append against a revision
-    /// that the recovery replaces.
+    /// Refuse a freeze, a thaw or a checkpoint of `zone` while the ledger holds an unfinished command
+    /// of a revision, or of the zone: a start settles it first, and a frame before it can append
+    /// against a revision that the recovery replaces.
     ///
     /// # Errors
     ///

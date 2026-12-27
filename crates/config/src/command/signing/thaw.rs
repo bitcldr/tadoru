@@ -19,10 +19,10 @@ impl Protected {
 }
 
 impl ConfigManager {
-    /// Refuse the freeze or the thaw of `zone` where the signing does not take it: with the server
-    /// stopped, and for a name that was served signed, is not held and has no signing policy. A
-    /// running server takes a zone with a policy and a held primary: a freeze changes no record, and
-    /// the guard of the generation of a thaw judges the edit.
+    /// Refuse the freeze, the thaw or the checkpoint of `zone` where the signing does not take it:
+    /// with the server stopped, and for a name that was served signed, is not held and has no signing
+    /// policy. A running server takes a zone with a policy and a held primary: a freeze changes no
+    /// record, and the guard of the generation of a thaw judges the edit.
     ///
     /// # Errors
     ///
@@ -38,8 +38,8 @@ impl ConfigManager {
                         &self.roots.config.path,
                         "signing",
                         format!(
-                            "zone {zone} is signed or held, and only a running server freezes or \
-                             thaws it. Start the server, then run this again"
+                            "zone {zone} is signed or held, and only a running server freezes, \
+                             thaws or checkpoints it. Start the server, then run this again"
                         ),
                     )),
                     false => refused,

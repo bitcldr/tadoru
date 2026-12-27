@@ -725,9 +725,13 @@ impl ConfigManager {
             };
             // A result that the zone came to owe during the copy is tried first, before any read,
             // and one that stays owed leaves the zone as it is.
-            if held.locked().tried_barrier(id, &|| self.wall_now())
-                != crate::command::journal::record_submit::Barrier::Open
-            {
+            let (locked, clock) = (held.locked(), || self.wall_now());
+            let barrier = match self.signing_bar(id) {
+                // The barrier stops each signed zone, and a prune changes no record of it.
+                Some(_) if self.frozen_refusal(id).is_ok() => locked.try_owed(id, &clock).into(),
+                _ => locked.tried_barrier(id, &clock),
+            };
+            if barrier != crate::command::journal::record_submit::Barrier::Open {
                 return Ok(Pruned::Changed);
             }
             // The chosen zone again, under the lock, from its header: the same journal, the

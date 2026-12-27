@@ -194,10 +194,15 @@ impl ConfigManager {
                 None => Err(shut.into()),
             };
         }
-        self.signing_refusal(zone)?;
+        self.frozen_refusal(zone)?;
         self.owed_refusal(zone)?;
         if let Some(row) = answered()? {
             return repeated_checkpoint(row);
+        }
+        // What an earlier write of a signed zone owes ends first, and no key keeps this refusal.
+        tried.locked().settle_for_files(zone)?;
+        if self.signing_bar(zone).is_some() {
+            tried.locked().no_unfinished_command(zone)?;
         }
         let decided = self.waiting_row(zone, None).and_then(|waiting| {
             if let Some(waiting) = waiting {
@@ -347,7 +352,7 @@ impl StoppedHandle<'_> {
         // for the lock is seen before anything is tried, then a zone that owes the result of a
         // change of records, and then the try of every other result.
         let mut tried = self.manager.hold_applying_tried_for(zone, live)?;
-        self.manager.signing_refusal(zone)?;
+        self.manager.frozen_refusal(zone)?;
         // The checkpoint makes a generation, and the pointer of the open change moves first.
         let open = self.manager.open_decision().map_err(|problem| {
             refused(
@@ -1973,9 +1978,9 @@ impl ZonesHandle<'_> {
         if let Some(stopped) = self.manager.drop_stopped_due(tried.stopped(), at) {
             return Some(stopped);
         }
-        // A zone that this server signs takes no checkpoint. It leaves the queue before anything is
-        // chosen, and that is no failure of a checkpoint.
-        self.manager.drop_signed_due();
+        // A zone that no checkpoint can take leaves the queue before anything is chosen, and that is
+        // no failure of a checkpoint.
+        self.manager.drop_barred_due();
         // A due zone that still owes the result of a change of records is chosen from the queue
         // alone, the one due longest first, and refused before anything is read: the generation,
         // the policy, the snapshot or the journal.
@@ -2054,12 +2059,17 @@ impl ZonesHandle<'_> {
             // A zone that waits for the serial witness takes no checkpoint: its head lies behind
             // its row until its move lands, and a checkpoint moves no serial. Its entry goes back
             // one retry wait ahead, with no failure kept, and the tick goes on to the next zone.
-            if self.manager.witness_wait_of(&zone).is_some() {
-                tracing::debug!(
-                    %zone,
-                    "the zone waits for the serial witness, and takes its checkpoint after its move"
-                );
-                if let Some(since) = at.checked_add(retry_wait()) {
+            // Nor does a signed zone whose last write is not at its end. The timer of the signing
+            // tries that write each minute, so the next tick looks again. A write that is in its run
+            // holds no checkpoint back: a busy zone has one at each tick.
+            let waits = match self.manager.witness_wait_of(&zone) {
+                Some(reason) => Some((reason.to_string(), retry_wait())),
+                None => (tried.locked().settle_for_files(&zone).err())
+                    .map(|open| (open.to_string(), Duration::from_secs(1))),
+            };
+            if let Some((reason, wait)) = waits {
+                tracing::debug!(%zone, reason, "the zone takes its checkpoint later");
+                if let Some(since) = at.checked_add(wait) {
                     self.manager
                         .checkpoints
                         .lock()
@@ -2191,8 +2201,9 @@ impl ZonesHandle<'_> {
 }
 
 impl ConfigManager {
-    /// Drop every entry of the queue of the checkpoints of each zone that this server signs.
-    fn drop_signed_due(&self) {
+    /// Drop every entry of the queue of the checkpoints of each zone that the signing keeps from any
+    /// new file: its name was served signed, and it has no policy and no hold.
+    fn drop_barred_due(&self) {
         let queued: std::collections::BTreeSet<zone::ZoneId> = {
             let checkpoints = self
                 .checkpoints
@@ -2203,7 +2214,7 @@ impl ConfigManager {
         };
         for zone in queued
             .iter()
-            .filter(|zone| self.signing_bar(zone).is_some())
+            .filter(|zone| self.frozen_refusal(zone).is_err())
         {
             let mut checkpoints = self
                 .checkpoints

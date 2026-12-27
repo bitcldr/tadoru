@@ -211,6 +211,55 @@ fn measure_a_signed_save_against_an_unsigned_one() {
     }
 }
 
+/// The longest hold of a checkpoint of a zone of about 100,000 records after one update, signed on one
+/// server and with no signature on another one, in turn.
+#[test]
+#[ignore = "a measure for the benchmark page, run by hand"]
+fn measure_a_checkpoint_of_a_large_zone() {
+    let text = format!("{}{}", records_at("lab.test", 2, 8), hosts(99_990, false));
+    let (plain_disk, signed_disk) = (Disk::new(), Disk::new());
+    let lab = ZoneId::new("lab-test").unwrap();
+    signed_disk.keys.put(&lab, &key("lab.test").0);
+    let servers = [&plain_disk, &signed_disk].map(|disk| disk.start(T0));
+    let meta = |text: &str| replace("zones/lab-test/zone.toml", text);
+    let signed = format!("{LAB}[signing]\nenabled = true\n");
+    for (server, policy) in servers.iter().zip([LAB, &signed]) {
+        // A zone with updates takes no edit of its records.
+        let quiet = meta("name = \"lab.test\"\nkind = \"primary\"\n");
+        server.save("quiet", quiet).unwrap();
+        let records = replace("zones/lab-test/records.zone", &text);
+        server.save("text", records).unwrap();
+        server.save("policy", meta(policy)).unwrap();
+    }
+    let mut longest = [Vec::new(), Vec::new()];
+    for round in 0..7_u8 {
+        for (server, longest) in servers.iter().zip(&mut longest) {
+            let zones = server.manager.zones();
+            let update = command_in("lab", &format!("w{round}"), moves_one(0, 9 + round));
+            zones.submit_update(update, at(30)).unwrap();
+            let by = (
+                crate::command::tests::by_hand(),
+                tadoru_core::rights::Authority::Socket,
+                tadoru_core::Acting::server(),
+            );
+            crate::gate::hooks::take_holds();
+            let done = zones.checkpoint(&lab, by, at(40)).unwrap();
+            assert!(format!("{done:?}").contains("Made("), "{done:?}");
+            let holds = crate::gate::hooks::take_holds();
+            // The first checkpoint of each server warms it.
+            if round > 0 {
+                longest.push(holds.into_iter().max().unwrap().as_millis());
+            }
+        }
+    }
+    for (name, mut longest) in ["unsigned", "signed"].into_iter().zip(longest) {
+        let each = longest.clone();
+        longest.sort_unstable();
+        let median = (longest[2] + longest[3]) / 2;
+        println!("MEASURE {name} checkpoint: longest hold {median} ms at the median of {each:?}");
+    }
+}
+
 /// How many updates a second the server takes from writers that send them back to back, and how long
 /// one waits. Beside them a caller with a finished version asks for the lock each 5 ms, or nobody does.
 /// `TMPDIR` says on which disk.

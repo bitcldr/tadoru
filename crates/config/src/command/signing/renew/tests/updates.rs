@@ -16,8 +16,10 @@ use crate::command::journal::updates::tests::{
 use crate::command::journal::updates::{UpdateDone, UpdateFailed};
 use crate::command::signing::write::hooks::{STOP_AFTER, Step};
 use crate::command::tests::replace;
+use crate::command::witness::lists::DifferenceLists;
 use crate::command::{Client, Command, DoubtShare, Payload, UpdatesWaiting, ZoneState};
 
+mod checkpoints;
 mod freezes;
 mod serials;
 mod walk;
@@ -68,11 +70,11 @@ impl UpdatesWaiting for Shares {
         self.one()
     }
 
-    fn in_doubt(&self, _: &ZoneId) -> bool {
+    fn in_doubt(&self, zone: &ZoneId) -> bool {
         if let Some(first) = &mut *self.1.lock().unwrap() {
             first();
         }
-        self.is_in_doubt()
+        *zone == id() && self.is_in_doubt()
     }
 }
 
@@ -108,7 +110,11 @@ impl Updated {
         let shares = Shares::default();
         let (manager, live) = fixture
             .start_and(
-                |manager| manager.with_updates_waiting(Box::new(shares.clone())),
+                |manager| {
+                    manager
+                        .with_updates_waiting(Box::new(shares.clone()))
+                        .with_difference_lists(DifferenceLists::Kept)
+                },
                 first,
             )
             .unwrap();

@@ -55,19 +55,19 @@ impl Updated {
         is_held
     }
 
-    fn settle(&self) {
+    pub(super) fn settle(&self) {
         let signing = self.run.manager.zones().signing();
         signing.settle_open(UnixSeconds::new(NOW + 90));
     }
 
-    fn has_row(&self, name: &str) -> bool {
+    pub(super) fn has_row(&self, name: &str) -> bool {
         let name = CommandId::new(name).unwrap();
         self.run.manager.control.get(&name).unwrap().is_some()
     }
 }
 
 /// Freeze the zone, with `name` as the key of the request.
-fn freeze(manager: &ConfigManager, name: &str) -> Frozen {
+pub(super) fn freeze(manager: &ConfigManager, name: &str) -> Frozen {
     let by = (
         crate::command::tests::by_hand(),
         Authority::Socket,
