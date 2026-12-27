@@ -9,6 +9,8 @@ use super::*;
 use crate::command::applying::owner::State;
 use crate::command::signing::guard::hooks::permit;
 
+mod ended;
+
 /// The permission for `example.test` on this thread, until it drops.
 pub(in crate::command::signing::generation::tests) struct Permitted;
 
@@ -535,8 +537,13 @@ fn the_rows_say_what_is_owed_after_each_cut() {
         assert_eq!(found, states, "{cut:?}");
         for _ in 0..2 {
             let owed = crate::command::signing::debt::entries(&facts(&zoned.disk));
-            assert_eq!(owed.has_files(&wire(APEX)), has_files, "{cut:?}");
-            assert_eq!(owed.is_open(), is_open, "{cut:?}");
+            assert_eq!(owed.has_files(&wire(APEX), "other"), has_files, "{cut:?}");
+            assert_eq!(
+                owed.has_files(&wire("other.test"), id().as_str()),
+                has_files
+            );
+            assert!(!owed.has_files(&wire("other.test"), "other"), "{cut:?}");
+            assert_eq!(owed.is_open(|_| false), is_open, "{cut:?}");
         }
         zoned.repair(cut);
         let states = held(&server);

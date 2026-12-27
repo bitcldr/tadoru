@@ -1,0 +1,526 @@
+//! What stays after the end of a signing: the key file that no later signature takes, the files that a
+//! clean-up still owes, and the record that says so.
+
+use super::*;
+use crate::command::signing::debt::sentence_of;
+use crate::command::signing::owed::is_done_for;
+
+const OTHER: &str = "renamed.test";
+
+/// The zone `example-test` at another name, with a policy or with none.
+fn at_other(is_signed: bool, serial: u32) -> Payload {
+    let meta = match is_signed {
+        true => signed_for(14),
+        false => String::from(PLAIN),
+    };
+    Payload::Batch(vec![
+        replace(META, &meta.replace(APEX, OTHER)),
+        replace(RECORDS, &records_at(OTHER, serial, 9)),
+    ])
+}
+
+fn is_signed(server: &Server) -> bool {
+    let zones = server.live.snapshot().zones.clone();
+    let own = zones.iter().find(|zone| *zone.id() == id()).unwrap();
+    own.stopped().is_none() && own.signed().is_some()
+}
+
+/// The words of `row` for a key file that stays because its new name is taken.
+fn stays() -> String {
+    format!(
+        "zone example-test ended its signing. Its key file stays at \
+         secrets/dnssec/example-test/keys.toml: {}",
+        KeyFileFault::NameTaken
+    )
+}
+
+impl Zoned {
+    /// End the signing with a key file that keeps its place, because another file has its new name.
+    fn leave_with_its_key(&self, server: &Server) {
+        let _permitted = Permitted::new();
+        self.keys
+            .fail("retire", KeyFileFault::NameTaken, usize::MAX);
+        server.save("leave", replace(META, PLAIN)).unwrap();
+        assert_eq!(server.row("leave").problem, Some(stays()));
+        self.keys.heal();
+        self.is_kept(server, "left");
+    }
+
+    /// Make the record of the change one of `other.test` with the zone `zone`.
+    fn moves_its_debt_to(&self, zone: &str) {
+        let apex: String = (wire("other.test").iter())
+            .map(|octet| format!("{octet:02x}"))
+            .collect();
+        self.disk.outside(&format!(
+            "UPDATE signing_targets SET apex = X'{apex}', name = 'other.test', zone_id = '{zone}'"
+        ));
+    }
+
+    /// The record of the change stays, and it asks for no try and holds nobody.
+    fn is_kept(&self, server: &Server, case: &str) {
+        assert!(self.disk.is_open(), "{case}");
+        assert!(held(server).is_empty(), "{case}");
+        let signing = server.manager.zones().signing();
+        assert!(
+            !signing.is_open(),
+            "{case}: a later try has something to do"
+        );
+    }
+}
+
+/// The key file of an ended signing keeps its place. No table and no save that keeps the file signs with
+/// it again, in the same process and after a restart. A new key of this server takes its place, and
+/// then the zone signs, the record goes with no restart, and a renewal goes on with the new key.
+/// Breaks: the key on the disk is taken with no question. The save that brings keys asks nothing. The
+/// served key makes the record go. Nothing looks at the record after the change of the key file.
+#[test]
+fn a_key_of_an_ended_signing_does_not_sign_again() {
+    let zoned = Zoned::new();
+    let mut server = zoned.start();
+    zoned.leave_with_its_key(&server);
+    let served = plain_serial(&server).unwrap();
+    let table = || replace(META, &signed_for(14));
+    let makes = |base: &KeyBase<'_>| Ok(new_file(APEX, base.revision));
+    for start in ["same", "first", "second"] {
+        let refused = server.save(&format!("table-{start}"), table());
+        let says = refused.unwrap_err().to_string();
+        assert!(
+            says.contains("is the one of a signing that ended"),
+            "{says}"
+        );
+        let name = format!("keeps-{start}");
+        let refused = server.save_keys_as_asked(&name, table(), ("k", None), &mut { makes });
+        let says = refused.unwrap_err().to_string();
+        assert!(
+            says.contains("is the one of a signing that ended"),
+            "{says}"
+        );
+        assert_eq!(plain_serial(&server), Ok(served), "{start}");
+        assert_eq!(zoned.keys.identity(CURRENT), Some(zoned.from), "{start}");
+        assert_eq!(zoned.disk.files(), (false, false), "{start}");
+        drop(server);
+        server = zoned.start();
+        zoned.is_kept(&server, start);
+    }
+
+    let asked = ("k", Some(zoned.from));
+    let saved = server.save_keys_as_asked("fresh", table(), asked, &mut { makes });
+    let fresh = saved.unwrap().keys.unwrap();
+    assert_eq!(zoned.keys.identity(CURRENT), Some(fresh.key));
+    server.manager.settle_signing(at(95));
+    assert!(!zoned.disk.is_open(), "the new key is in place");
+    assert_eq!(server.row("leave").problem, Some(stays()));
+    drop(server);
+    let server = zoned.start();
+    assert_eq!(server.serves().ok(), fresh.serial);
+    let renewed = server.renew(T0 + 12 * DAY);
+    let is_moved = matches!(renewed, crate::command::Renewed::Moved { .. });
+    assert!(is_moved, "{renewed:?}");
+}
+
+/// A policy that came with the server stopped waits for its first signature with the key file of the ended
+/// signing in place. No renewal signs with that key, and no change of the keys goes on with it. A change
+/// that retires it signs the zone.
+/// Break: the change that retires the file is refused too.
+#[test]
+fn a_change_of_keys_that_retires_the_ended_key_signs() {
+    use crate::command::signing::guard::hooks::with_later_build;
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    zoned.leave_with_its_key(&server);
+    drop(server);
+    crate::command::witness::tests::offline(&zoned.disk.dir, NOW + 40, |manager| {
+        let table = command("offline", replace(META, &signed_for(14)));
+        with_later_build(|| manager.submit(table, at(40))).unwrap();
+    });
+    let server = zoned.start();
+    let renewed = format!("{:?}", server.renew(T0));
+    assert!(renewed.contains("a signing that ended"), "{renewed}");
+    let mut makes = |base: &KeyBase<'_>| Ok(new_file(APEX, base.revision));
+    let kept = server.change_as_asked("keeps", ("k", None), &mut |_| Ok(()), &mut makes);
+    let says = kept.unwrap_err().to_string();
+    assert!(says.contains("a signing that ended"), "{says}");
+    assert!(server.serves().is_err());
+
+    let asked = ("k", Some(zoned.from));
+    let made = server.change_as_asked("retires", asked, &mut |_| Ok(()), &mut makes);
+    let made = made.unwrap();
+    assert_eq!(server.serves().ok(), made.serial);
+    assert_eq!(zoned.keys.identity(CURRENT), Some(made.key));
+    server.manager.settle_signing(at(95));
+    assert!(!zoned.disk.is_open(), "the new key is in place");
+}
+
+/// A record that could not name its key file counts for each file at the id of the zone, until this
+/// server put one there. A record that does not read refuses too.
+/// Breaks: a record with no identity counts for no key. It counts for the new key too. A read that failed
+/// counts as no record.
+#[test]
+fn a_record_with_no_identity_counts_for_each_key_at_the_id() {
+    use crate::command::signing::walk::tests::UNREAD;
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let permitted = Permitted::new();
+    zoned.keys.put(CURRENT, key("other.test").0);
+    server.save("leave", replace(META, PLAIN)).unwrap();
+    drop(permitted);
+    zoned.is_kept(&server, "left");
+    zoned.keys.put(CURRENT, key(APEX).0);
+    let table = || replace(META, &signed_for(14));
+    let refused = server.save("table", table()).unwrap_err().to_string();
+    assert!(refused.contains("a signing that ended"), "{refused}");
+
+    let there = zoned.keys.identity(CURRENT).unwrap();
+    let refuses = || {
+        server.manager.locked_for_tests(|locked| {
+            let own = (&id(), &name(APEX));
+            locked
+                .refuse_ended_key(own, there)
+                .err()
+                .map(|end| end.why())
+        })
+    };
+    assert!(refuses().unwrap().contains("a signing that ended"));
+    UNREAD.set(Some((0, 1)));
+    let why = refuses().unwrap();
+    assert!(UNREAD.take().is_none());
+    assert!(!why.contains("a signing that ended"), "{why}");
+
+    let asked = ("k", Some(there));
+    let saved = server.save_keys_as_asked("fresh", table(), asked, &mut |base| {
+        Ok(new_file(APEX, base.revision))
+    });
+    let fresh = saved.unwrap().keys.unwrap();
+    // The record is still there, and the renewal signs with the key of this server.
+    let renewed = server.renew(T0 + 12 * DAY);
+    let is_moved = matches!(renewed, crate::command::Renewed::Moved { .. });
+    assert!(is_moved, "{renewed:?}");
+    assert_eq!(zoned.keys.identity(CURRENT), Some(fresh.key));
+    server.manager.settle_signing(at(95));
+    assert!(!zoned.disk.is_open(), "the new key is in place");
+}
+
+/// A zone is served with the key in place, and a record that names no key stays at its id, because no sync
+/// lets it go. The zone gets its new signatures all the same.
+/// Break: the record counts for the key of the zone that serves.
+#[test]
+fn a_record_never_bars_the_key_that_serves() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let permitted = Permitted::new();
+    zoned.cut(Cut::Key);
+    server.save("leave", replace(META, PLAIN)).unwrap();
+    drop(permitted);
+    drop(server);
+    zoned.moves_its_debt_to("gone");
+    let server = zoned.start();
+    let table = replace(META, &signed_for(14));
+    server.save("again", table).unwrap();
+    drop(server);
+    zoned.keys.heal();
+    zoned.disk.outside(
+        "UPDATE signing_targets SET zone_id = 'example-test', cleanup = 'stays', key_note = 'a test',
+                                    key_before = NULL, retired_name = NULL;
+         UPDATE signing_decisions SET ended_at = 1, result = 'applied' WHERE command = 'leave'",
+    );
+    zoned.keys.fail("confirm", STEP, usize::MAX);
+    let server = zoned.start();
+    assert!(zoned.disk.is_open(), "the record stays");
+    let renewed = server.renew(T0 + 12 * DAY);
+    let is_moved = matches!(renewed, crate::command::Renewed::Moved { .. });
+    assert!(is_moved, "{renewed:?}");
+    assert!(zoned.disk.is_open(), "the record stays");
+}
+
+/// The signed files and the key file have their place by the id of the zone. So the zone does not sign at
+/// another name while the clean-up of its old name is open. After that it signs, and no later sweep and
+/// no start takes its files.
+/// Break: a new signature asks for its own name alone.
+#[test]
+fn a_debt_of_the_old_name_bars_the_id_at_another_name() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let permitted = Permitted::new();
+    zoned.cut(Cut::Key);
+    server.save("leave", at_other(false, 1)).unwrap();
+    drop(permitted);
+    let refused = server.save("early", at_other(true, 2)).unwrap_err();
+    assert!(refused.to_string().contains("not away yet"), "{refused}");
+    let early = CommandId::new("early").unwrap();
+    let row = server.manager.control.get(&early).unwrap();
+    let revision = row.and_then(|row| row.revision);
+    let has_files = revision.is_some_and(|revision| zoned.disk.has(revision));
+    assert!(!has_files, "a refused change left its files");
+    assert_eq!(zoned.keys.names(), [CURRENT]);
+
+    zoned.keys.heal();
+    server.manager.settle_signing(at(90));
+    zoned.has_left(&server, ("leave", &sentence()), "cleared");
+    zoned.keys.put(CURRENT, key(OTHER).0);
+    server.save("signs", at_other(true, 3)).unwrap();
+    for case in ["saved", "swept", "restarted"] {
+        assert!(is_signed(&server), "{case}");
+        assert_eq!(zoned.disk.files(), (true, false), "{case}");
+        server.manager.settle_signing(at(95));
+    }
+    drop(server);
+    let server = zoned.start();
+    assert!(is_signed(&server));
+    assert_eq!(zoned.disk.files(), (true, false));
+}
+
+/// A record that still owes a clean-up at the id of a zone which is signed at another name, as no order of
+/// saves makes it. The clean-up waits, before the signed files and before the key file, and the keys of
+/// the zone do not change. Once the zone has no signature there, the clean-up ends.
+/// Breaks: the clean-up does not ask the running generation. A change of keys does not ask by the id.
+#[test]
+fn a_clean_up_waits_for_a_signature_at_another_name() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let permitted = Permitted::new();
+    zoned.cut(Cut::Key);
+    server.save("leave", replace(META, PLAIN)).unwrap();
+    drop(permitted);
+    drop(server);
+    zoned.moves_its_debt_to("gone");
+    let server = zoned.start();
+    server
+        .save("again", replace(META, &signed_for(14)))
+        .unwrap();
+    drop(server);
+    zoned.keys.heal();
+    zoned
+        .disk
+        .outside("UPDATE signing_targets SET zone_id = 'example-test' WHERE cleanup = 'left'");
+    let key = zoned.keys.identity(CURRENT);
+    let mut server = zoned.start();
+    for case in ["started", "swept", "again"] {
+        assert!(server.serves().is_ok(), "{case}");
+        assert_eq!(zoned.disk.files(), (true, false), "{case}");
+        assert_eq!(zoned.keys.names(), [CURRENT], "{case}");
+        assert_eq!(zoned.keys.identity(CURRENT), key, "{case}");
+        assert_eq!(facts(&zoned.disk).targets.len(), 1, "{case}");
+        let refused = server.change(&format!("k-{case}")).unwrap_err();
+        let says = refused.to_string();
+        assert!(says.contains("did not end"), "{case}: {says}");
+        match case {
+            "started" => server.manager.settle_signing(at(95)),
+            _ => {
+                drop(server);
+                server = zoned.start();
+            }
+        }
+    }
+}
+
+/// The directory of the key files does not work after the change is made. The change is at its end for
+/// each other writer, and the clean-up alone waits, with the prepared key file. A later try takes both
+/// away.
+/// Breaks: the end of the change waits for the prepared file. The clean-up leaves it out.
+#[test]
+fn a_fault_of_the_key_files_after_the_end_bars_no_generation() {
+    for start in [false, true] {
+        let zoned = Zoned::new();
+        let mut server = zoned.start();
+        zoned.keys.put(NEXT, octets_of(&new_file(APEX, 2)));
+        zoned.keys.fail("discard", STEP, usize::MAX);
+        let permitted = Permitted::new();
+        server.save("leave", replace(META, PLAIN)).unwrap();
+        drop(permitted);
+        for case in ["made", "swept"] {
+            let row = server.row("leave");
+            assert_eq!(row.state, CommandState::Activated, "{case}");
+            assert!(held(&server).is_empty(), "{case}");
+            assert_eq!(facts(&zoned.disk).targets.len(), 1, "{case}");
+            assert_eq!(zoned.keys.loaded(), [CURRENT, NEXT], "{case}");
+            let more = format!("{LAB}# {case}\n");
+            let other = server.save(case, replace("zones/lab-test/zone.toml", &more));
+            other.unwrap_or_else(|error| panic!("{case}: {error}"));
+            server.manager.settle_signing(at(90));
+        }
+        zoned.keys.heal();
+        if start {
+            drop(server);
+            server = zoned.start();
+        } else {
+            server.manager.settle_signing(at(95));
+        }
+        zoned.has_left(&server, ("leave", &sentence()), "healed");
+        assert_eq!(zoned.keys.names(), [RETIRED], "{start}");
+    }
+}
+
+/// The write that ends the clean-up reports an error after its commit, and the proof after it fails. The
+/// ledger keeps the first sentence and the store the record, until a proof works.
+/// Break: the last sentence goes out on a read alone.
+#[test]
+fn the_last_sentence_waits_for_the_proof_of_the_clean_up() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let permitted = Permitted::new();
+    stop_proofs(&zoned.disk, Some("leave"));
+    let manager = Arc::clone(&server.manager);
+    zoned.keys.before("retired", move || {
+        super::super::super::on_store_of(
+            &manager,
+            state::SerialWitness::fail_next_write_after_commit,
+        );
+    });
+    server.save("leave", replace(META, PLAIN)).unwrap();
+    drop(permitted);
+    for case in ["made", "swept"] {
+        let last = server.row("leave").problem.unwrap();
+        assert!(last.ends_with("is not retired yet"), "{case}: {last}");
+        assert!(zoned.disk.is_open(), "{case}");
+        assert!(facts(&zoned.disk).targets.is_empty(), "{case}");
+        assert!(server.manager.zones().signing().is_open(), "{case}");
+        server.manager.settle_signing(at(90));
+    }
+    let_proofs(&zoned.disk);
+    server.manager.settle_signing(at(95));
+    zoned.has_left(&server, ("leave", &sentence()), "proven");
+}
+
+/// A person took the key file of an ended signing away, or put another one in its place. The record goes
+/// only once a sync says that a power cut keeps that.
+/// Break: a look at the names alone lets the record go.
+#[test]
+fn a_record_stays_until_the_change_of_its_key_file_is_synced() {
+    for is_other in [false, true] {
+        let zoned = Zoned::new();
+        let server = zoned.start();
+        zoned.leave_with_its_key(&server);
+        drop(server);
+        zoned.keys.take(CURRENT);
+        if is_other {
+            zoned.keys.put(CURRENT, key(APEX).0);
+        }
+        zoned.keys.fail("confirm", STEP, usize::MAX);
+        for start in ["first", "second"] {
+            let server = zoned.start();
+            zoned.is_kept(&server, start);
+            server.manager.settle_signing(at(90));
+            zoned.is_kept(&server, start);
+        }
+        zoned.keys.heal();
+        let server = zoned.start();
+        assert!(!zoned.disk.is_open(), "{is_other}");
+        assert_eq!(server.row("leave").problem, Some(stays()), "{is_other}");
+    }
+}
+
+/// The last sentence of many zones is longer than the row takes. The row is written once, no sweep and no
+/// start writes it again or holds a writer for it, and the zone that failed still reads as failed.
+/// Breaks: the compare takes the whole sentence. The zones stand in the order of the store.
+#[test]
+fn a_sentence_that_the_ledger_cuts_is_told_once() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    zoned.leave_with_its_key(&server);
+    drop(server);
+    let columns = "command, name, base_serial, base_digest, base_version, row, serial, digest,
+                   digest_version, max_expire, ends_hold, hold_restore, source, key_after, journal,
+                   first_sequence, frames, frame_checksum, evidence, evidence_at, audit, end_sequence,
+                   end_checksum";
+    let copy = |apex: &str, values: &str| {
+        let apex: String = wire(apex)
+            .iter()
+            .map(|octet| format!("{octet:02x}"))
+            .collect();
+        zoned.disk.outside(&format!(
+            "INSERT INTO signing_targets ({columns}, apex, zone_id, key_before, state, fact, cleanup,
+                                          key_note, problem)
+             SELECT {columns}, X'{apex}', {values} FROM signing_targets
+              WHERE zone_id = 'example-test'"
+        ));
+    };
+    // The names are in the order of the store, so the failed one comes last there.
+    for n in 0..5 {
+        let note = "é".repeat(500);
+        let values = format!("'many-{n}', NULL, 'done', 'end', 'stays', '{note}', NULL");
+        copy(&format!("a{n}.test"), &values);
+    }
+    copy(
+        "zz.test",
+        "'failed-zone', NULL, 'failed', 'keep', 'none', NULL, 'it has no file'",
+    );
+    let leave = CommandId::new("leave").unwrap();
+    let whole = {
+        let store = state::testing::witness(&state_root(&zoned.disk.dir)).unwrap();
+        sentence_of(&store.decision(&leave).unwrap().unwrap()).unwrap()
+    };
+    assert!(whole.len() <= state::MAX_TEXT && whole.len() > state::MAX_TEXT - 2);
+    let server = zoned.start();
+    let row = server.row("leave");
+    assert_eq!(row.problem.as_ref(), Some(&whole));
+    let failed = ZoneId::new("failed-zone").unwrap();
+    assert!(!is_done_for(row.problem.as_deref(), &failed));
+    assert!(is_done_for(row.problem.as_deref(), &id()));
+    zoned.is_kept(&server, "told");
+    drop(server);
+
+    // A row that is written again gets a new time of its end.
+    zoned
+        .disk
+        .outside("UPDATE commands SET finished_at = 5 WHERE id = 'leave'");
+    for start in ["first", "second"] {
+        let server = zoned.start();
+        zoned.is_kept(&server, start);
+        server.manager.settle_signing(at(90));
+        server.manager.settle_signing(at(95));
+        let row = server.row("leave");
+        assert_eq!(row.problem.as_ref(), Some(&whole), "{start}");
+        assert_eq!(row.finished_at, Some(UnixSeconds::new(5)), "{start}");
+        server.update(start, 7).unwrap();
+    }
+}
+
+/// A start with a fault cannot end the change, so its set gives the name no answer. The pass that ends
+/// the change publishes a set that withholds nothing: the name is gone from this server, or the wider
+/// zone answers for it.
+/// Break: only a zone of the set says that the clients are behind.
+#[test]
+fn a_name_that_left_is_not_withheld_after_the_repair() {
+    for (way, payload, after) in ways() {
+        for is_below in [false, true] {
+            if after != After::Nothing {
+                continue;
+            }
+            let case = format!("{way}, {is_below}");
+            let zoned = Zoned::new();
+            let mut server = zoned.start();
+            if is_below {
+                let wide = "name = \"test\"\nkind = \"primary\"\n";
+                let files = vec![
+                    create("zones/wide/zone.toml", wide),
+                    create("zones/wide/records.zone", &records_at("test", 1, 9)),
+                ];
+                server.save("wide", Payload::Batch(files)).unwrap();
+            }
+            let permitted = Permitted::new();
+            // The pointer moved, and no row did.
+            zoned.cut(Cut::Pointer);
+            server.save("leave", payload.clone()).unwrap_err();
+            drop(permitted);
+            drop(server);
+            zoned.repair(Cut::Pointer);
+            stop_proofs(&zoned.disk, None);
+            server = zoned.start();
+            let withheld = |server: &Server| {
+                let zones = server.live.snapshot().zones.clone();
+                zones.withholds(&name(APEX))
+            };
+            assert!(withheld(&server), "{case}");
+            let_proofs(&zoned.disk);
+            super::super::super::starts::pass(&server, 90);
+            assert!(!withheld(&server), "{case}");
+            zoned.has_left(&server, ("leave", &sentence()), &case);
+            let zones = server.live.snapshot().zones.clone();
+            let over = zones.covering_query(&name(APEX));
+            // The server has a zone of its own at that name.
+            let is_wide =
+                over.is_some_and(|zone| zone.id().as_str() == "wide" && zone.stopped().is_none());
+            assert_eq!(is_wide, is_below, "{case}");
+        }
+    }
+}

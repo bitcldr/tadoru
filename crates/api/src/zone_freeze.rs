@@ -279,11 +279,8 @@ async fn thawed(
         }
         Ok(Ok(config::Thaw::Unfinished { applied, why })) => {
             let config = std::sync::Arc::clone(&state.config);
-            let read = tokio::task::spawn_blocking(move || config.zones().thaw_waits());
-            let waits = read.await.ok().and_then(Result::ok).flatten();
-            let left = waits.filter(|waits| waits.zone == *id);
-            let left = left.and_then(|waits| waits.left);
-            return thaw_unfinished(caller, id, applied.revision.value(), (&why, left))
+            let next = next_start(id, deadline, move || config.zones().thaw_waits()).await;
+            return thaw_unfinished(caller, id, applied.revision.value(), (&why, next))
                 .into_response();
         }
         Ok(Ok(config::Thaw::NotFrozen)) => not_frozen(id).into_response(),
@@ -307,25 +304,70 @@ async fn thawed(
         .unwrap_or(answer)
 }
 
+/// What the next start does with a thaw that waits for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NextStart {
+    Writes,
+    /// It leaves the thaw too, for these words. They can name a file of any zone.
+    Leaves(String),
+    /// Nothing said it before the deadline of the request.
+    Unknown,
+}
+
+impl NextStart {
+    fn of(waits: config::ThawWaits) -> Self {
+        waits.left.map_or(Self::Writes, Self::Leaves)
+    }
+}
+
+/// What the next start does with the thaw of zone `id`, by `read`, which gets the time up to
+/// `deadline`. A thaw that no longer waits needs a start all the same, because the zone does not serve.
+async fn next_start(
+    id: &zone::ZoneId,
+    deadline: tokio::time::Instant,
+    read: impl FnOnce() -> Result<Option<config::ThawWaits>, config::CommandError> + Send + 'static,
+) -> NextStart {
+    let read = tokio::task::spawn_blocking(read);
+    let why = match tokio::time::timeout_at(deadline, read).await {
+        Ok(Ok(Ok(None))) => return NextStart::Writes,
+        Ok(Ok(Ok(Some(waits)))) if waits.zone == *id => return NextStart::of(waits),
+        Ok(Ok(Ok(Some(_)))) => String::from("a thaw of another zone waits too"),
+        Ok(Ok(Err(error))) => error.logged().to_string(),
+        Ok(Err(error)) => crate::problem::ended(&error).to_string(),
+        Err(_) => String::from("the read did not end in the time of the request"),
+    };
+    tracing::warn!(
+        zone = id.as_str(),
+        why,
+        "it is not known whether the next start writes a thaw that did not reach its journal"
+    );
+    NextStart::Unknown
+}
+
 /// The answer of a thaw of zone `id` whose revision `revision` runs and whose journal did not
-/// take it, for the reason `why`. `left` says why the next start leaves the thaw too. Its words can name
-/// a file of any zone, so only a caller who can view every zone gets them.
+/// take it, for the reason `why`. The words of [`NextStart::Leaves`] go only to a caller who can view
+/// every zone.
 fn thaw_unfinished(
     caller: &auth::Caller,
     id: &zone::ZoneId,
     revision: u64,
-    (why, left): (&str, Option<String>),
+    (why, next): (&str, NextStart),
 ) -> Problem {
-    let way = match left {
-        None => String::from(
+    let way = match next {
+        NextStart::Unknown => String::from(
+            "no other change of the configuration comes before a start writes the thaw. This server \
+             could not read whether the next start writes it, and its log says why. Read the log \
+             before you restart the server",
+        ),
+        NextStart::Writes => String::from(
             "no other change of the configuration comes before the next start, which writes the thaw. \
              Restart the server",
         ),
-        Some(left) if caller.views_every_zone() => format!(
+        NextStart::Leaves(left) if caller.views_every_zone() => format!(
             "no other change of the configuration comes before a start writes the thaw. The next start \
              leaves it too: {left}"
         ),
-        Some(_) => String::from(
+        NextStart::Leaves(_) => String::from(
             "no other change of the configuration comes before a start writes the thaw. The next start \
              leaves it too, because this server lost what it knew of the signing of its zones. An \
              account that can view every zone gets the way on in this answer",
@@ -665,8 +707,10 @@ fn replay_of(
             }
         }
         (tadoru_core::CommandState::Activated, Verb::Thaw, Some(revision)) => match waiting {
-            Some(config::ThawWaits { zone, why, left }) if zone == *id => {
-                thaw_unfinished(caller, id, revision.value(), (&why, left)).into_response()
+            Some(waits) if waits.zone == *id => {
+                let why = waits.why.clone();
+                let next = NextStart::of(waits);
+                thaw_unfinished(caller, id, revision.value(), (&why, next)).into_response()
             }
             _ => Json(Thawed {
                 zone: id.to_string(),
@@ -1498,6 +1542,82 @@ mod tests {
         assert!(body.contains("The next start leaves it too"), "{body}");
         assert!(!body.contains("secrets"), "{body}");
         assert!(!body.contains("static"), "{body}");
+
+        // The first answer of the same thaw says the same to each caller.
+        let named = String::from(left);
+        for (caller, next) in [
+            (&kernel(), super::NextStart::Leaves(named.clone())),
+            (&of_the_zone, super::NextStart::Leaves(named)),
+            (&of_the_zone, super::NextStart::Writes),
+        ] {
+            let waits = match &next {
+                super::NextStart::Leaves(left) => Some(left.as_str()),
+                _ => None,
+            };
+            let revision = row.revision.unwrap().value();
+            let first = super::thaw_unfinished(caller, &zone, revision, (&why.why, next.clone()));
+            let first = axum::body::to_bytes(
+                axum::response::IntoResponse::into_response(first).into_body(),
+                usize::MAX,
+            )
+            .await;
+            let first = String::from_utf8(first.unwrap().to_vec()).unwrap();
+            assert_eq!(first, said(caller, waits).await, "{next:?}");
+        }
+    }
+
+    /// The read of what the next start does has the time that the request has left. Where it is late,
+    /// fails or ends in a panic, the answer says that this is not known, and it sends nobody to a restart
+    /// that helps. A thaw of another zone says nothing of this one.
+    /// Breaks: the read has no deadline. A read that failed counts as a thaw that the next start writes.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_that_does_not_say_what_a_start_does_promises_nothing() {
+        use super::NextStart;
+        let zone = zone::ZoneId::new("frozen-zone").unwrap();
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let waits = |zone: &str, left: Option<&str>| config::ThawWaits {
+            zone: zone::ZoneId::new(zone).unwrap(),
+            why: String::from("it waits"),
+            left: left.map(String::from),
+        };
+        let (own, left) = (waits("frozen-zone", None), waits("frozen-zone", Some("no")));
+        let other = waits("static-zone", None);
+        for (found, next) in [
+            (None, NextStart::Writes),
+            (Some(own), NextStart::Writes),
+            (Some(left), NextStart::Leaves(String::from("no"))),
+            (Some(other), NextStart::Unknown),
+        ] {
+            let read = super::next_start(&zone, deadline, move || Ok(found)).await;
+            assert_eq!(read, next);
+        }
+        let failed = || Err(config::CommandError::TooLate);
+        let read = super::next_start(&zone, deadline, failed).await;
+        assert_eq!(read, NextStart::Unknown);
+        let read = super::next_start(&zone, deadline, || panic!("the read of the test")).await;
+        assert_eq!(read, NextStart::Unknown);
+
+        let (ends, stalled) = std::sync::mpsc::channel::<()>();
+        let late = super::next_start(&zone, deadline, move || {
+            let _ended = stalled.recv();
+            Ok(None)
+        });
+        // The clock of the test does not move on by itself while a blocking thread runs.
+        let (read, ()) = tokio::join!(
+            late,
+            tokio::time::advance(std::time::Duration::from_secs(6))
+        );
+        assert_eq!(read, NextStart::Unknown);
+        drop(ends);
+
+        let caller = kernel();
+        let answer = super::thaw_unfinished(&caller, &zone, 7, ("the disk is full", read));
+        let answer = axum::response::IntoResponse::into_response(answer);
+        assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+        let body = String::from_utf8(body.unwrap().to_vec()).unwrap();
+        assert!(body.contains("could not read whether"), "{body}");
+        assert!(!body.contains("Restart the server"), "{body}");
     }
 
     /// A thaw whose revision runs and whose journal did not take it answers a 500

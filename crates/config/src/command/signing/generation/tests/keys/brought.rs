@@ -98,7 +98,7 @@ impl Server {
         self.save_keys_as_asked(name, payload, (what, retires), make)
     }
 
-    fn save_keys_as_asked(
+    pub(super) fn save_keys_as_asked(
         &self,
         name: &str,
         payload: Payload,

@@ -82,6 +82,7 @@ impl Locked<'_> {
             }
             let command = &head.command;
             if head.end.is_some() && self.is_told_and_kept(command) {
+                self.renewal_marks.set_told(command);
                 // It says which key file is the one of an ended signing, and it holds no other change.
                 continue;
             }
@@ -474,9 +475,11 @@ impl Locked<'_> {
     ///
     /// Each zone has its turn, and then the first step that failed is the answer. Only the decision
     /// has the pair of key files that lets the file of a held name go, so it stays until each step
-    /// worked.
+    /// worked. The file beside a key whose signing ended goes with that key, and holds no other change.
     pub(super) fn drop_next_keys(&self, decision: &SigningDecision) -> Result<(), Waits> {
-        let changes = |target: &&StoredTarget| target.target.key_before != target.target.key_after;
+        let changes = |StoredTarget { target, .. }: &&StoredTarget| {
+            target.key_before != target.key_after && target.fact != SignedFact::End
+        };
         let mut changed = decision.targets.iter().filter(changes).peekable();
         if changed.peek().is_none() {
             return Ok(());
@@ -634,7 +637,12 @@ impl Locked<'_> {
         let of_files = [STOP_FILES, THAW_NOT_APPENDED, STOP_OWED, STOP_UNSIGNED];
         let is_of_files = |reason: &str| of_files.iter().any(|stop| reason.starts_with(stop));
         let served = live.snapshot();
+        // The set can also withhold a name for the change alone, and no zone of the set says that.
+        let is_let_go = |facts: Arc<Protected>| {
+            (served.zones.withheld()).any(|(name, _)| !facts.protects(name))
+        };
         let is_behind = served.revision != revision
+            || self.protected_names().is_some_and(is_let_go)
             || (served.zones.iter()).any(|zone| zone.explicit_stop().is_some_and(is_of_files));
         drop(served);
         if !is_behind {
@@ -710,9 +718,16 @@ impl Locked<'_> {
             return Ok(());
         };
         if self.is_told_now(&decision)? && self.is_kept(&decision) {
+            self.renewal_marks.set_told(command);
             return Ok(());
         }
-        self.end_it(&decision, self.generations.current()?, now)
+        let current = self.generations.current()?;
+        // So the ledger never says more than the store.
+        match self.proven(&decision, current, now)? {
+            Some(decision) if decision.head.end.is_some() => self.end_it(&decision, current, now),
+            Some(_) => Err(Waits(String::from("its end is not proven"))),
+            None => Ok(()),
+        }
     }
 
     /// Whether the record of the ended change `command` has nothing left to say, and stays for its key
@@ -763,7 +778,14 @@ impl Locked<'_> {
             }
         }
         self.drop_next_keys(decision)?;
+        let brings = |StoredTarget { target, .. }: &StoredTarget| {
+            target.key_after.is_some() && target.key_before != target.key_after
+        };
+        if decision.targets.iter().any(brings) {
+            self.renewal_marks.key_file_changed();
+        }
         if decision.head.end.is_some() && self.is_kept(decision) {
+            self.renewal_marks.set_told(command);
             tracing::info!(
                 command = command.as_str(),
                 "a key file of an ended signing stays at its place, so the record of that change stays \

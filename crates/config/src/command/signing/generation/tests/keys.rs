@@ -283,8 +283,10 @@ impl KeyFiles for Store {
     }
 
     fn retire(&self, _: &ZoneId, identity: KeyFileId, name: &RetiredName) -> KeyRetirement {
-        if let Err(fault) = self.call("retire") {
-            return KeyRetirement::Unknown(fault);
+        match self.call("retire") {
+            Ok(()) => {}
+            Err(fault @ KeyFileFault::Step { .. }) => return KeyRetirement::Unknown(fault),
+            Err(fault) => return KeyRetirement::NotRetired(fault),
         }
         match self.identity(CURRENT) {
             Some(current) if current != identity => {

@@ -1032,7 +1032,8 @@ impl Locked<'_> {
         held.as_ref()?.row_at(&apex_key(apex)).map(base_of)
     }
 
-    /// Refuse a change with a target at a name whose signing ended and whose old files are still there,
+    /// Refuse a change with a target at a name, or for a zone, whose old files of an ended signing are
+    /// still there,
     /// and one that ends the signing of a zone with a version that is not at its end. It first tries to
     /// take these files away. A change of such a zone that needs no target goes on.
     fn has_no_debt(
@@ -1043,13 +1044,13 @@ impl Locked<'_> {
         for leaving in &changing.2 {
             let open = self.unsettled().of(leaving.id());
             if open.is_some_and(|open| !matches!(open, Open::Rename(_))) {
-                let why = "the last version of the zone is not at its end. Try again";
+                let why = "the last write of the zone is not at its end. Try again";
                 return Err(self.unsigned(leaving.id(), End::Waits(String::from(why))));
             }
         }
-        let owes = |apex: &[u8]| {
+        let owes = |apex: &[u8], id: &str| {
             let facts = self.protected_names();
-            facts.is_some_and(|facts| facts.owed().has_files(apex))
+            facts.is_some_and(|facts| facts.owed().has_files(apex, id))
         };
         let named = (changing.0.iter())
             .filter_map(|one| {
@@ -1074,16 +1075,16 @@ impl Locked<'_> {
         let rows = gate.writes.iter();
         let rows = rows.map(|row| (row.apex.clone(), row.zone_id.clone().unwrap_or_default()));
         for (apex, id) in named.chain(rows) {
-            if owes(&apex) {
+            if owes(&apex, &id) {
                 self.pay_debts(UnixSeconds::new(self.wall_now()));
             }
-            if owes(&apex) {
+            if owes(&apex, &id) {
                 return Err(CommandError::Storage(StoreError::Failed {
                     operation: "changing a zone whose signing ended",
                     problem: format!(
-                        "zone {id}: the old signed files and the key file of its name are not away \
-                         yet, and the log says why. The server tries it again each minute. Then send \
-                         the change again"
+                        "zone {id}: the old signed files and the key file of the zone or of its name \
+                         are not away yet, and the log says why. The server tries it again each \
+                         minute. Then send the change again"
                     ),
                 }));
             }
@@ -1658,8 +1659,12 @@ impl Locked<'_> {
             let Ok((id, apex)) = zone_of(target) else {
                 continue;
             };
-            // The renewal of a version that nobody serves any more has nothing left to do.
-            self.owe(&id, None);
+            // The renewal of a version that nobody serves any more has nothing left to do. Each other
+            // entry has an end of its own, such as a frame of the journal, and only that end clears it.
+            let open = self.unsettled().of(&id);
+            if matches!(open, Some(Open::Row(_) | Open::Rename(_))) {
+                self.owe(&id, None);
+            }
             if target.source.is_some() {
                 if target.frames.is_some()
                     && let Some(head) = self.head(&id)

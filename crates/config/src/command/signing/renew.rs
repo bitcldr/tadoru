@@ -429,9 +429,13 @@ impl Locked<'_> {
         };
         let held = self.witness_lock();
         let served = held.as_ref().map(|held| held.protected().served_key(apex));
+        drop(held);
         match served.flatten() {
             Some(served) if served != keys.identity() => refused(NotRenewed::KeyChanged),
-            _ => Ok(keys),
+            _ => {
+                self.refuse_ended_key((id, apex), keys.identity())?;
+                Ok(keys)
+            }
         }
     }
 

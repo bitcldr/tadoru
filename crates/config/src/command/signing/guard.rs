@@ -962,6 +962,24 @@ impl ConfigManager {
     /// [`ConfigManager::said_name`] by the running generation alone. A zone that only an older one
     /// holds is not there now.
     pub(super) fn said_now(&self, id: &ZoneId) -> Result<Named, String> {
+        let named = self.named_now(id)?;
+        named.ok_or_else(|| String::from("the running generation does not hold the zone"))
+    }
+
+    /// Whether the running generation has a signing policy for the zone `id` at another name than the
+    /// one whose wire form is `apex`.
+    ///
+    /// # Errors
+    ///
+    /// Why nothing says it.
+    pub(super) fn signs_elsewhere(&self, id: &ZoneId, apex: &[u8]) -> Result<bool, String> {
+        let named = self.named_now(id)?;
+        Ok(named.is_some_and(|named| named.policy.is_some() && apex_key(&named.apex) != apex))
+    }
+
+    /// The name and the policy of the zone `id` in the running generation, or `None` where that one
+    /// does not hold the zone.
+    fn named_now(&self, id: &ZoneId) -> Result<Option<Named>, String> {
         let running = self
             .generations
             .current()
@@ -974,11 +992,9 @@ impl ConfigManager {
         };
         let record = record.ok_or("the running generation has no record that reads")?;
         match self.signing_before(&record, id) {
-            None => Err(String::from(
-                "the running generation does not hold the zone",
-            )),
-            Some(Ok(named)) => Ok(named),
-            Some(Err(unread)) => self.said_by_copy(&record, id, unread).named,
+            None => Ok(None),
+            Some(Ok(named)) => Ok(Some(named)),
+            Some(Err(unread)) => self.said_by_copy(&record, id, unread).named.map(Some),
         }
     }
 

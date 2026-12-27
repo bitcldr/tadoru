@@ -602,7 +602,7 @@ impl Locked<'_> {
         let is_held = protected.is_held(apex);
         if !protected.knows_each_name()
             || protected.is_changing(apex)
-            || protected.owed().has_files(&apex_key(apex))
+            || protected.owed().has_files(&apex_key(apex), id.as_str())
             || !(is_held || protected.is_settled(apex))
         {
             return refused(NotRenewed::NotSettled);
@@ -671,6 +671,9 @@ impl Locked<'_> {
         let served = protected.served_key(apex);
         if !protected.is_held(apex) && served.is_some() && served != from {
             return refused(NotRenewed::KeyChanged);
+        }
+        if let (None, Some(from)) = (retires, from) {
+            self.refuse_ended_key((id, apex), from)?;
         }
         let retired = match retires {
             Some(named) => Some(files.retired_name(id, apex, named).map_err(fault_of)?),
@@ -1207,6 +1210,7 @@ impl Locked<'_> {
         }
         if state != CommandState::Failed {
             self.drop_next_keys(&decision)?;
+            self.renewal_marks.key_file_changed();
         }
         self.on_store(active, |store, basis| store.forget_decision(command, basis))?;
         Ok(())

@@ -8,7 +8,7 @@ use std::time::{Instant, SystemTime};
 
 use dns_proto::Name;
 use signer::KeyFileId;
-use tadoru_core::{RenewalFault, UnixSeconds};
+use tadoru_core::{CommandId, RenewalFault, UnixSeconds};
 use zone::sign::{SignatureDays, SignatureTimes};
 use zone::{MAX_SET_RECORDS, Zone, ZoneId};
 
@@ -34,9 +34,31 @@ pub(in crate::command) struct Marks {
     uncertain: Counted<BTreeMap<ZoneId, bool>>,
     /// Which looks saw the old keys of a zone again. A step of a rollover reads it with the gate held.
     pub(super) old_seen: OldSeen,
+    /// Each ended change whose result is told, and whose record stays for a key file alone. A start
+    /// looks at each record again, so a restart loses nothing with the list.
+    told: Mutex<BTreeSet<CommandId>>,
 }
 
 impl Marks {
+    /// Say that the record of `command` waits for no try. A change of a key file asks for one again.
+    pub(super) fn set_told(&self, command: &CommandId) {
+        self.told_book().insert(command.clone());
+    }
+
+    /// Whether [`Self::set_told`] named `command`, and this server changed no key file since.
+    pub(super) fn is_told(&self, command: &CommandId) -> bool {
+        self.told_book().contains(command)
+    }
+
+    /// Say that this server changed a key file, so a record that stayed for one can go.
+    pub(super) fn key_file_changed(&self) {
+        self.told_book().clear();
+    }
+
+    fn told_book(&self) -> MutexGuard<'_, BTreeSet<CommandId>> {
+        self.told.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// Say whether some write of a signed version did not end. Each hold of the applier says it at its
     /// end.
     pub(in crate::command) fn set_open(&self, is_open: bool) {
@@ -294,9 +316,11 @@ impl SigningHandle<'_> {
     pub fn is_open(self) -> bool {
         // A change of keys that a start could not read is in the store alone. It is asked for here and
         // not at the end of a hold of the applier, because that end must not wait for the witness.
-        let is_open = self.manager.renewal_marks.is_open.load(Ordering::Acquire)
+        let marks = &self.manager.renewal_marks;
+        let is_told = |command: &CommandId| marks.is_told(command);
+        let is_open = marks.is_open.load(Ordering::Acquire)
             || (self.manager.witness_lock().as_ref())
-                .is_some_and(|held| held.is_behind() || held.protected().owed().is_open());
+                .is_some_and(|held| held.is_behind() || held.protected().owed().is_open(is_told));
         is_open || !self.manager.keys_open().is_empty()
     }
 
