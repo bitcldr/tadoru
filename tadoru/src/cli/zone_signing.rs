@@ -1,12 +1,15 @@
-//! `tadoru zone signing show`: the signing of one zone, from the running server over the socket, or
-//! from the files with the server stopped. Both ways give one answer, the one of the route, and one
-//! function prints it.
+//! The commands of `tadoru zone signing`, and `show` itself: the signing of one zone, from the running
+//! server over the socket, or from the files with the server stopped. Both ways give one answer, the one
+//! of the route, and one function prints it.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use serde_json::Value;
+use state::Owner;
 
-use super::{restore_finished, zone_id};
+use super::zone_catalog::Input;
+use super::{restore_finished, zone_id, zone_key, zone_override};
 use crate::cli::{Roots, answering, asking, claim};
 
 /// What a `zone signing` command asks for.
@@ -42,6 +45,72 @@ pub enum ZoneSigningCommand {
         #[arg(long, value_name = "APEX")]
         confirm: Option<String>,
     },
+    /// Give a zone a private key of your own, with the server stopped.
+    ///
+    /// The key is one PKCS #8 file with no encryption, in PEM or DER. A key file that is in its place
+    /// already stays under another name. Delete your copy of the key after the import. The command takes
+    /// the lock of the state root before it reads the key. A signed zone keeps its key, so the command
+    /// refuses it. This version cannot sign zones yet, so it refuses each import.
+    Import {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+        /// The file with the private key, or `-` for standard input. A terminal is refused.
+        #[arg(long, value_name = "FILE")]
+        key_file: PathBuf,
+        /// The algorithm of the key. Without it, the one that the zone asks for, else ECDSA P-256.
+        #[arg(long, value_enum)]
+        algorithm: Option<zone_key::KeyAlgorithm>,
+    },
+    /// Give a held zone a new key, with the server stopped and `--new-key`.
+    ///
+    /// The table `[signing]` of the zone must be there with the settings that you ask for. The hold
+    /// stays until `tadoru zone signing override`. The command turns no signing on in this version,
+    /// because this version cannot sign zones yet.
+    On {
+        /// The zone, by the name of its directory under `zones/`.
+        #[arg(value_name = "ZONE")]
+        zone: String,
+        #[command(flatten)]
+        settings: zone_key::Settings,
+    },
+}
+
+/// Run `what`. It gives the name of the command and what to print, or why it did nothing.
+pub(super) fn run(
+    roots: impl FnOnce() -> Result<Roots, String>,
+    what: ZoneSigningCommand,
+    input: impl FnOnce() -> Input,
+) -> (&'static str, Result<String, String>) {
+    use std::os::fd::AsFd as _;
+    match what {
+        ZoneSigningCommand::Show { zone, json } => (
+            "signing show",
+            roots().and_then(|roots| show(&roots, &zone, json)),
+        ),
+        ZoneSigningCommand::Override { apex, way, confirm } => (
+            "signing override",
+            roots().and_then(|roots| {
+                zone_override::run(&roots, &apex, way, confirm.as_deref(), input)
+            }),
+        ),
+        ZoneSigningCommand::Import {
+            zone,
+            key_file,
+            algorithm,
+        } => (
+            "signing import",
+            roots().and_then(|roots| {
+                let (stdin, mut notes) = (std::io::stdin(), std::io::stderr());
+                let input = stdin.as_fd();
+                zone_key::import(&roots, &zone, &key_file, algorithm, input, &mut notes)
+            }),
+        ),
+        ZoneSigningCommand::On { zone, settings } => (
+            "signing on",
+            roots().and_then(|roots| zone_key::on(&roots, &zone, settings)),
+        ),
+    }
 }
 
 /// What the command says where nothing answers on the socket and another command holds the state root.
@@ -76,9 +145,18 @@ fn online(server: &crate::socket::Running, id: &zone::ZoneId) -> Result<Value, S
 fn stopped(roots: &Roots, id: &zone::ZoneId) -> Result<Value, String> {
     let owner = Arc::new(claim(roots, WAY_OUT)?);
     restore_finished(roots)?;
-    let keys = front::secrets::DnssecFiles::opener(Arc::clone(&owner));
+    shown_of(roots, id, &owner)
+}
+
+/// [`stopped`], under the lock that `owner` holds.
+pub(super) fn shown_of(
+    roots: &Roots,
+    id: &zone::ZoneId,
+    owner: &Arc<Owner>,
+) -> Result<Value, String> {
+    let keys = front::secrets::DnssecFiles::opener(Arc::clone(owner));
     let shown =
-        config::shown_with_no_server(roots, id, &owner, keys).map_err(|error| error.to_string())?;
+        config::shown_with_no_server(roots, id, owner, keys).map_err(|error| error.to_string())?;
     serde_json::to_value(api::zone_signing::ZoneSigning::of(id, &shown))
         .map_err(|error| error.to_string())
 }
@@ -86,7 +164,7 @@ fn stopped(roots: &Roots, id: &zone::ZoneId) -> Result<Value, String> {
 /// The lines for a person, or `None` where a field that is always there is missing. A code that this
 /// build does not know, such as one of a later server, prints as it is, but for the state of a DS record:
 /// one that this build does not know is `wait`.
-fn lines(answer: &Value) -> Option<Vec<String>> {
+pub(super) fn lines(answer: &Value) -> Option<Vec<String>> {
     let text = |of: &Value, key: &str| Some(of.get(key)?.as_str()?.to_owned());
     let (id, apex, state) = (
         text(answer, "zone")?,

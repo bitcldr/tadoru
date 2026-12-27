@@ -3073,6 +3073,7 @@ dependencies = [
  "server",
  "settings",
  "sha2",
+ "signer",
  "state",
  "tadoru-core",
  "tasks",

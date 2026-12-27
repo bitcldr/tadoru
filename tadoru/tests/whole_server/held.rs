@@ -13,7 +13,7 @@ pub const APEX: &str = "example.test";
 
 /// Hold the name in the state of the stopped server of `root`, as a start does where nothing says which
 /// key the parent zone names.
-fn hold(root: &Root) {
+pub fn hold(root: &Root) {
     let state = rusqlite::Connection::open(root.state().join("state.sqlite"));
     let held = state.expect("the state file").execute(
         "INSERT INTO signing_holds (apex, name, word, restore_id, since)

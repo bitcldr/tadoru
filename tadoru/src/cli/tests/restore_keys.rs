@@ -503,7 +503,18 @@ fn runs_as_it_says(command: &config::PrintedCommand<'_>) {
     use crate::cli::zone_command::{ZoneCommand, ZoneJournalCommand, ZoneWitnessCommand};
 
     let text = command.to_string();
-    let words = arguments(&text.replace("<serial>", "8").replace("<seconds>", "9"));
+    let words = arguments(
+        &[
+            ("<serial>", "8"),
+            ("<seconds>", "9"),
+            ("<zone>", "home-1"),
+            ("<file>", "key.pem"),
+        ]
+        .iter()
+        .fold(text.clone(), |text, (place, value)| {
+            text.replace(place, value)
+        }),
+    );
     let zone_command = || {
         let read = <crate::Args as clap::Parser>::try_parse_from(&words);
         match read.map(|args| args.command) {
@@ -572,13 +583,20 @@ fn runs_as_it_says(command: &config::PrintedCommand<'_>) {
             } => assert_eq!(zone::ZoneId::new(&read).as_ref(), Ok(*zone), "{text}"),
             read => panic!("{text}: {read:?}"),
         },
-        // The import comes with a later task. This fails with it, and the row then reads the arguments
-        // as the others do.
-        Printed::Import => {
-            assert_eq!(words, ["tadoru", "zone", "signing", "import"], "{text}");
-            let error = <crate::Args as clap::Parser>::try_parse_from(&words).unwrap_err();
-            assert_eq!(error.kind(), clap::error::ErrorKind::InvalidSubcommand);
-        }
+        Printed::Import => match zone_command() {
+            ZoneCommand::Signing {
+                what:
+                    ZoneSigningCommand::Import {
+                        zone,
+                        key_file,
+                        algorithm: None,
+                    },
+            } => {
+                assert_eq!(zone, "home-1", "{text}");
+                assert_eq!(key_file, std::path::Path::new("key.pem"), "{text}");
+            }
+            read => panic!("{text}: {read:?}"),
+        },
         Printed::Serve { apex } => overrides(apex, state::OverrideWay::Serve),
         Printed::Leave { apex } => overrides(apex, state::OverrideWay::Leave),
         Printed::Move { from, to } => assert_eq!(words, ["mv", "-n", "--", from, to]),

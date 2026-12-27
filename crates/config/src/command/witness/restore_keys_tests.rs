@@ -872,7 +872,7 @@ const THAW: &str = "`tadoru zone thaw home-1`";
 const BUMP: &str = "`tadoru zone thaw --serial-bump home-1`";
 const ASIDE: &str = "`mv -n -- /s/updates.jnl /s/updates.jnl.aside`";
 const REMAKE: &str = "`tadoru zone journal remake home-1`";
-const IMPORT: &str = "`tadoru zone signing import`";
+const IMPORT: &str = "`tadoru zone signing import <zone> --key-file <file>`";
 const MOVE: &str = "`mv -n -- /s/keys.toml /s/keys.toml.aside`";
 const AGAIN: &str = "run this restore again";
 

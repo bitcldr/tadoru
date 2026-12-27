@@ -33,6 +33,9 @@ mod recursive;
 #[path = "whole_server/held.rs"]
 mod held;
 #[cfg(debug_assertions)]
+#[path = "whole_server/key_import.rs"]
+mod key_import;
+#[cfg(debug_assertions)]
 #[path = "whole_server/resign.rs"]
 mod resign;
 #[cfg(debug_assertions)]

@@ -29,7 +29,7 @@ pub(super) fn on() -> SignOn {
     }
 }
 
-fn with_new_key() -> SignOn {
+pub(super) fn with_new_key() -> SignOn {
     SignOn {
         new_key: true,
         ..on()

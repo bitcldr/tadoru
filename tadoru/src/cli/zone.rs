@@ -14,6 +14,7 @@ use super::{
 
 pub(in crate::cli) mod zone_catalog;
 pub(in crate::cli) mod zone_convert;
+pub(in crate::cli) mod zone_key;
 pub(in crate::cli) mod zone_override;
 pub(in crate::cli) mod zone_signing;
 
@@ -830,22 +831,13 @@ fn zone_with(
                     .map(|said| say(format_args!("{said}")))
             }),
         ),
-        ZoneCommand::Signing {
-            what: zone_signing::ZoneSigningCommand::Show { zone, json },
-        } => (
-            "signing show",
-            roots()
-                .and_then(|roots| zone_signing::show(&roots, &zone, json))
-                .map(|text| print!("{text}")),
-        ),
-        ZoneCommand::Signing {
-            what: zone_signing::ZoneSigningCommand::Override { apex, way, confirm },
-        } => (
-            "signing override",
-            roots()
-                .and_then(|roots| zone_override::run(&roots, &apex, way, confirm.as_deref(), input))
-                .map(|said| say(format_args!("{said}"))),
-        ),
+        ZoneCommand::Signing { what } => {
+            let (name, said) = zone_signing::run(roots, what, input);
+            (
+                name,
+                said.map(|text| say(format_args!("{}", text.trim_end()))),
+            )
+        }
         ZoneCommand::Witness { what } => {
             let word = match &what {
                 ZoneWitnessCommand::List => "witness list",

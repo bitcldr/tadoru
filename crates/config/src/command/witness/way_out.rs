@@ -43,7 +43,7 @@ pub enum PrintedCommand<'a> {
     Remake {
         zone: &'a ZoneId,
     },
-    /// The argument of the import comes with the command itself.
+    /// With a place for the ID of the zone and for the key file, which the person fills in.
     Import,
     Serve {
         apex: &'a str,
@@ -97,7 +97,7 @@ impl Display for PrintedCommand<'_> {
             Self::Remake { zone } => {
                 write!(out, "tadoru zone journal remake {}", zone_argument(zone))
             }
-            Self::Import => out.write_str("tadoru zone signing import"),
+            Self::Import => out.write_str("tadoru zone signing import <zone> --key-file <file>"),
             Self::Serve { apex } => {
                 write!(out, "tadoru zone signing override {} --serve", name(apex))
             }

@@ -73,6 +73,8 @@ one command's own.
 | `zone clock resume` | Works. The server resumes its [zone clock](glossary.md#zone-clock)                        |
 | `zone signing show` | Works. It asks the server for the keys and the state of the signing |
 | `zone signing override` | Works. The server ends the hold of the name, or the signing of its zone |
+| `zone signing import` | Refused. It writes the key file of a zone with the server stopped |
+| `zone signing on`   | Refused. It writes the key file of a zone with the server stopped |
 | `zone journal remake` | Refused. It writes the journal that the server holds         |
 | `zone journal cut`  | Refused. It writes the journal that the server holds            |
 | `zone journal settle-freeze` | Refused. It writes the journal and `state.sqlite`, which the server holds |
@@ -791,6 +793,8 @@ tadoru zone tlsa certificate.pem --port 853
 | `zone thaw`   | A zone, by its directory under `zones/`          | `--serial-bump`                                                          |
 | `zone signing show` | A zone, by its directory under `zones/`    | `--json`                                                                 |
 | `zone signing override` | An apex                                    | `--serve`, `--leave` or `--delete-zone`, and `--confirm`                 |
+| `zone signing import` | A zone, by its directory under `zones/`  | `--key-file` and `--algorithm`                                           |
+| `zone signing on` | A zone, by its directory under `zones/`      | `--new-key`, `--algorithm`, `--denial` and `--signature-days`            |
 | `zone journal remake` | A zone, by its directory under `zones/`  | none                                                                     |
 | `zone journal cut` | A zone, by its directory under `zones/`     | `--at`                                                                   |
 | `zone journal settle-freeze` | A zone, by its directory under `zones/` | `--not-frozen` or `--frozen-at`                                  |
@@ -1399,6 +1403,69 @@ signature, because that changes the zone. `--serve` also reads the [zone clock](
 If that clock is in doubt, or steps while the command runs, the command refuses. Look at the clock
 of the host, then run `tadoru zone clock resume`. The name answers from the next start of the
 server.
+
+`zone signing import` gives a zone a private key of your own. This version cannot sign zones yet, so
+it refuses each import and each `zone signing on`, and says so. Nothing is read or changed then. The
+rest of this section is for a build that can sign zones.
+
+```bash
+tadoru zone signing import home-arpa --key-file key.pem
+tadoru zone signing import home-arpa --key-file - < key.pem
+```
+
+The command needs the server stopped. It takes the lock of the state root before it reads the key,
+and it refuses while a restore is not finished. After such a refusal, each octet of the input is still
+there.
+
+The key is one PKCS #8 key with no encryption, in PEM or DER, of at most 8 KiB. `openssl genpkey`
+writes this form. No option takes the text of a key, because the process list and the history of the
+shell show it. A terminal is refused, because the key would show there. No output, no log and no row of
+the server has a part of the key.
+
+| Input | What to do |
+| ----- | ---------- |
+| `ENCRYPTED PRIVATE KEY` | Take the encryption off: `openssl pkcs8 -in old.pem -out key.pem` |
+| `EC PRIVATE KEY` or `RSA PRIVATE KEY` | Change its form: `openssl pkcs8 -topk8 -nocrypt -in old.pem -out key.pem` |
+| A P-256 key with no public part | Put it in: `openssl ec -in old.pem \| openssl pkcs8 -topk8 -nocrypt -out key.pem` |
+| A key file of BIND | BIND writes another form, and this server does not read it |
+
+`--algorithm` is `ecdsap256sha256`, `ed25519` or `rsasha256`. Without it, the command takes the
+algorithm that `[signing]` of the zone asks for, or ECDSA P-256 where the zone has no such table.
+
+Delete your copy of the key after the import. If other users of the host can have access to an ordinary
+file that you give, the command prints one line that says so.
+
+What the import does depends on the zone:
+
+| The zone | What the import does |
+| -------- | -------------------- |
+| It asks for no signing | The key comes into its place, and signs nothing |
+| Its name is held | The key comes into its place, and the hold stays. Start the server, compare the DS record with the ones of the parent zone, then run `zone signing override` |
+| It asks for signing, and was never signed | Refused, because only the running server makes the first signature. Take the `[signing]` table out of its `zone.toml` first, then import the key |
+| It is signed | Refused, because a new key at once would make the zone wrong for each resolver that checks signatures |
+| It is frozen | Refused. Run `tadoru zone thaw` first |
+
+A key file that is in its place already is not deleted. It gets the name
+`keys.retired-<number>.toml` beside the new one, and the command prints it. Keep that file, because the
+parent zone can name its key. The same key again changes nothing. After the import the command prints the
+same lines as `zone signing show`.
+
+If the command says that it is not known if the key came into its place, start the server. The start ends
+the change. Until then, each later import into the zone is refused. A rollback with the server stopped is
+refused too where it changes the files of this zone.
+
+`zone signing on` with `--new-key` makes a new ECDSA P-256 or Ed25519 key for a held name, with the
+server stopped. The table `[signing]` must be in the `zone.toml` of the zone, with `enabled = true` and
+the settings that you ask for. The hold stays. A new key needs a new DS record in the parent zone, so use
+it only where no copy of the old key is left. The command refuses a held zone whose key file is the one
+that signed it last, because `zone signing override --serve` serves that zone.
+
+```bash
+tadoru zone signing on home-arpa --new-key
+```
+
+For each name that is not held, `zone signing on` is refused, because it makes signatures and a stopped
+server makes none.
 
 `zone checkpoint` writes the updates of the journal of a zone into its `records.zone`, as a new
 revision. The server makes such a checkpoint on its own once the journal of a zone passes its

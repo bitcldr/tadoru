@@ -13,11 +13,11 @@ use super::brought::Bare;
 use super::firsts::First;
 use super::imports::{Pem, asked, has_key, import_by, says_import};
 use super::leaves::{Permitted, facts};
-use super::on::on;
+use super::on::{on, with_new_key};
 use super::*;
 use crate::command::applying::Purpose;
 use crate::command::signing::import::KeyImported;
-use crate::command::signing::on::{KeyOutcome, SignOnError};
+use crate::command::signing::on::{KeyOutcome, SignChoice, SignOn, SignOnError, TurnedOn};
 use crate::command::signing::rollover::NotRolled;
 use crate::command::{Freeze, Thaw, ThawSerial};
 
@@ -667,4 +667,105 @@ fn a_root_with_no_witness_takes_no_key() {
         let refused = stopped.refuses(&zone.keys, &new_key(), case).to_string();
         assert!(refused.contains("start the server once"), "{refused}");
     }
+}
+
+impl Stopped {
+    fn turn_on(&self, name: &str, asks: &SignOn) -> Result<TurnedOn, SignOnError> {
+        let by = (
+            crate::command::tests::by_hand(),
+            Authority::Socket,
+            tadoru_core::Acting::server(),
+        );
+        let name = CommandId::new(name).unwrap();
+        self.0.stopped().turn_on(&name, &by, asks, at(50))
+    }
+}
+
+/// A held name gets a new key with the server stopped, and the hold, the table and the file of before stay.
+/// A change that is cut waits for a start, which ends it. No other name gets a key, because a stopped server
+/// signs nothing.
+/// Breaks: a name that is not held gets the key file with no version. The hold ends.
+#[test]
+fn a_stopped_server_makes_a_key_in_a_hold_alone() {
+    for cut in ["", "retire", "commit"] {
+        let zoned = Zoned::new();
+        drop(zoned.start());
+        let refuses = |asks: &SignOn| {
+            let before = zoned.keys.names();
+            let stopped = Stopped::on(&zoned.disk, &zoned.keys);
+            let refused = stopped.turn_on("refused", asks).unwrap_err();
+            assert!(zoned.keys.names() == before, "{refused}");
+            let row = stopped.0.control.get(&CommandId::new("refused").unwrap());
+            assert!(row.unwrap().is_none(), "{refused}");
+            refused
+        };
+        let refused = refuses(&with_new_key());
+        assert!(matches!(refused, SignOnError::NeedsServer), "{refused}");
+        hold(&zoned.disk.dir, APEX);
+        let refused = refuses(&with_new_key());
+        assert!(
+            matches!(refused, SignOnError::HeldOwnKey { .. }),
+            "{refused}"
+        );
+        let old = octets_of(&new_file(APEX, 9));
+        zoned.keys.put(CURRENT, old.clone());
+        let refused = refuses(&on());
+        assert!(matches!(refused, SignOnError::IsHeld { .. }), "{refused}");
+        let other = SignOn {
+            signature_days: SignChoice::Is(41),
+            ..with_new_key()
+        };
+        let refused = refuses(&other);
+        assert!(matches!(refused, SignOnError::HeldTable(_)), "{refused}");
+
+        let stopped = Stopped::on(&zoned.disk, &zoned.keys);
+        if !cut.is_empty() {
+            zoned.keys.fail(cut, STEP, usize::MAX);
+        }
+        let done = stopped.turn_on("k", &with_new_key());
+        assert_eq!(done.is_ok(), cut.is_empty(), "{cut}: {done:?}");
+        drop(stopped);
+        zoned.keys.heal();
+        if !cut.is_empty() {
+            let refused = refuses(&with_new_key());
+            assert!(matches!(refused, SignOnError::StartFirst(_)), "{refused}");
+        }
+        drop(zoned.start());
+        assert!(!zoned.disk.is_open(), "{cut}");
+        let stopped = Stopped::on(&zoned.disk, &zoned.keys);
+        let ended = stopped.turn_on("k", &with_new_key()).unwrap();
+        let KeyOutcome::Made { retired, .. } = &ended.key else {
+            panic!("{cut}: {ended:?}");
+        };
+        let kept = zoned.keys.octets(retired.as_ref().unwrap()).unwrap();
+        assert!(kept == old, "{cut}");
+        assert!(
+            done.is_err() || done.is_ok_and(|done| done == ended),
+            "{cut}"
+        );
+        assert_eq!(facts(&zoned.disk).holds.len(), 1, "{cut}");
+        assert!(zoned.keys.octets(NEXT).is_none(), "{cut}");
+    }
+
+    let zone = Bare::new(false);
+    let server = zone.start();
+    let by = (
+        crate::command::tests::by_hand(),
+        Authority::Socket,
+        tadoru_core::Acting::server(),
+    );
+    let name = CommandId::new("k").unwrap();
+    let stopped = server.manager.stopped();
+    let refused = stopped.turn_on(&name, &by, &with_new_key(), at(50));
+    assert!(
+        matches!(refused, Err(SignOnError::HasServer)),
+        "{refused:?}"
+    );
+    drop(server);
+    let stopped = Stopped::on(&zone.disk, &zone.keys);
+    for asks in [on(), with_new_key()] {
+        let refused = stopped.turn_on("k", &asks).unwrap_err();
+        assert!(matches!(refused, SignOnError::NeedsServer), "{refused}");
+    }
+    assert!(zone.keys.names().is_empty());
 }

@@ -33,7 +33,7 @@ use crate::secrets::{Cause, Failed, Files, Outcome, Step};
 use input::{Form, GivenSecret, Source, read_secret};
 
 /// The reader of a secret file.
-mod input;
+pub(super) mod input;
 /// A reader of JSON that copies nothing, for the answers of the server.
 mod json;
 /// The commands against a running server, over the socket.

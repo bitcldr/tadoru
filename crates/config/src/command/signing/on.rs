@@ -26,6 +26,7 @@ use super::keys::brought::{BroughtKeys, is_answer_of, says_of};
 use super::keys::{KeyBase, NewKeys};
 use super::show::word_of;
 use super::stands::{InPlace, Stands};
+use crate::command::StoppedHandle;
 use crate::command::applying::Purpose;
 use crate::command::handles::SigningHandle;
 use crate::command::touched::in_time;
@@ -95,15 +96,19 @@ pub enum SignOnError {
     Off(ZoneId),
     #[error("the zone {zone} is stopped: {reason}")]
     Stopped { zone: ZoneId, reason: String },
-    #[error("signing on needs the running server, because it makes signatures")]
+    #[error(
+        "signing on needs the running server, because it makes signatures. Start it, and turn the \
+         signing on there"
+    )]
     NeedsServer,
     /// The way of a stopped server, asked of a manager that serves.
     #[error("this change is for a stopped server, and one runs here")]
     HasServer,
     /// An import with the server stopped, into a zone that waits for its first version.
     #[error(
-        "the zone {0} asks for signing, and only the running server makes its first signature. Start \
-         the server, and import the key there"
+        "the zone {0} asks for signing, and only the running server makes its first signature. To \
+         import a key with the server stopped, take [signing] out of its zone.toml first, and put it back \
+         once the server runs"
     )]
     NeedsSignature(ZoneId),
     #[error("the last change of the zone {0} is not settled. Run this again")]
@@ -389,6 +394,31 @@ impl SigningHandle<'_> {
         }
         if self.manager.live.is_none() {
             return Err(SignOnError::NeedsServer);
+        }
+        self.manager.turn_on(id, by, on, now)
+    }
+}
+
+impl StoppedHandle<'_> {
+    /// [`SigningHandle::turn_on`] with the server stopped, for a held name and a new key alone. The hold and
+    /// the settings stay, and no signature is made. The caller holds the lock of the state root.
+    ///
+    /// # Errors
+    ///
+    /// [`SignOnError::NeedsServer`] for each name that is not held, and else as with the running server. A
+    /// change that is left open goes on at the next start.
+    pub fn turn_on(
+        &self,
+        id: &CommandId,
+        by: &By,
+        on: &SignOn,
+        now: UnixSeconds,
+    ) -> Result<TurnedOn, SignOnError> {
+        if !settings::zones::signing_is_open() {
+            return Err(SignOnError::NotOpen);
+        }
+        if self.manager.live.is_some() {
+            return Err(SignOnError::HasServer);
         }
         self.manager.turn_on(id, by, on, now)
     }
@@ -700,6 +730,9 @@ impl ConfigManager {
                 return Err(SignOnError::HeldTable(id.clone()));
             }
             return on.makes((apex, &policy), &place, true).map(Way::KeyAlone);
+        }
+        if self.live.is_none() {
+            return Err(SignOnError::NeedsServer);
         }
         if self.protected().was_served_signed(apex) {
             let InPlace::Reads(reads, _) = place else {

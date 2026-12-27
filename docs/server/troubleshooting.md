@@ -2220,6 +2220,22 @@ starts with one of these:
 | `freeze-uncertain:`     | Nothing says whether the zone was frozen, as [The freeze state of a zone is not certain](#the-freeze-state-of-a-zone-is-not-certain) says          | `tadoru zone journal settle-freeze <zone-id>` with the server stopped                                                                                                                                                   |
 | `witness-behind:`       | The copy of a secondary zone on the disk is behind the serial that this server served, or has that serial with other records | On the primary, move the serial of the zone past the serial that the reason names. The zone answers again when the new copy loads. If you cannot, make sure that a primary answers, stop the server, run `tadoru zone witness reset <apex>`, which deletes the copy here, and start the server |
 
+A held name can have no key file, for example after a loss of the state root. Bring the key file back
+first, from a backup or by hand with the server stopped. If no copy of it is left, a build that can sign
+zones takes a new key: `tadoru zone signing import` or `tadoru zone signing on <zone-id> --new-key`, as
+[CLI](cli.md#tadoru-zone) says. A new key needs a new DS record in the parent zone.
+
+These lines come from `zone signing import` and `zone signing on`:
+
+| The line says | What to do |
+| ------------- | ---------- |
+| `this version cannot sign zones yet` | Nothing was read or changed. No option opens the command in this version |
+| `this needs the state root to itself` | Stop the server, run the command again, and start the server afterwards |
+| `is not settled. Start the server first` | An earlier change did not end. Start the server, which ends it, then stop it and run the command again |
+| `it is not known if the key` | Start the server, which ends the change. Then run `tadoru zone signing show <zone-id>` |
+| `the facts of the signing are lost` | Start the server, and read the reason of the stop with `tadoru zone list` |
+| `cannot be used`, with the path of a key file | The file can hold the key of the zone, so the command keeps it. Repair the cause that the line gives, or move the file to a safe place |
+
 Where another stop holds the zone too, its reason comes first, then `The serial witness stops it
 too:` and the reason of the witness.
 

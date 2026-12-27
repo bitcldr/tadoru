@@ -80,13 +80,8 @@ pub(crate) fn read_secret(source: &Source, input: BorrowedFd<'_>) -> Result<Give
             opened.as_fd()
         }
     };
-    if std::io::IsTerminal::is_terminal(&descriptor) {
-        return Err(Stop::failed(format!(
-            "nothing changed: {} is a terminal, and a secret is not typed where it can show. Pipe \
-             it in, as in `tadoru tsig add NAME --secret-file - < old.key`",
-            source.shown()
-        )));
-    }
+    let example = "tadoru tsig add NAME --secret-file - < old.key";
+    no_terminal(descriptor, &source.shown(), example).map_err(Stop::failed)?;
     let room = match source.form {
         Form::Base64 => BASE64_ROOM,
         Form::Text => TEXT_ROOM,
@@ -98,6 +93,21 @@ pub(crate) fn read_secret(source: &Source, input: BorrowedFd<'_>) -> Result<Give
     };
     length_rule(octets.len(), source)?;
     Ok(GivenSecret(octets))
+}
+
+/// Refuses a terminal at `descriptor`, which `shown` names. `example` is a command that pipes the secret in.
+pub(crate) fn no_terminal(
+    descriptor: BorrowedFd<'_>,
+    shown: &str,
+    example: &str,
+) -> Result<(), String> {
+    match std::io::IsTerminal::is_terminal(&descriptor) {
+        false => Ok(()),
+        true => Err(format!(
+            "nothing changed: {shown} is a terminal, and a secret is not typed where it can show. Pipe \
+             it in, as in `{example}`"
+        )),
+    }
 }
 
 fn open(source: &Source) -> Result<OwnedFd, Stop> {
