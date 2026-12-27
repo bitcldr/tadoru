@@ -59,6 +59,19 @@ pub(in crate::command) use settle::OwedResult;
 pub(in crate::command) use settle::{Settled, settled_words};
 pub(in crate::command) use signed::RecordsEnd;
 
+/// The answer of a server that stops.
+fn stopping() -> RecordChangeAnswer {
+    RecordChangeAnswer::Again {
+        status: 503,
+        rule: Some("stopping"),
+        detail: String::from(
+            "the server is stopping and took no change. Send it again once the server is back",
+        ),
+        retry_after: None,
+        command: None,
+    }
+}
+
 /// A step of a landing after which a test makes the process crash. A build without the hooks
 /// crashes at none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,8 +97,9 @@ use super::record_answer::{self, Repeat, Stored};
 use super::record_change::{self, QuotaScope, RecordSubmission, RecordWork};
 use super::updates::{Head, Writing};
 use crate::command::ZonesHandle;
-use crate::command::applying::Purpose;
+use crate::command::applying::{Applying, Purpose};
 use crate::command::secondaries::Journalless;
+use crate::command::signing::turn::{FirstTime, NoPass, NotRun, Turn, Waiter};
 use crate::command::{ConfigManager, Shut};
 
 /// `count` as a quota, where it is at least 1.
@@ -756,24 +770,47 @@ impl ConfigManager {
                 }
             }
         }
-        let applying = match self.hold_for(Purpose::Write) {
-            Ok(applying) => applying,
-            Err(shut @ Shut::NotSettled { .. }) => {
-                let words = crate::command::CommandError::from(shut).to_string();
-                return answered(RecordChangeAnswer::again(words));
-            }
-            Err(Shut::Stopping) => {
-                return answered(RecordChangeAnswer::Again {
-                    status: 503,
-                    rule: Some("stopping"),
-                    detail: String::from(
-                        "the server is stopping and took no change. Send it again once the server \
-                         is back",
-                    ),
-                    retry_after: None,
-                    command: None,
-                });
-            }
+        let time = FirstTime::default();
+        let serial_now = || time.or(serial_now);
+        let done = self.write_in_turns(Waiter::COMMAND, |held, turn| {
+            let applying = match self.hold_by(held, Purpose::Write) {
+                Ok(applying) => applying,
+                Err(shut @ Shut::NotSettled { .. }) => {
+                    let words = crate::command::CommandError::from(shut).to_string();
+                    return answered(RecordChangeAnswer::again(words));
+                }
+                Err(Shut::Stopping) => return answered(stopping()),
+            };
+            let clocks: (_, &dyn Fn() -> i64) = (clock, &serial_now);
+            self.record_change_held((&applying, turn), submission, clocks, wanted, limits)
+        });
+        done.unwrap_or_else(|error| {
+            answered(match error {
+                NotRun::NoPass(NoPass::Stopping) => stopping(),
+                error => {
+                    let why = error.to_string();
+                    RecordChangeAnswer::again(signed::no_version(change.zone(), &why))
+                }
+            })
+        })
+    }
+
+    /// One turn of [`Self::submit_record_change_once`], under the lock.
+    fn record_change_held(
+        &self,
+        (applying, turn): (&Applying<'_>, &Turn<'_>),
+        submission: &RecordSubmission,
+        (clock, serial_now): (&dyn Fn() -> i64, &dyn Fn() -> i64),
+        wanted: &dyn Fn() -> bool,
+        limits: &state::RecordLimits,
+    ) -> RecordChangeOutcome {
+        let answered = RecordChangeOutcome::Answered;
+        let change = submission.change();
+        let caller = change.caller().as_str();
+        let by = submission.by();
+        let lookup = |now: i64| {
+            self.control
+                .stored_record_change(&submission.key(), UnixSeconds::new(now))
         };
         // The age of the rights at the lock. It counts for a new change alone, below.
         let in_time = crate::command::touched::in_time(&by.1);
@@ -1027,10 +1064,10 @@ impl ConfigManager {
         }
         // The steps of the journal, as an update takes them. The change has no command row until
         // its start draws its id, so no row of the ledger answers it here.
-        if let Err(failure) = self.remake_missing(&applying, Writing::RecordChange, id) {
+        if let Err(failure) = self.remake_missing(applying, Writing::RecordChange, id) {
             return answered(RecordChangeAnswer::again(failure.to_string()));
         }
-        let held = match self.held_replays(&applying, Writing::RecordChange, id) {
+        let held = match self.held_replays(applying, Writing::RecordChange, id) {
             Ok(held) => held,
             Err(failure) => return answered(RecordChangeAnswer::again(failure.to_string())),
         };
@@ -1280,7 +1317,7 @@ impl ConfigManager {
                     carried,
                     now,
                 };
-                return match applying.locked().land_signed(live, write) {
+                return match applying.locked().land_signed(live, turn, write) {
                     Ok(answer) => answered(answer),
                     Err(refusal) => store(refusal),
                 };

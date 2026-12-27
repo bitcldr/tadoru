@@ -18,6 +18,7 @@ use tadoru_core::{CommandId, CommandState};
 use super::super::hooks;
 use super::super::updates::{Append, Bound, Head, Held};
 use super::{ExpiryOutcome, SweepCheck, SweepCrash, SweepFinished, SweepRecorded};
+use crate::command::signing::turn::Turn;
 use crate::command::signing::unsettled::CommandEnd;
 use crate::command::signing::write::{Client, Ends, NotWritten, Prepared, SignedWrite};
 use crate::command::witness::Written;
@@ -90,6 +91,7 @@ impl crate::command::Locked<'_> {
     pub(super) fn write_signed_sweep(
         &self,
         live: &settings::live::Live,
+        turn: &Turn<'_>,
         sweep: SignedSweep<'_>,
         (removed, left, bound): (usize, usize, usize),
     ) -> ExpiryOutcome {
@@ -107,7 +109,7 @@ impl crate::command::Locked<'_> {
             command: &command.id,
             digest: sweep.digest,
             ends: &ends,
-            begin: Some(&begin),
+            begin: &begin,
             through: Some(sweep.through),
             published: sweep.published,
             before: sweep.before,
@@ -119,7 +121,7 @@ impl crate::command::Locked<'_> {
             carried: sweep.carried,
             now,
         };
-        let why = match self.write_signed(live, write, Client::OF_THE_SERVER) {
+        let why = match self.write_signed(live, turn, write, Client::OF_THE_SERVER) {
             Ok(wrote) => {
                 let to = wrote.serial;
                 log_removed(id, &command.id, (removed, left, bound), (from, to));

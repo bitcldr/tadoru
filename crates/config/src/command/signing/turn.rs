@@ -9,14 +9,15 @@ use sha2::{Digest as _, Sha256};
 use zone::{Zone, ZoneId};
 use zone_store::zone_clock::{Ask, SharedClock, SigningTime};
 
-use super::admission::{Asker, NoPass};
+pub(in crate::command) use super::admission::{Asker, NoPass, Until};
 use super::keys::Brings;
 use super::renew::NotRenewed;
-pub(in crate::command) use super::run::Hands;
 use super::run::{
-    Attempt, JournalPlace, MadeRun, Making, NotRun, Outcome, RunInput, Runner, SizeInput, SizeKey,
-    Sizes, SourceKey, TurnBudget, Turned, Work,
+    Attempt, JournalPlace, MadeRun, Making, Outcome, RunInput, Runner, SizeInput, SizeKey, Sizes,
+    SourceKey, TurnBudget, Turned, Work,
 };
+pub(in crate::command) use super::run::{Hands, NotRun};
+use super::unsettled::Listed;
 use crate::command::applying::Books;
 use crate::command::journal::updates::GenerationReplay;
 use crate::command::witness::system_time;
@@ -138,6 +139,11 @@ impl<'h> Turn<'h> {
         Ok(Some(*run))
     }
 
+    /// Keep the zone of this write in the list of the runs until its last turn ended.
+    pub(super) fn lists(&self, zone: impl FnOnce() -> Listed) {
+        self.hands.borrow_mut().listed.get_or_insert_with(zone);
+    }
+
     /// Whether an earlier turn proved that the directory of the zone `id` takes a signed version.
     pub(super) fn has_place(&self, id: &ZoneId) -> bool {
         self.hands.borrow().has_place(id)
@@ -230,9 +236,43 @@ enum Took<T> {
     Partly,
 }
 
-/// Commands of the configuration in turns: each turn takes the lock and applies them whole.
+/// Who waits for a change in turns.
+#[derive(Clone, Copy)]
+pub(in crate::command) struct Waiter<'a> {
+    pub(in crate::command) asker: Asker,
+    /// What ends its waits of now.
+    pub(in crate::command) until: &'a dyn Fn() -> Until,
+    /// A run has the place and begins now. `false` where nobody waits for the change any more, so
+    /// there is no run and no change.
+    pub(in crate::command) placed: &'a dyn Fn() -> bool,
+}
+
+impl Waiter<'_> {
+    /// A caller that waits until the end.
+    pub(in crate::command) const COMMAND: Waiter<'static> = Waiter {
+        asker: Asker::Command,
+        until: &|| Until { deadline: None },
+        placed: &|| true,
+    };
+}
+
+/// A time that the first turn of a write reads and each later one takes: another time gives another
+/// serial, and then no run fits.
+#[derive(Default)]
+pub(in crate::command) struct FirstTime(Cell<Option<i64>>);
+
+impl FirstTime {
+    pub(in crate::command) fn or(&self, read: impl FnOnce() -> i64) -> i64 {
+        let time = self.0.get().unwrap_or_else(read);
+        self.0.set(Some(time));
+        time
+    }
+}
+
+/// Changes in turns: each turn takes the lock and applies them whole.
 struct Commands<'m, 'k, F> {
     manager: &'m ConfigManager,
+    waiter: Waiter<'k>,
     brings: Option<&'k dyn Brings>,
     apply: F,
     turns: usize,
@@ -278,6 +318,17 @@ where
         };
         let time = self.manager.time_of_run(clock, input);
         time.map_err(Ended::NotRun)
+    }
+
+    fn placed(&mut self) -> Result<(), Self::Error> {
+        match (self.waiter.placed)() {
+            true => Ok(()),
+            false => Err(NotRun::from(NoPass::Late).into()),
+        }
+    }
+
+    fn until(&self) -> Until {
+        (self.waiter.until)()
     }
 }
 
@@ -346,25 +397,59 @@ impl ConfigManager {
         })
     }
 
+    /// Write to the journal of one zone in turns, where `write` is one turn with the lock that it gets.
+    /// What a turn gives that asks for work goes nowhere.
+    ///
+    /// # Errors
+    ///
+    /// Why there was no run. Nothing of the write is recorded then.
+    pub(in crate::command) fn write_in_turns<'m, T>(
+        &'m self,
+        waiter: Waiter<'_>,
+        mut write: impl FnMut(Held<'m>, &Turn<'_>) -> T,
+    ) -> Result<T, NotRun> {
+        let ended = self.take_turns(waiter, None, |held, turn| {
+            let given = write(held, turn);
+            match turn.asks() {
+                true => Err(CommandError::Busy),
+                false => Ok(Took::Ended(given)),
+            }
+        });
+        ended.map_err(|ended| match ended {
+            Ended::NotRun(error) => error,
+            Ended::Own(_) => NoPass::Busy.into(),
+        })
+    }
+
     fn turns_of<'m, T>(
         &'m self,
         brings: Option<&dyn Brings>,
         apply: impl FnMut(Held<'m>, &Turn<'_>) -> Result<Took<T>, CommandError>,
     ) -> Result<T, CommandError> {
+        match self.take_turns(Waiter::COMMAND, brings, apply) {
+            Ok(done) => Ok(done),
+            Err(Ended::Own(error)) => Err(error),
+            Err(Ended::NotRun(error)) => Err(self.not_run(error)),
+        }
+    }
+
+    fn take_turns<'m, T>(
+        &'m self,
+        waiter: Waiter<'_>,
+        brings: Option<&dyn Brings>,
+        apply: impl FnMut(Held<'m>, &Turn<'_>) -> Result<Took<T>, CommandError>,
+    ) -> Result<T, Ended<CommandError>> {
         let mut attempt = Commands {
             manager: self,
+            waiter,
             brings,
             apply,
             turns: 0,
         };
         let runner = self.runner(TurnBudget::full());
-        let ended = runner.with_runs(Asker::Command, &mut attempt);
+        let ended = runner.with_runs(waiter.asker, &mut attempt);
         self.free_versions();
-        match ended {
-            Ok(done) => Ok(done),
-            Err(Ended::Own(error)) => Err(error),
-            Err(Ended::NotRun(error)) => Err(self.not_run(error)),
-        }
+        ended
     }
 
     /// Count `version`, which a new one just replaced, with its octets until nobody reads it.

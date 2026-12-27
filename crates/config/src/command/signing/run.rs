@@ -23,6 +23,7 @@ use zone_store::signed_zones::{PrepareError, Staged, stage};
 use zone_store::zone_clock::SigningTime;
 
 use super::admission::{Admission, Asker, NoPass, Pass, Room, Ticket, Until};
+use super::unsettled::Listed;
 use super::version::{NotMade, Sources};
 use crate::gate::{Gate, GateGuard};
 
@@ -403,6 +404,8 @@ pub(crate) struct Hands {
     sizes: Vec<(SizeKey, Sizes)>,
     /// The zones whose directory was proven to take a signed version.
     places: Vec<ZoneId>,
+    /// The zone of a write that asked for a run, in the list that a freeze reads.
+    pub(super) listed: Option<Listed>,
 }
 
 impl Hands {
@@ -411,17 +414,13 @@ impl Hands {
         Self::with(TurnBudget::WHOLE)
     }
 
-    /// What one turn has that no run came before.
-    pub(super) fn of_a_turn() -> Self {
-        Self::with(TurnBudget::full())
-    }
-
     fn with(budget: TurnBudget) -> Self {
         Self {
             budget,
             made: Vec::new(),
             sizes: Vec::new(),
             places: Vec::new(),
+            listed: None,
         }
     }
 
@@ -543,7 +542,7 @@ impl Hands {
 
 /// Why a caller got no version.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum NotRun {
+pub(in crate::command) enum NotRun {
     #[error(transparent)]
     NoPass(#[from] NoPass),
     #[error("the zone {zone} got no signed version: {error}")]
@@ -582,7 +581,11 @@ pub(super) trait Attempt {
     /// The time for the signatures of `input`, right before its run.
     fn time(&mut self, input: &RunInput) -> Result<SigningTime, Self::Error>;
 
-    /// What ends a wait of now.
+    /// A run has the place and begins now. An error ends the attempt before it.
+    fn placed(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     fn until(&self) -> Until {
         Until::default()
     }
@@ -702,6 +705,7 @@ impl Runner<'_> {
         for work in works {
             let place = pass.place(attempt.until()).map_err(NotRun::from)?;
             self.goes_on()?;
+            attempt.placed()?;
             match work {
                 Work::Version(input) => {
                     let (at, wants) = (attempt.time(&input)?, input.room());

@@ -132,8 +132,12 @@ impl ConfigManager {
         let mut tried = self.hold_applying_asked_for(&by, zone, Purpose::Command, None)?;
         tried.locked().nothing_open()?;
         self.frozen_refusal(zone)?;
-        // An end that the clients wait for comes first, and no key keeps this refusal.
+        // An end that the clients wait for comes first, and no key keeps this refusal. A write that
+        // needs a run is not at its end either.
         tried.locked().settle_for_freeze(zone)?;
+        if tried.locked().unsettled().has_run(zone) {
+            return Err(CommandError::Busy);
+        }
         self.owed_refusal(zone)?;
         let answer = tried.locked().refused_at_once(zone).and_then(|revision| {
             self.freeze_locked(

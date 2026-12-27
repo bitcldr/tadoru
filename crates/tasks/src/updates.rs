@@ -221,6 +221,7 @@ fn apply(manager: &ConfigManager, request: UpdateRequest, now: i64) -> Option<Up
         config::Client {
             wanted: &wanted,
             commits: &commits,
+            deadline: Some(deadline.into_std()),
         },
         &|| tadoru_core::UnixSeconds::new(crate::unix_time()),
     );

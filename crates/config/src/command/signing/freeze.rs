@@ -46,7 +46,9 @@ impl Locked<'_> {
             }
             Err(End::Refused(_)) => {}
         }
-        if !self.is_in_doubt(id) {
+        // An update in a run puts the zone in doubt too. The freeze waits for it, or finds it still
+        // there in its last turn.
+        if !self.is_in_doubt(id) || self.unsettled().has_run(id) {
             return Ok(());
         }
         // No later turn ends an update of a held zone that a start left.

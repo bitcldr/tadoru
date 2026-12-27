@@ -2105,6 +2105,7 @@ async fn a_remove_of_a_key_whose_update_waits_answers_409_and_the_update_applies
             config::Client {
                 wanted: &wanted,
                 commits: &|| None,
+                deadline: None,
             },
             &|| UnixSeconds::new(500),
         )

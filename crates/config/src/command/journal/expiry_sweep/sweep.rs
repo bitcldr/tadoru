@@ -2,6 +2,7 @@
 //! row of the ledger, under the lock of the applier and then of the zone clock, and the outcome of
 //! a sweep that writes nothing. The writes are in `write.rs`.
 
+use std::cell::Cell;
 use std::time::{Duration, SystemTime};
 use tadoru_core::UnixSeconds;
 
@@ -15,7 +16,8 @@ use super::write;
 use super::{ClockBlock, ExpiryOutcome, PassedOver, SweepCheck, SweepRecorded};
 use crate::command::ZonesHandle;
 use crate::command::applying::Purpose;
-use crate::command::{Command, ConfigManager, Payload, Shut};
+use crate::command::signing::turn::{FirstTime, Held, NoPass, NotRun, Turn, Waiter};
+use crate::command::{Command, CommandError, ConfigManager, Payload, Shut};
 use zone_store::zone_clock::{Blocked, Limit, SharedClock};
 
 #[cfg(test)]
@@ -68,7 +70,37 @@ impl ZonesHandle<'_> {
         clock: &SharedClock,
         now: UnixSeconds,
     ) -> ExpiryOutcome {
-        let applying = match self.manager.hold_for(Purpose::Write) {
+        let first = First::default();
+        let swept = (self.manager).write_in_turns(Waiter::COMMAND, |held, turn| {
+            (self.manager).sweep_held((held, turn), id, clock, (now, &first))
+        });
+        swept.unwrap_or_else(|error| match error {
+            NotRun::NoPass(NoPass::Stopping) => failed(CommandError::Stopping.to_string()),
+            error => ExpiryOutcome::Deferred {
+                reason: error.to_string(),
+            },
+        })
+    }
+}
+
+/// What the first turn of a sweep of a signed zone read. Another limit or time gives other records or
+/// another serial, and then no run fits.
+#[derive(Default)]
+struct First {
+    limit: Cell<Option<Limit>>,
+    serial_at: FirstTime,
+}
+
+impl ConfigManager {
+    /// One turn of [`ZonesHandle::submit_record_expiry`].
+    fn sweep_held<'m>(
+        &'m self,
+        (held, turn): (Held<'m>, &Turn<'_>),
+        id: &zone::ZoneId,
+        clock: &SharedClock,
+        (now, first): (UnixSeconds, &First),
+    ) -> ExpiryOutcome {
+        let applying = match self.hold_by(held, Purpose::Write) {
             Ok(applying) => applying,
             Err(shut @ Shut::NotSettled { .. }) => {
                 return ExpiryOutcome::Deferred {
@@ -83,10 +115,7 @@ impl ZonesHandle<'_> {
             }
         };
         // The owed result first, as every writer of a journal.
-        match applying
-            .locked()
-            .write_barrier(id, &|| self.manager.wall_now())
-        {
+        match applying.locked().write_barrier(id, &|| self.wall_now()) {
             Barrier::Open => {}
             Barrier::Owed { .. } => return ExpiryOutcome::Passed(PassedOver::Received),
             Barrier::Stopped { .. } => return ExpiryOutcome::Passed(PassedOver::Stopped),
@@ -97,32 +126,30 @@ impl ZonesHandle<'_> {
         // A command of the zone that waits at `received`, which no result owes: a sweep or an
         // update whose finish did not take, which the next start settles. A ledger that cannot say
         // holds the zone too.
-        if self.manager.waiting_names(id) {
+        if self.waiting_names(id) {
             return ExpiryOutcome::Passed(PassedOver::Received);
         }
-        if let Some(unswept) = self.manager.unswept(id) {
+        if let Some(unswept) = self.unswept(id) {
             return unswept;
         }
         // A missing journal that is not lost is made again before anything is judged, as every
         // writer makes it before its row, and the repair can stop the zone, so the state again.
-        if let Err(failure) = self
-            .manager
-            .remake_missing(&applying, Writing::RecordExpiry, id)
-        {
+        if let Err(failure) = self.remake_missing(&applying, Writing::RecordExpiry, id) {
             return failed(failure.to_string());
         }
-        if let Some(unswept) = self.manager.unswept(id) {
+        if let Some(unswept) = self.unswept(id) {
             return unswept;
         }
-        let held = match self
-            .manager
-            .held_replays(&applying, Writing::RecordExpiry, id)
-        {
+        let replays = match self.held_replays(&applying, Writing::RecordExpiry, id) {
             Ok(held) => held,
             Err(failure) => return failed(failure.to_string()),
         };
         let sweep = |limit| match limit {
-            Ok(limit) => applying.locked().sweep_at(id, held, &limit, now.value()),
+            Ok(limit) => {
+                applying
+                    .locked()
+                    .sweep_at(turn, id, replays, &limit, (now.value(), first))
+            }
             Err(Blocked::Gate(gate)) => ExpiryOutcome::Blocked(ClockBlock::Gate(gate)),
             Err(Blocked::Held(end)) => ExpiryOutcome::Blocked(ClockBlock::Held(end)),
             Err(Blocked::Unsampled) => ExpiryOutcome::Blocked(ClockBlock::Unsampled),
@@ -130,9 +157,15 @@ impl ZonesHandle<'_> {
         // The write of a signed zone asks the same clock for the time of its signatures, and again
         // right before its frame, so the clock is free there. A clock that went back since the limit
         // refuses it.
-        let swept = match self.manager.signing_bar(id) {
+        let swept = match self.signing_bar(id) {
             None => clock.with_limit(sweep),
-            Some(_) => clock.with_limit(|limit| limit).map(sweep),
+            // The last look asks for a limit that covers the one of the first turn.
+            Some(_) => match first.limit.get() {
+                Some(limit) => Ok(sweep(Ok(limit))),
+                None => (clock.with_limit(|limit| limit))
+                    .inspect(|limit| first.limit.set(limit.ok()))
+                    .map(sweep),
+            },
         };
         let outcome = match swept {
             Ok(outcome) => outcome,
@@ -202,10 +235,11 @@ impl crate::command::Locked<'_> {
     /// change, the witness, the room, the checks, then the writes of `write.rs`.
     fn sweep_at(
         &self,
+        turn: &Turn<'_>,
         id: &zone::ZoneId,
         held: super::super::updates::Held,
         limit: &Limit,
-        now: i64,
+        (now, first): (i64, &First),
     ) -> ExpiryOutcome {
         let Some(live) = self.live.as_ref() else {
             return ExpiryOutcome::Passed(PassedOver::NotHeld);
@@ -226,7 +260,7 @@ impl crate::command::Locked<'_> {
             Ok(bound) => bound,
             Err(failure) => return failed(failure.to_string()),
         };
-        let serial_at = self.wall_now();
+        let serial_at = first.serial_at.or(|| self.wall_now());
         let Some(at) = u64::try_from(serial_at)
             .ok()
             .and_then(|seconds| SystemTime::UNIX_EPOCH.checked_add(Duration::from_secs(seconds)))
@@ -331,7 +365,7 @@ impl crate::command::Locked<'_> {
                 through: limit.through,
                 now,
             };
-            return self.write_signed_sweep(live, write, counts);
+            return self.write_signed_sweep(live, turn, write, counts);
         }
         let zones = match self.set_with(&published, held, applied.zone) {
             Ok(zones) => zones,

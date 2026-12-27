@@ -140,6 +140,7 @@ impl Updated {
         let client = Client {
             wanted: &|| true,
             commits,
+            deadline: None,
         };
         let at = UnixSeconds::new(NOW + 70);
         let zones = self.run.manager.zones();
@@ -194,6 +195,9 @@ fn stops(change: &str, when: &str) -> String {
          BEGIN SELECT RAISE(ABORT, 'a ledger that fails for a test'); END;"
     )
 }
+
+/// A table that stands before the one of the ledger and has none of its columns.
+const NO_READ: &str = "CREATE TEMP TABLE commands (other)";
 
 /// A trigger that makes the store refuse each move of a row.
 const NO_ROW: &str = "CREATE TRIGGER no_row BEFORE UPDATE ON witness \
@@ -304,7 +308,13 @@ fn an_update_serves_signed_when_its_client_hears_it() {
 /// returned is taken back. A later turn appends again.
 #[test]
 fn a_stop_at_each_step_of_an_update_is_settled_by_the_next_turn_or_start() {
-    for step in [Step::Version, Step::Frame, Step::Row, Step::Served] {
+    for step in [
+        Step::Version,
+        Step::Begun,
+        Step::Frame,
+        Step::Row,
+        Step::Served,
+    ] {
         for goes_on in [true, false] {
             let (fixture, keys, serial) = signed();
             let server = Updated::of(&fixture, &keys);
@@ -312,9 +322,10 @@ fn a_stop_at_each_step_of_an_update_is_settled_by_the_next_turn_or_start() {
             STOP_AFTER.set(Some(step));
             let stopped = catch_unwind(AssertUnwindSafe(|| server.send("b", 9)));
             assert!(stopped.is_err(), "{step:?}");
-            let has_frame = step != Step::Version;
+            let has_frame = !matches!(step, Step::Version | Step::Begun);
             if goes_on {
-                assert_eq!(server.shares.is_in_doubt(), has_frame, "{step:?}");
+                let is_open = step != Step::Version;
+                assert_eq!(server.shares.is_in_doubt(), is_open, "{step:?}");
                 let next = server.send("c", 9);
                 assert!(
                     matches!(next, Ok(UpdateDone::Applied)),
@@ -339,11 +350,17 @@ fn a_stop_at_each_step_of_an_update_is_settled_by_the_next_turn_or_start() {
             );
             assert_eq!(server.has("b"), has_frame, "{step:?}");
             assert_eq!(server.has("c"), goes_on, "{step:?}");
-            let state = match has_frame {
-                true => CommandState::Activated,
-                false => CommandState::Failed,
+            let state = match step {
+                Step::Version => None,
+                Step::Begun => Some(CommandState::Failed),
+                _ => Some(CommandState::Activated),
             };
-            assert_eq!(server.state("b"), state, "{step:?}");
+            let row = server
+                .run
+                .manager
+                .control
+                .get(&CommandId::new("b").unwrap());
+            assert_eq!(row.unwrap().map(|row| row.state), state, "{step:?}");
             assert!(!server.shares.is_in_doubt(), "{step:?}");
             assert_eq!(fixture.files(), (true, false), "{step:?}");
             assert_eq!(server.run.serves(), Ok(fixture.serial()), "{step:?}");
@@ -728,6 +745,7 @@ fn another_zone_is_judged_beside_the_version_that_waits() {
             state(&fixture, NO_ROW);
             Some(server.shares.one())
         },
+        deadline: None,
     };
     let at = UnixSeconds::new(NOW + 70);
     let zones = server.run.manager.zones();
@@ -825,7 +843,7 @@ fn an_update_that_is_refused_writes_nothing() {
 /// Breaks: one way out goes past the look at the doubt. The look asks for the owners alone.
 #[test]
 fn an_update_that_is_turned_away_in_a_doubt_gets_no_answer() {
-    for case in ["clock", "stop", "ledger", "again", "room", "gone"] {
+    for case in ["clock", "stop", "ledger", "row", "again", "room", "gone"] {
         for is_in_doubt in [true, false] {
             let (fixture, keys, _) = signed();
             let gate = match case {
@@ -837,12 +855,8 @@ fn an_update_that_is_turned_away_in_a_doubt_gets_no_answer() {
             let mut name = "b";
             match case {
                 "stop" => server.run.manager.close(),
-                "ledger" => {
-                    let ledger = server.run.manager.control.lock_for_tests();
-                    let stops = "CREATE TEMP TRIGGER stops BEFORE INSERT ON commands \
-                                 BEGIN SELECT RAISE(ABORT, 'for a test'); END;";
-                    ledger.execute_batch(stops).unwrap();
-                }
+                "ledger" => server.ledger(NO_READ),
+                "row" => server.ledger(&stops("INSERT", "true")),
                 // A row that is still at `received`, which only a repeat of its id meets.
                 "again" => {
                     name = "u1";
@@ -879,7 +893,9 @@ fn an_update_that_is_turned_away_in_a_doubt_gets_no_answer() {
                     "{says:?}: {done:?}"
                 ),
                 _ => {
-                    assert_eq!(is_not_known(&done), is_in_doubt, "{says:?}: {done:?}");
+                    // The row comes after the commit, and then the update says what became of it.
+                    let is_silent = is_in_doubt && case != "row";
+                    assert_eq!(is_not_known(&done), is_silent, "{says:?}: {done:?}");
                     let code = done.unwrap_err().rcode();
                     assert_eq!(code, dns_proto::Rcode::SERVFAIL, "{says:?}");
                 }
@@ -912,6 +928,7 @@ fn an_update_that_wrote_nothing_hears_servfail_beside_another_doubt() {
     let client = Client {
         wanted: &|| true,
         commits: &commits,
+        deadline: None,
     };
     let at = UnixSeconds::new(NOW + 70);
     let done = (server.run.manager.zones()).submit_update_while(
@@ -957,7 +974,7 @@ fn a_start_with_an_update_that_waits_is_in_doubt() {
 /// Breaks: only the recovery ends such an update. The proof is not asked for.
 #[test]
 fn a_start_that_proves_later_that_no_frame_is_there_ends_the_update() {
-    for (step, calls) in [(Step::Version, 0), (Step::Version, 3), (Step::Frame, 0)] {
+    for (step, calls) in [(Step::Begun, 0), (Step::Begun, 3), (Step::Frame, 0)] {
         let (fixture, keys, _) = signed();
         let server = Updated::of(&fixture, &keys);
         STOP_AFTER.set(Some(step));
@@ -973,16 +990,12 @@ fn a_start_that_proves_later_that_no_frame_is_there_ends_the_update() {
         let left = RETRACT_FAILS_AT.take();
         assert_eq!(left, None, "{says:?}");
         let state = match step {
-            Step::Version => CommandState::Failed,
+            Step::Begun => CommandState::Failed,
             _ => CommandState::Received,
         };
         assert_eq!(server.state("b"), state, "{says:?}");
-        assert_eq!(
-            server.shares.is_in_doubt(),
-            step != Step::Version,
-            "{says:?}"
-        );
-        if says == (Step::Version, 0) {
+        assert_eq!(server.shares.is_in_doubt(), step != Step::Begun, "{says:?}");
+        if says == (Step::Begun, 0) {
             let done = server.send("c", 9);
             assert!(matches!(done, Ok(UpdateDone::Applied)), "{done:?}");
         }
@@ -1034,10 +1047,7 @@ fn the_doubt_is_asked_for_before_the_next_turn() {
     let (fixture, keys, _) = signed();
     let server = Updated::of(&fixture, &keys);
     let _doubt = server.shares.one();
-    server.ledger(
-        "CREATE TEMP TRIGGER stops_c BEFORE INSERT ON commands \
-         BEGIN SELECT RAISE(ABORT, 'for a test'); END;",
-    );
+    server.ledger(NO_READ);
     let held = Arc::new(std::sync::Mutex::new(Vec::new()));
     let asked = Arc::clone(&held);
     server.shares.asks(move || {

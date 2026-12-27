@@ -4,13 +4,14 @@
 //! journal of the zone, publishes the new zones to the query path, and records its outcome. It
 //! makes no generation and no revision.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 use tadoru_core::{Revision, UnixSeconds};
 
 use dns_proto::{Rcode, Serial};
-use state::{JournalPlace, Outcome};
+use state::{JournalPlace, Outcome, StoreError};
 use tadoru_core::CommandState;
 use zone::journal::{Header, Summary, Transaction};
 use zone::{Origin, ZoneId};
@@ -23,8 +24,9 @@ use crate::command::applying::{Applying, Purpose};
 use crate::command::secondaries::Journalless;
 use crate::command::signing::guard::Bar;
 use crate::command::signing::published::Published;
+use crate::command::signing::turn::{Asker, FirstTime, NoPass, NotRun, Turn, Until, Waiter};
 use crate::command::signing::unsettled::CommandEnd;
-use crate::command::signing::write::{Client, Ends, NotWritten, SignedWrite};
+use crate::command::signing::write::{Client, Ends, NotWritten, SignedWrite, no_version};
 use crate::command::zone_files::{checkpoint, room};
 use crate::command::{Command, CommandError, ConfigManager, Payload, Run, summarize, witness};
 use replay::Step;
@@ -1071,32 +1073,65 @@ impl ConfigManager {
             Payload::ZoneUpdate { zone, .. } => Some(zone.clone()),
             _ => None,
         };
-        // From its commit on, the answer of the update says what became of the update itself.
-        let committed = std::cell::Cell::new(false);
-        let commits = || (client.commits)().inspect(|_| committed.set(true));
-        let client = Client {
-            commits: &commits,
-            ..client
+        // From its commit on, the answer of the update says what became of the update itself. One that
+        // needs a run commits before it, so it lands although its client left. The share in the doubt
+        // stays here until the write takes it.
+        let committed = Cell::new(false);
+        let early = Cell::new(None);
+        let commit = || (client.commits)().inspect(|_| committed.set(true));
+        let placed = || {
+            if !committed.get() {
+                early.set(commit());
+            }
+            committed.get()
         };
+        let until = || Until {
+            deadline: client.deadline.filter(|_| !committed.get()),
+        };
+        let waiter = Waiter {
+            asker: match zone {
+                Some(_) => Asker::Update,
+                None => Asker::Command,
+            },
+            until: &until,
+            placed: &placed,
+        };
+        let client = Client {
+            wanted: &|| committed.get() || (client.wanted)(),
+            commits: &|| early.take().or_else(commit),
+            deadline: client.deadline,
+        };
+        let time = FirstTime::default();
+        let serial_now = || time.or(serial_now);
         let answer = |failed, was_in_doubt| match &zone {
             Some(zone) if !committed.get() => self.doubted(zone, failed, was_in_doubt),
             _ => failed,
         };
         // A refusal of the lock comes with no lock, so the doubt can end before the answer to it.
         let was_in_doubt = zone.as_ref().is_some_and(|zone| self.is_in_doubt(zone));
-        let applying = match self.hold_for(Purpose::Write) {
-            Ok(applying) => applying,
-            Err(shut) => return Err(answer(CommandError::from(shut).into(), was_in_doubt)),
-        };
-        // Asked under the lock, because the next turn can end a doubt.
-        self.change_held(&applying, command, now, client, serial_now)
-            .map_err(|failed| answer(failed, false))
+        let done = self.write_in_turns(waiter, |held, turn| {
+            let applying = match self.hold_by(held, Purpose::Write) {
+                Ok(applying) => applying,
+                Err(shut) => return Err(answer(CommandError::from(shut).into(), was_in_doubt)),
+            };
+            // Asked under the lock, because the next turn can end a doubt.
+            self.change_held((&applying, turn), &command, now, client, &serial_now)
+                .map_err(|failed| answer(failed, false))
+        });
+        done.unwrap_or_else(|error| {
+            let failed = match error {
+                NotRun::NoPass(NoPass::Late) => UpdateFailed::Abandoned,
+                NotRun::NoPass(NoPass::Stopping) => CommandError::Stopping.into(),
+                error => UpdateFailed::failed(no_version(&error.to_string())),
+            };
+            Err(answer(failed, was_in_doubt))
+        })
     }
 
     fn change_held(
         &self,
-        applying: &Applying<'_>,
-        command: Command,
+        (applying, turn): (&Applying<'_>, &Turn<'_>),
+        command: &Command,
         now: i64,
         client: Client<'_>,
         serial_now: &dyn Fn() -> i64,
@@ -1168,7 +1203,7 @@ impl ConfigManager {
                 .any(|zone| zone.origin() == Origin::Operator && zone.id() == id && !zone.enabled())
         {
             if let Some(recorded) = self.control.get(&command.id).map_err(CommandError::from)? {
-                return answer_of_recorded(recorded, &summary, &command);
+                return answer_of_recorded(recorded, &summary, command);
             }
             let reason = format!("zone {id} is turned off, and takes no update");
             return Err(match writer {
@@ -1186,17 +1221,18 @@ impl ConfigManager {
         }
         // A missing journal that is not lost is made again before the row, so a remake
         // that fails writes no row.
-        self.remake_missing(applying, Writing::Command(&command), id)?;
+        self.remake_missing(applying, Writing::Command(command), id)?;
         // A held zone whose journal cannot be read fails the update before its row too, so the
         // same identifier can be sent again.
-        let held = self.held_replays(applying, Writing::Command(&command), id)?;
+        let held = self.held_replays(applying, Writing::Command(command), id)?;
         // Asked again before the row, which costs nothing yet: the two steps above can take long
         // where they read journals. Past this point a late SERVFAIL can still come for an update
         // that applies.
         if !wanted() {
             return Err(UpdateFailed::Abandoned);
         }
-        let recorded = match writer {
+        let has_row = Cell::new(false);
+        let record = || match writer {
             Writer::Client(..) => self.control.record_without_revision(
                 &command.id,
                 &command.origin,
@@ -1215,16 +1251,35 @@ impl ConfigManager {
                 UnixSeconds::new(now),
             ),
         };
-        match recorded.map_err(CommandError::from)? {
-            Outcome::Recorded(()) => {}
-            Outcome::AlreadyRecorded(recorded) => {
-                return answer_of_recorded(recorded, &summary, &command);
+        let begins = || {
+            if !has_row.get() && !matches!(record()?, Outcome::Recorded(())) {
+                return Err(StoreError::Failed {
+                    operation: "recording an update",
+                    problem: format!("command {} has a row already", command.id),
+                });
             }
+            has_row.set(true);
+            Ok(())
+        };
+        // The row of a signed zone comes right before its frame, so a turn that asks for a run leaves
+        // none.
+        let earlier = match self.signing_bar(id) {
+            Some(_) => self.control.get(&command.id).map_err(CommandError::from)?,
+            None => match record().map_err(CommandError::from)? {
+                Outcome::Recorded(()) => {
+                    has_row.set(true);
+                    None
+                }
+                Outcome::AlreadyRecorded(recorded) => Some(recorded),
+            },
+        };
+        if let Some(recorded) = earlier {
+            return answer_of_recorded(recorded, &summary, command);
         }
 
         let outcome = self.apply_update(
-            applying,
-            &command,
+            (applying, turn),
+            (command, &begins),
             id,
             writer,
             (held, client),
@@ -1236,7 +1291,9 @@ impl ConfigManager {
             | UpdateFailed::Failed { .. }
             | UpdateFailed::Waits { .. }),
         ) = &outcome
+            && !turn.asks()
         {
+            begins().map_err(CommandError::from)?;
             // Each of these comes before the append, so the command wrote nothing. An add of a
             // challenge lets itself go. A removal refused for good lets the add that it names go, where
             // the ledger holds that add for the same record.
@@ -1269,12 +1326,12 @@ impl ConfigManager {
             .map_err(|refused| UpdateFailed::refused(Rcode::REFUSED, refused.to_string()))
     }
 
-    /// Steps 3 to 5 of an update, with the command already recorded. `held` is what
+    /// Steps 3 to 5 of an update. `begins` writes the row of the command where it has none yet. `held` is what
     /// [`ConfigManager::held_replays`] read before the row.
     fn apply_update(
         &self,
-        applying: &Applying<'_>,
-        command: &Command,
+        (applying, turn): (&Applying<'_>, &Turn<'_>),
+        (command, begins): (&Command, &dyn Fn() -> Result<(), StoreError>),
         id: &ZoneId,
         writer: Writer<'_>,
         (held, client): (Held, Client<'_>),
@@ -1415,6 +1472,7 @@ impl ConfigManager {
             .update(update, scheme, at)
             .map_err(UpdateFailed::from_update)?;
         if applied.change.is_empty() {
+            begins().map_err(CommandError::from)?;
             let ended = (applying.locked()).give_end(id, &command.id, CommandEnd::Unchanged, now);
             ended.map_err(CommandError::from)?;
             return Ok(UpdateDone::Unchanged);
@@ -1472,9 +1530,9 @@ impl ConfigManager {
             let write = SignedWrite {
                 command: &command.id,
                 digest: journal_digest(command),
-                // Its row stands since the lock.
                 ends: &|_| Some(Ends::Command(command.id.clone())),
-                begin: None,
+                // A ledger that takes no row says so once more where this one fails.
+                begin: &|_| begins().is_ok(),
                 through: None,
                 published: &published,
                 before,
@@ -1486,7 +1544,7 @@ impl ConfigManager {
                 carried,
                 now,
             };
-            let wrote = applying.locked().write_signed(live, write, client);
+            let wrote = applying.locked().write_signed(live, turn, write, client);
             return match (wrote, writer) {
                 (Ok(_), _) => Ok(UpdateDone::Applied),
                 // The record of a challenge is tried again, as where the files have no room.
@@ -1501,6 +1559,8 @@ impl ConfigManager {
             };
         }
 
+        // A zone whose policy does not count yet has its row to write too.
+        begins().map_err(CommandError::from)?;
         let zones = self.set_with(&published, held, applied.zone)?;
         // The list of each zone, decided against the zones that serve now, before anything of the
         // update is written.

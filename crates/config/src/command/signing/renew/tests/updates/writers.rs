@@ -10,6 +10,7 @@ use crate::command::journal::record_submit::tests::{adds, submission_of};
 use crate::command::journal::record_submit::{RecordChangeAnswer, RecordChangeOutcome};
 
 mod ends;
+mod runs;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Writer {
@@ -295,8 +296,8 @@ fn a_stop_at_each_step_of_each_writer_is_settled() {
                 assert_eq!(server.took(writer), has_frame, "{says:?}");
                 let ends: &[&str] = match (has_frame, step, writer) {
                     (true, ..) => &["activated"],
-                    // The row of the two others comes after the version.
-                    (false, Step::Version | Step::Open, Records | Expiry) => &[],
+                    // The row comes after the version.
+                    (false, Step::Version | Step::Open, _) => &[],
                     (false, ..) => &["failed"],
                 };
                 assert_eq!(server.ends(writer), ends, "{says:?}");

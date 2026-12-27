@@ -4688,7 +4688,11 @@ A DNS UPDATE of a signed zone is signed before its client gets the answer NOERRO
 new record without its signature. The update fails with SERVFAIL, and changes nothing, in these cases:
 
 - The server does not trust its clock, or it cannot read the key of the zone.
-- The zone is too large for the signatures of one update.
+- Too many zones wait for their signatures, and the update meets its deadline.
+- The zone changed three times while the server made the signatures.
+
+The signatures of a large zone can take longer than a client waits. The update is then in the zone all the
+same once they are ready, and its client gets no answer. The client can send the same update again.
 
 If a signed zone does not take the record, for example one with a TTL above 345600 seconds, the update
 fails with REFUSED.
@@ -4702,6 +4706,8 @@ the change is kept:
   take gets 422 instead, and the key keeps that answer.
 - The next order of the certificate puts the record of the challenge in.
 - The server tries to remove the expired record again after a minute.
+
+These three get the same result while the server makes the signatures of too many other changes.
 
 The `serial` in the answer of the API is the one that a query for the SOA record gets.
 
@@ -4724,6 +4730,10 @@ the same way. The freeze then fails, and the zone is not frozen. While that does
 `unsettled` too. A held zone stays `stopped` then, and its reason names both the hold and the freeze. A
 freeze or a thaw that comes before the end is refused, and you can send the same request again. The server
 then judges it by the state of the zone at that time.
+
+A freeze waits for the updates of the zone that came before it. If the server still makes the signatures of
+an update after that wait, or of another change of the records, the freeze is refused with code 409, and
+nothing is recorded. Send it again.
 
 If the [serial witness](glossary.md#serial-witness) then has a serial of the zone that this server did not
 write, the zone stops. A query then gets SERVFAIL, and an update still gets no answer. Make sure that no

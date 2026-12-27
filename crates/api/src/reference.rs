@@ -826,7 +826,8 @@ change again, with the same `Idempotency-Key`.
 It can also answer `409` with `signing-busy`: the change needs new signatures, and other changes
 moved the zone or took the place each time that the server made them. Nothing was recorded here
 either, so send the same change again. A dry run of such a change can answer it too, and so can
-the thaw of a signed zone.
+the thaw of a signed zone. A freeze of a zone answers it while the server makes the signatures of another
+change of the zone.
 
 The rights of an account last 20 seconds for one change (`out-of-time`). Where the
 signatures of a very large zone take longer, thaw the zone on the server with `tadoru zone thaw`

@@ -73,7 +73,7 @@ pub(super) struct JournalWork {
     pub(super) revision: u64,
     pub(super) now: i64,
     pub(super) journal: Mutex<Written>,
-    /// Whether its command can have a row: the row stood before, or the write of it began.
+    /// Whether its command can have a row: the write of the row began.
     pub(super) has_row: AtomicBool,
     pub(super) _room: Option<Room>,
 }
@@ -179,9 +179,44 @@ pub(in crate::command) struct Unsettled {
     /// Each update whose result is not known, with its share in the doubt of its zone, which the
     /// query path reads. An owner of the start has its own command here too.
     doubts: Mutex<BTreeMap<CommandId, DoubtShare>>,
+    /// The zone of each write that asked for work with no lock and is not at its end.
+    runs: Arc<Mutex<Vec<ZoneId>>>,
+}
+
+/// A zone in the list of the writes that asked for a run. It leaves the list as this drops, after a
+/// panic too.
+#[derive(Debug)]
+pub(super) struct Listed {
+    runs: Arc<Mutex<Vec<ZoneId>>>,
+    zone: ZoneId,
+}
+
+impl Drop for Listed {
+    fn drop(&mut self) {
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(at) = runs.iter().position(|zone| *zone == self.zone) {
+            runs.swap_remove(at);
+        }
+    }
 }
 
 impl Unsettled {
+    /// Put the zone `id` into the list of the writes that asked for a run.
+    pub(super) fn lists(&self, id: &ZoneId) -> Listed {
+        let mut runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        runs.push(id.clone());
+        Listed {
+            runs: Arc::clone(&self.runs),
+            zone: id.clone(),
+        }
+    }
+
+    /// Whether a write of the zone `id` asked for a run and is not at its end.
+    pub(in crate::command) fn has_run(&self, id: &ZoneId) -> bool {
+        let runs = self.runs.lock().unwrap_or_else(PoisonError::into_inner);
+        runs.contains(id)
+    }
+
     /// What the zone `id` owes.
     pub(super) fn of(&self, id: &ZoneId) -> Option<Open> {
         self.held().get(id).cloned()

@@ -10,6 +10,7 @@ use super::super::updates::{Before, Bound, Held, Served, command_digest};
 use super::settle::{Settled, Settling, owed_answer, settled_answer};
 use super::{ROOM_RETRY, RecordChangeAnswer, Refusal, request_of};
 use crate::command::Locked;
+use crate::command::signing::turn::Turn;
 use crate::command::signing::write::{Client, Ends, NotWritten, Prepared, SignedWrite};
 use crate::command::zone_files::room::Carried;
 
@@ -62,6 +63,7 @@ impl Locked<'_> {
     pub(super) fn land_signed(
         &self,
         live: &settings::live::Live,
+        turn: &Turn<'_>,
         write: SignedRecords<'_>,
     ) -> Result<RecordChangeAnswer, Refusal> {
         let SignedRecords {
@@ -129,7 +131,7 @@ impl Locked<'_> {
             command: &command,
             digest: command_digest(&command),
             ends: &ends,
-            begin: Some(&begin),
+            begin: &begin,
             through: None,
             published: write.published,
             before: write.before,
@@ -141,7 +143,7 @@ impl Locked<'_> {
             carried: write.carried,
             now,
         };
-        let why = match self.write_signed(live, signed, Client::OF_THE_SERVER) {
+        let why = match self.write_signed(live, turn, signed, Client::OF_THE_SERVER) {
             Ok(wrote) => {
                 return Ok(match wrote.records {
                     Some(settled) => settled_answer(settled, submission, &command),

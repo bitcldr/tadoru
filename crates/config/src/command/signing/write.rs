@@ -13,7 +13,7 @@
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::SystemTime;
+use std::time::{Instant, SystemTime};
 
 use dns_proto::{Rcode, Serial};
 use settings::live::{Live, Snapshot};
@@ -25,7 +25,7 @@ use zone::{MoveStep, SerialScheme, Zone, ZoneId};
 
 use super::guard::{Candidate, StartBars};
 use super::renew::{End, NotRenewed, refused, waits};
-use super::run::{Hands, Outcome, RunInput, SizeKey, SourceKey};
+use super::run::{Outcome, RunInput, SizeKey, SourceKey};
 use super::turn::Turn;
 use super::unsettled::{CommandEnd, JournalWork, LateEnd, Open, Written};
 use super::version::{NewVersion, NotMade, Sources};
@@ -37,7 +37,7 @@ use crate::command::seams::DoubtShare;
 use crate::command::witness::lists::PublishedAs;
 use crate::command::witness::system_time;
 use crate::command::zone_files::room::Carried;
-use crate::command::{CommandError, ConfigManager, Locked, Owed};
+use crate::command::{CommandError, ConfigManager, Locked, Owed, ZonesHandle};
 
 mod again;
 
@@ -67,6 +67,8 @@ pub struct Client<'a> {
     /// failed, and its zone is in doubt until the value drops. `None` where the client heard that
     /// already, so the update writes nothing.
     pub commits: &'a dyn Fn() -> Option<DoubtShare>,
+    /// When it stops to wait for an update that did not commit.
+    pub deadline: Option<Instant>,
 }
 
 impl Client<'_> {
@@ -75,6 +77,7 @@ impl Client<'_> {
     pub(in crate::command) const OF_THE_SERVER: Client<'static> = Client {
         wanted: &|| true,
         commits: &|| Some(Box::new(())),
+        deadline: None,
     };
 }
 
@@ -112,8 +115,8 @@ pub(in crate::command) struct SignedWrite<'a> {
     /// Say who hears the end. `None` where the command can have no row, so nothing is written.
     pub(in crate::command) ends: &'a dyn Fn(Prepared) -> Option<Ends>,
     /// Write the row of the command. `false` where no row stands, so nothing is written. It runs right
-    /// before the append, inside the last look at the clock. `None` where the row stands already.
-    pub(in crate::command) begin: Option<&'a dyn Fn(&Ends) -> bool>,
+    /// before the append, inside the last look at the clock.
+    pub(in crate::command) begin: &'a dyn Fn(&Ends) -> bool,
     /// The limit of an expiry of records. The clock has to allow an expiry up to it right before the
     /// frame too.
     pub(in crate::command) through: Option<SystemTime>,
@@ -196,8 +199,16 @@ pub(in crate::command) fn no_version(why: &str) -> String {
 pub(super) const LATE: &str = "the ledger did not take the end of the last write of the zone. The \
                                server tries again each minute";
 
-/// The words of a zone whose signatures need work with no lock.
-const TOO_LARGE: &str = "its signatures need more work than a write can do at once in this build";
+impl ZonesHandle<'_> {
+    /// Whether an update of the zone `id` waits for signatures, which can take long.
+    pub fn signs_updates(self, id: &ZoneId) -> bool {
+        let Some(published) = self.manager.live.as_ref().map(|live| live.snapshot()) else {
+            return false;
+        };
+        let mut zones = published.zones.iter();
+        zones.any(|zone| zone.id() == id && Candidate::Zone(zone).is_signed())
+    }
+}
 
 impl Locked<'_> {
     /// Whether a write of `zone` goes the way of a signed zone.
@@ -265,10 +276,12 @@ impl Locked<'_> {
         }
     }
 
-    /// Write `write` and give the clients its zone.
+    /// Write `write` and give the clients its zone. Where `turn` asks for work with no lock, nothing is
+    /// written, and what this gives goes nowhere.
     pub(in crate::command) fn write_signed(
         &self,
         live: &Live,
+        turn: &Turn<'_>,
         write: SignedWrite<'_>,
         client: Client<'_>,
     ) -> Result<Wrote, NotWritten> {
@@ -309,16 +322,18 @@ impl Locked<'_> {
         };
 
         // Each refusal that needs no signature comes before the first one.
-        let mut hands = Hands::of_a_turn();
-        let turn = Turn::new(&mut hands);
         let key = SourceKey::Content(digest.octets());
         let size = SizeKey {
             source: key.clone(),
             shape: keys.shape(),
             denial: read.policy.denial(),
         };
-        let too_large = || End::Waits(String::from(TOO_LARGE));
-        let sizes = turn.sizes(size, &source).ok_or_else(too_large)?;
+        // A freeze that comes between this turn and the next one sees the zone in the list.
+        let asks = || {
+            turn.lists(|| self.unsettled().lists(id));
+            End::Waits(String::from("its signatures are made with no lock"))
+        };
+        let sizes = turn.sizes(size, &source).ok_or_else(asks)?;
         let served = read.zone.served_count();
         Sources::takes(&keys, &read.policy, &sizes.size, served)?;
         (sizes.takes).map_err(|error| NotWritten::Broken(error.to_string()))?;
@@ -357,7 +372,7 @@ impl Locked<'_> {
         let header = input.header();
         let run = turn.version(input, &at, &stops);
         let run = run.map_err(|why| End::Waits(why.to_string()))?;
-        let (outcome, signed_at, room) = run.ok_or_else(too_large)?.into_parts();
+        let (outcome, signed_at, room) = run.ok_or_else(asks)?.into_parts();
         debug_assert!(!matches!(outcome, Outcome::Same), "each write is a version");
         let mut version = NewVersion::of(outcome, signed_at, header, room)?;
 
@@ -418,7 +433,7 @@ impl Locked<'_> {
             revision: write.published.revision.value(),
             now: write.now,
             journal: Mutex::new(Written::of(journal)),
-            has_row: AtomicBool::new(write.begin.is_none()),
+            has_row: AtomicBool::new(false),
             _room: version.room.take(),
         });
         self.unsettled()
@@ -437,10 +452,8 @@ impl Locked<'_> {
                 return waits("the zone clock allows no expiry of these records now");
             }
             // No refusal of the clock comes after this, so none leaves a row.
-            is_begun = write.begin.is_none_or(|begin| {
-                work.has_row.store(true, Ordering::Relaxed);
-                begin(&work.ends)
-            });
+            work.has_row.store(true, Ordering::Relaxed);
+            is_begun = (write.begin)(&work.ends);
             if !is_begun {
                 return waits("the change has no row");
             }
