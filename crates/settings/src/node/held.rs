@@ -922,7 +922,7 @@ pub(super) fn log_file_mib(
 mod tests;
 
 /// `console_url`, checked. A provider compares the address that a login comes back to by its text, so
-/// this server takes one spelling of it alone, and the refusal gives that one.
+/// this server takes the spelling of a browser alone. The refusal repeats no part of the text.
 pub(super) fn console_url(raw: Option<&str>, file: &Path) -> Result<Option<HttpsUrl>, ConfigError> {
     let Some(text) = raw else {
         return Ok(None);
@@ -934,12 +934,13 @@ pub(super) fn console_url(raw: Option<&str>, file: &Path) -> Result<Option<Https
              as \"https://dns1.lan:5343\""
         ))
     })?;
-    let written = format!("https://{}", url.authority());
-    if written != text {
-        return Err(refuse(format!(
-            "is not in its short form: the scheme, the host in lower case and the port alone, with no \
-             / at the end and no :443. Write \"{written}\""
-        )));
+    if url.origin() != text {
+        return Err(refuse(
+            "is not written as a browser writes it: https://, the host in lower case and the port alone, \
+             with no / at the end and no :443, such as \"https://dns1.lan:5343\". An IPv6 address is in \
+             its short form with no part in dots, such as \"https://[::ffff:c000:201]\""
+                .to_owned(),
+        ));
     }
     Ok(Some(url))
 }

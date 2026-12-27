@@ -87,7 +87,8 @@ fn a_value_is_checked_while_the_provider_is_off() {
         format!("client_id = \"{}\"", "a".repeat(1024)),
         scopes(32),
         "scopes = [\"openid\"]".to_owned(),
-        format!("groups_claim = \"{}\"", long(256)),
+        format!("groups_claim = \"{}\"", "a".repeat(256)),
+        format!("groups_claim = \"{}\"", "\u{e9}".repeat(128)),
     ] {
         let read = read(&oidc(&good));
         assert!(read.is_ok(), "{good}: {read:?}");
@@ -112,7 +113,8 @@ fn a_value_is_checked_while_the_provider_is_off() {
         ("scopes", scopes(33).replace("scopes = ", "")),
         ("groups_claim", "\"\"".to_owned()),
         ("groups_claim", "\"a\\tb\"".to_owned()),
-        ("groups_claim", format!("\"{}\"", long(257))),
+        ("groups_claim", format!("\"{}\"", "a".repeat(257))),
+        ("groups_claim", format!("\"{}a\"", "\u{e9}".repeat(128))),
         ("sign_up", "\"none\"".to_owned()),
     ] {
         let error = refused(&oidc(&format!("{key} = {bad}")));
@@ -121,6 +123,7 @@ fn a_value_is_checked_while_the_provider_is_off() {
     for days in ["0", "366"] {
         let error = refused(&format!("outside_login_days = {days}"));
         assert_eq!(error.setting.as_deref(), Some("outside_login_days"));
+        assert!(!error.problem.contains(days) || days == "366", "{error}");
     }
 }
 

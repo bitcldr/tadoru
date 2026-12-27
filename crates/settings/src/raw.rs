@@ -250,8 +250,9 @@ pub struct Node {
     pub console_http3: Option<bool>,
     /// The address that people open the console at, such as `https://dns1.lan:5343`, where a login at
     /// a provider sends the browser back to. The scheme, the host in lower case and the port alone,
-    /// with no `/` at the end and no `:443`. None by default. An admin who confirmed it a short time
-    /// ago alone changes it.
+    /// with no `/` at the end and no `:443`. None by default. No account can change it through the API
+    /// in this version, also not an admin: the answer is 403 `not-permitted`. An edit of the file by
+    /// hand and a caller of the Unix socket can.
     pub console_url: Option<String>,
     /// Where to serve the management API alone, over TLS, for a script on another host. An address
     /// with a port after it, or without one to default to 8453. The rules of `console_listen`
@@ -717,8 +718,8 @@ pub struct Server {
     pub audit: Option<Audit>,
 }
 
-/// `sign-in.toml`: how people sign in, beside the accounts of this server. An admin who confirmed it
-/// a short time ago alone changes it.
+/// `sign-in.toml`: how people sign in, beside the accounts of this server. No route of the API changes
+/// it in this version. An edit of the file by hand does.
 #[derive(Debug, Default, Deserialize, Serialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SignIn {
@@ -755,7 +756,7 @@ pub struct Oidc {
     /// What a login asks for. 1 to 32 scopes with `openid` among them, each once and of 1 to 256
     /// characters. The default is `["openid", "profile"]`.
     pub scopes: Option<Vec<String>>,
-    /// The claim that holds the groups of a person. 1 to 256 characters. The default is `"groups"`.
+    /// The claim that holds the groups of a person. 1 to 256 bytes. The default is `"groups"`.
     pub groups_claim: Option<String>,
     /// Who gets an account at the first login: `"mapped"`, a person in a group that a group of this
     /// server is mapped to, `"off"`, nobody, or `"all"`. The default is `"mapped"`.

@@ -1855,7 +1855,10 @@ fn path_of(
             ));
         }
         if crate::sign_in::is_its_name(&plain) {
-            return refuse("is the name of the file that says how people sign in");
+            return refuse(
+                "is the name of the file that says how people sign in. Move the list to another name, \
+                 such as blocklists/own.txt, and change path to it",
+            );
         }
         // A name that the walk of the config root skips, such as an editor's file. No revision can
         // hold such a file, so the pass would find none to read.

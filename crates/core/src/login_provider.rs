@@ -152,6 +152,24 @@ impl HttpsUrl {
         }
     }
 
+    /// The scheme, the host and the port as a browser writes them, with the port where it is not 443. An
+    /// IPv6 address has no part in dots, not even one that holds an IPv4 address.
+    pub fn origin(&self) -> String {
+        let mapped = match &self.peer {
+            PeerName::Address(IpAddr::V6(address)) => address.to_ipv4_mapped(),
+            _ => None,
+        };
+        let Some(address) = mapped else {
+            return format!("{}{}", Self::SCHEME, self.authority());
+        };
+        let [a, b, c, d] = address.octets().map(u16::from);
+        let host = format!("[::ffff:{:x}:{:x}]", a << 8 | b, c << 8 | d);
+        match self.port {
+            443 => format!("{}{host}", Self::SCHEME),
+            port => format!("{}{host}:{port}", Self::SCHEME),
+        }
+    }
+
     fn has_query(&self) -> bool {
         self.text.contains('?')
     }

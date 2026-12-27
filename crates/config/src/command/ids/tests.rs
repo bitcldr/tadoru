@@ -266,3 +266,37 @@ fn a_summary_of_the_sign_in_file_holds_no_value() {
     assert!(!batch.contains(S), "{batch}");
     assert!(summarize(&set("node.toml", "name")).contains(S));
 }
+
+/// The summary of a change of `console_url` holds no value: in each spelling of the key, in another file
+/// name, in a batch, and where another setting brings the key along. Break: compare the text of the key.
+#[test]
+fn a_summary_of_the_console_url_holds_no_value() {
+    let set = |path: &str, setting: &str, value: &str| Payload::Set {
+        path: PathBuf::from(path),
+        setting: setting.to_owned(),
+        value: value.to_owned(),
+    };
+    let url = format!("\"https://dns.example.com/?key={S}\"");
+    let said = "set console_url in node.toml, with its value left out";
+    let cases = [
+        set("node.toml", "console_url", &url),
+        set("node.toml", "\"console_url\"", &url),
+        set("node.toml", "\"console\\u005furl\"", &url),
+        set("node.toml", &format!("console_url.{S}"), "1"),
+        set("node.toml", "name", &format!("\"a\"\nconsole_url = {url}")),
+    ];
+    for payload in &cases {
+        assert_eq!(summarize(payload), said);
+    }
+    let batch = summarize(&Payload::Batch(cases.to_vec()));
+    assert!(!batch.contains(S), "{batch}");
+    assert!(!summarize(&set("Node.toml", "console_url", &url)).contains(S));
+    let unset = |setting: &str| {
+        summarize(&Payload::Unset {
+            path: PathBuf::from("node.toml"),
+            setting: setting.to_owned(),
+        })
+    };
+    let back = "put console_url back to its default in node.toml";
+    assert_eq!(unset(&format!("console_url.{S}")), back);
+}

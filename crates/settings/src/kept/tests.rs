@@ -414,6 +414,26 @@ fn a_side_with_other_types_keeps_nothing() {
     assert_eq!(read("blocking.toml/", "", blocking), Err(NotKept::Unread));
 }
 
+/// A `sign-in.toml` that its check refuses keeps nothing on either side, though its types fit: a word that is
+/// none of the closed ones can be anything. Break: look at the types alone.
+#[test]
+fn a_refused_sign_in_file_keeps_nothing() {
+    let read = |before: &str, after: &str| {
+        let mut room = MAX_KEPT_BYTES;
+        let sides = (Some(before.as_bytes()), Some(after.as_bytes()));
+        kept_values(Path::new("sign-in.toml"), sides.0, sides.1, &mut room)
+    };
+    let good = "outside_login_days = 7\n";
+    for old in [
+        "[oidc]\nclient_auth = \"m5rk\"\n",
+        "[oidc]\nsign_up = \"m5rk\"\n",
+    ] {
+        assert_eq!(read(old, good), Err(NotKept::Unread));
+        assert_eq!(read(good, old), Err(NotKept::Unread));
+    }
+    assert!(read("", good).is_ok());
+}
+
 /// An empty list and an absent one are two things. Break: read an absent list as an empty one.
 #[test]
 fn an_empty_list_is_not_an_absent_one() {

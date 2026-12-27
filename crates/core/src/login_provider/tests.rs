@@ -167,6 +167,24 @@ fn the_header_host_has_the_brackets_and_the_port() {
     }
 }
 
+/// The origin is what a browser writes. Break: the part in dots that the standard library writes.
+#[test]
+fn the_origin_is_that_of_a_browser() {
+    for (address, origin) in [
+        ("https://Id.Example:443/a?b", "https://id.example"),
+        ("https://id.example:8443", "https://id.example:8443"),
+        ("https://[2001:DB8:0:0::1]/", "https://[2001:db8::1]"),
+        ("https://[::ffff:192.0.2.1]", "https://[::ffff:c000:201]"),
+        (
+            "https://[::ffff:0.0.0.1]:5343/",
+            "https://[::ffff:0:1]:5343",
+        ),
+        ("https://[::1]:5343", "https://[::1]:5343"),
+    ] {
+        assert_eq!(HttpsUrl::parse(address).unwrap().origin(), origin);
+    }
+}
+
 /// The bounds of a client, from both sides. Breaks: one more; a character outside of the grammar; no
 /// `openid`.
 #[test]

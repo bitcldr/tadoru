@@ -28,6 +28,7 @@ pub mod list_import;
 pub mod live;
 pub mod local_root_state;
 pub mod logging;
+pub mod login_input;
 pub mod node;
 pub mod notify;
 pub mod patterns;

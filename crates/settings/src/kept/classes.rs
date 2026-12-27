@@ -55,7 +55,9 @@ impl Class {
             "server.toml" => as_type::<raw::Server>(text),
             "blocking.toml" => as_type::<raw::Blocking>(text),
             "clients.toml" => as_type::<raw::Clients>(text),
-            "sign-in.toml" => as_type::<raw::SignIn>(text),
+            // The whole check, because a file of before it had a meaning can hold any text where a closed word
+            // belongs.
+            "sign-in.toml" => crate::sign_in::from_text(text, path).is_ok(),
             "zone.toml" => as_type::<raw::Zone>(text),
             _ => false,
         }

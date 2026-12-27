@@ -448,6 +448,26 @@ pub(crate) fn summarize(payload: &Payload) -> String {
             settings::sign_in::shown_setting(setting),
             path.display()
         ),
+        // The same of the address of the console, in whatever file and spelling: a refused change keeps
+        // its row, and its text can hold a secret.
+        Payload::Set {
+            path,
+            setting,
+            value,
+        } if settings::login_input::names_console_url(path, setting, Some(value)) => format!(
+            "set {} in {}, with its value left out",
+            settings::login_input::CONSOLE_URL,
+            path.display()
+        ),
+        Payload::Unset { path, setting }
+            if settings::login_input::names_console_url(path, setting, None) =>
+        {
+            format!(
+                "put {} back to its default in {}",
+                settings::login_input::CONSOLE_URL,
+                path.display()
+            )
+        }
         // A value of a setting of transfers over TLS is left out, by its setting or by a key
         // inside it, before anything shows it: it can be a key pasted into the wrong field. The
         // generation holds the file whole either way.

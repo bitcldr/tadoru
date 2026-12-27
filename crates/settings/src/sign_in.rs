@@ -12,7 +12,6 @@ use tadoru_core::login_provider::{
     are_scopes, is_client_id,
 };
 
-use crate::check;
 use crate::error::ConfigError;
 use crate::raw;
 use crate::rules::{Limit, Rule, between};
@@ -28,7 +27,7 @@ pub const FILE: &str = "sign-in.toml";
 pub const OUTSIDE_LOGIN_DAYS: (u32, u32) = (1, 365);
 /// The most characters of the name of the provider.
 pub const PROVIDER_NAME_MAX: usize = 64;
-/// The characters of the name of the claim with the groups.
+/// The bytes of the name of the claim with the groups.
 pub const GROUPS_CLAIM: (usize, usize) = (1, 256);
 
 /// The scopes that the standard has, and those that providers add for groups. The history of a change
@@ -72,10 +71,13 @@ pub const OIDC_RULES: &[Rule] = &[
     ),
     Rule::of(
         "oidc.groups_claim",
-        &[Limit::Length {
-            least: GROUPS_CLAIM.0,
-            most: GROUPS_CLAIM.1,
-        }],
+        &[
+            Limit::Length {
+                least: GROUPS_CLAIM.0,
+                most: GROUPS_CLAIM.1,
+            },
+            Limit::Bytes(GROUPS_CLAIM.1),
+        ],
     ),
     Rule::of("oidc.sign_up", &[Limit::Choices(SIGN_UP)]),
 ];
@@ -148,6 +150,7 @@ impl fmt::Debug for Oidc {
 pub struct SignInFile {
     settings: Arc<SignIn>,
     digest: Option<[u8; 32]>,
+    other_spelling: bool,
 }
 
 impl SignInFile {
@@ -156,7 +159,23 @@ impl SignInFile {
         Ok(Self {
             settings: Arc::new(from_text(text, path)?),
             digest: Some(crate::file_set::digest_of(text.as_bytes())),
+            other_spelling: false,
         })
+    }
+
+    /// The same, of a revision that holds a file under another spelling of the name or in a directory of
+    /// that name, where `there` says so.
+    #[must_use]
+    pub fn beside_another_spelling(self, there: bool) -> Self {
+        Self {
+            other_spelling: there,
+            ..self
+        }
+    }
+
+    /// Whether the revision holds a file under another spelling of the name or in a directory of that name.
+    pub fn has_other_spelling(&self) -> bool {
+        self.other_spelling
     }
 
     /// What the file says, or the defaults where the revision holds none.
@@ -189,12 +208,9 @@ pub fn is_its_name(path: &Path) -> bool {
     })
 }
 
-/// `setting` as a summary of a change shows it: a setting of this file by its name, and another text by no
-/// part of it.
-pub fn shown_setting(setting: &str) -> &'static str {
-    let Ok(keys) = toml_edit::Key::parse(setting) else {
-        return "a setting that is not known";
-    };
+/// The setting of this file that `setting` names, in its own spelling, or `None`.
+pub(crate) fn known_setting(setting: &str) -> Option<&'static str> {
+    let keys = toml_edit::Key::parse(setting).ok()?;
     let named = |known: &&str| keys.iter().map(toml_edit::Key::get).eq(known.split('.'));
     RULES
         .iter()
@@ -202,7 +218,12 @@ pub fn shown_setting(setting: &str) -> &'static str {
         .map(|rule| rule.setting)
         .chain(["oidc"])
         .find(named)
-        .unwrap_or("a setting that is not known")
+}
+
+/// `setting` as a summary of a change shows it: a setting of this file by its name, and another text by no
+/// part of it.
+pub fn shown_setting(setting: &str) -> &'static str {
+    known_setting(setting).unwrap_or("a setting that is not known")
 }
 
 /// Read, parse and check the file at `path`. A file that is not there is every default.
@@ -256,13 +277,17 @@ impl SignIn {
         let defaults = Self::default();
         let outside_login_days = match raw.outside_login_days {
             None => defaults.outside_login_days,
-            Some(days) => check::in_range(
-                file,
-                "outside_login_days",
-                days,
-                OUTSIDE_LOGIN_DAYS,
-                " days",
-            )?,
+            Some(days) if (OUTSIDE_LOGIN_DAYS.0..=OUTSIDE_LOGIN_DAYS.1).contains(&days) => days,
+            Some(_) => {
+                return Err(ConfigError::invalid(
+                    file,
+                    "outside_login_days",
+                    format!(
+                        "is outside {} to {} days",
+                        OUTSIDE_LOGIN_DAYS.0, OUTSIDE_LOGIN_DAYS.1
+                    ),
+                ));
+            }
         };
         let oidc = match raw.oidc {
             None => defaults.oidc,
@@ -350,13 +375,13 @@ impl Oidc {
             ));
         }
         let groups_claim = raw.groups_claim.unwrap_or(defaults.groups_claim);
-        if !(GROUPS_CLAIM.0..=GROUPS_CLAIM.1).contains(&groups_claim.chars().count())
+        if !(GROUPS_CLAIM.0..=GROUPS_CLAIM.1).contains(&groups_claim.len())
             || groups_claim.chars().any(char::is_control)
         {
             return Err(refuse(
                 "groups_claim",
                 format!(
-                    "is not the name of a claim. Write {} to {} characters with no control character",
+                    "is not the name of a claim. Write {} to {} bytes with no control character",
                     GROUPS_CLAIM.0, GROUPS_CLAIM.1
                 ),
             ));

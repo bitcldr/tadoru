@@ -104,6 +104,8 @@ pub enum Edit<'a> {
 /// such a setting can be text of the value, and the words of the editor can repeat it. The editors
 /// of a list of tables and of `member` and `group` name the place of their own setting, and give
 /// fixed words of their own where they would repeat the value, so their refusals stay.
+///
+/// A refusal of an edit of `sign-in.toml` or of `console_url` has fixed words ([`crate::login_input`]).
 pub fn edit_text(file: &Path, text: &str, edit: &Edit<'_>) -> Result<String, ConfigError> {
     let (path, setting, value) = match *edit {
         Edit::Set {
@@ -124,9 +126,12 @@ pub fn edit_text(file: &Path, text: &str, edit: &Edit<'_>) -> Result<String, Con
     let of_the_file = |error: &ConfigError| {
         error.setting.as_deref() == Some("content") && crate::toml_text::editable(text).is_err()
     };
-    edited(file, text, edit).map_err(|error| match xot() && !of_the_file(&error) {
-        true => crate::xot_input::withheld(error, setting),
-        false => error,
+    edited(file, text, edit).map_err(|error| {
+        let error = match xot() && !of_the_file(&error) {
+            true => crate::xot_input::withheld(error, setting),
+            false => error,
+        };
+        crate::login_input::withheld(error, path, text, setting, value)
     })
 }
 
