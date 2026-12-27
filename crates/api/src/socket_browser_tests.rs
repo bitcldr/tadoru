@@ -126,8 +126,16 @@ fn session(state: &ApiState) -> String {
         created_at: tadoru_core::UnixSeconds::new(now),
         expires_at: tadoru_core::UnixSeconds::new(now + 600),
     };
-    let verifier = tester.verifier.unwrap();
-    assert!(state.auth.start_session(&row, &verifier, None).unwrap());
+    assert!(
+        state
+            .auth
+            .start_session(
+                &row,
+                &state.auth.account(&row.account).unwrap().unwrap().mark,
+                None
+            )
+            .unwrap()
+    );
     format!("{}={}", crate::auth::COOKIE, whole.expose())
 }
 

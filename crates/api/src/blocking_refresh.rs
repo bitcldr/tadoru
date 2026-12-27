@@ -492,8 +492,16 @@ pub(crate) mod tests {
             created_at: UnixSeconds::new(now),
             expires_at: UnixSeconds::new(now + 600),
         };
-        let verifier = tester.verifier.clone().unwrap();
-        assert!(state.auth.start_session(&session, &verifier, None).unwrap());
+        assert!(
+            state
+                .auth
+                .start_session(
+                    &session,
+                    &state.auth.account(&session.account).unwrap().unwrap().mark,
+                    None
+                )
+                .unwrap()
+        );
         let mut headers = HeaderMap::new();
         let cookie = format!("tadoru_session={}", whole.expose());
         headers.insert("cookie", cookie.parse().unwrap());

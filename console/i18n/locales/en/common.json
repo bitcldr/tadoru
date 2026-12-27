@@ -1784,6 +1784,8 @@
       "member-remove": "Took an account out of a group",
       "right": "Changed a right of an account",
       "group-right": "Changed a right of a group",
+      "disable": "Turned an account off",
+      "enable": "Turned an account on",
       "unknown": "Unknown change of an account",
       "login": "Logged in",
       "logout": "Logged out",

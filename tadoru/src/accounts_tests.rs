@@ -33,6 +33,26 @@ fn two_accounts() -> (tempfile::TempDir, Roots, std::path::PathBuf) {
     (dir, roots, passphrase)
 }
 
+/// The list says which account is off, and that it still has its password. Break: leave the word out, or say
+/// that the account has no password.
+#[test]
+fn the_list_says_which_account_is_off() {
+    let (_dir, roots, _) = two_accounts();
+    let store = AuthStore::open(&roots.state.path).unwrap();
+    let bob = store.account_named("bob").unwrap().unwrap();
+    let off = state::Change {
+        disabled: Some(true),
+        ..state::Change::default()
+    };
+    let by = tadoru_core::Acting::cli("test", "test");
+    store
+        .change_account(&bob.id, &off, &by, UnixSeconds::new(200))
+        .unwrap();
+    let shown = super::lines(&store).unwrap();
+    assert!(shown[0].ends_with("has a password"), "{shown:?}");
+    assert!(shown[1].ends_with("has a password  off"), "{shown:?}");
+}
+
 /// An API token of `owner`, put straight into the store.
 fn token_of(store: &AuthStore, id: &str, owner: &state::Account) {
     let token = state::Token {

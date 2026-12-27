@@ -66,8 +66,15 @@ fn session(store: &AuthStore, id: &str, account: &Account, expires_at: i64) -> S
         created_at: UnixSeconds::new(100),
         expires_at: UnixSeconds::new(expires_at),
     };
-    let held = account.verifier.clone().unwrap();
-    assert!(store.start_session(&session, &held, None).unwrap());
+    assert!(
+        store
+            .start_session(
+                &session,
+                &store.account(&session.account).unwrap().unwrap().mark,
+                None
+            )
+            .unwrap()
+    );
     session
 }
 
@@ -198,10 +205,9 @@ fn a_new_password_leaves_no_old_verifier() {
         markers.push(token(&store, "old-token", TokenKind::Api, Some(&bob)).verifier);
         settled(&store, dir.path(), &markers);
 
-        let old = verifier_of("bob");
         // 110, as the 100 of the account takes one octet in the row, and 200 two.
         let replaced = store
-            .set_password(&bob.id, &new, Some(&old), &by(), UnixSeconds::new(110))
+            .set_password(&bob.id, &new, Some(&bob.mark), &by(), UnixSeconds::new(110))
             .unwrap();
         assert!(matches!(replaced, Replaced::Applied { .. }));
         assert_eq!(left(dir.path(), &markers), [], "{new}");
@@ -300,13 +306,9 @@ fn the_setup_mend_leaves_no_old_verifier() {
     settled(&store, dir.path(), &markers);
 
     let mended = store
-        .redeem_setup_token(
-            "setup",
-            "dfisenko",
-            super::tests::verifier(),
-            None,
-            UnixSeconds::new(200),
-        )
+        .redeem_setup_token("setup", "dfisenko", super::tests::verifier(), None, || {
+            UnixSeconds::new(200)
+        })
         .unwrap();
     assert!(matches!(mended, Some(SetUp::Mended(_))));
     assert_eq!(left(dir.path(), &markers), []);

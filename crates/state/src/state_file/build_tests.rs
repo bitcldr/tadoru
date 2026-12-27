@@ -57,13 +57,16 @@ fn node(root: &Path, zone: &str) {
     let connection = Connection::open(root.join(FILE)).unwrap();
     connection
         .execute(
-            "INSERT INTO accounts VALUES (?1, ?1, 'viewer', NULL, NULL, 1, 1)",
+            "INSERT INTO accounts
+                 (id, name, role, display, verifier, created_at, updated_at)
+             VALUES (?1, ?1, 'viewer', NULL, NULL, 1, 1)",
             [zone],
         )
         .unwrap();
     connection
         .execute(
-            "INSERT INTO sessions VALUES (?1, 'verifier', ?1, 'csrf', 1, 4102444800)",
+            "INSERT INTO sessions (id, verifier, account, csrf, created_at, expires_at)
+             VALUES (?1, 'verifier', ?1, 'csrf', 1, 4102444800)",
             [zone],
         )
         .unwrap();
@@ -553,7 +556,9 @@ fn hot_journal(root: &Path) {
         "PRAGMA cache_size = 1;
          BEGIN;
          WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 3000)
-         INSERT INTO accounts SELECT hex(randomblob(16)), hex(randomblob(16)), 'viewer', NULL,
+         INSERT INTO accounts
+                 (id, name, role, display, verifier, created_at, updated_at)
+             SELECT hex(randomblob(16)), hex(randomblob(16)), 'viewer', NULL,
                                      NULL, 1, 1 FROM n;",
     )
     .unwrap();
@@ -573,7 +578,9 @@ fn log_with_no_index(root: &Path) {
     let live = Connection::open(made.path().join(FILE)).unwrap();
     live.execute_batch(
         "PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
-         INSERT INTO accounts VALUES ('walled', 'walled', 'viewer', NULL, NULL, 1, 1);",
+         INSERT INTO accounts
+                 (id, name, role, display, verifier, created_at, updated_at)
+             VALUES ('walled', 'walled', 'viewer', NULL, NULL, 1, 1);",
     )
     .unwrap();
     for name in [FILE, "state.sqlite-wal"] {

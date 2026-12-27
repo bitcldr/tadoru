@@ -21,7 +21,7 @@ export type Accepting = {
 /**
  * What one change of the account history did.
  */
-export type AccountChangeAction = 'create' | 'rename' | 'role' | 'display' | 'password' | 'delete' | 'token' | 'revoke-token' | 'group-create' | 'group-rename' | 'group-role' | 'group-delete' | 'member-add' | 'member-remove' | 'right' | 'group-right' | 'unknown';
+export type AccountChangeAction = 'create' | 'rename' | 'role' | 'display' | 'password' | 'delete' | 'token' | 'revoke-token' | 'group-create' | 'group-rename' | 'group-role' | 'group-delete' | 'member-add' | 'member-remove' | 'right' | 'group-right' | 'disable' | 'enable' | 'unknown';
 
 /**
  * One account change, as a read answers it.
@@ -12309,7 +12309,7 @@ export type SetPasswordErrors = {
      */
     400: Problem;
     /**
-     * No credentials, or the current password is wrong. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**
@@ -16149,7 +16149,7 @@ export type LogInErrors = {
      */
     400: Problem;
     /**
-     * Those are not credentials this server knows
+     * Those are not credentials this server knows. Or: the account changed while the login ran, so log in again
      */
     401: Problem;
     /**
@@ -16276,7 +16276,7 @@ export type SetupError = SetupErrors[keyof SetupErrors];
 
 export type SetupResponses = {
     /**
-     * The first administrator now exists
+     * The first administrator now exists. An administrator of that name that nobody could log in as gets the password, and is on again if the account was off
      */
     200: Identity;
 };
@@ -16642,7 +16642,7 @@ export type CreateTokenErrors = {
      */
     400: Problem;
     /**
-     * `password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: the password of your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
+     * `password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in.
      */
     401: Problem;
     /**

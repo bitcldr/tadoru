@@ -81,7 +81,7 @@ pub struct Identity {
     security(),
     request_body(content = Setup, example = json!({"token": "aa11bb22cc33.9c459c458bee553bf742646574ac3299e0d29315c25230cfbabc28950e8c0f3a", "user": "alice", "password": "a long enough passphrase"})),
     responses(
-        (status = 200, body = Identity, description = "The first administrator now exists", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin"})),
+        (status = 200, body = Identity, description = "The first administrator now exists. An administrator of that name that nobody could log in as gets the password, and is on again if the account was off", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 401, body = Problem, content_type = "application/problem+json", description = "Not the setup token, or it is spent"),
@@ -193,13 +193,13 @@ pub(super) async fn setup(
     let redeemed = tokio::task::spawn_blocking(move || {
         let _permit = permit;
         let _held = held.begin();
-        // The check above is repeated here, inside the step that spends the token,
-        // because another request can have spent it in between.
+        // The check above is repeated here, because another request can have spent the token while this
+        // one waited for its turn to hash. The write asks again whether it is spent and whether it ended.
         let Some(row) = auth.token(&token.id)? else {
             return Ok(None);
         };
         if row.kind != state::TokenKind::Setup
-            || !row.usable_at(now)
+            || !row.usable_at(UnixSeconds::new(now_seconds()))
             || !tadoru_core::token_matches(&token.secret, &row.verifier)
         {
             return Ok(None);
@@ -209,7 +209,7 @@ pub(super) async fn setup(
             Err(error) => return Err(Refusal::Hashing(error.to_string())),
         };
         let redeemed = auth
-            .redeem_setup_token(&row.id, &name, &verifier, address, now)
+            .redeem_setup_token(&row.id, &name, &verifier, address, || UnixSeconds::new(now_seconds()))
             .map_err(Refusal::from)?;
         // The file goes with the row, so the state root does not keep a secret that no longer
         // works. In the step that spent the token, so a client that goes away does not leave it.

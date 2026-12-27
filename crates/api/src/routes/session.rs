@@ -54,7 +54,7 @@ enum Checked {
         (status = 200, body = Identity, description = "Logged in, with the cookie set: `__Host-tadoru_session` with `Path=/` and `Secure` on a TCP door, where a second `Set-Cookie` ends an old `tadoru_session`, and `tadoru_session` with `Path=/api` on the socket. The answer carries `Cache-Control: no-store` and `Vary: Cookie`", example = json!({"id": "b470dfe3a6d01b92", "user": "alice", "role": "admin", "rights": {"admin": true, "sections": [{"section": "zones", "level": "delete"}, {"section": "blocking", "level": "modify"}, {"section": "clients", "level": "modify"}, {"section": "resolver", "level": "modify"}, {"section": "node", "level": "modify"}, {"section": "cache", "level": "modify"}, {"section": "queries", "level": "delete"}, {"section": "logs", "level": "view"}, {"section": "dns_client", "level": "modify"}, {"section": "history", "level": "modify"}], "zones": []}, "csrf": "3635e66ffa341ec61f379781d219408e302da11d0c9731cbd10b6ba83dd74309", "expires_at": 1789166216})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "Those are not credentials this server knows. Or: the account changed while the login ran, so log in again"),
         (status = 429, body = Problem, content_type = "application/problem+json", description = "Too many failed attempts for that name from this caller. The count is per caller, so one caller cannot lock a name out for another. Or: 100 failed logins or more at that name in the last hour, from every address together, and this address has not logged in with it in the last 30 days. Such an address waits, and an address that has logged in with it does not"),
         (status = 503, body = Problem, content_type = "application/problem+json", description = "Too many passwords are being checked at once. The check is deliberately slow, so a few run at a time. Or: A read of the accounts did not end within 3 seconds (`accounts-busy`)"),
         (status = 500, body = Problem, content_type = "application/problem+json", description = "Reading or writing the store failed. The answer names no cause, and the log of the server says why"),
@@ -146,6 +146,10 @@ pub(super) async fn log_in(
     let stored = account
         .as_ref()
         .map(|found| (found.id.clone(), found.name.clone()));
+    // For the log alone. The answer and its time are those of a wrong password.
+    let off = account
+        .as_ref()
+        .is_some_and(|found| found.disabled_at.is_some());
     // The permit comes back with the verdict, and the login holds it until the count of the
     // account has the failure. So the logins at one account that pass the count are no more than
     // the hashes that run at once. A request that ends while it hashes still holds it in the task.
@@ -198,6 +202,7 @@ pub(super) async fn log_in(
             client = address.map(tracing::field::display),
             uid,
             user = stored.map_or("an unknown name", |(_, name)| name),
+            reason = off.then_some("the account is off"),
             "a login failed"
         );
         return refused_login().into_response();
@@ -211,15 +216,17 @@ pub(super) async fn log_in(
         move |store| {
             let whole = store.account_rights(&id)?;
             // The role of the same read, so the two never say different things.
-            Ok(whole.map(|whole| {
-                let sum = super::EffectiveRights::of(&whole.rights());
-                (whole.account.role, sum)
-            }))
+            Ok(whole
+                .filter(|whole| whole.account.disabled_at.is_none())
+                .map(|whole| {
+                    let sum = super::EffectiveRights::of(&whole.rights());
+                    (whole.account.role, sum)
+                }))
         }
     });
     let (role, rights) = match read.await {
         Ok(Ok(Some(found))) => found,
-        // The account went since the password was checked.
+        // The account went or was turned off since the password was checked.
         Ok(Ok(None)) => return refused_login().into_response(),
         Ok(Err(error)) => {
             auth::rights_unread(&state, &account.id, &error);
@@ -245,31 +252,37 @@ pub(super) async fn log_in(
         created_at: now,
         expires_at: UnixSeconds::new(now.value().saturating_add(auth::SESSION_LIFETIME)),
     };
-    // Only while the account's verifier is still the one this login checked. A
+    // Only while the account is on and has the mark that this login read with the verifier. A
     // password reset can land between the hash above and this write, and it deletes
     // the sessions: without the check, this then writes one made with the password the
     // reset replaced. Found by review.
-    let Some(expected) = account.verifier.as_deref() else {
+    let Some(verifier) = account.verifier.as_deref() else {
         return refused_login().into_response();
     };
     let started = {
         let auth = std::sync::Arc::clone(&state.auth);
         let session = session.clone();
-        let expected = expected.to_string();
-        tokio::task::spawn_blocking(move || auth.start_session(&session, &expected, address)).await
+        let mark = account.mark.clone();
+        tokio::task::spawn_blocking(move || auth.start_session(&session, &mark, address)).await
     };
     match started {
         // The prefix counts as one that logged in only once the session is there: a password
         // changed meanwhile, or a store that failed, gives it nothing.
         Ok(Ok(true)) => state
             .attempts
-            .account_succeeded(&account.id, expected, address),
+            .account_succeeded(&account.id, verifier, address),
         Ok(Ok(false)) => {
+            // One that is off answers as at the check of the password, so the answer tells nothing.
+            let id = account.id.clone();
+            let read = auth::read(&state, move |store| store.account(&id)).await;
+            if !matches!(read, Ok(Ok(Some(now))) if now.disabled_at.is_none()) {
+                return refused_login().into_response();
+            }
             return Problem::new(
                 StatusCode::UNAUTHORIZED,
                 "unauthenticated",
-                "That password was changed while you were logging in",
-                "log in again with the password it was changed to",
+                "That account was changed while you were logging in",
+                "log in again",
             )
             .into_response();
         }
@@ -473,3 +486,7 @@ mod account_failures_tests;
 #[cfg(test)]
 #[path = "session_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "off_tests.rs"]
+mod off_tests;

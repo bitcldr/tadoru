@@ -747,7 +747,6 @@ fn session_until(state: &crate::ApiState, ends: i64, door: crate::Door) -> Strin
     let now = crate::routes::now_seconds();
     let (presented, whole) = tadoru_core::Presented::generate();
     let tester = state.auth.account_named("tester").unwrap().unwrap();
-    let verifier = tester.verifier.clone().unwrap();
     assert!(
         state
             .auth
@@ -760,7 +759,7 @@ fn session_until(state: &crate::ApiState, ends: i64, door: crate::Door) -> Strin
                     created_at: UnixSeconds::new(now.min(ends - 1)),
                     expires_at: UnixSeconds::new(ends),
                 },
-                &verifier,
+                &tester.mark,
                 None
             )
             .unwrap()

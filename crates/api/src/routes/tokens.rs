@@ -145,7 +145,7 @@ pub(super) async fn list_tokens(
     responses(
         (status = 200, body = Created, description = "The token, shown this once only", example = json!({"id": "7a9282af6cc6", "token": "7a9282af6cc6.9c459c458bee553bf742646574ac3299e0d29315c25230cfbabc28950e8c0f3a"})),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "No body, or a body with no `password` (`password-needed`, with `setting` set to `password`), or a body that is not JSON (`unreadable-body`)"),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "`password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: the password of your account changed while the token was made, and no token was made"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "`password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: your account changed while the token was made, and no token was made"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "A session cookie without its forgery token"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
         (status = 422, body = Problem, content_type = "application/problem+json", description = "A label longer than 200 characters, or a field of the wrong type"),
@@ -215,9 +215,9 @@ pub(super) async fn create_token(
     };
     // The caller proved the account a moment ago, so an account that is gone, or that has no
     // password, changed in between. Nothing was guessed, so nothing counts.
-    let Some((id, name, verifier)) = account.and_then(|account| {
+    let Some((id, name, verifier, mark)) = account.and_then(|account| {
         let verifier = account.verifier?;
-        Some((account.id, account.name, verifier))
+        Some((account.id, account.name, verifier, account.mark))
     }) else {
         return account_moved().into_response();
     };
@@ -263,9 +263,9 @@ pub(super) async fn create_token(
             expires_at: None,
             spent_at: None,
         };
-        // Only while the verifier is the one checked above, so a token made with a password
-        // that changed during the hash does not outlive the change.
-        if !auth.put_api_token(&token, &verifier, &by, now)? {
+        // Only while the account is the one checked above, so a token made with a password that
+        // changed during the hash, or for an account that went off, does not outlive the change.
+        if !auth.put_api_token(&token, &mark, &by, now)? {
             return Ok(Minted::Moved);
         }
         Ok(Minted::Made(Created {
@@ -348,7 +348,7 @@ fn account_moved() -> Problem {
         StatusCode::UNAUTHORIZED,
         "unauthenticated",
         "Your account changed while the token was made",
-        "the password of the account changed, or the account went, so no token was made. Log in \
+        "the account is not as it was when its password was checked, so no token was made. Log in \
          again and make the token again",
     )
 }

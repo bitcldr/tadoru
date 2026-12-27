@@ -581,7 +581,7 @@ impl From<&state::Account> for AccountRow {
             name: account.name.clone(),
             role: AccountRole::from(account.role),
             display: account.display.clone(),
-            can_log_in: account.can_log_in(),
+            can_log_in: account.has_password(),
             created_at: account.created_at,
             updated_at: account.updated_at,
         }
@@ -719,7 +719,7 @@ impl std::fmt::Debug for NewPassword {
     request_body(content = NewPassword, example = json!({"password": "bob long passphrase"})),
     responses(
         (status = 200, body = PasswordSet, description = "The password is changed, and the sessions and the API tokens of that account are over", example = json!({"tokens_ended": 2})),
-        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or the current password is wrong"),
+        (status = 401, body = Problem, content_type = "application/problem+json", description = "No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set"),
         (status = 403, body = Problem, content_type = "application/problem+json", description = "Somebody else's password, without the role for it, or a session cookie without its forgery token"),
         (status = 400, body = Problem, content_type = "application/problem+json", description = "A body this cannot read"),
         (status = 415, body = Problem, content_type = "application/problem+json", description = "The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text"),
@@ -812,11 +812,16 @@ pub(super) async fn set_password(
         // An account with no verifier cannot reach this: nothing can authenticate as
         // it, so its first password is an administrator's to set.
         let expected = if own {
-            let Some(verifier) = target.verifier.as_deref() else {
-                return Ok((Changed::Stored(state::Replaced::Moved), None));
+            // One that is off is changed by an administrator alone.
+            let Some(verifier) = target
+                .verifier
+                .as_deref()
+                .filter(|_| target.disabled_at.is_none())
+            else {
+                return Ok((Changed::NoCurrent, None));
             };
             let Some(current) = current else {
-                return Ok((Changed::Stored(state::Replaced::Moved), None));
+                return Ok((Changed::NoCurrent, None));
             };
             // A verifier this build cannot read is damage and not a wrong password, the
             // same as it is at login. Answering "that is not the password being replaced"
@@ -827,7 +832,7 @@ pub(super) async fn set_password(
                 Ok(false) => return Ok((Changed::WrongCurrent, None)),
                 Err(problem) => return Err(Refusal::Damaged(problem.to_string())),
             }
-            Some(verifier.to_string())
+            Some(target.mark.clone())
         } else {
             None
         };
@@ -837,11 +842,11 @@ pub(super) async fn set_password(
             Err(error) => return Err(Refusal::Hashing(error.to_string())),
         };
 
-        // One transaction: the verifier, the sessions and the audit row. The verifier
-        // it was checked against goes with it, so a change made while this was hashing
+        // One transaction: the verifier, the sessions and the audit row. The mark of the account
+        // that was checked goes with it, so a change made while this was hashing
         // is not overwritten by a decision taken before that change. Both found by
         // review.
-        let replaced = auth.set_password(&target.id, &verifier, expected.as_deref(), &by, now)?;
+        let replaced = auth.set_password(&target.id, &verifier, expected.as_ref(), &by, now)?;
         Ok((Changed::Stored(replaced), Some(verifier)))
     })
     .await;
@@ -870,7 +875,15 @@ pub(super) async fn set_password(
         Ok(Ok(Changed::Stored(state::Replaced::Missing))) => {
             no_such_account(&account.name).into_response()
         }
-        Ok(Ok(Changed::Stored(state::Replaced::Moved))) => {
+        // The current password was right, so nothing was guessed and nothing counts.
+        Ok(Ok(Changed::Stored(state::Replaced::Moved))) => Problem::new(
+            StatusCode::UNAUTHORIZED,
+            "unauthenticated",
+            "Your account changed while the password was set",
+            "no password was set. Log in again and set it again",
+        )
+        .into_response(),
+        Ok(Ok(Changed::NoCurrent)) => {
             if let Some(attempt) = attempt {
                 attempt.failed();
             }

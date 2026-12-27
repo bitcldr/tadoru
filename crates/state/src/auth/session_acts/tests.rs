@@ -5,7 +5,7 @@ use rusqlite::Connection;
 use tadoru_core::{Acting, Role, UnixSeconds, WayIn};
 
 use super::SessionAct;
-use crate::auth::{Account, AuthStore, Removed, Session};
+use crate::auth::{Account, AccountMark, AuthStore, Removed, Session};
 use crate::state_file::STATE_FILE as FILE;
 
 const NOW: UnixSeconds = UnixSeconds::new(1_000);
@@ -75,7 +75,11 @@ fn a_login_has_its_row() {
     let client = "192.0.2.7".parse().ok();
     assert!(
         store
-            .start_session(&session("s-1", &alice, 5_000), HELD, client)
+            .start_session(
+                &session("s-1", &alice, 5_000),
+                &store.account(&alice.id).unwrap().unwrap().mark,
+                client
+            )
             .unwrap()
     );
     let read = store.session_acts(10).unwrap();
@@ -105,7 +109,11 @@ fn a_login_that_did_not_happen_has_no_row() {
     let alice = account(&store, "alice", Role::Admin);
     assert!(
         !store
-            .start_session(&session("s-1", &alice, 5_000), "an older one", None)
+            .start_session(
+                &session("s-1", &alice, 5_000),
+                &AccountMark::from_store([1; 16]),
+                None
+            )
             .unwrap()
     );
     assert!(rows(&store).is_empty());
@@ -120,14 +128,22 @@ fn an_act_with_no_row_does_not_happen() {
     let alice = account(&store, "alice", Role::Admin);
     assert!(
         store
-            .start_session(&session("s-1", &alice, 5_000), HELD, None)
+            .start_session(
+                &session("s-1", &alice, 5_000),
+                &store.account(&alice.id).unwrap().unwrap().mark,
+                None
+            )
             .unwrap()
     );
     refuse_rows(dir.path());
 
     assert!(
         store
-            .start_session(&session("s-2", &alice, 5_000), HELD, None)
+            .start_session(
+                &session("s-2", &alice, 5_000),
+                &store.account(&alice.id).unwrap().unwrap().mark,
+                None
+            )
             .is_err()
     );
     assert_eq!(store.session("s-2").unwrap(), None);
@@ -152,7 +168,11 @@ fn a_session_ends_once() {
         let alice = account(&store, "alice", Role::Admin);
         assert!(
             store
-                .start_session(&session("s-1", &alice, 5_000), HELD, None)
+                .start_session(
+                    &session("s-1", &alice, 5_000),
+                    &store.account(&alice.id).unwrap().unwrap().mark,
+                    None
+                )
                 .unwrap()
         );
         let logout = || store.forget_session("s-1", None, NOW).unwrap();
@@ -195,7 +215,11 @@ fn a_removal_records_each_session_that_it_ends() {
     ] {
         assert!(
             store
-                .start_session(&session(id, whose, until), HELD, None)
+                .start_session(
+                    &session(id, whose, until),
+                    &store.account(&whose.id).unwrap().unwrap().mark,
+                    None
+                )
                 .unwrap()
         );
     }
@@ -223,7 +247,11 @@ fn an_end_that_nobody_asked_for_has_no_row() {
     for (id, until) in [("s-1", 1_500), ("s-2", 5_000)] {
         assert!(
             store
-                .start_session(&session(id, &alice, until), HELD, None)
+                .start_session(
+                    &session(id, &alice, until),
+                    &store.account(&alice.id).unwrap().unwrap().mark,
+                    None
+                )
                 .unwrap()
         );
     }
@@ -247,7 +275,11 @@ fn a_long_old_name_does_not_stop_a_login() {
         .unwrap();
     assert!(
         store
-            .start_session(&session("s-1", &alice, 5_000), HELD, None)
+            .start_session(
+                &session("s-1", &alice, 5_000),
+                &store.account(&alice.id).unwrap().unwrap().mark,
+                None
+            )
             .unwrap()
     );
     assert!(store.forget_session("s-1", None, NOW).unwrap());

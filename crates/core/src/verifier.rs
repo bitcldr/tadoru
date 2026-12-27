@@ -88,7 +88,15 @@ pub fn verifier_is_usable(verifier: &str) -> bool {
     // which parses here and then fails every login. That is the lockout this
     // function exists to prevent, arriving through the function itself. Found by
     // review.
-    argon2::Algorithm::try_from(parsed.algorithm.as_str()).is_ok()
+    // And it holds all that a check reads: a salt and a digest, which one that was cut off parses without,
+    // and a version and costs that this build knows.
+    parsed.salt.is_some()
+        && parsed.hash.is_some()
+        && argon2::Algorithm::try_from(parsed.algorithm.as_str()).is_ok()
+        && parsed
+            .version
+            .is_none_or(|version| argon2::Version::try_from(version).is_ok())
+        && argon2::Params::try_from(&parsed).is_ok()
 }
 
 /// A token, as the string that is stored for it.
@@ -215,6 +223,18 @@ mod tests {
         ));
         assert!(!verifier_is_usable("not a PHC string"));
         assert!(!verifier_is_usable(""));
+        let whole = hash_password(&Secret::new("a long enough passphrase")).unwrap();
+        let (cut, _digest) = whole.rsplit_once('$').unwrap();
+        assert!(PasswordHash::new(cut).is_ok(), "it parses with no digest");
+        assert!(!verifier_is_usable(cut));
+        // Each of these parses, and a check of a password says that it cannot read it.
+        for (from, to) in [("v=19", "v=20"), ("m=19456", "m=1"), ("p=1$", "p=0$")] {
+            let other = whole.replace(from, to);
+            assert_ne!(other, whole);
+            assert!(PasswordHash::new(&other).is_ok(), "{other}");
+            verify_password(&Secret::new("a long enough passphrase"), &other).unwrap_err();
+            assert!(!verifier_is_usable(&other), "{other}");
+        }
 
         // Well formed, and for an algorithm this build has no code for.
         let elsewhere = "$scrypt$ln=16,r=8,p=1$aM15713r3Xsvxbi31lqr1Q$nFNh2CVHVjNldFVKDHDlm4CmdRSCdEBsjjJxD+iCs5E";

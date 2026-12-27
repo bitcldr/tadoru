@@ -295,8 +295,16 @@ async fn the_session_read_takes_a_live_session_cookie_alone() {
         created_at: UnixSeconds::new(now - auth::SESSION_LIFETIME),
         expires_at: UnixSeconds::new(now),
     };
-    let verifier = tester.verifier.clone().unwrap();
-    assert!(state.auth.start_session(&row, &verifier, None).unwrap());
+    assert!(
+        state
+            .auth
+            .start_session(
+                &row,
+                &state.auth.account(&row.account).unwrap().unwrap().mark,
+                None
+            )
+            .unwrap()
+    );
     let bearer = format!("Bearer {}", crate::testing::TOKEN);
     for door in [crate::Door::Socket, crate::Door::Api, crate::Door::Console] {
         let name = auth::cookie_name(door);
@@ -361,7 +369,7 @@ async fn a_damaged_verifier_answers_as_a_wrong_password() {
         .set_password(
             &alice.id,
             foreign,
-            alice.verifier.as_deref(),
+            Some(&alice.mark),
             &tadoru_core::Acting::cli("test", "test"),
             UnixSeconds::new(100),
         )
@@ -459,7 +467,6 @@ async fn a_viewer_can_log_out_and_keep_their_own_tokens() {
     let now = now_seconds();
     let (presented, whole) = tadoru_core::Presented::generate();
     let tester = auth.account_named("tester").unwrap().expect("the tester");
-    let verifier = tester.verifier.clone().expect("the tester has a password");
     assert!(
         auth.start_session(
             &state::Session {
@@ -470,7 +477,7 @@ async fn a_viewer_can_log_out_and_keep_their_own_tokens() {
                 created_at: UnixSeconds::new(now),
                 expires_at: UnixSeconds::new(now + 600),
             },
-            &verifier,
+            &tester.mark,
             None
         )
         .unwrap()
@@ -529,7 +536,12 @@ fn stranger(name: &str, id: &str) -> String {
 }
 
 /// A request of the socket that the kernel names, with `cookie`.
-fn named_by_the_kernel(method: &str, uri: &str, body: &str, cookie: &str) -> Request<Body> {
+pub(super) fn named_by_the_kernel(
+    method: &str,
+    uri: &str,
+    body: &str,
+    cookie: &str,
+) -> Request<Body> {
     let mut request = Request::builder()
         .method(method)
         .uri(uri)

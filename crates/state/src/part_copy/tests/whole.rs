@@ -106,7 +106,9 @@ fn two_parts_copy_from_one_read_of_the_caller() {
     assert_eq!(accounts, 0);
     writer
         .execute(
-            "INSERT INTO accounts VALUES ('a1', 'one', 'administrator', NULL, NULL, 1, 1)",
+            "INSERT INTO accounts
+                 (id, name, role, display, verifier, created_at, updated_at)
+             VALUES ('a1', 'one', 'administrator', NULL, NULL, 1, 1)",
             [],
         )
         .unwrap();
@@ -120,7 +122,9 @@ fn two_parts_copy_from_one_read_of_the_caller() {
     copy(&connection, &plan(Part::Control, "control_copy"), || Ok(())).unwrap();
     writer
         .execute_batch(
-            "INSERT INTO accounts VALUES ('a2', 'two', 'administrator', NULL, NULL, 1, 1);
+            "INSERT INTO accounts
+                 (id, name, role, display, verifier, created_at, updated_at)
+             VALUES ('a2', 'two', 'administrator', NULL, NULL, 1, 1);
              INSERT INTO commands (id, revision, origin, summary, state, received_at)
                VALUES ('c1', 1, 'api', 's', 'activated', 1)",
         )

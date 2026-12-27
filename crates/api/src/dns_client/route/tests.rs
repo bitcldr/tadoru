@@ -174,7 +174,6 @@ fn session(state: &ApiState) -> String {
     let now = crate::routes::now_seconds();
     let (presented, whole) = tadoru_core::Presented::generate();
     let tester = state.auth.account_named("tester").unwrap().unwrap();
-    let verifier = tester.verifier.clone().unwrap();
     assert!(
         state
             .auth
@@ -187,7 +186,7 @@ fn session(state: &ApiState) -> String {
                     created_at: UnixSeconds::new(now),
                     expires_at: UnixSeconds::new(now + 600),
                 },
-                &verifier,
+                &tester.mark,
                 None
             )
             .unwrap()
@@ -464,9 +463,8 @@ async fn the_handler_proves_the_caller_after_the_body() {
         .change_account(
             &tester.id,
             &state::Change {
-                name: None,
                 role: Some(Role::Viewer),
-                display: None,
+                ..state::Change::default()
             },
             &by,
             UnixSeconds::new(now),
@@ -488,9 +486,8 @@ async fn the_handler_proves_the_caller_after_the_body() {
         .change_account(
             &tester.id,
             &state::Change {
-                name: None,
                 role: Some(Role::Operator),
-                display: None,
+                ..state::Change::default()
             },
             &by,
             UnixSeconds::new(now),

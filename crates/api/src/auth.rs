@@ -957,10 +957,11 @@ pub(crate) async fn prove(
     // read of the store. The guard refuses them before this on every route.
     let session = cookie(cookie_name_of(address), headers)?;
     let proof = if let Some(presented) = bearer(headers) {
-        let account = token_of(state, &presented, address, &now).await?;
+        let (account, expires_at) = token_of(state, &presented, address, &now).await?;
         Proof::Token {
             account,
             id: presented.id,
+            expires_at,
         }
     } else if let Some(presented) = session {
         Proof::Session(session_of(state, &presented, headers, address, &now, changes).await?)
@@ -969,16 +970,21 @@ pub(crate) async fn prove(
     };
     let id = proof.account().to_string();
     let asked = id.clone();
+    let credential = proof.credential();
     let before = std::time::Instant::now();
-    let account = match read(state, move |store| store.account_rights(&asked)).await? {
+    let account = match read(state, move |store| store.rights_behind(&asked, &credential)).await? {
         Ok(account) => account,
         Err(error) => return Err(rights_unread(state, &id, &error)),
     };
-    // The read of the account can wait too, and a session can end while it does.
-    if let Proof::Session(session) = &proof
-        && !session.usable_at(UnixSeconds::new(now()))
-    {
-        return Err(no_session());
+    // The read of the account can wait too, and a session or a token can end while it does.
+    let now = UnixSeconds::new(now());
+    match &proof {
+        Proof::Session(session) if !session.usable_at(now) => return Err(no_session()),
+        Proof::Token {
+            expires_at: Some(end),
+            ..
+        } if *end <= now => return Err(unknown_token()),
+        _ => {}
     }
     answered(proof, account, before, address)
 }
@@ -1018,6 +1024,11 @@ pub(crate) fn rights_unread(state: &ApiState, account: &str, error: &state::Stor
 /// The one answer to a session that proves nobody: not known, ended, or a wrong secret.
 fn no_session() -> Problem {
     unauthenticated("that session is not one this server knows, or it has ended")
+}
+
+/// The one answer to a token that proves nobody.
+fn unknown_token() -> Problem {
+    unauthenticated("that API token is not one this server knows")
 }
 
 /// The reservations of one try of a token or a session: those of the keys of its address, taken
@@ -1068,12 +1079,12 @@ fn answered(
     // configuration and the credential from the store, and a token whose account had
     // been renamed in between named nobody.
     let Some(account) = account else {
-        // The row is gone and the credential that pointed at it should have gone
-        // with it, by the cascade. Refusing rather than trusting the cascade, because
-        // this is the check that decides whether a request acts.
-        return Err(unauthenticated(
-            "that credential names an account this server does not have",
-        ));
+        // The credential proved somebody a moment ago. Since then it was revoked or ended, or its
+        // account went or was turned off. The words are those of a credential that nobody knows.
+        return Err(match proof {
+            Proof::Token { .. } => unknown_token(),
+            Proof::Session(_) => no_session(),
+        });
     };
     // From the proof that won and never from the door: a token on the socket is a token.
     let (who, name) = (&account.account.id, &account.account.name);
@@ -1103,10 +1114,14 @@ fn answered(
     ))
 }
 
-/// What a credential proved: the account of a bearer token with the public identifier of the token,
-/// or the row of a session.
+/// What a credential proved: the account of a bearer token with the public identifier and the end of the
+/// token, or the row of a session.
 enum Proof {
-    Token { account: String, id: String },
+    Token {
+        account: String,
+        id: String,
+        expires_at: Option<UnixSeconds>,
+    },
     Session(state::Session),
 }
 
@@ -1118,6 +1133,14 @@ impl Proof {
             Self::Session(session) => &session.account,
         }
     }
+
+    /// The credential itself, for the read that asks it again.
+    fn credential(&self) -> state::AccountCredential {
+        match self {
+            Self::Token { id, .. } => state::AccountCredential::Token(id.clone()),
+            Self::Session(session) => state::AccountCredential::Session(session.id.clone()),
+        }
+    }
 }
 
 /// Which account a bearer token acts as, with the read on a blocking thread and the clock read
@@ -1127,7 +1150,7 @@ async fn token_of(
     presented: &Presented,
     address: Option<std::net::IpAddr>,
     now: &impl Fn() -> i64,
-) -> Result<String, Problem> {
+) -> Result<(String, Option<UnixSeconds>), Problem> {
     // The keys of the address are reserved before the read, so the tries in flight of one address
     // count against its limits and a flood from a few addresses is cut before it reads. The key of
     // the identifier is checked before the read, so a credential past its limit costs no read, and
@@ -1137,7 +1160,7 @@ async fn token_of(
     state.attempts.check(&credential)?;
     let origin = state.attempts.allow(&origin)?;
     let id = presented.id.clone();
-    let token = match read(state, move |store| store.token(&id)).await {
+    let token = match read(state, move |store| store.token_in_use(&id)).await {
         // The reservations drop and count nothing: the store did not answer.
         Err(problem) => return Err(problem),
         Ok(Err(error)) => return Err(Problem::storage("The token could not be read", error)),
@@ -1150,14 +1173,14 @@ async fn token_of(
     judge_token(token, presented, attempt, now())
 }
 
-/// The account that `token`, the row of the identifier of `presented`, acts as at `now`.
+/// The account that `token`, the row of the identifier of `presented`, acts as at `now`, and its end.
 fn judge_token(
     token: Option<state::Token>,
     presented: &Presented,
     attempt: Try<'_>,
     now: i64,
-) -> Result<String, Problem> {
-    let refuse = || unauthenticated("that API token is not one this server knows");
+) -> Result<(String, Option<UnixSeconds>), Problem> {
+    let refuse = unknown_token;
     let Some(token) = token else {
         attempt.failed();
         return Err(refuse());
@@ -1178,7 +1201,7 @@ fn judge_token(
         return Err(refuse());
     };
     attempt.succeeded();
-    Ok(account)
+    Ok((account, token.expires_at))
 }
 
 /// The session of a session cookie, with the forgery check, with the read on a blocking thread
@@ -1196,7 +1219,7 @@ async fn session_of(
     state.attempts.check(&credential)?;
     let origin = state.attempts.allow(&origin)?;
     let id = presented.id.clone();
-    let session = match read(state, move |store| store.session(&id)).await {
+    let session = match read(state, move |store| store.session_in_use(&id)).await {
         Err(problem) => return Err(problem),
         Ok(Err(error)) => return Err(Problem::storage("The session could not be read", error)),
         Ok(Ok(session)) => session,
@@ -2174,7 +2197,11 @@ mod tests {
         assert!(
             state
                 .auth
-                .start_session(&row, tester.verifier.as_deref().unwrap(), None)
+                .start_session(
+                    &row,
+                    &state.auth.account(&row.account).unwrap().unwrap().mark,
+                    None
+                )
                 .unwrap()
         );
         let cookie = format!("{COOKIE}={}", whole.expose());

@@ -323,6 +323,12 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         version: 6,
         statements: session_acts::MIGRATION_6,
     },
+    // An account that is off, and the mark of an account. The columns of the sessions and of the tokens
+    // are empty until something writes them.
+    Migration {
+        version: 7,
+        statements: in_use::MIGRATION_7,
+    },
 ];
 
 /// The version of the part that this build writes.
@@ -436,6 +442,11 @@ pub struct Account {
     pub verifier: Option<String>,
     pub created_at: UnixSeconds,
     pub updated_at: UnixSeconds,
+    /// Since when it is off, or `None` for an account in use. Nobody logs in to one that is off, and its
+    /// tokens rest.
+    pub disabled_at: Option<UnixSeconds>,
+    /// What a slow check of this account stands on.
+    pub mark: AccountMark,
 }
 
 impl Account {
@@ -446,6 +457,11 @@ impl Account {
     /// could really log in was allowed to step down and no setup token was written: a
     /// server nobody could administer and nothing said so. Found by review.
     pub fn can_log_in(&self) -> bool {
+        self.disabled_at.is_none() && self.has_password()
+    }
+
+    /// Whether it has a password that one can be checked against, also where it is off.
+    pub fn has_password(&self) -> bool {
         self.verifier
             .as_deref()
             .is_some_and(tadoru_core::verifier_is_usable)
@@ -459,6 +475,8 @@ pub struct Change {
     pub role: Option<Role>,
     /// `Some(None)` clears the display name, and `None` leaves it alone.
     pub display: Option<Option<String>>,
+    /// `true` turns the account off, and `false` on again.
+    pub disabled: Option<bool>,
 }
 
 /// What `change_account` did.
@@ -560,11 +578,14 @@ pub enum AccountAction {
     /// A right of the account of the row came, went or changed its level.
     Right,
     GroupRight,
+    /// The account was turned off: its sessions ended, and its tokens rest.
+    Disable,
+    Enable,
 }
 
 impl AccountAction {
     /// Every action.
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::Create,
         Self::Rename,
         Self::Role,
@@ -581,6 +602,8 @@ impl AccountAction {
         Self::MemberRemove,
         Self::Right,
         Self::GroupRight,
+        Self::Disable,
+        Self::Enable,
     ];
 
     /// The word that the store holds for this action.
@@ -602,6 +625,8 @@ impl AccountAction {
             Self::MemberRemove => "member-remove",
             Self::Right => "right",
             Self::GroupRight => "group-right",
+            Self::Disable => "disable",
+            Self::Enable => "enable",
         }
     }
 
@@ -616,7 +641,7 @@ fn every_account(connection: &Connection) -> Result<Vec<Account>, StoreError> {
     let failed = |error| StoreError::failed("listing the accounts", &error);
     let mut statement = connection
         .prepare(
-            "SELECT id, name, role, display, verifier, created_at, updated_at
+            "SELECT id, name, role, display, verifier, created_at, updated_at, disabled_at, mark
              FROM accounts ORDER BY name",
         )
         .map_err(failed)?;
@@ -900,20 +925,23 @@ impl AuthStore {
                 verifier: verifier.map(ToString::to_string),
                 created_at: now,
                 updated_at: now,
+                disabled_at: None,
+                mark: AccountMark::generate(),
             };
             let made = self.write(
                 |transaction| {
                     match transaction.execute(
                         "INSERT INTO accounts
-                             (id, name, role, display, verifier, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+                             (id, name, role, display, verifier, created_at, updated_at, mark)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
                         params![
                             account.id,
                             account.name,
                             account.role.label(),
                             account.display,
                             account.verifier,
-                            now.value()
+                            now.value(),
+                            account.mark.bytes(),
                         ],
                     ) {
                         Ok(_) => {}
@@ -951,7 +979,7 @@ impl AuthStore {
         let connection = self.locked();
         connection
             .query_row(
-                "SELECT id, name, role, display, verifier, created_at, updated_at
+                "SELECT id, name, role, display, verifier, created_at, updated_at, disabled_at, mark
                  FROM accounts WHERE id = ?1",
                 params![id],
                 read_account,
@@ -966,7 +994,7 @@ impl AuthStore {
         let connection = self.locked();
         connection
             .query_row(
-                "SELECT id, name, role, display, verifier, created_at, updated_at
+                "SELECT id, name, role, display, verifier, created_at, updated_at, disabled_at, mark
                  FROM accounts WHERE name = ?1",
                 params![name],
                 read_account,
@@ -1080,7 +1108,8 @@ impl AuthStore {
 
         self.write(
             |transaction| changed(transaction, id, asked, by, now),
-            |_| false,
+            // An account that went off lost its sessions.
+            |changed| asked.disabled == Some(true) && matches!(changed, Changed::Applied(_)),
         )
     }
 
@@ -1100,15 +1129,15 @@ impl AuthStore {
     /// Set a password, end that account's sessions and API tokens, and record it, in one
     /// transaction.
     ///
-    /// `expected` is the verifier the caller checked the current password against.
-    /// The write happens only while that is still the verifier on the row, so a
-    /// change made while the caller was hashing is not overwritten by a decision
-    /// taken before it. Found by review.
+    /// `expected` is the mark that the caller read with what it checked, such as the current password.
+    /// The write happens only while the account still has it, so a change made while the caller was
+    /// hashing is not overwritten by a decision taken before it. Found by review. Without one it takes the
+    /// account as it is, and an account that is off stays off.
     pub fn set_password(
         &self,
         id: &str,
         verifier: &str,
-        expected: Option<&str>,
+        expected: Option<&AccountMark>,
         by: &Acting,
         now: UnixSeconds,
     ) -> Result<Replaced, StoreError> {
@@ -1120,15 +1149,15 @@ impl AuthStore {
                     return Ok(Replaced::Missing);
                 };
                 if let Some(expected) = expected
-                    && account.verifier.as_deref() != Some(expected)
+                    && account.mark != *expected
                 {
                     return Ok(Replaced::Moved);
                 }
 
                 transaction
                     .execute(
-                        "UPDATE accounts SET verifier = ?2, updated_at = ?3 WHERE id = ?1",
-                        params![id, verifier, now.value()],
+                        "UPDATE accounts SET verifier = ?2, updated_at = ?3, mark = ?4 WHERE id = ?1",
+                        params![id, verifier, now.value(), AccountMark::generate().bytes()],
                     )
                     .map_err(|error| StoreError::failed("writing a verifier", &error))?;
                 write_change(
@@ -1147,19 +1176,20 @@ impl AuthStore {
         )
     }
 
-    /// Start a session, but only while the account's verifier is the one the login
-    /// checked.
+    /// Start a session, but only while the account is on and has the mark that the login read with the
+    /// password it checked.
     ///
     /// A login hashes a password and then writes a session, and a password reset can
     /// land in between. Without this the reset deletes the sessions and the login
-    /// then writes one made with the password the reset replaced. Found by review.
+    /// then writes one made with the password the reset replaced. Found by review. The same holds for an
+    /// account that goes off, and for one that is on again by then: only the mark tells that one.
     ///
     /// The login is in the ledger of the sessions, in the same write, from `client`. The name is the
     /// one that the account has in that write.
     pub fn start_session(
         &self,
         session: &Session,
-        expected: &str,
+        expected: &AccountMark,
         client: Option<IpAddr>,
     ) -> Result<bool, StoreError> {
         short_enough("session", &session.id)?;
@@ -1173,7 +1203,7 @@ impl AuthStore {
                     .execute(
                         "INSERT INTO sessions (id, verifier, account, csrf, created_at, expires_at)
                  SELECT ?1, ?2, ?3, ?4, ?5, ?6
-                 FROM accounts WHERE id = ?3 AND verifier = ?7",
+                 FROM accounts WHERE id = ?3 AND mark = ?7 AND disabled_at IS NULL",
                         params![
                             session.id,
                             session.verifier,
@@ -1181,7 +1211,7 @@ impl AuthStore {
                             session.csrf,
                             session.created_at.value(),
                             session.expires_at.value(),
-                            expected,
+                            expected.bytes(),
                         ],
                     )
                     .map_err(|error| StoreError::failed("starting a session", &error))?;
@@ -1222,13 +1252,18 @@ impl AuthStore {
         by: &Acting,
         now: UnixSeconds,
     ) -> Result<(), StoreError> {
-        if token.account.is_none() {
+        let Some(account) = token.account.as_deref() else {
             return Err(StoreError::refused(
                 &"a token with no account has no history to record it in",
             ));
-        }
+        };
         self.write(
             |transaction| {
+                if one_account(transaction, account)?
+                    .is_some_and(|found| found.disabled_at.is_some())
+                {
+                    return Err(StoreError::refused(&"the account of the token is off"));
+                }
                 insert_token(transaction, token)?;
                 record_token(transaction, token, by, now)
             },
@@ -1244,9 +1279,9 @@ impl AuthStore {
         self.write(|transaction| insert_token(transaction, token), |()| false)
     }
 
-    /// Store an API token that acts as its account, but only while the account's verifier is the
-    /// one that the caller checked the current password against. `false` means that it is not:
-    /// the password changed, or the account went, while the caller was hashing.
+    /// Store an API token that acts as its account, but only while the account is on and has the mark that
+    /// the caller read with the password it checked. `false` means that it is not:
+    /// the password changed, or the account went or was turned off, while the caller was hashing.
     ///
     /// A new password ends every API token of the account. Without this check a token made with
     /// the old password could land just after that, and outlive the change. The rule is the one of
@@ -1255,7 +1290,7 @@ impl AuthStore {
     pub fn put_api_token(
         &self,
         token: &Token,
-        expected: &str,
+        expected: &AccountMark,
         by: &Acting,
         now: UnixSeconds,
     ) -> Result<bool, StoreError> {
@@ -1279,7 +1314,7 @@ impl AuthStore {
                         "INSERT INTO tokens
                      (id, verifier, kind, account, created_at, expires_at, spent_at, label)
                  SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8
-                 FROM accounts WHERE id = ?4 AND verifier = ?9",
+                 FROM accounts WHERE id = ?4 AND mark = ?9 AND disabled_at IS NULL",
                         params![
                             token.id,
                             token.verifier,
@@ -1289,7 +1324,7 @@ impl AuthStore {
                             token.expires_at.map(UnixSeconds::value),
                             token.spent_at.map(UnixSeconds::value),
                             token.label,
-                            expected,
+                            expected.bytes(),
                         ],
                     )
                     .map_err(|error| StoreError::failed("writing a token", &error))?;
@@ -1334,27 +1369,31 @@ impl AuthStore {
         name: &str,
         verifier: &str,
         client: Option<IpAddr>,
-        now: UnixSeconds,
+        clock: impl Fn() -> UnixSeconds,
     ) -> Result<Option<SetUp>, StoreError> {
         // Nobody is logged in to do this, so each row of it has the token as its actor.
         let by = Acting::setup(id, client);
         allowed_name(name)?;
         short_enough("verifier", verifier)?;
 
-        let account = Account {
-            id: tadoru_core::Secret::generate(ACCOUNT_ID_BYTES)
-                .expose()
-                .to_string(),
-            name: name.to_string(),
-            role: Role::Admin,
-            display: None,
-            verifier: Some(verifier.to_string()),
-            created_at: now,
-            updated_at: now,
-        };
-
         self.write(
             |transaction| {
+                // The time of the write and not of the request: the hash and the wait for the write can
+                // take longer than the token has left.
+                let now = clock();
+                let account = Account {
+                    id: tadoru_core::Secret::generate(ACCOUNT_ID_BYTES)
+                        .expose()
+                        .to_string(),
+                    name: name.to_string(),
+                    role: Role::Admin,
+                    display: None,
+                    verifier: Some(verifier.to_string()),
+                    created_at: now,
+                    updated_at: now,
+                    disabled_at: None,
+                    mark: AccountMark::generate(),
+                };
                 // Nobody who can administer may log in yet, checked **inside** the
                 // transaction. A token is only written when nobody can, and one
                 // that was written before somebody appeared must not still work. Here rather
@@ -1389,19 +1428,21 @@ impl AuthStore {
 
                 // The row this name already holds, where that row can manage accounts. The
                 // guard above found none that can log in, so such a row is a locked-out
-                // administrator: a damaged verifier, or none at all.
+                // administrator: a damaged verifier, none at all, or an account that is off.
                 let managers = account_managers();
                 let mut wanted: Vec<&str> = vec![name];
                 wanted.extend(&managers);
-                let locked_out: Option<(String, String, Option<String>, i64)> = transaction
+                let locked_out: Option<(String, String, Option<String>, i64, bool)> = transaction
                     .query_row(
                         &format!(
-                            "SELECT id, role, display, created_at FROM accounts
+                            "SELECT id, role, display, created_at, disabled_at IS NOT NULL FROM accounts
                      WHERE name = ?1 AND role IN ({})",
                             placeholders(managers.len(), 2)
                         ),
                         rusqlite::params_from_iter(wanted),
-                        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                        |row| {
+                            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
+                        },
                     )
                     .optional()
                     .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
@@ -1412,7 +1453,7 @@ impl AuthStore {
                     // already has a server no administrator can log into, and the row they
                     // are mending is one of the accounts that cannot. Without this the
                     // operator was told their own name was taken and had to guess why.
-                    Some((id, label, display, created_at)) => {
+                    Some((id, label, display, created_at, was_off)) => {
                         let Some(role) = Role::from_label(&label) else {
                             return Err(StoreError::unreadable(
                                 "accounts",
@@ -1422,8 +1463,10 @@ impl AuthStore {
                         };
                         transaction
                             .execute(
-                                "UPDATE accounts SET verifier = ?2, updated_at = ?3 WHERE id = ?1",
-                                params![id, verifier, now.value()],
+                                "UPDATE accounts SET verifier = ?2, updated_at = ?3, mark = ?4,
+                                     disabled_at = NULL
+                                 WHERE id = ?1",
+                                params![id, verifier, now.value(), account.mark.bytes()],
                             )
                             .map_err(|error| {
                                 StoreError::failed("mending the administrator's password", &error)
@@ -1434,6 +1477,18 @@ impl AuthStore {
                         // that was already there, and this setting of a password must not
                         // leave one behind.
                         end_every_way_in(transaction, &id, name, &by, now)?;
+                        // On again too, or the new password opens nothing. No token works again: they
+                        // are gone by now.
+                        if was_off {
+                            write_change(
+                                transaction,
+                                now,
+                                &by,
+                                AccountAction::Enable,
+                                (&id, name),
+                                None,
+                            )?;
+                        }
                         let mended = Account {
                             id,
                             name: name.to_string(),
@@ -1442,6 +1497,8 @@ impl AuthStore {
                             verifier: Some(verifier.to_string()),
                             created_at: UnixSeconds::new(created_at),
                             updated_at: now,
+                            disabled_at: None,
+                            mark: account.mark.clone(),
                         };
                         // No detail, which is what every other password change writes. The
                         // role did not change, and naming it here read as if it had.
@@ -1456,14 +1513,15 @@ impl AuthStore {
                         transaction
                             .execute(
                                 "INSERT INTO accounts
-                             (id, name, role, display, verifier, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?5)",
+                             (id, name, role, display, verifier, created_at, updated_at, mark)
+                         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?5, ?6)",
                                 params![
                                     account.id,
                                     account.name,
                                     account.role.label(),
                                     verifier,
-                                    now.value()
+                                    now.value(),
+                                    account.mark.bytes(),
                                 ],
                             )
                             .map_err(|error| {
@@ -1636,16 +1694,7 @@ impl AuthStore {
                 "SELECT id, verifier, account, csrf, created_at, expires_at
                  FROM sessions WHERE id = ?1",
                 params![id],
-                |row| {
-                    Ok(Session {
-                        id: row.get(0)?,
-                        verifier: row.get(1)?,
-                        account: row.get(2)?,
-                        csrf: row.get(3)?,
-                        created_at: UnixSeconds::new(row.get(4)?),
-                        expires_at: UnixSeconds::new(row.get(5)?),
-                    })
-                },
+                read_session,
             )
             .optional()
             .map_err(|error| StoreError::failed("reading a session", &error))
@@ -1834,12 +1883,13 @@ fn changed(
         return Ok(Changed::Missing);
     };
 
-    // Demoting the last administrator who can log in leaves a server nobody can
-    // administer, and the way back is a setup token rather than a file to edit.
-    if let Some(role) = asked.role
-        && account.role.may_manage_accounts()
+    // Demoting the last administrator who can log in, or turning that one off, leaves a server nobody can
+    // administer, and the way back is a setup token rather than a file to edit. The two are judged
+    // together, by what the account can do after the whole change.
+    let off = asked.disabled.unwrap_or(account.disabled_at.is_some());
+    if account.role.may_manage_accounts()
         && account.can_log_in()
-        && !role.may_manage_accounts()
+        && (off || !asked.role.unwrap_or(account.role).may_manage_accounts())
         && !others_can_administer(transaction, id)?
     {
         return Ok(Changed::LastAdministrator);
@@ -1870,8 +1920,13 @@ fn changed(
     {
         transaction
             .execute(
-                "UPDATE accounts SET role = ?2, updated_at = ?3 WHERE id = ?1",
-                params![id, role.label(), now.value()],
+                "UPDATE accounts SET role = ?2, updated_at = ?3, mark = ?4 WHERE id = ?1",
+                params![
+                    id,
+                    role.label(),
+                    now.value(),
+                    AccountMark::generate().bytes()
+                ],
             )
             .map_err(|error| StoreError::failed("changing a role", &error))?;
         let was = account.role.label().to_string();
@@ -1894,6 +1949,17 @@ fn changed(
     if let Some(name) = renamed {
         audit.push((AccountAction::Rename, Some(name), None));
     }
+    if off != account.disabled_at.is_some() {
+        audit.push(match off {
+            true => (AccountAction::Disable, None, None),
+            false => (
+                AccountAction::Enable,
+                in_use::tokens_again(transaction, id, now)?,
+                None,
+            ),
+        });
+        in_use::switch(transaction, id, off, now)?;
+    }
 
     for (action, detail, was) in &audit {
         write_row_with(
@@ -1904,6 +1970,11 @@ fn changed(
             (&account.id, &account.name),
             (detail.as_deref(), was.as_deref()),
         )?;
+    }
+
+    // After the row of the switch, so the history says first why the sessions ended.
+    if off && account.disabled_at.is_none() {
+        session_acts::end_sessions(transaction, id, by, now)?;
     }
 
     match one_account(transaction, id)? {
@@ -1958,7 +2029,7 @@ fn one_account(
 ) -> Result<Option<Account>, StoreError> {
     transaction
         .query_row(
-            "SELECT id, name, role, display, verifier, created_at, updated_at
+            "SELECT id, name, role, display, verifier, created_at, updated_at, disabled_at, mark
              FROM accounts WHERE id = ?1",
             params![id],
             read_account,
@@ -1977,29 +2048,7 @@ fn others_can_administer(
     transaction: &rusqlite::Transaction<'_>,
     besides: &str,
 ) -> Result<bool, StoreError> {
-    // The verifiers, read out and checked here rather than counted in SQL. "Not null" is
-    // not the same as "a password can be checked against it", and only this side can tell
-    // the difference. There are a handful of administrators on a homelab server, so the
-    // cost of reading them is nothing. Found by review.
-    let mut statement = transaction
-        .prepare("SELECT verifier FROM accounts WHERE id <> ?1 AND role = ?2")
-        .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
-    let rows = statement
-        .query_map(params![besides, Role::Admin.label()], |row| {
-            row.get::<_, Option<String>>(0)
-        })
-        .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
-    for row in rows {
-        let verifier =
-            row.map_err(|error| StoreError::failed("looking for an administrator", &error))?;
-        if verifier
-            .as_deref()
-            .is_some_and(tadoru_core::verifier_is_usable)
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    administrator_on(transaction, Some(besides))
 }
 
 /// One audit row, inside the transaction that made the change it describes.
@@ -2198,18 +2247,28 @@ fn placeholders(count: usize, from: usize) -> String {
 /// A transaction derefs to a connection, so the redemption asks this inside its
 /// own transaction and the start asks it outside one.
 fn administrator_can_log_in_on(connection: &Connection) -> Result<bool, StoreError> {
+    administrator_on(connection, None)
+}
+
+/// Whether an account that is on has the own role of an administrator and a password that one can be checked
+/// against. `besides` is left out. A role from a group does not count: somebody else can take the group
+/// away, and the server then has nobody.
+fn administrator_on(connection: &Connection, besides: Option<&str>) -> Result<bool, StoreError> {
     let managers = account_managers();
     let mut statement = connection
         .prepare(&format!(
             "SELECT verifier FROM accounts
-             WHERE verifier IS NOT NULL AND role IN ({})",
-            placeholders(managers.len(), 1)
+             WHERE id IS NOT ?1 AND verifier IS NOT NULL AND disabled_at IS NULL AND role IN ({})",
+            placeholders(managers.len(), 2)
         ))
         .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
     let rows = statement
-        .query_map(rusqlite::params_from_iter(managers), |row| {
-            row.get::<_, String>(0)
-        })
+        .query_map(
+            rusqlite::params_from_iter(
+                std::iter::once(besides).chain(managers.into_iter().map(Some)),
+            ),
+            |row| row.get::<_, String>(0),
+        )
         .map_err(|error| StoreError::failed("looking for an administrator", &error))?;
     for row in rows {
         let verifier =
@@ -2242,7 +2301,20 @@ fn read_account(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Account, Sto
         verifier: row.get(4)?,
         created_at: UnixSeconds::new(row.get(5)?),
         updated_at: UnixSeconds::new(row.get(6)?),
+        disabled_at: row.get::<_, Option<i64>>(7)?.map(UnixSeconds::new),
+        mark: AccountMark::from_store(row.get(8)?),
     }))
+}
+
+fn read_session(row: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
+    Ok(Session {
+        id: row.get(0)?,
+        verifier: row.get(1)?,
+        account: row.get(2)?,
+        csrf: row.get(3)?,
+        created_at: UnixSeconds::new(row.get(4)?),
+        expires_at: UnixSeconds::new(row.get(5)?),
+    })
 }
 
 fn read_token(row: &rusqlite::Row<'_>) -> rusqlite::Result<Result<Token, StoreError>> {
@@ -2304,6 +2376,8 @@ fn allowed_display(display: &str) -> Result<(), StoreError> {
 }
 
 pub(crate) mod groups;
+mod in_use;
+pub use in_use::{AccountCredential, AccountMark};
 mod session_acts;
 pub use session_acts::{SESSION_ACTS_OF_AN_ACCOUNT, SessionAct, SessionAction};
 

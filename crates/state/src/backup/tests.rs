@@ -1919,7 +1919,15 @@ fn an_archive_holds_the_credentials_as_their_copy_ended() {
                 created_at: UnixSeconds::new(100),
                 expires_at: UnixSeconds::new(expires_at),
             };
-            assert!(store.start_session(&session, held, None).unwrap());
+            assert!(
+                store
+                    .start_session(
+                        &session,
+                        &store.account(&session.account).unwrap().unwrap().mark,
+                        None
+                    )
+                    .unwrap()
+            );
         }
     }
     assert_eq!(store.prune_sessions(UnixSeconds::new(200)).unwrap(), 300);

@@ -535,7 +535,7 @@ Open: no credentials, because this is where credentials are presented.
 | --- | --- | --- |
 | 200 | [`Identity`](#schema-identity) as `application/json` | Logged in, with the cookie set: `__Host-tadoru_session` with `Path=/` and `Secure` on a TCP door, where a second `Set-Cookie` ends an old `tadoru_session`, and `tadoru_session` with `Path=/api` on the socket. The answer carries `Cache-Control: no-store` and `Vary: Cookie` |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | Those are not credentials this server knows |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | Those are not credentials this server knows. Or: the account changed while the login ran, so log in again |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
 | 415 | [`Problem`](#schema-problem) as `application/problem+json` | The content type is not one this route takes. A JSON body needs `application/json`, and a configuration file is sent as text |
@@ -660,7 +660,7 @@ Open: no credentials, because the token is the credential and it works once.
 
 | Answer | Body | Means |
 | --- | --- | --- |
-| 200 | [`Identity`](#schema-identity) as `application/json` | The first administrator now exists |
+| 200 | [`Identity`](#schema-identity) as `application/json` | The first administrator now exists. An administrator of that name that nobody could log in as gets the password, and is on again if the account was off |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
 | 401 | [`Problem`](#schema-problem) as `application/problem+json` | Not the setup token, or it is spent |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
@@ -4152,7 +4152,7 @@ Role: your own, whatever your role, or anybody's with `admin`.
 | --- | --- | --- |
 | 200 | [`PasswordSet`](#schema-passwordset) as `application/json` | The password is changed, and the sessions and the API tokens of that account are over |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | A body this cannot read. Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or the current password is wrong. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | No credentials, or the current password is wrong. Or: your account changed while the password was set, and no password was set. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | Somebody else's password, without the role for it, or a session cookie without its forgery token. A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 404 | [`Problem`](#schema-problem) as `application/problem+json` | No account with that identifier |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
@@ -4346,7 +4346,7 @@ Role: any role. The token acts as you, so it carries your role.
 | --- | --- | --- |
 | 200 | [`Created`](#schema-created) as `application/json` | The token, shown this once only |
 | 400 | [`Problem`](#schema-problem) as `application/problem+json` | No body, or a body with no `password` (`password-needed`, with `setting` set to `password`), or a body that is not JSON (`unreadable-body`). Or: On a TCP door, a proxy of `api_trust` named no single client in its header (`proxy-header`). This comes before every other answer. |
-| 401 | [`Problem`](#schema-problem) as `application/problem+json` | `password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: the password of your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
+| 401 | [`Problem`](#schema-problem) as `application/problem+json` | `password` is not the password of your account, which counts as a failed login, with `setting` set to `password`. Or: your account changed while the token was made, and no token was made. No credentials, or none this server knows: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. Any other reason for this answer comes from the handler, after the guard let the request in. |
 | 403 | [`Problem`](#schema-problem) as `application/problem+json` | A session cookie without its forgery token: the guard answers that before it reads the body, so it comes before any 400 or 415 of the body. |
 | 408 | [`Problem`](#schema-problem) as `application/problem+json` | The body was not whole 10 seconds after the head (`body-too-slow`). |
 | 413 | [`Problem`](#schema-problem) as `application/problem+json` | The body passes the limit of this route, 16 KiB (`body-too-large`). |
@@ -5842,7 +5842,7 @@ The body an operator accepted, named by its checksum.
 
 What one change of the account history did.
 
-One of `create`, `rename`, `role`, `display`, `password`, `delete`, `token`, `revoke-token`, `group-create`, `group-rename`, `group-role`, `group-delete`, `member-add`, `member-remove`, `right`, `group-right`, `unknown`.
+One of `create`, `rename`, `role`, `display`, `password`, `delete`, `token`, `revoke-token`, `group-create`, `group-rename`, `group-role`, `group-delete`, `member-add`, `member-remove`, `right`, `group-right`, `disable`, `enable`, `unknown`.
 
 <a id="schema-accountchangerow"></a>
 

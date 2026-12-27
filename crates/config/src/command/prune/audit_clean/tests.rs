@@ -93,7 +93,14 @@ fn the_old_acts_of_the_sessions_go_with_a_row() {
             created_at: at,
             expires_at: UnixSeconds::new(LATE + DAY),
         };
-        assert!(auth.start_session(&session, "held", None).unwrap());
+        assert!(
+            auth.start_session(
+                &session,
+                &auth.account(&session.account).unwrap().unwrap().mark,
+                None
+            )
+            .unwrap()
+        );
     }
     assert_eq!(auth.session_acts(10).unwrap().len(), 2);
     let now = || UnixSeconds::new(LATE);

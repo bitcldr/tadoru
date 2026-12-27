@@ -36,7 +36,15 @@ pub(super) fn with_a_session(root: &Path, name: &str) {
         created_at: UnixSeconds::new(100),
         expires_at: UnixSeconds::new(i64::MAX),
     };
-    assert!(store.start_session(&session, VERIFIER, None).unwrap());
+    assert!(
+        store
+            .start_session(
+                &session,
+                &store.account(&session.account).unwrap().unwrap().mark,
+                None
+            )
+            .unwrap()
+    );
 }
 
 /// The names of the accounts of the state file of `root`, and whether the session of each stands.
@@ -145,6 +153,135 @@ fn a_salvage_over_accounts_that_do_not_copy_refuses_and_changes_nothing() {
         "{refused}"
     );
     assert_eq!(files_of(root.path()), before);
+}
+
+/// An account that is off, its mark and its resting token go with the accounts through a backup and a
+/// restore, through a rewrite and through a salvage. Break: a copy of the part that leaves out a new column.
+#[test]
+fn an_account_that_is_off_stays_off_in_a_copy() {
+    let root = tempfile::tempdir().unwrap();
+    state_file(root.path()).unwrap();
+    with_a_session(root.path(), "alice");
+    let by = tadoru_core::Acting::cli("test", "test");
+    let store = command_store(root.path()).unwrap();
+    let bob = store
+        .create_account(
+            "bob",
+            Role::Viewer,
+            None,
+            Some(VERIFIER),
+            &by,
+            UnixSeconds::new(100),
+        )
+        .unwrap();
+    let token = crate::Token {
+        id: String::from("t-1"),
+        verifier: String::from("hashed"),
+        kind: crate::TokenKind::Api,
+        label: None,
+        account: Some(bob.id.clone()),
+        created_at: UnixSeconds::new(100),
+        expires_at: None,
+        spent_at: None,
+    };
+    store.put_token(&token, &by, UnixSeconds::new(100)).unwrap();
+    let off = crate::Change {
+        disabled: Some(true),
+        ..crate::Change::default()
+    };
+    store
+        .change_account(&bob.id, &off, &by, UnixSeconds::new(200))
+        .unwrap();
+    let bob = store.account(&bob.id).unwrap().unwrap();
+    assert_eq!(bob.disabled_at, Some(UnixSeconds::new(200)));
+    drop(store);
+    let same = |root: &Path, what: &str| {
+        let store = AuthStore::open(root).unwrap();
+        assert_eq!(store.account(&bob.id).unwrap().unwrap(), bob, "{what}");
+        assert!(store.token("t-1").unwrap().is_some(), "{what}");
+        assert!(store.token_in_use("t-1").unwrap().is_none(), "{what}");
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let part = snapshot(root.path(), directory.path());
+    let other = tempfile::tempdir().unwrap();
+    state_file(other.path()).unwrap();
+    restored(other.path(), Some(&part)).unwrap();
+    same(other.path(), "a restore");
+
+    let held = crate::rewrite::Root::open(other.path()).unwrap().unwrap();
+    let store = crate::rewrite::Store::State;
+    let look = crate::rewrite::look(&held, store).unwrap().unwrap();
+    crate::rewrite::rewrite(&held, store, &look).unwrap();
+    same(other.path(), "a rewrite");
+
+    damage_times(root.path());
+    drop(open_at_start(root.path(), &mut |_| {}).unwrap());
+    same(root.path(), "a salvage");
+}
+
+/// Make the state file of `root` the one of a build of version 6: with no switch and no mark of an account.
+pub(super) fn as_version_6(root: &Path) {
+    Connection::open(root.join(FILE))
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE accounts DROP COLUMN disabled_at;
+             ALTER TABLE accounts DROP COLUMN mark;
+             ALTER TABLE sessions DROP COLUMN client;
+             ALTER TABLE sessions DROP COLUMN agent;
+             ALTER TABLE sessions DROP COLUMN through;
+             ALTER TABLE sessions DROP COLUMN identity;
+             ALTER TABLE sessions DROP COLUMN confirmed_at;
+             ALTER TABLE tokens DROP COLUMN made_by;
+             ALTER TABLE tokens DROP COLUMN last_used_at;
+             UPDATE schema_parts SET version = 6 WHERE part = 'auth';",
+        )
+        .unwrap();
+}
+
+/// The part of a build from before an account could be off comes through a start and through a restore: each
+/// account is on, with a mark of its own. Break: leave the last migration out of the list of the part.
+#[test]
+fn accounts_of_before_the_switch_come_with_a_mark() {
+    let root = tempfile::tempdir().unwrap();
+    state_file(root.path()).unwrap();
+    with_a_session(root.path(), "alice");
+    with_a_session(root.path(), "bob");
+    as_version_6(root.path());
+    // Without the store, whose open would run the migration too.
+    let whole = |root: &Path, what: &str| {
+        let version: u32 = Connection::open(root.join(FILE))
+            .unwrap()
+            .query_row(
+                "SELECT version FROM schema_parts WHERE part = 'auth'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(version, 7, "{what}");
+        let accounts = AuthStore::open(root).unwrap().accounts().unwrap();
+        assert_eq!(accounts.len(), 2, "{what}");
+        assert!(
+            accounts.iter().all(|account| account.disabled_at.is_none()),
+            "{what}"
+        );
+        let none = crate::AccountMark::from_store([0; 16]);
+        assert!(
+            accounts.iter().all(|account| account.mark != none),
+            "{what}"
+        );
+        assert_ne!(accounts[0].mark, accounts[1].mark, "{what}");
+    };
+
+    let directory = tempfile::tempdir().unwrap();
+    let part = snapshot(root.path(), directory.path());
+    let other = tempfile::tempdir().unwrap();
+    state_file(other.path()).unwrap();
+    restored(other.path(), Some(&part)).unwrap();
+    whole(other.path(), "a restore");
+
+    drop(open_at_start(root.path(), &mut |_| {}).unwrap());
+    whole(root.path(), "a start");
 }
 
 /// A restore of an archive with accounts puts them in a new file in place of the file of the node,

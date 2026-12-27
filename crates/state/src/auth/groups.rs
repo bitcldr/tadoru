@@ -17,6 +17,7 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use tadoru_core::rights::{Level, Rights, Section};
 use tadoru_core::{Acting, Role, UnixSeconds};
 
+use super::in_use::{self, AccountCredential};
 use super::{
     ACCOUNT_ID_BYTES, Account, AccountAction, AuthStore, IDENTIFIER_TRIES, allowed_name,
     read_account, write_row,
@@ -552,20 +553,42 @@ impl AuthStore {
     /// know, of the account or of a group that it is in, and for a set past its bounds. Then nothing
     /// of the rest is given.
     pub fn account_rights(&self, id: &str) -> Result<Option<AccountRights>, StoreError> {
-        self.account_rights_with(id, || {})
+        self.account_rights_with(id, None, || {})
+    }
+
+    /// The rights of the account `id` for a request that stands on `credential`. It reads the credential
+    /// again in the same read, so `None` is also a credential that is gone and an account that is off. So a
+    /// session that was read before does not act where the account went off and on again in between. A
+    /// token only rested, so it does.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`AuthStore::account_rights`].
+    pub fn rights_behind(
+        &self,
+        id: &str,
+        credential: &AccountCredential,
+    ) -> Result<Option<AccountRights>, StoreError> {
+        self.account_rights_with(id, Some(credential), || {})
     }
 
     /// [`AuthStore::account_rights`], with a call between the read of the account and the rest.
     fn account_rights_with(
         &self,
         id: &str,
+        credential: Option<&AccountCredential>,
         between: impl FnOnce(),
     ) -> Result<Option<AccountRights>, StoreError> {
         let connection = self.locked();
         let snapshot = snapshot(&connection)?;
+        if let Some(credential) = credential
+            && !in_use::stands(&snapshot, id, credential)?
+        {
+            return Ok(None);
+        }
         let account = snapshot
             .query_row(
-                "SELECT id, name, role, display, verifier, created_at, updated_at
+                "SELECT id, name, role, display, verifier, created_at, updated_at, disabled_at, mark
                  FROM accounts WHERE id = ?1",
                 params![id],
                 read_account,

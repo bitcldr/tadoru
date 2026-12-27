@@ -779,7 +779,14 @@ fn a_restore_that_stops_after_the_era_is_finished_by_a_rerun() {
                 created_at: UnixSeconds::new(NOW),
                 expires_at: UnixSeconds::new(NOW + 3_600),
             };
-            assert!(auth.start_session(&session, "a-verifier", None).unwrap());
+            assert!(
+                auth.start_session(
+                    &session,
+                    &auth.account(&session.account).unwrap().unwrap().mark,
+                    None
+                )
+                .unwrap()
+            );
         }
         let archive = dir.path().join("a.tar.gz");
         backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();

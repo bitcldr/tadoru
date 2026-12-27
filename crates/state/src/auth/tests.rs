@@ -201,11 +201,16 @@ fn setup_token(id: &str, expires_at: i64) -> Token {
 /// without the check is a login that a password reset in the meantime does not
 /// stop.
 fn open_session(store: &AuthStore, id: &str, account: &Account, expires_at: i64) -> Session {
-    let held = account.verifier.clone().expect("a test account has one");
     let opened = session(id, account, expires_at);
     assert!(
-        store.start_session(&opened, &held, None).unwrap(),
-        "the account does not hold the verifier this passed"
+        store
+            .start_session(
+                &opened,
+                &store.account(&opened.account).unwrap().unwrap().mark,
+                None
+            )
+            .unwrap(),
+        "the account is on, and the mark is its own"
     );
     opened
 }
@@ -478,7 +483,7 @@ fn a_moved_password_ends_no_token() {
             .set_password(
                 &alice.id,
                 "second",
-                Some("not the verifier"),
+                Some(&AccountMark::from_store([1; 16])),
                 &by(),
                 UnixSeconds::new(200)
             )
@@ -488,22 +493,20 @@ fn a_moved_password_ends_no_token() {
     assert!(store.token("alice-1").unwrap().is_some());
 }
 
-/// An API token goes in only while the account holds the verifier that the caller checked the
-/// password against, so a token made with a password that changed in between cannot outlive the
-/// change. The control is the same token with the verifier of today. Break: drop `AND verifier =
-/// ?9` from the insert.
+/// An API token goes in only while the account has the mark that the caller read with the password it
+/// checked, so a token made with a password that changed in between cannot outlive the change. The control
+/// is the same token with the mark of today. Break: drop `AND mark = ?9` from the insert.
 #[test]
 fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
     let (_dir, store) = store();
     let alice = account(&store, "alice");
-    let old = alice.verifier.clone().unwrap();
     let keeper = tadoru_core::Acting::cli(alice.id.clone(), alice.name.clone());
 
     assert!(
         store
             .put_api_token(
                 &api_token("first", &alice),
-                &old,
+                &alice.mark,
                 &keeper,
                 UnixSeconds::new(150)
             )
@@ -526,7 +529,7 @@ fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
         !store
             .put_api_token(
                 &api_token("late", &alice),
-                &old,
+                &alice.mark,
                 &keeper,
                 UnixSeconds::new(210)
             )
@@ -549,7 +552,7 @@ fn an_api_token_goes_in_only_while_the_password_is_the_one_checked() {
         !store
             .put_api_token(
                 &api_token("gone", &alice),
-                "second",
+                &alice.mark,
                 &keeper,
                 UnixSeconds::new(310)
             )
@@ -567,12 +570,7 @@ fn the_checked_insert_refuses_a_setup_token() {
         ..setup_token("setup", 9_000)
     };
     let refused = store
-        .put_api_token(
-            &setup,
-            alice.verifier.as_deref().unwrap(),
-            &by(),
-            UnixSeconds::new(150),
-        )
+        .put_api_token(&setup, &alice.mark, &by(), UnixSeconds::new(150))
         .unwrap_err();
     assert!(
         refused
@@ -772,13 +770,9 @@ fn redeeming_is_refused_once_an_administrator_can_log_in() {
 
     assert!(
         store
-            .redeem_setup_token(
-                "setup",
-                "mallory",
-                "a second way in",
-                None,
+            .redeem_setup_token("setup", "mallory", "a second way in", None, || {
                 UnixSeconds::new(200)
-            )
+            })
             .unwrap()
             .is_none(),
         "a second administrator was made"
@@ -801,13 +795,9 @@ fn redeeming_does_not_replace_an_account_that_exists() {
     store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
 
     store
-        .redeem_setup_token(
-            "setup",
-            "dfisenko",
-            "taken over",
-            None,
-            UnixSeconds::new(200),
-        )
+        .redeem_setup_token("setup", "dfisenko", "taken over", None, || {
+            UnixSeconds::new(200)
+        })
         .expect_err("that account already exists");
 
     let read = store.account(&made.id).unwrap().unwrap();
@@ -953,31 +943,34 @@ fn the_store_keeps_the_rule_for_a_name_itself() {
 /// damaged row answered the question yes. Found by review.
 #[test]
 fn a_damaged_verifier_is_not_a_way_in() {
-    let (_dir, store) = store();
-    let damaged = made(&store, "alice", Role::Admin, Some("not a verifier"));
-    assert!(!damaged.can_log_in());
-    assert!(
-        !store.administrator_can_log_in().unwrap(),
-        "a damaged verifier counted as a way in"
-    );
+    // The second is whole, and of a version that this build does not know.
+    for unread in ["not a verifier", &verifier().replace("v=19", "v=20")] {
+        let (_dir, store) = store();
+        let damaged = made(&store, "alice", Role::Admin, Some(unread));
+        assert!(!damaged.can_log_in());
+        assert!(
+            !store.administrator_can_log_in().unwrap(),
+            "a damaged verifier counted as a way in"
+        );
 
-    // So the account that really can log in is the last one, and it stays.
-    let working = made(&store, "keeper", Role::Admin, Some(verifier()));
-    assert!(store.administrator_can_log_in().unwrap());
-    assert_eq!(
-        store
-            .remove_account(&working.id, &by(), UnixSeconds::new(300))
-            .unwrap(),
-        Removed::LastAdministrator,
-        "the only administrator who can log in was removed"
-    );
-    // And the damaged one can go, because it takes nothing away.
-    assert!(matches!(
-        store
-            .remove_account(&damaged.id, &by(), UnixSeconds::new(400))
-            .unwrap(),
-        Removed::Applied(_)
-    ));
+        // So the account that really can log in is the last one, and it stays.
+        let working = made(&store, "keeper", Role::Admin, Some(verifier()));
+        assert!(store.administrator_can_log_in().unwrap());
+        assert_eq!(
+            store
+                .remove_account(&working.id, &by(), UnixSeconds::new(300))
+                .unwrap(),
+            Removed::LastAdministrator,
+            "the only administrator who can log in was removed"
+        );
+        // And the damaged one can go, because it takes nothing away.
+        assert!(matches!(
+            store
+                .remove_account(&damaged.id, &by(), UnixSeconds::new(400))
+                .unwrap(),
+            Removed::Applied(_)
+        ));
+    }
 }
 
 /// The lockout. A damaged verifier leaves nobody able to log in, so the start
@@ -988,7 +981,8 @@ fn a_damaged_verifier_is_not_a_way_in() {
 #[test]
 fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {
     let (_dir, store) = store();
-    let damaged = made(&store, "dfisenko", Role::Admin, Some("not a verifier"));
+    let unread = verifier().replace("v=19", "v=20");
+    let damaged = made(&store, "dfisenko", Role::Admin, Some(&unread));
     assert!(!store.administrator_can_log_in().unwrap());
     // Open before the verifier stopped working, which is the order that leaves
     // one behind. Setting a password takes the sessions it was opened with.
@@ -1003,7 +997,9 @@ fn a_setup_token_mends_an_administrator_nobody_can_log_in_as() {
     store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
 
     let mended = store
-        .redeem_setup_token("setup", "dfisenko", verifier(), None, UnixSeconds::new(200))
+        .redeem_setup_token("setup", "dfisenko", verifier(), None, || {
+            UnixSeconds::new(200)
+        })
         .unwrap()
         .expect("the token this server's own state asked for");
     assert_eq!(
@@ -1057,13 +1053,9 @@ fn a_setup_token_does_not_mend_an_account_that_cannot_administer() {
     store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
 
     store
-        .redeem_setup_token(
-            "setup",
-            "dfisenko",
-            "taken over",
-            None,
-            UnixSeconds::new(200),
-        )
+        .redeem_setup_token("setup", "dfisenko", "taken over", None, || {
+            UnixSeconds::new(200)
+        })
         .expect_err("that name belongs to somebody who can log in");
 
     let read = store.account(&viewer.id).unwrap().unwrap();
@@ -1087,7 +1079,9 @@ fn a_setup_token_still_makes_a_second_name_beside_a_damaged_one() {
     store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
 
     let made = store
-        .redeem_setup_token("setup", "keeper", verifier(), None, UnixSeconds::new(200))
+        .redeem_setup_token("setup", "keeper", verifier(), None, || {
+            UnixSeconds::new(200)
+        })
         .unwrap()
         .expect("a name nothing holds");
 
@@ -1121,7 +1115,9 @@ fn a_spent_token_makes_nothing_even_where_nobody_can_administer() {
     // guard rather than the spend. Found by review.
     assert!(
         store
-            .redeem_setup_token("setup", "dfisenko", verifier(), None, UnixSeconds::new(200))
+            .redeem_setup_token("setup", "dfisenko", verifier(), None, || UnixSeconds::new(
+                200
+            ))
             .unwrap()
             .is_none(),
         "a spent token was redeemed"
@@ -1137,7 +1133,9 @@ fn a_setup_token_is_redeemed_once_and_makes_the_first_account() {
     store.put_setup_token(&setup_token("setup", 1_000)).unwrap();
 
     let made = store
-        .redeem_setup_token("setup", "dfisenko", verifier(), None, UnixSeconds::new(200))
+        .redeem_setup_token("setup", "dfisenko", verifier(), None, || {
+            UnixSeconds::new(200)
+        })
         .unwrap()
         .expect("it was usable");
     let SetUp::Created(made) = made else {
@@ -1149,7 +1147,7 @@ fn a_setup_token_is_redeemed_once_and_makes_the_first_account() {
 
     assert!(
         store
-            .redeem_setup_token("setup", "somebody", "other", None, UnixSeconds::new(300))
+            .redeem_setup_token("setup", "somebody", "other", None, || UnixSeconds::new(300))
             .unwrap()
             .is_none(),
         "it was redeemed twice"
@@ -1182,14 +1180,18 @@ fn only_an_unexpired_setup_token_is_redeemable() {
 
     assert!(
         store
-            .redeem_setup_token("stale", "somebody", verifier(), None, UnixSeconds::new(300))
+            .redeem_setup_token("stale", "somebody", verifier(), None, || UnixSeconds::new(
+                300
+            ))
             .unwrap()
             .is_none(),
         "an expired token was redeemed"
     );
     assert!(
         store
-            .redeem_setup_token("api", "somebody", verifier(), None, UnixSeconds::new(300))
+            .redeem_setup_token("api", "somebody", verifier(), None, || UnixSeconds::new(
+                300
+            ))
             .unwrap()
             .is_none(),
         "an API token was redeemed as a setup token"
@@ -1253,7 +1255,7 @@ fn a_session_goes_when_the_account_does() {
                     account: String::from("no-such-account"),
                     ..session("s0", &made, 200)
                 },
-                &made.verifier.clone().expect("a test account has one"),
+                &made.mark,
                 None
             )
             .unwrap(),
@@ -1504,6 +1506,7 @@ fn a_change_that_is_refused_changes_nothing() {
         name: Some(String::from("taken")),
         role: Some(Role::Viewer),
         display: Some(Some(String::from("Alice"))),
+        ..Change::default()
     };
     assert_eq!(
         store
@@ -1706,6 +1709,7 @@ fn a_change_records_itself_with_who_made_it() {
         name: Some(String::from("alice.cooper")),
         role: Some(Role::Operator),
         display: Some(Some(String::from("Alice"))),
+        ..Change::default()
     };
     assert!(matches!(
         store
@@ -1755,9 +1759,8 @@ fn a_change_records_itself_with_who_made_it() {
         (None, text("alice.cooper"))
     );
     let cleared = Change {
-        name: None,
-        role: None,
         display: Some(None),
+        ..Change::default()
     };
     store
         .change_account(&alice.id, &cleared, &by, UnixSeconds::new(300))
@@ -1774,7 +1777,6 @@ fn a_password_is_not_written_over_a_newer_one() {
     let (_dir, store) = store();
     let alice = account(&store, "alice");
     let by = tadoru_core::Acting::cli("test", "test");
-    let first = alice.verifier.clone().expect("a verifier");
 
     // Somebody else changes it first.
     assert!(matches!(
@@ -1790,7 +1792,7 @@ fn a_password_is_not_written_over_a_newer_one() {
             .set_password(
                 &alice.id,
                 "from the old check",
-                Some(&first),
+                Some(&alice.mark),
                 &by,
                 UnixSeconds::new(300)
             )
@@ -1815,7 +1817,6 @@ fn a_password_change_fences_a_login_that_was_in_flight() {
     let (_dir, store) = store();
     let alice = account(&store, "alice");
     let by = tadoru_core::Acting::cli("test", "test");
-    let first = alice.verifier.clone().expect("a verifier");
     open_session(&store, "old", &alice, 500);
 
     assert!(matches!(
@@ -1832,7 +1833,7 @@ fn a_password_change_fences_a_login_that_was_in_flight() {
     // The login was hashing while that happened, so its session is refused.
     assert!(
         !store
-            .start_session(&session("late", &alice, 500), &first, None)
+            .start_session(&session("late", &alice, 500), &alice.mark, None)
             .unwrap(),
         "a session was started with the password that was replaced"
     );
@@ -1841,7 +1842,11 @@ fn a_password_change_fences_a_login_that_was_in_flight() {
     // And a login against the new one works.
     assert!(
         store
-            .start_session(&session("fresh", &alice, 500), "the newer one", None)
+            .start_session(
+                &session("fresh", &alice, 500),
+                &store.account(&alice.id).unwrap().unwrap().mark,
+                None
+            )
             .unwrap()
     );
 }
@@ -1916,7 +1921,7 @@ fn the_setup_token_records_itself_and_the_address() {
         .unwrap();
     let client: IpAddr = "192.0.2.7".parse().unwrap();
     let set_up = store
-        .redeem_setup_token("setup-1", "alice", verifier(), Some(client), at)
+        .redeem_setup_token("setup-1", "alice", verifier(), Some(client), || at)
         .unwrap();
     assert!(matches!(set_up, Some(SetUp::Mended(_))));
     let rows = store.account_changes(2).unwrap();

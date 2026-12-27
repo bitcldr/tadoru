@@ -291,7 +291,7 @@ fn a_read_never_mixes_two_moments() {
     let zones = group(&store, "zones", Role::Limited);
     let before = store.account_rights(&ada.id).unwrap().unwrap();
     let during = store
-        .account_rights_with(&ada.id, || {
+        .account_rights_with(&ada.id, None, || {
             // A thread of its own, as another request has: one thread holds one copy of the part.
             std::thread::scope(|scope| {
                 scope.spawn(|| {

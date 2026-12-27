@@ -341,13 +341,17 @@ fn listed(account: &state::Account, groups: &[state::GroupLabel]) -> String {
         false => format!("  in {}", named.join(", ")),
     };
     format!(
-        "{:<20} {:<9} {}{}{groups}",
+        "{:<20} {:<9} {}{}{}{groups}",
         plain(&account.name),
         account.role.label(),
-        if account.can_log_in() {
+        if account.has_password() {
             "has a password"
         } else {
             "no password yet"
+        },
+        match account.disabled_at {
+            Some(_) => "  off",
+            None => "",
         },
         account
             .display
@@ -415,12 +419,8 @@ fn add(
 /// a start wrote could sit in the state root, still redeemable, after somebody made an
 /// administrator beside the running server. Found by review.
 fn settle_setup_token(store: &AuthStore, roots: &Roots) {
-    let usable = store.accounts().is_ok_and(|accounts| {
-        accounts
-            .iter()
-            .any(|account| account.role.may_manage_accounts() && account.can_log_in())
-    });
-    if !usable {
+    // The question that the start asks, so the two never disagree.
+    if !store.administrator_can_log_in().unwrap_or(false) {
         return;
     }
     if let Err(error) = api::setup::forget(&roots.state.path, store) {
@@ -479,20 +479,16 @@ fn change_role(store: &AuthStore, name: &str, role: &str, now: i64) -> Result<()
 fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Result<(), String> {
     let account = found(store, name)?;
 
-    // The verifier this read, so a password the API replaced in between is not written
+    // The mark this read, so a password the API replaced in between is not written
     // over. Passing nothing here was safe while this command held the state root to
     // itself, and it stopped being safe when it let go of it: the server could set a
     // password between the read above and the write below, and this would replace it
     // without either side knowing. Found by review.
-    //
-    // An account with no password yet has nothing to expect, so two first passwords race
-    // and the last one wins. Both callers wrote the same intent, and neither replaced
-    // anything.
     match store
         .set_password(
             &account.id,
             verifier,
-            account.verifier.as_deref(),
+            Some(&account.mark),
             &by_the_command_line(),
             UnixSeconds::new(now),
         )
@@ -504,7 +500,7 @@ fn set_password(store: &AuthStore, name: &str, verifier: &str, now: i64) -> Resu
         state::Replaced::Missing => return Err(no_such_account(name)),
         state::Replaced::Moved => {
             return Err(format!(
-                "somebody changed {name}'s password while this ran, so nothing was \
+                "somebody changed the account {name} while this ran, so nothing was \
                  written. Run it again"
             ));
         }

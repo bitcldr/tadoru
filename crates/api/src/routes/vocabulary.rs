@@ -278,6 +278,8 @@ pub enum AccountChangeAction {
     MemberRemove,
     Right,
     GroupRight,
+    Disable,
+    Enable,
     /// A word of a newer build, which this one does not know.
     Unknown,
 }
@@ -302,6 +304,8 @@ impl From<Option<state::AccountAction>> for AccountChangeAction {
             Some(Action::MemberRemove) => Self::MemberRemove,
             Some(Action::Right) => Self::Right,
             Some(Action::GroupRight) => Self::GroupRight,
+            Some(Action::Disable) => Self::Disable,
+            Some(Action::Enable) => Self::Enable,
             None => Self::Unknown,
         }
     }
@@ -892,6 +896,8 @@ mod tests {
             (AccountAction::MemberRemove, "member-remove"),
             (AccountAction::Right, "right"),
             (AccountAction::GroupRight, "group-right"),
+            (AccountAction::Disable, "disable"),
+            (AccountAction::Enable, "enable"),
         ];
         assert_eq!(actions.map(|(action, _)| action), AccountAction::ALL);
         for (action, literal) in actions {

@@ -276,7 +276,6 @@ fn session(state: &ApiState, door: crate::Door) -> String {
     let now = crate::routes::now_seconds();
     let (presented, whole) = tadoru_core::Presented::generate();
     let tester = state.auth.account_named("tester").unwrap().unwrap();
-    let verifier = tester.verifier.clone().unwrap();
     assert!(
         state
             .auth
@@ -289,7 +288,7 @@ fn session(state: &ApiState, door: crate::Door) -> String {
                     created_at: UnixSeconds::new(now),
                     expires_at: UnixSeconds::new(now + 600),
                 },
-                &verifier,
+                &tester.mark,
                 None
             )
             .unwrap()

@@ -318,7 +318,9 @@ fn a_restore_build_over_a_hot_journal_recovers_a_copy_of_the_node_file() {
          PRAGMA cache_size = 1;
          BEGIN;
          WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 3000)
-         INSERT INTO accounts SELECT hex(randomblob(16)), hex(randomblob(16)), 'viewer', NULL,
+         INSERT INTO accounts
+                 (id, name, role, display, verifier, created_at, updated_at)
+             SELECT hex(randomblob(16)), hex(randomblob(16)), 'viewer', NULL,
                                      NULL, 1, 1 FROM n;",
     )
     .unwrap();

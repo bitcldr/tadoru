@@ -59,7 +59,9 @@ fn state_file(root: &Path, name: &str, zone: &str) {
     part::migrate_part(&connection, &path, Part::Auth, crate::auth::MIGRATIONS).unwrap();
     connection
         .execute(
-            "INSERT INTO accounts VALUES (?1, ?1, 'viewer', NULL, NULL, 1, 1)",
+            "INSERT INTO accounts
+                 (id, name, role, display, verifier, created_at, updated_at)
+             VALUES (?1, ?1, 'viewer', NULL, NULL, 1, 1)",
             [zone],
         )
         .unwrap();
@@ -211,7 +213,9 @@ fn a_publication_over_a_hot_journal_leaves_no_journal_under_the_name() {
         "PRAGMA cache_size = 1;
          BEGIN;
          WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 3000)
-         INSERT INTO accounts SELECT hex(randomblob(16)), hex(randomblob(16)), 'viewer', NULL,
+         INSERT INTO accounts
+                 (id, name, role, display, verifier, created_at, updated_at)
+             SELECT hex(randomblob(16)), hex(randomblob(16)), 'viewer', NULL,
                                      NULL, 1, 1 FROM n;",
     )
     .unwrap();

@@ -482,7 +482,7 @@ tadoru accounts remove alice
 | `remove <name>`      | A name   |                                                      |
 
 `ROLE` is `admin`, `operator`, `viewer` or `limited`. The list shows the role of each account and, after `in`, each
-group that it is in with the role of the group. A group can have rights too, which the list does not show:
+group that it is in with the role of the group. It says `off` for an account that is off. A group can have rights too, which the list does not show:
 `GET /api/accounts/{account}/rights` does. The API changes the groups and the rights, and these commands do not.
 
 A password comes from a file rather than an argument, because an argument is in the process

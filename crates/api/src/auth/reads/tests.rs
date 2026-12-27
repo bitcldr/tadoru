@@ -380,7 +380,11 @@ fn session_of_tester(state: &ApiState, ends: i64) -> String {
     assert!(
         state
             .auth
-            .start_session(&row, tester.verifier.as_deref().unwrap(), None)
+            .start_session(
+                &row,
+                &state.auth.account(&row.account).unwrap().unwrap().mark,
+                None
+            )
             .unwrap()
     );
     whole.expose().to_string()
@@ -447,16 +451,16 @@ async fn a_session_that_ends_while_its_read_waits_is_refused() {
     assert_eq!(proving(&state).await.unwrap().unwrap_err().status, 401);
 }
 
-/// A wrong secret is refused before the account is read, and so is a change by a session without
-/// its forgery token. With the table of the accounts broken, those two answer 401 and 403, and a
-/// good token, or a session with its token, answers 500. Breaks: the account read before the
+/// A wrong secret is refused before the rights of the account are read, and so is a change by a session
+/// without its forgery token. With the table of the members of the groups broken, those two answer 401 and 403, and a
+/// good token, or a session with its token, answers 500. Breaks: the rights read before the
 /// verdict of the token; the same for the session.
 #[cfg(debug_assertions)]
 #[tokio::test]
-async fn a_refusal_of_the_credential_never_reads_the_account() {
+async fn a_refusal_of_the_credential_never_reads_the_rights() {
     let (dir, state, _manager, _token) = crate::testing::served();
     let cookie = on_the_socket(&session_of_tester(&state, 2000));
-    state::auth::testing::break_table(&dir.path().join("state"), "accounts").unwrap();
+    state::auth::testing::break_table(&dir.path().join("state"), "group_members").unwrap();
     let proved = |asked: axum::http::HeaderMap, changes| {
         let state = state.clone();
         async move {

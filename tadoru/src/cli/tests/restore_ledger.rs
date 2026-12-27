@@ -591,7 +591,14 @@ fn act_and_login(root: &Path, account: &str, session: &str) {
         created_at: UnixSeconds::new(100),
         expires_at: UnixSeconds::new(i64::MAX),
     };
-    assert!(auth.start_session(&row, "held", None).unwrap());
+    assert!(
+        auth.start_session(
+            &row,
+            &auth.account(&row.account).unwrap().unwrap().mark,
+            None
+        )
+        .unwrap()
+    );
 }
 
 /// The values that the first revision changed.

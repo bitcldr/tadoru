@@ -1887,7 +1887,6 @@ async fn a_session_is_refused_when_anything_about_it_is_wrong() {
     let now = now_seconds();
     let (presented, whole) = tadoru_core::Presented::generate();
     let tester = auth.account_named("tester").unwrap().expect("the tester");
-    let verifier = tester.verifier.clone().expect("the tester has a password");
     assert!(
         auth.start_session(
             &state::Session {
@@ -1898,7 +1897,7 @@ async fn a_session_is_refused_when_anything_about_it_is_wrong() {
                 created_at: UnixSeconds::new(now),
                 expires_at: UnixSeconds::new(now + 60),
             },
-            &verifier,
+            &tester.mark,
             None
         )
         .unwrap()
@@ -1945,7 +1944,7 @@ async fn a_session_is_refused_when_anything_about_it_is_wrong() {
                 created_at: UnixSeconds::new(now - 120),
                 expires_at: UnixSeconds::new(now - 1),
             },
-            &verifier,
+            &tester.mark,
             None
         )
         .unwrap()

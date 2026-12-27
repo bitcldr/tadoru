@@ -15,6 +15,9 @@ pub(super) enum Changed {
     /// A change of one's own password named a current password that is not the one stored. It
     /// is a guess at the password, so the count of the account reads it as a failed login.
     WrongCurrent,
+    /// A change of one's own password named no current password, or the account has none to compare,
+    /// for example because it is off by now.
+    NoCurrent,
 }
 
 /// A 500 of `POST /api/session`, with no cause in it. The same answer whether the name has an

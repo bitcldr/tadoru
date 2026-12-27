@@ -27,6 +27,8 @@ export const ACTIONS: Readonly<Record<AuditLedger, readonly string[]>> = {
     "member-remove",
     "right",
     "group-right",
+    "disable",
+    "enable",
     "unknown",
   ],
   sessions: ["login", "logout", "end-session", "login-guessed"],
