@@ -553,21 +553,29 @@ fn a_restore_with_yes_puts_the_local_root_back() {
 
 /// An archive whose active generation holds `sign-in.toml` beside another spelling restores, as an older
 /// build left the two. The server then takes a change of something else, and an operator cannot take the
-/// second name away. A volume that folds case holds one file for the two names, so nothing is checked there.
+/// second name away. No archive holds two names that differ in case alone, so the second name here has a
+/// letter that folds to an `s`. A volume that folds case can hold one entry for the two names, so nothing is
+/// checked there.
 /// Break: refuse the active set, or each set after it, for the pair.
 #[cfg(debug_assertions)]
 #[test]
 fn an_archive_with_two_spellings_of_the_sign_in_file_restores() {
-    use tadoru_core::rights::{Authority, Rights, Role};
+    use tadoru_core::Role;
+    use tadoru_core::rights::{Authority, Rights};
+    let other = Path::new("\u{17f}ign-in.toml");
     let (dir, roots) = adopted();
     std::fs::write(dir.path().join("fold"), "").unwrap();
     if dir.path().join("FOLD").exists() {
         return;
     }
-    let other = std::path::PathBuf::from("Sign-In.toml");
     let command = |name: &str, authority: Authority, payload: config::Payload| config::Command {
         id: config::CommandId::new(name).unwrap(),
-        origin: config::ChangeOrigin::Filesystem,
+        origin: match authority {
+            Authority::Account { .. } => config::ChangeOrigin::Api {
+                user: String::from("ana"),
+            },
+            _ => config::ChangeOrigin::Filesystem,
+        },
         authority,
         acting: tadoru_core::Acting::server(),
         revision: None,
@@ -576,7 +584,7 @@ fn an_archive_with_two_spellings_of_the_sign_in_file_restores() {
     let manager = ConfigManager::open(&roots).unwrap();
     config::older_build_for_tests(&manager, true);
     let note = config::Payload::CreateFile {
-        path: other.clone(),
+        path: other.to_path_buf(),
         content: "a note\n".into(),
     };
     let pair = command("pair", Authority::Server, note);
@@ -602,7 +610,7 @@ fn an_archive_with_two_spellings_of_the_sign_in_file_restores() {
     let save = command("save", operator(), save);
     manager.submit(save, UnixSeconds::new(300)).unwrap();
     let delete = || config::Payload::DeleteFile {
-        path: other.clone(),
+        path: other.to_path_buf(),
     };
     let refused = manager.submit(
         command("operator", operator(), delete()),
