@@ -130,6 +130,11 @@ impl OldSeen {
         of_apex.cloned().collect()
     }
 
+    /// Whether a look says now that the wait `wait` starts again.
+    pub(in crate::command::signing) fn stops(&self, wait: &SigningWait) -> bool {
+        self.hold().stop(wait)
+    }
+
     /// The number of the last mark. Each later one has a larger number.
     pub(super) fn last(&self) -> u64 {
         self.marks().last

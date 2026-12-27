@@ -1,0 +1,152 @@
+//! Whether the looks saw for long enough that no server of the parent shows a DS record, so a name
+//! can leave the signed state with no person.
+//!
+//! The wait is the row of the kind `unsigned`. The looks alone write it, and each DS that shows again
+//! starts it again. It is judged on the rows of the store, under the lock of the applier, which each
+//! write of a look takes too, so no row changes between this and the decision. A look can only say in
+//! memory that such a write comes, and that stops the name too.
+//!
+//! All that the row has to be is asked here: of the last restore, of the key file that signed last and
+//! is still in place, whole for the length that the largest DS TTL asks, and a clock that lets a wait
+//! end.
+
+use std::time::Duration;
+
+use dns_proto::Name;
+use signer::Lengths;
+use state::{Permission, PermissionEvidence, SigningWait, WaitKind};
+use tadoru_core::UnixSeconds;
+use zone::ZoneId;
+use zone_store::zone_clock::Ask;
+
+use crate::command::Locked;
+use crate::command::witness::apex_key;
+
+#[cfg(all(test, debug_assertions))]
+#[allow(clippy::unwrap_used)]
+mod tests;
+
+const HOUR: u64 = 60 * 60;
+const DAY: u64 = 24 * HOUR;
+
+/// Why the looks do not yet permit a name to leave the signed state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NotYet {
+    /// No wait of this signing stands, so no look saw yet that the DS is gone.
+    NotSeen,
+    /// The wait runs, and this much of it is left.
+    Runs(Duration),
+    /// A look saw a DS again, and the wait has not begun again on the disk yet.
+    SeenAgain,
+    /// The wait is whole, and the clock of the server lets no wait end now.
+    Clock,
+    /// The store of the facts of the signing gives nothing now.
+    NotRead,
+}
+
+impl NotYet {
+    /// What a refusal says to the person, as whole sentences.
+    pub(super) fn says(self) -> String {
+        const REMOVE: &str = "Remove each DS record of the zone at its parent";
+        match self {
+            Self::NotSeen => format!(
+                "{REMOVE}. A look then sees that no DS is there, and the end of signing is allowed \
+                 after a wait of at least 7 days"
+            ),
+            Self::Runs(left) => format!(
+                "The server saw no DS record at the parent, and the wait for it has {} left. Send \
+                 the change again after that",
+                words(left)
+            ),
+            Self::SeenAgain => format!(
+                "A look saw a DS record at the parent again, so the wait begins again. {REMOVE}"
+            ),
+            Self::Clock => String::from(
+                "The wait for the DS record is over, and the clock of this server lets no wait end \
+                 now. Look at the health of the clock, and send the change again",
+            ),
+            Self::NotRead => String::from(
+                "The server cannot read the facts of the signing now. Send the change again later",
+            ),
+        }
+    }
+}
+
+/// `left` in days and hours, the hours rounded up.
+fn words(left: Duration) -> String {
+    let hours = left.as_secs().div_ceil(HOUR).max(1);
+    let (days, hours) = (hours / (DAY / HOUR), hours % (DAY / HOUR));
+    let count = |number: u64, unit: &str| {
+        let many = if number == 1 { "" } else { "s" };
+        format!("{number} {unit}{many}")
+    };
+    match (days, hours) {
+        (0, hours) => count(hours, "hour"),
+        (days, 0) => count(days, "day"),
+        (days, hours) => format!("{} and {}", count(days, "day"), count(hours, "hour")),
+    }
+}
+
+impl Locked<'_> {
+    /// The permission of the looks for the signed name `apex` of the zone `id` to leave the signed
+    /// state.
+    ///
+    /// # Errors
+    ///
+    /// [`NotYet`] with what is missing.
+    pub(super) fn ds_gone(&self, id: &ZoneId, apex: &Name<'_>) -> Result<Permission, NotYet> {
+        let apex = apex_key(apex);
+        let rows = {
+            let held = self.witness_lock();
+            let held = held.as_ref().filter(|held| !held.is_behind());
+            let held = held.ok_or(NotYet::NotRead)?;
+            let rows = held.on_signing(None, |store, _| store.read_all());
+            rows.map_err(|_| NotYet::NotRead)?.signing
+        };
+        if rows.lost.is_some() {
+            return Err(NotYet::NotRead);
+        }
+        let served = rows.served_signed.iter().find(|row| row.apex == apex);
+        let key = served.and_then(|row| row.key).ok_or(NotYet::NotSeen)?;
+        let files = self.key_files.as_ref().and_then(|open| open().ok());
+        let current = files.and_then(|files| files.current(id).ok().flatten());
+        if current.map(|current| *current.octets()) != Some(key) {
+            return Err(NotYet::NotSeen);
+        }
+        let is_of_this_signing = |wait: &&SigningWait| {
+            wait.apex == apex
+                && wait.kind == WaitKind::Unsigned
+                && wait.goal == 0
+                && wait.restore == rows.last_restore
+                && wait.key_identity == Some(key)
+        };
+        let wait = rows.waits.iter().find(is_of_this_signing);
+        let wait = wait.ok_or(NotYet::NotSeen)?;
+        if self.renewal_marks.old_seen.stops(wait) {
+            return Err(NotYet::SeenAgain);
+        }
+        let parent = rows.parents.iter().find(|row| row.apex == apex);
+        let ttl = parent.map(|row| row.ds_ttl).unwrap_or_default();
+        // A larger TTL can have come since the row got its length.
+        let needed = Duration::from_millis(wait.needed_ms)
+            .max(Lengths::default().ds_after(ttl.largest, ttl.is_unknown || ttl.largest.is_none()));
+        let proved = Duration::from_millis(wait.proved_ms);
+        if proved < needed {
+            return Err(NotYet::Runs(needed - proved));
+        }
+        let clock = self.signing_clock.get().ok_or(NotYet::Clock)?;
+        let ends = clock.with_signing_time(Ask::default(), |moment| moment.wait.end().is_ok());
+        if !matches!(ends, Ok(true)) {
+            return Err(NotYet::Clock);
+        }
+        let wall = clock.with_limit_and_wall(|_, wall| wall);
+        let now = UnixSeconds::of(wall.map_err(|_| NotYet::Clock)?);
+        Ok(Permission::shown(PermissionEvidence {
+            text: format!(
+                "no server of the parent showed a DS record for {} days",
+                proved.as_secs() / DAY
+            ),
+            at: now,
+        }))
+    }
+}

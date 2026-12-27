@@ -3,6 +3,7 @@
 //! A pair is made only for the zones that the generation touches: a file of the zone changed, it
 //! came or went, or a thaw writes its frame. Every other zone keeps its name and its policy.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -278,17 +279,31 @@ impl Locked<'_> {
                 .is_some_and(|one| matches!(self.files_held(&one.id), freeze::Held::Frozen(_)))
         };
         let hold = protected.hold(name);
-        // No step says yet what the parent shows, so an override alone permits it.
+        // An override permits it, and else what the looks saw, for a change that a command sends.
         let by_override =
             asks.and_then(|((command, turn), _)| turn.permission(command, name, hold.as_ref()));
+        let not_yet = Cell::new(None);
         let permitted = || {
             let own = by_override
                 .as_ref()
                 .map(|(permission, _)| permission.clone());
-            own.or_else(|| asks.and_then(|_| hooks::permitted(name)))
+            own.or_else(|| {
+                asks?;
+                hooks::permitted(name).or_else(|| {
+                    let id = pair.before?.id;
+                    let shown = self.ds_gone(id, name);
+                    shown.map_err(|why| not_yet.set(Some(why))).ok()
+                })
+            })
         };
         let known = protected.knows_each_name();
         let placed = transition::place(&pair, known, renamed, is_frozen, permitted);
+        let placed = placed.map(|placed| {
+            placed.map_err(|refusal| match (refusal, not_yet.take()) {
+                (Refusal::Leaves(way), Some(why)) => Refusal::LeavesEarly(way, why),
+                (refusal, _) => refusal,
+            })
+        });
         let refused = |refusal: &Refusal| {
             let id = pair.after.or(pair.before).map(|side| side.id);
             let Some(id) = id else {

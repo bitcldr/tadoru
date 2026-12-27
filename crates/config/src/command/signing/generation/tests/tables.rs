@@ -56,7 +56,10 @@ fn a_signed_zone_is_turned_off_and_on() {
     // The table cannot go while the zone is off.
     let plain = replace(META, &turned_off(PLAIN));
     let refused = says(server.save("plain", plain).unwrap_err());
-    assert!(refused.contains("cannot end the signing"), "{refused}");
+    assert!(
+        refused.contains("was served signed or is held. The change "),
+        "{refused}"
+    );
     server.save("on", replace(META, &signed_for(14))).unwrap();
     assert!(server.serves().unwrap() > serial);
     assert!(server.zone().signed().is_some());
@@ -102,7 +105,10 @@ fn a_held_zone_takes_edits_and_stays_held() {
     let refused = says(server.save("other", other.clone()).unwrap_err());
     assert!(refused.contains("asks for other keys"), "{refused}");
     let refused = says(server.save("plain", replace(META, PLAIN)).unwrap_err());
-    assert!(refused.contains("cannot end the signing"), "{refused}");
+    assert!(
+        refused.contains("was served signed or is held. The change "),
+        "{refused}"
+    );
     stands(&server, "a refusal");
     // With no key file, the next key follows the table.
     std::fs::remove_dir_all(disk.keys.root.path().join("secrets")).unwrap();
@@ -453,7 +459,7 @@ fn a_stub_at_the_name_hides_no_signed_zone() {
             let server = disk.start(T0);
             let refused = says(server.save("plain", of(PLAIN, goes())).unwrap_err());
             assert!(
-                refused.contains("cannot end the signing"),
+                refused.contains("was served signed or is held. The change "),
                 "{what}: {refused}"
             );
             let nsec3 =
@@ -470,7 +476,10 @@ fn a_stub_at_the_name_hides_no_signed_zone() {
             }
             // It comes back alone, and not beside the end of the signing.
             let plain = says(server.save("comes", of(PLAIN, comes())).unwrap_err());
-            assert!(plain.contains("cannot end the signing"), "{what}: {plain}");
+            assert!(
+                plain.contains("was served signed or is held. The change "),
+                "{what}: {plain}"
+            );
             server.save("back", comes()).unwrap();
         }
     }

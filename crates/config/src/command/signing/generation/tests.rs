@@ -429,7 +429,10 @@ fn a_save_signs_a_zone_and_each_change_of_it() {
     // No end of the signing is made yet.
     let refused = server.save("plain", replace(META, PLAIN)).unwrap_err();
     let says = refused.to_string();
-    assert!(says.contains("cannot end the signing of a zone"), "{says}");
+    assert!(
+        says.contains("was served signed or is held. The change "),
+        "{says}"
+    );
     assert_eq!(server.serves(), Ok(second));
 }
 

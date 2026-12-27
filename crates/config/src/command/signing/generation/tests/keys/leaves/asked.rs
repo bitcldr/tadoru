@@ -323,10 +323,12 @@ fn a_permission_is_for_one_change() {
             &turn,
         );
         let refused = made.unwrap_err().to_string();
-        assert!(
-            refused.contains("cannot end the signing of a zone"),
-            "{what}, {says}: {refused}"
-        );
+        // An override ends the signing only of a zone that stays.
+        let why = match what {
+            "another way" => "cannot end the signing of a zone",
+            _ => "this is not allowed yet",
+        };
+        assert!(refused.contains(why), "{what}, {says}: {refused}");
         drop(tried);
         assert!(server.serves().is_ok(), "{what}, {says}");
         assert_eq!(zoned.keys.loaded(), [CURRENT], "{what}, {says}");
@@ -642,9 +644,7 @@ fn a_change_after_the_override_is_judged_on_its_own() {
     ] {
         let refused = server.save(name, payload).unwrap_err();
         assert!(
-            refused
-                .to_string()
-                .contains("cannot end the signing of a zone"),
+            refused.to_string().contains("this is not allowed yet"),
             "{refused}"
         );
     }

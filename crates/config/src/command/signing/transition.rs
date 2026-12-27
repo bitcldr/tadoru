@@ -15,6 +15,7 @@ use state::Permission;
 use zone::signed_file::Denial;
 use zone::{PolicyAlgorithm, SigningPolicy, ZoneId};
 
+use super::ds_gone::NotYet;
 use super::guard::{Cause, Kind, meta_of};
 use super::key_look::says_nothing;
 use super::key_read::KeyRead;
@@ -124,6 +125,8 @@ pub(super) enum Transition {
 pub(super) enum Refusal {
     /// The name leaves the signed state, and nothing permits it.
     Leaves(Way),
+    /// The same, for a change that a person or a command sent, with what the looks miss.
+    LeavesEarly(Way, NotYet),
     /// The change signs the zone of the name that leaves, or another zone at that name.
     SignsAgain,
     /// The zone is frozen and ends its signing. With no signature it stops at once.
@@ -163,6 +166,22 @@ impl Refusal {
     /// What a refusal says after the name of the zone.
     fn says(&self, id: &ZoneId, name: &Name<'_>) -> String {
         match self {
+            Self::LeavesEarly(way, not_yet) => {
+                let now = match way {
+                    Way::Off => format!(
+                        ". An admin ends the signing at once with `{}`, which shows the risk first",
+                        PrintedCommand::Leave {
+                            apex: &name.to_string()
+                        }
+                    ),
+                    _ => String::new(),
+                };
+                format!(
+                    "was served signed or is held. The change {}, and this is not allowed yet. {}{now}",
+                    way.says(),
+                    not_yet.says()
+                )
+            }
             Self::Leaves(Way::Off) => format!(
                 "was served signed or is held. The change ends its signing, and an edit alone cannot \
                  end the signing of a zone. Leave its [signing] table as it is. An admin ends the \
@@ -172,8 +191,8 @@ impl Refusal {
                 }
             ),
             Self::Leaves(way) => format!(
-                "was served signed or is held. The change {}, and this build cannot end the signing \
-                 of a zone yet. Leave the zone and its [signing] table as they are",
+                "was served signed or is held. The change {}, and this change cannot end the signing \
+                 of a zone. Leave the zone and its [signing] table as they are",
                 way.says()
             ),
             Self::SignsAgain => String::from(

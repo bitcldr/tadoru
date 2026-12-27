@@ -14,7 +14,7 @@ fn read(server: &Server) -> LookRead {
 }
 
 /// The only zone that a look can ask about.
-fn looked_at(server: &Server) -> SignedZone {
+pub(super) fn looked_at(server: &Server) -> SignedZone {
     let mut zones = read(server).zones;
     assert_eq!(zones.len(), 1);
     zones.remove(0)
@@ -37,7 +37,7 @@ fn first_wait(seen: &SignedZone) -> SigningWait {
     }
 }
 
-fn put(
+pub(super) fn put(
     server: &Server,
     seen: &SignedZone,
     wait: &SigningWait,
@@ -679,4 +679,99 @@ fn a_read_that_panics_tells_that_it_gave_nothing() {
     }));
     assert!(panicked.is_err());
     assert_eq!(*told.lock().unwrap(), [false]);
+}
+
+const TEN_DAYS_MS: u64 = 10 * DAY_MS;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+
+/// The whole wait of the looks for the DS record of `seen`.
+pub(super) fn ds_wait(seen: &SignedZone) -> SigningWait {
+    SigningWait {
+        kind: WaitKind::Unsigned,
+        serial: None,
+        needed_ms: TEN_DAYS_MS,
+        proved_ms: TEN_DAYS_MS,
+        ..first_wait(seen)
+    }
+}
+
+/// What the save `name`, which takes the signing table of the zone away, is answered.
+fn signing_off(server: &Server, name: &str) -> Result<(), String> {
+    let saved = server.save(name, replace(META, PLAIN));
+    saved.map(drop).map_err(|error| error.to_string())
+}
+
+/// A change that ends signing names what the looks miss. No row of another kind, goal or restore
+/// counts, and no row that is short of its length, also where a larger DS TTL came since.
+/// Breaks: any full wait counts. The length of the row alone counts. A wait of another restore
+/// counts.
+#[test]
+fn a_wait_that_is_not_whole_keeps_the_zone_signed() {
+    let refused = |change: &dyn Fn(&mut SigningWait), ttl_days: u32, says: &str| {
+        let (disk, _) = Disk::signed();
+        let server = disk.start(T0);
+        let seen = looked_at(&server);
+        let mut wait = ds_wait(&seen);
+        change(&mut wait);
+        put(&server, &seen, &wait, None).unwrap();
+        if ttl_days > 0 {
+            let saw = LookWrite::SawParent {
+                ds_ttl: state::DsTtlSeen {
+                    largest: Some(ttl_days * 24 * 60 * 60),
+                    is_unknown: false,
+                },
+                named: &[],
+                begun: RunningWait {
+                    restore: None,
+                    proved_ms: 0,
+                    boot_id: [7; 16],
+                    boot_ms: 100,
+                },
+                cut: false,
+            };
+            let signing = server.manager.zones().signing();
+            signing.write_look(&seen, saw).unwrap();
+        }
+        let refused = signing_off(&server, "off").unwrap_err();
+        assert!(refused.contains(says), "{refused}");
+        assert_eq!(rows(&disk).served_signed.len(), 1);
+    };
+    let not_seen = "Remove each DS record";
+    refused(&|wait| wait.kind = WaitKind::Ds, 0, not_seen);
+    refused(&|wait| wait.goal = 1, 0, not_seen);
+    refused(
+        &|wait| wait.restore = Some(state::RestoreId::new([1; 16])),
+        0,
+        not_seen,
+    );
+    refused(&|wait| wait.proved_ms = DAY_MS, 0, "has 9 days left");
+    refused(&|wait| wait.needed_ms += DAY_MS, 0, "has 1 day left");
+    refused(&|_| {}, 30, "has 23 days left");
+}
+
+/// Where a look says that a DS showed again, or the clock lets no wait end, a whole wait does not
+/// count.
+/// Breaks: the marks are not asked. The clock is not asked.
+#[test]
+fn a_ds_that_shows_again_or_a_held_clock_keeps_the_zone_signed() {
+    let (disk, _) = Disk::signed();
+    let server = disk.start(T0);
+    let seen = looked_at(&server);
+    put(&server, &seen, &ds_wait(&seen), None).unwrap();
+    let wait = looked_at(&server).waits.remove(0);
+
+    server.manager.zones().signing().old_coming(&wait);
+    let refused = signing_off(&server, "marked").unwrap_err();
+    assert!(refused.contains("saw a DS record"), "{refused}");
+    // The row is gone from the marks once it is written again.
+    let mark = server.manager.zones().signing().saw_old(&wait);
+    server.manager.zones().signing().old_written(&mark);
+
+    server
+        .hands
+        .wall
+        .store(T0 - 86_400, std::sync::atomic::Ordering::SeqCst);
+    let refused = signing_off(&server, "held").unwrap_err();
+    assert!(refused.contains("lets no wait end"), "{refused}");
+    assert_eq!(rows(&disk).served_signed.len(), 1);
 }

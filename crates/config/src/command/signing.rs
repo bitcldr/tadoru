@@ -6,6 +6,7 @@ mod audit;
 mod below;
 mod debt;
 mod decided;
+mod ds_gone;
 mod end;
 pub(in crate::command) mod end_signing;
 mod evidence;

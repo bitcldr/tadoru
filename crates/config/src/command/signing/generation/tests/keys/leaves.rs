@@ -7,6 +7,7 @@ use state::{Permission, SigningRows, TargetState};
 
 use super::*;
 use crate::command::applying::owner::State;
+use crate::command::signing::generation::tests::looks::{ds_wait, looked_at, put};
 use crate::command::signing::guard::STOP_OWED;
 use crate::command::signing::guard::hooks::permit;
 use state::CLEANUP_CANCELLED;
@@ -159,6 +160,18 @@ impl Zoned {
 
 const RETIRED: &str = "keys.retired-1.toml";
 
+/// The whole wait of the looks for the DS record lets the signing end, with no person.
+/// Break: ask for a person also where the looks saw no DS for the whole wait.
+#[test]
+fn the_whole_wait_for_the_ds_lets_the_signing_end() {
+    let zoned = Zoned::new();
+    let server = zoned.start();
+    let seen = looked_at(&server);
+    put(&server, &seen, &ds_wait(&seen), None).unwrap();
+    server.save("leave", replace(META, PLAIN)).unwrap();
+    zoned.has_left(&server, ("leave", &sentence()), "by the looks");
+}
+
 fn sentence() -> String {
     format!(
         "zone example-test ended its signing. Its key file has the name \
@@ -183,7 +196,7 @@ fn each_way_out_ends_the_signing_of_the_name() {
             }
             let server = zoned.start();
             let refused = server.save("early", payload.clone()).unwrap_err();
-            let says = "cannot end the signing of a zone";
+            let says = "this is not allowed yet";
             assert!(refused.to_string().contains(says), "{case}: {refused}");
             // An override can end the signing of a zone that stays, and the refusal names it.
             let named = refused

@@ -229,10 +229,14 @@ fn changes() -> Vec<(&'static str, Payload)> {
 }
 
 /// The refusal of a generation that ends the signing of a zone.
-const REFUSED: &str = "cannot end the signing of a zone";
+const REFUSED: &str = "was served signed or is held. The change ";
 
 /// The refusal of a writer of a journal, and of a generation whose parent does not read.
 const BARRED: &str = "this build cannot change a signed zone yet";
+
+/// The refusal of a generation that changes a zone whose name nothing says.
+#[cfg(debug_assertions)]
+const UNNAMED: &str = "this build cannot end the signing of a zone yet";
 
 /// Each change of a zone with a policy whose name was served signed, by a command of a running server
 /// and by one with the server stopped. None takes the name out of the signed state. With no clock
@@ -861,7 +865,9 @@ fn an_offline_rollback_removes_no_protected_zone() {
             true => drop(rolled.expect(&what)),
             false => {
                 let refused = rolled.expect_err(&what).to_string().to_lowercase();
-                let is_right = refused.contains(REFUSED) || refused.contains(BARRED);
+                let is_right = [REFUSED, BARRED, UNNAMED]
+                    .iter()
+                    .any(|words| refused.contains(words));
                 assert!(is_right, "{what}: {refused}");
                 assert_eq!(
                     manager.generations.current().unwrap(),
