@@ -421,34 +421,45 @@ fn a_freeze_waits_for_the_write_before_it() {
 }
 
 /// The frame of a freeze is taken back, and the ledger does not take the end of its command, so only a
-/// start ends it. A freeze and a thaw wait for that, and no key keeps their refusal.
-/// Break: the key keeps it.
+/// start ends it, in a hold of the zone too. A freeze and a thaw wait for that, and no key keeps their
+/// refusal.
+/// Breaks: the key keeps it. The words for a held zone promise the end of the hold alone.
 #[test]
 fn no_key_keeps_the_wait_for_a_command_that_a_start_ends() {
-    let (fixture, keys, _) = signed();
-    let server = Updated::of(&fixture, &keys);
-    STOP_AFTER.set(Some(Step::Append));
-    catch_unwind(AssertUnwindSafe(|| server.freeze("f"))).unwrap_err();
-    server.ledger(&stops("UPDATE OF state", "TRUE"));
-    server.settle();
-    server.ledger("DROP TRIGGER stops_b");
-    assert_eq!(server.state("f"), CommandState::Received);
-    let waits = |refused: CommandError| {
-        let CommandError::NotSettled { command } = &refused else {
-            panic!("{refused:?}");
+    for is_held in [false, true] {
+        let (fixture, keys, _) = signed();
+        if is_held {
+            hold(&fixture.dir, APEX);
+        }
+        let server = Updated::of(&fixture, &keys);
+        STOP_AFTER.set(Some(Step::Append));
+        catch_unwind(AssertUnwindSafe(|| server.freeze("f"))).unwrap_err();
+        server.ledger(&stops("UPDATE OF state", "TRUE"));
+        server.settle();
+        server.ledger("DROP TRIGGER stops_b");
+        assert_eq!(server.state("f"), CommandState::Received, "{is_held}");
+        let waits = |refused: CommandError| match (&refused, is_held) {
+            (CommandError::NotSettled { command }, false) => {
+                assert_eq!(command.as_str(), "f");
+                assert!(refused.to_string().contains("restart the server"));
+            }
+            (CommandError::Storage(_), true) => {
+                let words = refused.to_string();
+                assert!(words.contains("the next one for a freeze"), "{words}");
+            }
+            _ => panic!("{is_held}: {refused:?}"),
         };
-        assert_eq!(command.as_str(), "f");
-    };
-    waits(server.freeze("g").unwrap_err());
-    waits(server.try_thaw("t").unwrap_err());
-    assert!(!server.has_row("g") && !server.has_row("t"));
-    drop(server);
-    let server = Updated::of(&fixture, &keys);
-    assert_eq!(server.state("f"), CommandState::Failed);
-    let thawed = server.try_thaw("t");
-    assert!(matches!(thawed, Ok(Thaw::NotFrozen)), "{thawed:?}");
-    let frozen = server.freeze("g");
-    assert!(is_made(&frozen), "{frozen:?}");
+        waits(server.freeze("g").unwrap_err());
+        waits(server.try_thaw("t").unwrap_err());
+        assert!(!server.has_row("g") && !server.has_row("t"), "{is_held}");
+        drop(server);
+        let server = Updated::of(&fixture, &keys);
+        assert_eq!(server.state("f"), CommandState::Failed, "{is_held}");
+        let thawed = server.try_thaw("t");
+        assert!(matches!(thawed, Ok(Thaw::NotFrozen)), "{thawed:?}");
+        let frozen = server.freeze("g");
+        assert!(is_made(&frozen), "{is_held}: {frozen:?}");
+    }
 }
 
 /// While a freeze is not at its end, nothing says whether the zone is frozen, so a thaw waits and no key

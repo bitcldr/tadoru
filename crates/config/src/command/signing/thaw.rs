@@ -30,8 +30,10 @@ impl ConfigManager {
     /// the running server takes the zone.
     pub(in crate::command) fn frozen_refusal(&self, zone: &ZoneId) -> Result<(), CommandError> {
         if !self.serves_a_set() {
+            // The same question as below. A server that lost the facts takes no name for its hold.
+            let is_held = || self.is_held(zone) && self.protected().knows_each_name();
             return self.signing_refusal(zone).map_err(|refused| {
-                match self.has_policy_on_disk(zone) || self.is_held(zone) {
+                match self.has_policy_on_disk(zone) || is_held() {
                     true => CommandError::Invalid(ConfigError::invalid(
                         &self.roots.config.path,
                         "signing",

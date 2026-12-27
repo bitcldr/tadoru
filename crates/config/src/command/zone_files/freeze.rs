@@ -650,13 +650,16 @@ impl ConfigManager {
         zone: &zone::ZoneId,
         command: &state::Recorded,
     ) -> String {
-        // No start ends the change of a zone that nothing can sign.
+        // No start serves a change of records of a zone that nothing can sign.
         let when = match command.revision.is_none() && self.is_held(zone) {
-            true => "after the hold of the zone ends",
-            false => "first",
+            true => {
+                ": the next one for a freeze, and one after the hold of the zone ends for a change \
+                 of records"
+            }
+            false => " first",
         };
         format!(
-            "command {} is {}, and a start settles it {when}",
+            "command {} is {}, and a start settles it{when}",
             command.id,
             command.state.label()
         )

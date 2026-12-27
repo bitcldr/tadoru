@@ -330,7 +330,7 @@ impl Problem {
             }
             CommandError::NotSettled { .. } => {
                 "an earlier change of signed zones has not settled, so this change waits and nothing \
-                 was recorded. Send it again"
+                 was recorded. Send it again. If it stays, restart the server"
             }
             CommandError::Busy => {
                 "the server signs zones for other changes, so this change waits and nothing was \

@@ -4621,7 +4621,8 @@ whole or not at all.
 If the disk fails in the middle of a freeze of the zone, the server takes the freeze out of the journal in
 the same way. The freeze then fails, and the zone is not frozen. While that does not work, the zone is
 `unsettled` too. A held zone stays `stopped` then, and its reason names both the hold and the freeze. A
-freeze or a thaw that comes before the end is refused, and the same request works later.
+freeze or a thaw that comes before the end is refused, and you can send the same request again. The server
+then judges it by the state of the zone at that time.
 
 If the [serial witness](glossary.md#serial-witness) then has a serial of the zone that this server did not
 write, the zone stops. A query then gets SERVFAIL, and an update still gets no answer. Make sure that no

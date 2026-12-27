@@ -412,7 +412,7 @@ pub enum CommandError {
     /// same identifier goes through once the earlier one ended.
     #[error(
         "the change {command} of signed zones has not settled, so this change waits and nothing \
-         was recorded. Send it again"
+         was recorded. Send it again. If it stays, restart the server"
     )]
     NotSettled { command: CommandId },
 
