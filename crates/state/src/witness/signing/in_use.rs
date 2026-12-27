@@ -147,7 +147,7 @@ pub(super) fn committed(
                 serial.value()
             ],
         )
-        .map_err(|error| StoreError::failed("writing that a zone is served signed", &error))?;
+        .map_err(|error| StoreError::unwritten("writing that a zone is served signed", &error))?;
     match (rollover, ended) {
         (Some(step), true) => rollovers::settled(transaction, apex, step, now),
         _ => Ok(()),

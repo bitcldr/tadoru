@@ -131,6 +131,8 @@ struct Judged {
     crowded: bool,
     /// The step of the disk that failed for the zone, where it can work later.
     unread: Option<String>,
+    /// The disk took no write for the proof that its files need, so none of them is touched.
+    unproven: bool,
 }
 
 impl Judged {
@@ -146,6 +148,24 @@ impl Judged {
             return;
         }
         self.stop = Some(format!("{STOP_FILES}: {reason}"));
+    }
+
+    /// The write that proves the row of the zone, or that moves it, did not go in for `error`, or has no
+    /// known end. Each file stays. Only a version at `signed.zone` serves: nothing gives it that name
+    /// before its row is proven.
+    fn has_no_proof(&mut self, error: &StoreError) {
+        self.unproven = true;
+        let is_committed = |version: &Version| version.which == Which::Committed;
+        if self.version.as_ref().is_some_and(is_committed) {
+            return;
+        }
+        self.unread
+            .get_or_insert_with(|| format!("zone {}: {error}", self.id));
+        self.stopped(&format!(
+            "the disk did not take the write that proves which signed version of the zone counts: \
+             {error}. Each of its files stays. Make sure that the disk is healthy and has room, then \
+             restart the server"
+        ));
     }
 
     /// Stop the zone because the start has no room for its version.
@@ -342,6 +362,18 @@ pub(super) fn is_refusal(error: &StoreError) -> bool {
     )
 }
 
+/// What a row says of the version that counts. A proof moves only the time of a row.
+fn value_of(row: Option<&WitnessRow>) -> Option<(dns_proto::Serial, Option<[u8; 32]>, u16)> {
+    row.map(|row| (row.serial, row.digest, row.digest_version))
+}
+
+fn row_changed() -> StoreError {
+    StoreError::Failed {
+        operation: "proving the rows of the signed zones at the start",
+        problem: String::from("a row changed while the start read it"),
+    }
+}
+
 /// Each zone of `judged` that this rule stops, with its reason.
 fn stops_of(judged: &[Judged]) -> Vec<(ZoneId, Arc<str>)> {
     judged
@@ -368,8 +400,9 @@ impl Locked<'_> {
     ///
     /// # Errors
     ///
-    /// The failed proof or write of a row, but not a refusal of one version. What stands on the disk
-    /// is then not known, so the start publishes nothing, and the next one judges again.
+    /// A row that does not read, or that is not the one that the start judged. What the zones served is
+    /// then not known, so the start publishes nothing, and the next one judges again. A refusal of one
+    /// version, and a disk that takes no write, stop only the zones that need it.
     pub(in crate::command) fn signing_start(
         &self,
         snapshot: &mut Snapshot,
@@ -401,14 +434,17 @@ impl Locked<'_> {
             return Ok(StartSigning::default());
         }
         // The admission writes nothing, and no row moves before it ends.
-        let zones = match self.admit(snapshot, &judged, active, now)? {
+        let mut zones = match self.admit(snapshot, &judged, active, now)? {
             Some(zones) => zones,
             None => self.admit_each(snapshot, &mut judged, active, now, |zone, room| {
                 let of = (replayed.source_of(zone.id()), snapshot.revision.value());
                 self.judge_one(zone, of, room, &pointer)
             })?,
         };
-        self.prove_and_move(&judged, active, now)?;
+        self.prove_and_move(&mut judged, active, now)?;
+        if judged.iter().any(|one| one.unproven) {
+            zones = zones.with_stopped(&stops_of(&judged));
+        }
         for one in &judged {
             self.finish_files(one);
         }
@@ -540,7 +576,17 @@ impl Locked<'_> {
             left: zone.explicit_stop().is_some(),
             crowded: false,
             unread: None,
+            unproven: false,
         };
+        let (row, is_past) = {
+            let held = self.witness_lock();
+            let held = held.as_ref();
+            (
+                held.and_then(|held| held.row_at(&key).cloned()),
+                held.is_some_and(|held| held.is_past_bound(&key)),
+            )
+        };
+        judged.row = row.clone();
         // The owner of an open change, or of a cleanup, ends it. Until then each file can be its.
         if self.protected().is_changing(apex) {
             if self.unsettled().keys_of(id).is_some() {
@@ -555,15 +601,6 @@ impl Locked<'_> {
             );
             return judged;
         }
-        let (row, is_past) = {
-            let held = self.witness_lock();
-            let held = held.as_ref();
-            (
-                held.and_then(|held| held.row_at(&key).cloned()),
-                held.is_some_and(|held| held.is_past_bound(&key)),
-            )
-        };
-        judged.row = row.clone();
         // The witness stops the zone until its history is repaired, and only then a row says which
         // file counts.
         if is_past {
@@ -764,6 +801,54 @@ impl Locked<'_> {
         }
     }
 
+    /// What a write of the start gave, or the error of a disk that did not take it. Such a write can have
+    /// no known end, and an earlier read says nothing of the store that stands. So the rows of `judged`
+    /// are read again, and each one is still the one that the start judged, or the one that the start
+    /// itself moves it to.
+    ///
+    /// # Errors
+    ///
+    /// Each other error of the write, a read that fails, and a row that changed.
+    fn or_no_write<T>(
+        &self,
+        done: Result<T, StoreError>,
+        judged: &[Judged],
+    ) -> Result<Result<T, StoreError>, StoreError> {
+        let error = match done {
+            Err(error @ StoreError::Unwritten { .. }) => error,
+            done => return done.map(Ok),
+        };
+        let mut held = self.witness_lock();
+        let Some(held) = held.as_mut() else {
+            return Err(error);
+        };
+        held.reload()?;
+        let stands = |one: &Judged| {
+            let row = value_of(held.row_at(&one.key));
+            let moves = (one.version.as_ref()).and_then(|version| version.moves.as_ref());
+            let moved = moves.map(|to| (to.row.serial, Some(to.row.digest), to.row.digest_version));
+            row == value_of(one.row.as_ref()) || (moved.is_some() && row == moved)
+        };
+        match judged.iter().all(stands) {
+            true => Ok(Err(error)),
+            false => Err(row_changed()),
+        }
+    }
+
+    /// [`Locked::refusal_of`], or the error of a disk that takes no write, by [`Locked::or_no_write`].
+    fn refused_or_unwritten(
+        &self,
+        moves: &[SignedServe],
+        judged: &[Judged],
+        active: Option<Revision>,
+        now: UnixSeconds,
+    ) -> Result<Result<Option<StoreError>, StoreError>, CommandError> {
+        match self.refusal_of(moves, active, now) {
+            Err(CommandError::Storage(error)) => Ok(self.or_no_write(Err(error), judged)?),
+            refused => refused.map(Ok),
+        }
+    }
+
     /// The set that the start serves: `snapshot` with each version of `judged`, where each one was
     /// read, the set keeps each rule with all of them, and the store takes all of them.
     fn admit(
@@ -788,7 +873,11 @@ impl Locked<'_> {
             .iter()
             .filter_map(|one| one.moves.clone())
             .collect();
-        if self.refusal_of(&moves, active, now)?.is_some() {
+        // A disk that takes no write fails here too, and then each zone hears it alone.
+        if !matches!(
+            self.refused_or_unwritten(&moves, judged, active, now)?,
+            Ok(None)
+        ) {
             return Ok(None);
         }
         let zones = versions
@@ -861,13 +950,25 @@ impl Locked<'_> {
             };
             if let Some(write) = version.moves.clone() {
                 moves.push(write);
-                if let Some(error) = self.refusal_of(&moves, active, now)? {
-                    moves.pop();
-                    one.stopped(&format!(
-                        "its signed version cannot be served: {error}. Correct that cause, then \
-                         restart the server"
-                    ));
+                let refused = self.refused_or_unwritten(&moves, judged, active, now)?;
+                let Some(one) = judged.get_mut(at) else {
                     continue;
+                };
+                match refused {
+                    Ok(None) => {}
+                    Ok(Some(error)) => {
+                        moves.pop();
+                        one.stopped(&format!(
+                            "its signed version cannot be served: {error}. Correct that cause, then \
+                             restart the server"
+                        ));
+                        continue;
+                    }
+                    Err(error) => {
+                        moves.pop();
+                        one.has_no_proof(&error);
+                        continue;
+                    }
                 }
             }
             (set, left) = (with, room);
@@ -876,37 +977,45 @@ impl Locked<'_> {
     }
 
     /// Prove the rows that decide over a `signed.next`, and then move the row of each version that
-    /// only its frame names, all in one write. The store said before that it takes them, so an error
-    /// says that what stands there changed.
+    /// only its frame names, all in one write. The store said before that it takes them. Where the disk
+    /// takes one of the two writes not, or nothing says it, only the zones of that write have no proof.
+    ///
+    /// # Errors
+    ///
+    /// Each other error: it says that what stands there changed.
     fn prove_and_move(
         &self,
-        judged: &[Judged],
+        judged: &mut [Judged],
         active: Option<Revision>,
         now: UnixSeconds,
     ) -> Result<(), CommandError> {
-        let proves: Vec<&Judged> = judged.iter().filter(|one| one.proves).collect();
-        if !proves.is_empty() {
-            let keys: Vec<Vec<u8>> = proves.iter().map(|one| one.key.clone()).collect();
-            let before: Vec<Option<WitnessRow>> =
-                proves.iter().map(|one| one.row.clone()).collect();
-            let rows = self.on_store(active, |store, basis| store.prove_rows(&keys, basis, now))?;
-            let value = |row: &Option<WitnessRow>| {
-                row.as_ref()
-                    .map(|row| (row.serial, row.digest, row.digest_version))
-            };
-            if rows.iter().map(value).ne(before.iter().map(value)) {
-                return Err(CommandError::Storage(StoreError::Failed {
-                    operation: "proving the rows of the signed zones at the start",
-                    problem: String::from("a row changed while the start read it"),
-                }));
+        let keys: Vec<Vec<u8>> = (judged.iter().filter(|one| one.proves))
+            .map(|one| one.key.clone())
+            .collect();
+        if !keys.is_empty() {
+            let proved = self.on_store(active, |store, basis| store.prove_rows(&keys, basis, now));
+            match self.or_no_write(proved, judged)? {
+                Ok(rows) => {
+                    let before = judged.iter().filter(|one| one.proves).map(|one| &one.row);
+                    let value = |row: &Option<WitnessRow>| value_of(row.as_ref());
+                    if rows.iter().map(value).ne(before.map(value)) {
+                        return Err(row_changed().into());
+                    }
+                }
+                Err(error) => (judged.iter_mut().filter(|one| one.proves))
+                    .for_each(|one| one.has_no_proof(&error)),
             }
         }
         let moves = |one: &Judged| one.version.as_ref()?.moves.clone();
-        let moves: Vec<SignedServe> = judged.iter().filter_map(moves).collect();
-        if !moves.is_empty() {
-            self.on_store(active, |store, basis| {
-                store.serve_signed(&moves, basis, now)
-            })?;
+        let writes: Vec<SignedServe> = judged.iter().filter_map(moves).collect();
+        if !writes.is_empty() {
+            let moved = self.on_store(active, |store, basis| {
+                store.serve_signed(&writes, basis, now)
+            });
+            if let Err(error) = self.or_no_write(moved, judged)? {
+                (judged.iter_mut().filter(|one| moves(one).is_some()))
+                    .for_each(|one| one.has_no_proof(&error));
+            }
         }
         Ok(())
     }
@@ -924,6 +1033,9 @@ impl Locked<'_> {
                 "a file of a signed zone waits for the next start"
             );
         };
+        if one.unproven {
+            return waits("prove its row", &"the disk took no write for that");
+        }
         if one.damaged {
             match set_aside(root, &one.id, Which::Committed) {
                 Ok(_) => tracing::error!(

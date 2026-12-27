@@ -1027,6 +1027,11 @@ fn rolled_back<T>(
         .execute_batch(&format!("SAVEPOINT {KEPT_NOTHING}"))
         .map_err(|error| StoreError::failed("beginning a write that keeps nothing", &error))?;
     let answer = body(transaction);
+    // SQLite ends the whole transaction by itself for some errors, such as one of the disk. The
+    // savepoint is then gone with each write of it.
+    if answer.is_err() && transaction.is_autocommit() {
+        return answer;
+    }
     let Err(undone) = undo(transaction) else {
         return answer;
     };
@@ -1834,7 +1839,7 @@ fn upsert(transaction: &Transaction<'_>, row: &WitnessRow) -> Result<(), StoreEr
             ],
         )
         .map(|_| ())
-        .map_err(|error| StoreError::failed("writing a row of the witness", &error))
+        .map_err(|error| StoreError::unwritten("writing a row of the witness", &error))
 }
 
 /// A build without the hooks of the tests has their fallbacks, which give what the witness does

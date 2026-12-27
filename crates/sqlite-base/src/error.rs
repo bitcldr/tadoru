@@ -93,6 +93,16 @@ pub enum StoreError {
         problem: String,
     },
 
+    /// A write that the disk did not take: an error of the disk, no room, a file that is only for
+    /// reading, or another writer that held the file. The cause can pass, and it says nothing against the
+    /// content of the store. A commit that failed so can have no known end. Damage of the store is no
+    /// such error ([`StoreError::unwritten`]).
+    #[error("{operation}: {problem}")]
+    Unwritten {
+        operation: &'static str,
+        problem: String,
+    },
+
     /// A row held something this binary cannot read: a state or an origin
     /// written by another version, or a column that is not what it should be.
     #[error("{table} row {id} holds {problem}")]
@@ -406,6 +416,33 @@ impl StoreError {
         }
     }
 
+    /// The error of a write in `operation`: [`StoreError::Unwritten`] where the code of SQLite says that
+    /// the disk did not take it, and [`StoreError::Failed`] for each other code. A wrong checksum and a
+    /// damaged file system are errors of the disk for SQLite, but they are damage.
+    pub fn unwritten(operation: &'static str, error: &rusqlite::Error) -> Self {
+        use rusqlite::ErrorCode::{DatabaseBusy, DiskFull, ReadOnly, SystemIoFailure};
+        let is_damage = |code| {
+            matches!(
+                code,
+                rusqlite::ffi::SQLITE_IOERR_DATA | rusqlite::ffi::SQLITE_IOERR_CORRUPTFS
+            )
+        };
+        match error.sqlite_error() {
+            Some(failure)
+                if matches!(
+                    failure.code,
+                    SystemIoFailure | DiskFull | ReadOnly | DatabaseBusy
+                ) && !is_damage(failure.extended_code) =>
+            {
+                Self::Unwritten {
+                    operation,
+                    problem: error.to_string(),
+                }
+            }
+            _ => Self::failed(operation, error),
+        }
+    }
+
     pub fn refused(error: &impl std::fmt::Display) -> Self {
         Self::Refused {
             problem: error.to_string(),
@@ -509,6 +546,43 @@ mod tests {
         for code in [rusqlite::ffi::SQLITE_FULL, rusqlite::ffi::SQLITE_BUSY] {
             let found = StoreError::unopenable(path, &failure(code));
             assert!(matches!(found, StoreError::Unopenable { .. }), "{code}");
+        }
+    }
+
+    /// Only an error of the disk, no room, a file for reading and a lock say that the disk did not take
+    /// a write.
+    /// Breaks: match on each `SqliteFailure`. Look at the first octet of the code alone, and a wrong
+    /// checksum counts.
+    #[test]
+    fn the_code_of_sqlite_tells_a_disk_that_takes_no_write_from_damage() {
+        use rusqlite::ffi;
+        let is_unwritten = |code| {
+            let found = StoreError::unwritten("writing", &failure(code));
+            assert!(found.to_string().starts_with("writing: "), "{found}");
+            matches!(found, StoreError::Unwritten { .. })
+        };
+        for code in [
+            ffi::SQLITE_IOERR,
+            ffi::SQLITE_IOERR_WRITE,
+            ffi::SQLITE_IOERR_FSYNC,
+            ffi::SQLITE_FULL,
+            ffi::SQLITE_READONLY,
+            ffi::SQLITE_BUSY,
+            ffi::SQLITE_BUSY_SNAPSHOT,
+        ] {
+            assert!(is_unwritten(code), "{code}");
+        }
+        for code in [
+            ffi::SQLITE_ERROR,
+            ffi::SQLITE_CORRUPT,
+            ffi::SQLITE_NOTADB,
+            ffi::SQLITE_CONSTRAINT,
+            ffi::SQLITE_CANTOPEN,
+            ffi::SQLITE_LOCKED,
+            ffi::SQLITE_IOERR_DATA,
+            ffi::SQLITE_IOERR_CORRUPTFS,
+        ] {
+            assert!(!is_unwritten(code), "{code}");
         }
     }
 }

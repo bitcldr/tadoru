@@ -237,7 +237,7 @@ fn proved(
     if apex_text(apex).is_none() {
         return Err(refused(apex, "the apex is no name in lowercased wire form"));
     }
-    let failed = |error| StoreError::failed("proving a row of the witness", &error);
+    let failed = |error| StoreError::unwritten("proving a row of the witness", &error);
     let Some(mut row) = stored(transaction, apex)? else {
         let serial = Serial::new(0);
         upsert(

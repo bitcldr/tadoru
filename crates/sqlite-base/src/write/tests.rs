@@ -241,7 +241,7 @@ fn is_late(error: &StoreError, at: &str) -> bool {
 
 /// Whether `error` is the busy error of SQLite at the begin of a write.
 fn is_busy(error: &StoreError) -> bool {
-    matches!(error, StoreError::Failed { operation: "beginning a write", problem } if problem.contains("locked"))
+    matches!(error, StoreError::Unwritten { operation: "beginning a write", problem } if problem.contains("locked"))
 }
 
 #[test]

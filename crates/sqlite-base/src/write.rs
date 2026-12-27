@@ -299,7 +299,8 @@ impl Ask<'_> {
     ///
     /// [`StoreError::Failed`] where the deadline passes in the queue, in the busy handler, or before
     /// the first statement: the body then never ran, and the write writes nothing later. The error
-    /// of `body`, and the error of SQLite where the begin or the commit fails.
+    /// of `body`, and the error of SQLite where the begin or the commit fails: [`StoreError::Unwritten`]
+    /// where the disk did not take it.
     pub fn write<T>(
         self,
         connection: &mut Connection,
@@ -313,7 +314,7 @@ impl Ask<'_> {
         let mut armed = Armed::install(connection, deadline)?;
         let transaction = armed
             .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| StoreError::failed("beginning a write", &error))?;
+            .map_err(|error| StoreError::unwritten("beginning a write", &error))?;
         let locked = Instant::now();
         if let Some(turn) = turn.as_mut() {
             turn.locked = Some(locked);
@@ -326,7 +327,7 @@ impl Ask<'_> {
         let value = body(&transaction)?;
         transaction
             .commit()
-            .map_err(|error| StoreError::failed("committing a write", &error))?;
+            .map_err(|error| StoreError::unwritten("committing a write", &error))?;
         Ok(value)
     }
 

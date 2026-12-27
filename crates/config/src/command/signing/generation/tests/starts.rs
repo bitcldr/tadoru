@@ -7,6 +7,7 @@ use super::*;
 use crate::command::applying::owner::State;
 use crate::command::signing::start::STOP_FILES;
 use crate::command::signing::start::hooks::UNREAD;
+use crate::command::signing::start::tests::{NO_ROOM_TABLE, TAKES_NONE};
 use crate::watcher::Reconciler;
 use zone::Emptied;
 
@@ -225,4 +226,42 @@ fn a_secondary_takes_the_whole_zone_after_a_change_of_a_start() {
     assert_eq!(list(), (0, Emptied::Start));
     server.edit("later", 3, 10).unwrap();
     assert_eq!(list(), (1, Emptied::Start));
+}
+
+/// The disk takes no write for the proof of one signed zone at a start. The other zones of the server
+/// answer and take their changes, and the zone gives no answer until a restart on a disk that works.
+/// Break: the start ends with the error.
+#[test]
+fn a_start_with_one_proof_that_fails_serves_the_other_zones() {
+    let (disk, serial) = Disk::signed();
+    let server = disk.start(T0);
+    server.edit("edit", 2, 9).unwrap();
+    drop(server);
+    // As a cut leaves it that kept the row and not the last change of a name.
+    std::fs::rename(disk.path(Which::Committed), disk.path(Which::Next)).unwrap();
+    disk.outside(NO_ROOM_TABLE);
+    // The row of `lab.test` moves with its update, so only the one of the zone stays.
+    disk.outside(&format!(
+        "CREATE TRIGGER no_proof BEFORE UPDATE ON witness WHEN OLD.name LIKE 'example.test%'
+         BEGIN {TAKES_NONE}; END"
+    ));
+    let (row, files) = (disk.row(APEX), disk.files());
+    assert!(row.serial.value() > serial);
+
+    let server = disk.start(T0);
+    assert!(server.has_lab());
+    server.update("u1", 7).unwrap();
+    server.manager.zones().signing().settle_open(at(50));
+    assert_eq!(server.serves(), Err(String::from(STOP_FILES)));
+    assert!(kept_stop(&server).is_some());
+    assert_eq!((disk.row(APEX), disk.files()), (row.clone(), files));
+    drop(server);
+
+    let_proofs(&disk);
+    let server = disk.start(T0);
+    assert_eq!(server.serves(), Ok(row.serial.value()));
+    assert_eq!(disk.files(), (true, false));
+    server.update("u2", 5).unwrap();
+    server.edit("later", 3, 10).unwrap();
+    assert!(server.serves().unwrap() > row.serial.value());
 }

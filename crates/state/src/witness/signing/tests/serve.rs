@@ -108,6 +108,58 @@ fn the_question_before_a_serve_keeps_nothing() {
     serves(&store, &good).unwrap();
 }
 
+/// A disk that takes no write gives an error of its own kind, to the write, to the question before it and
+/// to the proof of a row. Where SQLite ended the whole transaction by itself, the question gives the
+/// error of the write too. The store then goes on.
+/// Breaks: the kind is lost. The question looks for its savepoint in a transaction that is gone.
+#[test]
+fn a_disk_that_takes_no_write_has_its_own_error() {
+    let (dir, store) = store();
+    serve(&store, "a.test", 3, 7);
+    let next = [version("a.test", Some(base(7)), 8)];
+    // The connection of the store makes no trigger.
+    let outside = |sql: &str| {
+        let connection =
+            rusqlite::Connection::open(dir.path().join(sqlite_base::part::FILE)).unwrap();
+        connection.execute_batch(sql).unwrap();
+    };
+    let asks = || store.would_serve(&next, &basis(&store, BEFORE), AT);
+    let fails = |step: &str| {
+        outside(&format!(
+            "CREATE TRIGGER no_write BEFORE UPDATE ON witness BEGIN {step}; END"
+        ));
+    };
+    let heals = || outside("DROP TRIGGER no_write");
+    // A table of the part that takes no other row: SQLite answers a write there as on a full disk.
+    outside(
+        "DROP TABLE rekey_pending;
+         CREATE TABLE rekey_pending (no_room INTEGER PRIMARY KEY AUTOINCREMENT, apex BLOB);
+         INSERT INTO sqlite_sequence (name, seq) VALUES ('rekey_pending', 9223372036854775807);",
+    );
+
+    fails("INSERT INTO rekey_pending (apex) VALUES (x'00')");
+    let proves = || store.prove_rows(&[apex("a.test")], &basis(&store, BEFORE), AT);
+    for error in [
+        asks().unwrap_err(),
+        serves(&store, &next).map(drop).unwrap_err(),
+        proves().map(drop).unwrap_err(),
+    ] {
+        assert!(matches!(error, StoreError::Unwritten { .. }), "{error:?}");
+    }
+    heals();
+
+    fails("SELECT RAISE(ROLLBACK, 'the transaction is gone, for a test')");
+    let error = asks().unwrap_err();
+    assert!(matches!(error, StoreError::Failed { .. }), "{error:?}");
+    let error = error.to_string();
+    assert!(error.starts_with("writing a row"), "{error}");
+    heals();
+
+    assert_eq!(at(&store, "a.test"), Some((3, 7, 1)));
+    asks().unwrap();
+    serves(&store, &next).unwrap();
+}
+
 /// A held apex, an apex that a decision owes, and an apex with a cleanup that is left take no
 /// version.
 /// Breaks: the look at the hold, at the open decision, or at the cleanup alone, left out.

@@ -574,10 +574,10 @@ impl SerialWitness {
         let written = written.and_then(|(done, rows)| {
             set_rows(rows);
             match hooks::fails_after_commit(&self.hooks) {
-                true => Err(StoreError::failed(
-                    "syncing the serial witness",
-                    &"the test seam failed this write after its commit",
-                )),
+                true => Err(StoreError::Unwritten {
+                    operation: "syncing the serial witness",
+                    problem: String::from("the test seam failed this write after its commit"),
+                }),
                 false => Ok(done),
             }
         });

@@ -1843,13 +1843,16 @@ the signed version stays as it is. The reason names the cause:
   state root, then restart the server.
 - While the server ran, a write of the row had no known end, and the row then named another version.
   Make sure that no other program writes the state root, then restart the server.
+- The disk did not take the write that proves which signed version counts. Make sure that the disk is
+  healthy and has room, then restart the server.
 
 The running server does not judge the files of a stopped zone again. So the zone comes back with a
 restart, also where the cause is gone.
 
-If the server cannot prove or write the row of a signed zone in the server state, it does not start,
-and its last error names that step. No zone answers then. Make sure that the disk is healthy, then
-start the server again.
+If the rows of the signed zones in the server state do not read at the start, if one of them changed
+while the start read it, or if the server state is damaged, the server does not start. Its last error
+names that step, and no zone answers then. The same is true where the disk does not take another write
+that the start needs. Make sure that the disk is healthy, then start the server again.
 
 A zone is `stopped` for its journal, too, where an update in it holds a note of a record, its
 comment and its expiry time, that a zone cannot hold. The reason names the record and ends in one

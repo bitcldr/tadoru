@@ -8,7 +8,7 @@ use settings::live::Live;
 use state::{SerialWitness, SigningBasis};
 use zone::signed_file::Header;
 
-use super::hooks::{READ_ROOM, UNREAD};
+use super::hooks::{AT_READ, READ_ROOM, UNREAD};
 use super::*;
 use crate::command::applying::Purpose;
 use crate::command::journal::record_recovery::tests::pending::cut_at;
@@ -700,46 +700,297 @@ fn no_row_moves_on_a_pointer_that_is_not_durable() {
     }
 }
 
-/// Where the store cannot prove a row or move it, the start ends with its error, and no file
-/// changed. A file that goes because the row does not name it needs that proof too.
-/// Breaks: a failed proof counts. The files move before the rows.
+/// A table of the witness that takes no other row: SQLite then answers a write there as it answers a full
+/// disk. The connection of the witness reaches no table of a test, so this is an own one, which is empty.
+pub(in crate::command::signing) const NO_ROOM_TABLE: &str = "DROP TABLE rekey_pending;
+     CREATE TABLE rekey_pending (no_room INTEGER PRIMARY KEY AUTOINCREMENT, apex BLOB);
+     INSERT INTO sqlite_sequence (name, seq) VALUES ('rekey_pending', 9223372036854775807);";
+
+/// The step of a trigger that meets [`NO_ROOM_TABLE`].
+pub(in crate::command::signing) const TAKES_NONE: &str =
+    "INSERT INTO rekey_pending (apex) VALUES (x'00')";
+
+/// Make the disk of `fixture` take no write of a row of the witness, where `when` says so.
+fn stop_writes(fixture: &Fixture, when: &str) {
+    outside(fixture, NO_ROOM_TABLE);
+    fail_writes(fixture, when, TAKES_NONE);
+}
+
+/// Run `step` before each write of a row of the witness, where `when` says so.
+fn fail_writes(fixture: &Fixture, when: &str, step: &str) {
+    outside(
+        fixture,
+        &format!("CREATE TRIGGER no_write BEFORE UPDATE ON witness {when} BEGIN {step}; END"),
+    );
+}
+
+fn let_writes(fixture: &Fixture) {
+    outside(fixture, "DROP TRIGGER no_write");
+}
+
+/// Run `call` on the store of `manager`.
+fn on_store_of(manager: &ConfigManager, call: impl FnOnce(&SerialWitness)) {
+    let held = manager.witness_lock();
+    let done = held.as_ref().unwrap().on_signing(None, |store, _| {
+        call(store);
+        Ok(())
+    });
+    done.unwrap();
+}
+
+fn outside(fixture: &Fixture, sql: &str) {
+    let file = fixture.root().join(state::STATE_FILE);
+    let connection = rusqlite::Connection::open(file).unwrap();
+    connection.execute_batch(sql).unwrap();
+}
+
+/// The version of `change` in `signed.next`, and in its row where the row names it.
+fn prepared(change: &str) -> Fixture {
+    let fixture = Fixture::new();
+    let mut older = fixture.frame.clone();
+    if let Change::Journal { sequence, .. } = &mut older {
+        *sequence += 1;
+    }
+    let made = match change {
+        "frame" => fixture.frame.clone(),
+        "named" | "renewal" => Change::Renewal,
+        "an older frame" => older,
+        _ => release(),
+    };
+    let header = fixture.prepare(3, made);
+    if change == "named" {
+        fixture.serve(&header);
+    }
+    fixture
+}
+
+/// Where the disk takes no write that proves a row or moves it, the zone stops alone: the server
+/// starts, and no file and no row changed. A file that goes because the row does not name it needs that
+/// proof too. The running server changes nothing of the zone, and a restart on a disk that works judges
+/// it again.
+/// Breaks: the start ends with the error. A failed proof counts. The files move before the rows.
 #[test]
-fn a_start_ends_where_the_store_fails() {
-    let aborts = "CREATE TRIGGER no_write BEFORE UPDATE ON witness
-         BEGIN SELECT RAISE(ABORT, 'no write, for a test'); END";
+fn a_zone_with_no_proof_waits_for_the_disk_alone() {
     for change in ["frame", "named", "release", "renewal", "an older frame"] {
-        let fixture = Fixture::new();
-        let mut older = fixture.frame.clone();
-        if let Change::Journal { sequence, .. } = &mut older {
-            *sequence += 1;
-        }
-        let made = match change {
-            "frame" => fixture.frame.clone(),
-            "named" | "renewal" => Change::Renewal,
-            "an older frame" => older,
-            _ => release(),
-        };
-        let header = fixture.prepare(3, made);
-        if change == "named" {
-            fixture.serve(&header);
-        }
+        let fixture = prepared(change);
         let (serial, before) = (fixture.serial(), fixture.octets());
-        let file = fixture.root().join(state::STATE_FILE);
-        let run = |sql: &str| {
-            let changed = rusqlite::Connection::open(&file).unwrap().execute(sql, []);
-            changed.unwrap();
-        };
-        run(aborts);
-        let error = fixture.start().map(|_| ()).unwrap_err().to_string();
-        assert!(error.contains("no write, for a test"), "{error}");
-        assert_eq!(fixture.serial(), serial, "{change}");
-        assert!(fixture.octets() == before, "{change}");
-        run("DROP TRIGGER no_write");
-        let says = match change {
-            "frame" | "named" => "serves",
-            _ => WAITS,
+        stop_writes(&fixture, "");
+        let (manager, live) = fixture.start().unwrap();
+        for offset in [0, 20, 40] {
+            if offset == 40 {
+                let_writes(&fixture);
+            }
+            if offset > 0 {
+                manager.settle_signing(UnixSeconds::new(NOW + offset));
+            }
+            let says = answers(&live, APEX);
+            assert_eq!(word(&says), STOP_FILES, "{change}: {says}");
+            assert!(says.contains("is full"), "{change}: {says}");
+            assert!(says.contains("then restart the server"), "{change}: {says}");
+            assert_eq!(fixture.serial(), serial, "{change}");
+            assert!(fixture.octets() == before, "{change}");
+        }
+        drop(manager);
+        let (says, files) = match change {
+            "frame" | "named" => ("serves", (true, false)),
+            _ => (WAITS, (false, false)),
         };
         assert_eq!(fixture.answers(), says, "{change}");
+        assert_eq!(fixture.files(), files, "{change}");
+    }
+}
+
+/// Before each write of a row of the witness, write to an index of zeros. The next start gets it once it
+/// has read the store, because the open of the store looks at each index.
+fn damage_at_the_read(fixture: &Fixture) {
+    let file = fixture.root().join(state::STATE_FILE);
+    AT_READ.set(Some(Box::new(move || {
+        let connection = rusqlite::Connection::open(&file).unwrap();
+        let index = "DROP TABLE rekey_pending; CREATE TABLE rekey_pending (apex BLOB, other TEXT);
+             CREATE INDEX damaged ON rekey_pending (other);
+             CREATE TRIGGER no_write BEFORE UPDATE ON witness
+             BEGIN INSERT INTO rekey_pending VALUES (x'00', 'a'); END;";
+        connection.execute_batch(index).unwrap();
+        let number = |sql: &str| connection.query_row(sql, [], |row| row.get::<_, usize>(0));
+        let root = number("SELECT rootpage FROM sqlite_schema WHERE name = 'damaged'").unwrap();
+        let size = number("PRAGMA page_size").unwrap();
+        assert_eq!(number("PRAGMA wal_checkpoint(TRUNCATE)").unwrap(), 0);
+        drop(connection);
+        let mut octets = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+        let place = u64::try_from((root - 1) * size).unwrap();
+        std::io::Seek::seek(&mut octets, std::io::SeekFrom::Start(place)).unwrap();
+        std::io::Write::write_all(&mut octets, &vec![0; size]).unwrap();
+    })));
+}
+
+/// An error that is not one of a disk that takes no write ends the start, and no file changed: a rule of
+/// the store that the write breaks, and damage of the store that the reads do not meet.
+/// Break: each error of SQLite counts as a disk that takes no write.
+#[test]
+fn a_start_ends_where_the_store_is_damaged() {
+    for change in ["frame", "named"] {
+        for says in ["a rule, for a test", "malformed"] {
+            let fixture = prepared(change);
+            let (serial, before) = (fixture.serial(), fixture.octets());
+            match says {
+                "malformed" => damage_at_the_read(&fixture),
+                _ => fail_writes(&fixture, "", "SELECT RAISE(ABORT, 'a rule, for a test')"),
+            }
+            let done = fixture.start().map(|(_, live)| answers(&live, APEX));
+            let refused = done.unwrap_err().to_string();
+            assert!(refused.contains(says), "{change}: {refused}");
+            assert!(
+                refused.contains("a row of the witness"),
+                "{change}: {refused}"
+            );
+            assert_eq!(fixture.serial(), serial, "{change}");
+            assert!(fixture.octets() == before, "{change}");
+        }
+    }
+}
+
+/// Give the row of `name` another serial from outside, once the next start has it.
+fn changes_at_the_read(fixture: &Fixture, name: &str) {
+    let file = fixture.root().join(state::STATE_FILE);
+    let sql = format!("UPDATE witness SET serial = 900 WHERE name LIKE '{name}%'");
+    AT_READ.set(Some(Box::new(move || {
+        let connection = rusqlite::Connection::open(file).unwrap();
+        assert_eq!(connection.execute(&sql, []).unwrap(), 1);
+    })));
+}
+
+/// Another program changes the row after the server read it. The start ends then, whether the disk takes
+/// the write of the start or not, and no file changed. A row of another zone counts too, where the write
+/// moves a row.
+/// Breaks: the rows are not compared after a failed write. Only those of the write are.
+#[test]
+fn a_start_ends_where_a_row_changed() {
+    for takes in [false, true] {
+        let fixture = prepared("named");
+        let before = fixture.octets();
+        if !takes {
+            stop_writes(&fixture, "WHEN NEW.serial = OLD.serial");
+        }
+        changes_at_the_read(&fixture, "example.test");
+        let refused = fixture.start().map(drop).unwrap_err().to_string();
+        assert!(refused.contains("a row changed"), "{takes}: {refused}");
+        assert!(fixture.octets() == before, "{takes}");
+    }
+    // The version of the other zone has its name, so no write of the start is for its row.
+    let (fixture, alpha, header) = with_alpha(0);
+    settle(&fixture.root(), alpha.id(), alpha.apex(), &header).unwrap();
+    fixture.prepare(3, fixture.frame.clone());
+    stop_writes(&fixture, "WHEN OLD.name LIKE 'example.test%'");
+    changes_at_the_read(&fixture, "alpha.test");
+    let refused = fixture.start().map(drop);
+    let refused = refused.unwrap_err().to_string();
+    assert!(refused.contains("a row changed"), "{refused}");
+}
+
+/// The write went in and its sync failed, so nothing says that it stands. The zone stops with its file,
+/// and the next start serves the version, which its row names now.
+/// Break: a row that the start itself moved counts as one that changed.
+#[test]
+fn a_move_with_no_known_end_stops_only_its_zone() {
+    let fixture = prepared("frame");
+    let (serial, before) = (fixture.serial(), fixture.octets());
+    let fails = |manager: &ConfigManager| {
+        on_store_of(manager, SerialWitness::fail_next_write_after_commit);
+    };
+    let (manager, live) = fixture.start_and(|manager| manager, fails).unwrap();
+    assert_eq!(word(&answers(&live, APEX)), STOP_FILES);
+    assert_ne!(fixture.serial(), serial);
+    assert!(fixture.octets() == before);
+    drop(manager);
+    assert_eq!(fixture.answers(), "serves");
+    assert_eq!(fixture.files(), (true, false));
+}
+
+/// A version that has the name `signed.zone` serves with no proof, and what waits beside it stays for a
+/// later start.
+/// Breaks: the zone stops. The file beside it goes with no proof.
+#[test]
+fn a_committed_version_serves_where_the_proof_fails() {
+    for next in ["a copy", "of no row"] {
+        let fixture = Fixture::new();
+        let header = fixture.prepare(3, Change::Renewal);
+        fixture.serve(&header);
+        let copy = std::fs::read(fixture.path(Which::Next)).unwrap();
+        fixture.settle(&header);
+        match next {
+            "a copy" => std::fs::write(fixture.path(Which::Next), copy).unwrap(),
+            _ => drop(fixture.prepare(4, Change::Renewal)),
+        }
+        let before = fixture.octets();
+        stop_writes(&fixture, "");
+        assert_eq!(fixture.answers(), "serves", "{next}");
+        assert!(fixture.octets() == before, "{next}");
+        let_writes(&fixture);
+        assert_eq!(fixture.answers(), "serves", "{next}");
+        assert_eq!(fixture.files(), (true, false), "{next}");
+    }
+}
+
+/// The proofs of the rows are one write and the moves of the rows are another one, so where the disk
+/// takes only one of them, only the zones of the other one stop. Here the row of `alpha.test` needs its
+/// proof, and the row of `example.test` moves.
+/// Breaks: each failed write stops all of the zones. The stop comes from the first look at the store
+/// alone.
+#[test]
+fn a_write_that_fails_stops_only_its_own_zones() {
+    let moved = "NEW.serial <> OLD.serial";
+    // The first look at the store comes before the proof of `alpha.test`, so this one passes there.
+    let after_the_proof = format!(
+        "{moved} AND (SELECT served_at FROM witness WHERE name LIKE 'alpha.test%') <> {}",
+        NOW + 3
+    );
+    for (when, says) in [
+        ("NEW.serial = OLD.serial", [STOP_FILES, "serves"]),
+        (moved, ["serves", STOP_FILES]),
+        (after_the_proof.as_str(), ["serves", STOP_FILES]),
+    ] {
+        let (fixture, ..) = with_alpha(0);
+        fixture.prepare(3, fixture.frame.clone());
+        let before = fixture.octets();
+        stop_writes(&fixture, &format!("WHEN {when}"));
+        let (manager, live) = fixture.start().unwrap();
+        let both = || [ALPHA, APEX].map(|apex| word(&answers(&live, apex)).to_owned());
+        assert_eq!(both(), says, "{when}");
+        assert_eq!(fixture.octets() == before, says[1] == STOP_FILES, "{when}");
+        drop(manager);
+        let_writes(&fixture);
+        let (_manager, live) = fixture.start().unwrap();
+        for apex in [ALPHA, APEX] {
+            assert_eq!(answers(&live, apex), "serves", "{when}: {apex}");
+        }
+    }
+}
+
+/// Where the rows do not read after the failed write, nothing says what the zones served, so the start
+/// publishes nothing. The look at the store before a move is such a write too.
+/// Breaks: each failed write counts as a disk that takes no write. A failed look counts with no read of
+/// the rows after it.
+#[test]
+fn a_start_ends_where_the_rows_do_not_read() {
+    for change in ["frame", "named"] {
+        for is_gone in [true, false] {
+            let fixture = prepared(change);
+            let before = fixture.octets();
+            stop_writes(&fixture, "");
+            let refused = fixture.start_and(
+                |manager| manager,
+                |manager| match is_gone {
+                    true => outside(&fixture, "ALTER TABLE witness RENAME TO gone"),
+                    false => on_store_of(manager, SerialWitness::fail_next_read),
+                },
+            );
+            let refused = refused.map(drop).unwrap_err().to_string();
+            assert!(
+                refused.contains("witness"),
+                "{change}, {is_gone}: {refused}"
+            );
+            assert!(fixture.octets() == before, "{change}, {is_gone}");
+        }
     }
 }
 
