@@ -550,3 +550,68 @@ fn a_restore_with_yes_puts_the_local_root_back() {
         "the restore put no zone.toml of the local root back"
     );
 }
+
+/// An archive whose active generation holds `sign-in.toml` beside another spelling restores, as an older
+/// build left the two. The server then takes a change of something else, and an operator cannot take the
+/// second name away. A volume that folds case holds one file for the two names, so nothing is checked there.
+/// Break: refuse the active set, or each set after it, for the pair.
+#[cfg(debug_assertions)]
+#[test]
+fn an_archive_with_two_spellings_of_the_sign_in_file_restores() {
+    use tadoru_core::rights::{Authority, Rights, Role};
+    let (dir, roots) = adopted();
+    std::fs::write(dir.path().join("fold"), "").unwrap();
+    if dir.path().join("FOLD").exists() {
+        return;
+    }
+    let other = std::path::PathBuf::from("Sign-In.toml");
+    let command = |name: &str, authority: Authority, payload: config::Payload| config::Command {
+        id: config::CommandId::new(name).unwrap(),
+        origin: config::ChangeOrigin::Filesystem,
+        authority,
+        acting: tadoru_core::Acting::server(),
+        revision: None,
+        payload,
+    };
+    let manager = ConfigManager::open(&roots).unwrap();
+    config::older_build_for_tests(&manager, true);
+    let note = config::Payload::CreateFile {
+        path: other.clone(),
+        content: "a note\n".into(),
+    };
+    let pair = command("pair", Authority::Server, note);
+    manager.submit(pair, UnixSeconds::new(200)).unwrap();
+    drop(manager);
+
+    let archive = dir.path().join("node.tar.gz");
+    backup(&roots, Some(archive.clone()), false, None, "0.1.0").unwrap();
+    crate::cli::restore::restore(&roots, &archive, None, true, "0.1.0").expect("the restore");
+    let manager = ConfigManager::open(&roots).unwrap();
+    let running = manager.generations().current().unwrap().unwrap();
+    manager.snapshot_of(running).expect("the restored pair");
+
+    let operator = || Authority::Account {
+        rights: Rights::of_role(Role::Operator),
+        proved: true,
+        read: std::time::Instant::now(),
+    };
+    let save = config::Payload::ReplaceFile {
+        path: "server.toml".into(),
+        content: "max_retries = 5\n".into(),
+    };
+    let save = command("save", operator(), save);
+    manager.submit(save, UnixSeconds::new(300)).unwrap();
+    let delete = || config::Payload::DeleteFile {
+        path: other.clone(),
+    };
+    let refused = manager.submit(
+        command("operator", operator(), delete()),
+        UnixSeconds::new(310),
+    );
+    assert!(
+        matches!(refused, Err(config::CommandError::NotAllowed { .. })),
+        "{refused:?}"
+    );
+    let by_hand = command("hand", Authority::Server, delete());
+    manager.submit(by_hand, UnixSeconds::new(320)).unwrap();
+}

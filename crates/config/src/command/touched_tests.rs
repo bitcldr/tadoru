@@ -129,8 +129,17 @@ fn two_zones() -> (tempfile::TempDir, ConfigManager) {
 }
 
 /// Everything on the disk and in the ledger that a refused command must leave alone.
-fn state_of(manager: &ConfigManager) -> (Option<Revision>, Revision, usize, BTreeSet<PathBuf>) {
-    let mut files = BTreeSet::new();
+///
+/// Each file goes with the digest of its bytes, so a write in place shows, and a directory with none.
+fn state_of(
+    manager: &ConfigManager,
+) -> (
+    Option<Revision>,
+    Revision,
+    usize,
+    BTreeMap<PathBuf, Option<[u8; 32]>>,
+) {
+    let mut files = BTreeMap::new();
     let mut open = vec![
         manager.roots.config.path.clone(),
         manager.roots.state.path.join("generations"),
@@ -138,10 +147,14 @@ fn state_of(manager: &ConfigManager) -> (Option<Revision>, Revision, usize, BTre
     while let Some(directory) = open.pop() {
         for entry in std::fs::read_dir(directory).into_iter().flatten() {
             let path = entry.unwrap().path();
-            if path.is_dir() {
-                open.push(path.clone());
-            }
-            files.insert(path);
+            let digest = match path.is_dir() {
+                true => {
+                    open.push(path.clone());
+                    None
+                }
+                false => Some(crate::generation::digest_of(&std::fs::read(&path).unwrap())),
+            };
+            files.insert(path, digest);
         }
     }
     (

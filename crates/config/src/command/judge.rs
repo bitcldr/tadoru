@@ -109,6 +109,14 @@ impl crate::command::Locked<'_> {
             (Payload::Adopt, Some(_)) => settings::cross_file::Judged::Running,
             _ => settings::cross_file::Judged::New,
         };
+        // Of a rollback too, which the check of the new names passes over.
+        if judged == settings::cross_file::Judged::New && !super::hooks::older_build(&self.hooks) {
+            super::check_sign_in_alone(&self.roots.config.path, files, || {
+                let running = current.and_then(|current| self.recorded_generation(current).ok()?);
+                let entries = running.into_iter().flat_map(|record| record.manifest);
+                entries.map(|entry| entry.path).collect()
+            })?;
+        }
         let mut checked = validate(files, &self.roots, revision, judged, &self.rows())?;
         // The secondary zones of the set, with the bounds of their timers beside `[zones]`, and
         // the refusals of a secondary and of a catalog zone over a journal.

@@ -140,12 +140,12 @@ fn a_restart_finishes_no_refused_change_of_the_file() {
         delete(FILE),
     ]);
     missing(&manager, on(&proved(Role::Operator), "refused", batch));
-    let (current, next, rows, _) = state_of(&manager);
+    let before = state_of(&manager);
+    let current = before.0;
     drop(manager);
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
     manager.recover(NOW).unwrap();
-    let after = state_of(&manager);
-    assert_eq!((after.0, after.1, after.2), (current, next, rows));
+    assert_eq!(state_of(&manager), before);
     let held = manager.snapshot_of(current.unwrap()).unwrap();
     assert_eq!(held.sign_in.settings().outside_login_days(), 7);
 }
@@ -357,7 +357,48 @@ fn an_old_snapshot_says_nothing_of_what_runs() {
 fn a_failed_try_repeats_no_part_of_the_file() {
     const PASTED: &str = "hunter2-pasted";
     let (_dir, manager, _) = served();
+    const NUMBER: &str = "48151623";
+    let both = |change| Payload::Batch(vec![replace("server.toml", "max_retries = 5\n"), change]);
+    let node = "node.toml";
+    let url = format!("\"https://dns.example.com/?key={PASTED}\"");
     let tries = [
+        set_key(FILE, "oidc.client_id", PASTED),
+        both(set_key(FILE, "oidc.client_id", PASTED)),
+        set_key(FILE, "outside_login_days", NUMBER),
+        both(set_key(FILE, "outside_login_days", NUMBER)),
+        replace(FILE, &format!("outside_login_days = {NUMBER}\n")),
+        replace(
+            FILE,
+            &format!("outside_login_days = {NUMBER}{NUMBER}{NUMBER}\n"),
+        ),
+        replace(
+            FILE,
+            &format!("[oidc]\nname = \"{PASTED}\"\nname = \"{PASTED}\"\n"),
+        ),
+        set_key(FILE, &format!("oidc.{PASTED}.x"), "1"),
+        both(set_key(FILE, &format!("a.b.c.{PASTED}"), "1")),
+        Payload::Unset {
+            path: PathBuf::from(FILE),
+            setting: PASTED.into(),
+        },
+        set_key(node, "console_url", PASTED),
+        set_key(node, "console_url", NUMBER),
+        set_key(node, "console_url", &url),
+        both(set_key(node, "\"console_url\"", &url)),
+        set_key(node, "\"console\\u005furl\"", &url),
+        set_key(node, &format!("console_url.{PASTED}"), "1"),
+        both(set_key(
+            node,
+            "name",
+            &format!("\"a\"\nconsole_url = {url}"),
+        )),
+        replace(node, &format!("console_url = {url}\n")),
+        replace(node, &format!("console_url = \"https://{PASTED}/\"\n")),
+        replace(node, &format!("console_url = {PASTED}\n")),
+        Payload::Batch(vec![
+            replace(node, &format!("console_url = {PASTED}\n")),
+            set_key(node, "name", "\"a\""),
+        ]),
         set_key(FILE, "outside_login_days", &format!("\"{PASTED}\"")),
         set_key(FILE, PASTED, "1"),
         replace(FILE, &format!("{PASTED} = 1\n")),
@@ -368,45 +409,82 @@ fn a_failed_try_repeats_no_part_of_the_file() {
             set_key(FILE, "oidc.client_id", &format!("\"{PASTED}\"")),
         ]),
     ];
+    let count = tries.len();
     let before = published(&manager);
     for (at, payload) in tries.into_iter().enumerate() {
         let name = format!("try-{at}");
         let refused = manager.submit(on(&proved(Role::Admin), &name, payload), NOW);
         let error = refused.expect_err("a refused file");
-        assert!(!format!("{error} {error:?}").contains(PASTED), "{error:?}");
+        let shown = format!("{error} {error:?} {}", error.logged());
+        assert!(
+            !shown.contains(PASTED) && !shown.contains(NUMBER),
+            "{at}: {shown}"
+        );
+        let row = manager.command_of(&id(&name)).unwrap().expect("a row");
+        let row = format!("{row:?}");
+        assert!(
+            !row.contains(PASTED) && !row.contains(NUMBER),
+            "{at}: {row}"
+        );
     }
     let rows = manager.audit(UnixSeconds::new(0), 1000).unwrap();
-    assert!(rows.len() > 6, "each try has its row: {}", rows.len());
-    assert!(!format!("{rows:?}").contains(PASTED), "{rows:?}");
+    assert!(rows.len() > count, "each try has its row: {}", rows.len());
     assert_eq!(published(&manager), before);
 }
 
-/// The walk of the config root takes an edit by hand as the start does, and a file that does not pass is
-/// refused with the running revision kept. A restart then serves what ran. Breaks: read the config root in
-/// place of the revision; a refused edit that is published.
+/// The watcher takes an edit of the file by hand, and a file that does not pass is refused with the running
+/// revision kept. A restart then serves what ran. A deletion is an edit too. Breaks: a watcher that leaves the
+/// file out; a refused edit that is published.
 #[test]
 fn an_edit_by_hand_passes_the_same_check() {
     let (dir, manager, _) = served();
+    let manager = Arc::new(manager);
     let file = manager.roots.config.path.join(FILE);
-    let edit = |name: &str, text: &str| {
+    let reconciler = crate::watcher::Reconciler::new(Arc::clone(&manager));
+    let edit = |text: &str, at: i64| {
         std::fs::write(&file, text).unwrap();
-        let command = Command {
-            origin: ChangeOrigin::Filesystem,
-            authority: Authority::Server,
-            ..command(name, replace(FILE, text))
-        };
-        manager.submit(command, NOW).map(|made| made.revision)
+        reconciler.reconcile(UnixSeconds::new(at)).unwrap()
     };
-    let landed = edit("hand-1", "outside_login_days = 11\n").unwrap();
+    let at = NOW.value();
+    let passed = edit("outside_login_days = 11\n", at + 10);
+    assert_eq!(
+        (passed.applied.len(), passed.refused.len()),
+        (1, 0),
+        "{passed:?}"
+    );
     assert_eq!(published(&manager).0, 11);
-    edit("hand-2", "outside_login_days = 0.5\n").unwrap_err();
+    let landed = manager.generations.current().unwrap().unwrap();
+    let generation = manager.generations.directory(landed).join(FILE);
+    let passed = edit("outside_login_days = 48151623\n", at + 20);
+    assert_eq!(
+        (passed.applied.len(), passed.refused.len()),
+        (0, 1),
+        "{passed:?}"
+    );
+    assert!(!format!("{passed:?}").contains("48151623"), "{passed:?}");
     assert_eq!(published(&manager).0, 11);
     assert_eq!(manager.generations.current().unwrap(), Some(landed));
+    let ran = "outside_login_days = 11\n";
+    assert_eq!(std::fs::read_to_string(&generation).unwrap(), ran);
+    drop(reconciler);
     drop(manager);
+
     let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
     manager.recover(NOW).unwrap();
     let held = manager.snapshot_of(landed).unwrap();
     assert_eq!(held.sign_in.settings().outside_login_days(), 11);
+    assert_eq!(std::fs::read_to_string(&generation).unwrap(), ran);
+
+    let manager = Arc::new(manager.with_live(Arc::new(Live::starting())));
+    std::fs::remove_file(&file).unwrap();
+    let reconciler = crate::watcher::Reconciler::new(Arc::clone(&manager));
+    let passed = reconciler.reconcile(UnixSeconds::new(at + 30)).unwrap();
+    assert_eq!(
+        (passed.applied.len(), passed.refused.len()),
+        (1, 0),
+        "{passed:?}"
+    );
+    assert!(!published(&manager).1);
 }
 
 /// Keep `record` as the one of `revision`.
@@ -437,35 +515,149 @@ fn forge(manager: &ConfigManager, revision: Revision, bytes: &[u8]) {
     keep(manager, revision, &record);
 }
 
-/// A revision of an older build can hold the file beside another spelling of its name. A rollback to it is
-/// refused for everybody, and a read of what runs takes it, so a server that runs it starts. The sets are
-/// built here, because a volume that folds case holds one file for the two names. Breaks: leave the pair to
-/// the check of the new names, which no rollback meets; refuse the pair that runs.
+/// Whether the volume of `dir` takes two spellings of a name for one file. No generation there holds the
+/// two, so the tests of such a pair have nothing to check.
+fn folds_case(dir: &tempfile::TempDir) -> bool {
+    std::fs::write(dir.path().join("fold"), "").unwrap();
+    dir.path().join("FOLD").exists()
+}
+
+/// A server that runs the file beside `other`, as an older build left the two, with the revision before it
+/// that has the file alone. `None` where the volume folds case.
+fn beside(other: &str) -> Option<(tempfile::TempDir, ConfigManager, Revision)> {
+    let (dir, manager, _) = served();
+    if folds_case(&dir) {
+        return None;
+    }
+    let alone = manager.generations.current().unwrap().unwrap();
+    crate::older_build_for_tests(&manager, true);
+    submit(&manager, "pair", create(other, "a note\n"));
+    crate::older_build_for_tests(&manager, false);
+    Some((dir, manager, alone))
+}
+
+const OTHERS: [&str; 3] = [
+    "Sign-In.toml",
+    "\u{17f}ign-in.toml",
+    "SIGN-IN.TOML/notes.md",
+];
+
+/// A server that runs the file beside another spelling starts, and takes each change of something else. A
+/// change or a removal of the other spelling takes a proved admin, and a third one is refused for everybody.
+/// Breaks: refuse each set with a pair; let the running revision vouch for a new spelling too.
 #[test]
-fn two_spellings_are_refused_except_in_what_runs() {
-    use settings::cross_file::Judged;
-    let (_dir, manager, _) = served();
-    let running = manager.generations.current().unwrap().unwrap();
-    let judge = |files: &FileSet, judged| {
-        crate::command::validate(files, &manager.roots, running, judged, &manager.rows())
-            .map(drop)
-            .map_err(|error| error.to_string())
-    };
-    for beside in [
-        "Sign-In.toml",
-        "\u{17f}ign-in.toml",
-        "SIGN-IN.TOML/notes.md",
-    ] {
-        let mut files = manager.files_of(running).unwrap();
-        judge(&files, Judged::New).unwrap();
-        let bytes = (DAYS.as_bytes().to_vec(), Scope::Shared);
-        files.insert(PathBuf::from(beside), bytes);
-        let refused = judge(&files, Judged::New).unwrap_err();
-        assert!(refused.contains("another spelling"), "{refused}");
-        judge(&files, Judged::Running).unwrap();
-        // The other spelling alone is a file that nobody reads.
-        files.remove(Path::new(FILE));
-        judge(&files, Judged::New).unwrap();
+fn a_pair_that_runs_holds_up_no_other_change() {
+    for other in OTHERS {
+        let Some((dir, manager, _)) = beside(other) else {
+            return;
+        };
+        let operator = proved(Role::Operator);
+        let retries = replace("server.toml", "max_retries = 5\n");
+        passes(&manager, on(&operator, "retries", retries));
+        let current = manager.generations.current().unwrap().unwrap();
+        for (name, change) in [
+            ("delete", delete(other)),
+            ("replace", replace(other, "another note\n")),
+            ("own", delete(FILE)),
+        ] {
+            assert_eq!(
+                missing(&manager, on(&operator, name, change)),
+                PROVEN,
+                "{other}"
+            );
+        }
+        let third = on(&Authority::Socket, "third", create("SIGN-in.toml", ""));
+        manager.submit(third, NOW).expect_err("a third spelling");
+        drop(manager);
+
+        let manager = ConfigManager::open(&roots_of(&dir)).unwrap();
+        manager.recover(NOW).unwrap();
+        manager.snapshot_of(current).unwrap();
+        passes(&manager, on(&proved(Role::Admin), "delete", delete(other)));
+    }
+}
+
+/// A rollback brings no pair back, for nobody. Break: leave the pair to the check of the new names, which no
+/// rollback meets.
+#[test]
+fn a_rollback_brings_no_second_spelling() {
+    for other in OTHERS {
+        let Some((_dir, manager, alone)) = beside(other) else {
+            return;
+        };
+        let pair = manager.generations.current().unwrap().unwrap();
+        submit(&manager, "again", Payload::Rollback { to: alone });
+        let before = state_of(&manager);
+        let back = on(&Authority::Socket, "back", Payload::Rollback { to: pair });
+        let refused = manager.submit(back, NOW).expect_err("the pair");
+        assert!(
+            refused.to_string().contains("another spelling"),
+            "{refused}"
+        );
+        let after = state_of(&manager);
+        assert_eq!((after.0, &after.3), (before.0, &before.3), "{other}");
+    }
+}
+
+/// Where the ledger lost its record of a running pair, a rollback that takes the other spelling away takes a
+/// proved admin, though the file itself stays. Break: compare the file alone with what was published.
+#[test]
+fn a_lost_record_hides_no_other_spelling() {
+    for other in OTHERS {
+        let Some((_dir, manager, alone)) = beside(other) else {
+            return;
+        };
+        damage(&manager, Fault::Record);
+        let back = |word: &Authority| on(word, "back", Payload::Rollback { to: alone });
+        for word in [proved(Role::Operator), role(Role::Admin)] {
+            assert_eq!(missing(&manager, back(&word)), PROVEN, "{other}");
+        }
+        passes(&manager, back(&proved(Role::Admin)));
+    }
+}
+
+/// The rule of a pair on each volume, for the sets that no volume that folds case holds.
+#[test]
+fn a_new_set_brings_no_second_spelling() {
+    use crate::command::files::{check_sign_in_alone, has_other_sign_in};
+    let root = Path::new("/config");
+    let held = |names: &[&str]| names.iter().map(PathBuf::from).collect::<BTreeSet<_>>();
+    for other in OTHERS {
+        let alone = set(&[(other, "")]);
+        let pair = set(&[(FILE, ""), (other, "")]);
+        assert!(has_other_sign_in(&alone) && has_other_sign_in(&pair));
+        for (files, ran, passes) in [
+            (&alone, held(&[]), true),
+            (&pair, held(&[FILE, other]), true),
+            (&pair, held(&[FILE]), false),
+            (&pair, held(&[other]), false),
+            (&pair, held(&[]), false),
+        ] {
+            let answer = check_sign_in_alone(root, files, || ran.clone());
+            assert_eq!(answer.is_ok(), passes, "{other} over {ran:?}");
+        }
+    }
+    let own = set(&[(FILE, "")]);
+    assert!(!has_other_sign_in(&own));
+    check_sign_in_alone(root, &own, || panic!("no read of what runs")).unwrap();
+}
+
+/// The repair of a note from before the file had a meaning keeps no text of it in the row, though its types
+/// are those of the file. Break: keep the values where the types alone fit.
+#[test]
+fn a_repair_of_an_old_note_keeps_none_of_it() {
+    for (name, repair) in [("replace", replace(FILE, DAYS)), ("delete", delete(FILE))] {
+        let (_dir, manager, _) = served();
+        let running = manager.generations.current().unwrap().unwrap();
+        forge(
+            &manager,
+            running,
+            b"[oidc]\nclient_auth = \"hunter2\"\nsign_up = \"hunter2\"\n",
+        );
+        submit(&manager, name, repair);
+        let kept = manager.control.values_of(&id(name)).unwrap().unwrap();
+        assert!(kept.contains(FILE) && !kept.contains("hunter2"), "{kept}");
+        assert!(!kept.contains("client_auth"), "{kept}");
     }
 }
 

@@ -579,7 +579,7 @@ pub use crate::command::journal::{acme, record_answer, record_change, record_sub
 pub(in crate::command) use applying::Locked;
 pub use builders::with_key_files;
 pub(crate) use files::read_as_text;
-use files::{check_sign_in_alone, reads_empty_when_absent, scope_of};
+use files::{check_sign_in_alone, has_other_sign_in, reads_empty_when_absent, scope_of};
 pub use handles::{ActsHandle, SigningHandle, StoppedHandle, WitnessHandle, ZonesHandle};
 pub use withheld::{WithheldRows, withheld_summary};
 // The hooks that the tests of this crate name at the path of the applier.
@@ -4396,11 +4396,6 @@ fn validate(
     )
     .map_err(CommandError::Invalid)?;
 
-    // A pair that the running revision holds stays, so a start with it goes on.
-    if judged == settings::cross_file::Judged::New {
-        check_sign_in_alone(&roots.config.path, files)?;
-    }
-
     // Both are in the set: the loop above refuses a set without them. They are
     // options here only until the loop below fills them, and the check after it
     // turns "the loop did not" into an error rather than a default nobody asked
@@ -4544,7 +4539,7 @@ fn validate(
         secondary_catalogs,
         salted,
         local_root,
-        sign_in,
+        sign_in: sign_in.beside_another_spelling(has_other_sign_in(files)),
     };
 
     // The files against each other, last, because each one has to be a file before it can disagree

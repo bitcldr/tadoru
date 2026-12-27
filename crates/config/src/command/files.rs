@@ -1,7 +1,8 @@
 //! What the name of a file of the config root says about it: which side of the cluster it is on, whether
 //! it can be absent, and whether it is text.
 
-use std::path::Path;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 
 use settings::error::ConfigError;
 
@@ -47,18 +48,43 @@ pub(crate) fn read_as_text(path: &Path) -> bool {
         )
 }
 
-/// Refuse a set that holds `sign-in.toml` beside another spelling of its name or a directory of that name.
-/// A volume that folds case takes the two for one file, so nobody could tell which of them says how people
-/// sign in.
-pub(super) fn check_sign_in_alone(root: &Path, files: &FileSet) -> Result<(), ConfigError> {
+/// Whether `files` holds a file under another spelling of the name of `sign-in.toml`, or in a directory of
+/// that name.
+pub(super) fn has_other_sign_in(files: &FileSet) -> bool {
+    other_sign_in(files).next().is_some()
+}
+
+fn other_sign_in(files: &FileSet) -> impl Iterator<Item = &PathBuf> {
+    files.keys().filter(|path| {
+        path.as_path() != Path::new(settings::sign_in::FILE) && settings::sign_in::is_its_name(path)
+    })
+}
+
+/// Refuse a new set that brings `sign-in.toml` and another spelling of its name, or a directory of that
+/// name, together. A volume that folds case takes the two for one file, so nobody could tell which of them
+/// says how people sign in.
+///
+/// A set of an older build can hold the two, and a restore or an upgrade makes it run. So a set passes where
+/// each of these names is one that the running revision holds, which `held` gives: a save of something else
+/// goes on.
+pub(super) fn check_sign_in_alone(
+    root: &Path,
+    files: &FileSet,
+    held: impl FnOnce() -> BTreeSet<PathBuf>,
+) -> Result<(), ConfigError> {
     let own = Path::new(settings::sign_in::FILE);
-    if !files.contains_key(own) {
+    let Some(first) = other_sign_in(files)
+        .next()
+        .filter(|_| files.contains_key(own))
+    else {
         return Ok(());
-    }
-    let beside = files
-        .keys()
-        .find(|path| path.as_path() != own && settings::sign_in::is_its_name(path));
-    match beside {
+    };
+    let held = held();
+    let brought = match held.contains(own) {
+        true => other_sign_in(files).find(|path| !held.contains(*path)),
+        false => Some(first),
+    };
+    match brought {
         None => Ok(()),
         Some(beside) => Err(ConfigError::invalid(
             &root.join(beside),

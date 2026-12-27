@@ -56,6 +56,9 @@ struct InForce {
     console_url: Option<toml::Value>,
     /// The digest of `sign-in.toml`, or `None` where the revision holds none.
     sign_in: Option<[u8; 32]>,
+    /// Whether the revision holds a file under another spelling of that name. Which one is not known here,
+    /// so no change is known to keep it.
+    other_sign_in: bool,
 }
 
 impl InForce {
@@ -72,7 +75,8 @@ impl InForce {
     fn keeps_sign_in(&self, after: &Side<'_>) -> bool {
         let own = Path::new(settings::sign_in::FILE);
         let ours = |path: &&PathBuf| settings::sign_in::is_its_name(path);
-        after.digest(own) == self.sign_in.as_ref()
+        !self.other_sign_in
+            && after.digest(own) == self.sign_in.as_ref()
             && after.digests.keys().filter(ours).all(|path| path == own)
     }
 }
@@ -859,6 +863,7 @@ impl ConfigManager {
             audit: i64::from(live.server.audit().keep_days()).into(),
             console_url: url.map(|url| url.as_str().into()),
             sign_in: live.sign_in.digest().copied(),
+            other_sign_in: live.sign_in.has_other_spelling(),
         })
     }
 
